@@ -64,7 +64,6 @@ void DavDestinationPanel::build(const RowBuilder& row) {
     account_ = new QLabel(putgd::strings::settings::dav_destination_panel::signed_out(), accountBox);
     account_->setObjectName("nextcloudAccountStatus");
     account_->setWordWrap(true);
-    account_->setAccessibleName(putgd::strings::settings::dav_destination_panel::nextcloud_account());
     account_->setProperty("uiStatus", true);
     Ui::role(account_, "secondary");
     accountColumn->addWidget(account_);
@@ -117,7 +116,8 @@ void DavDestinationPanel::build(const RowBuilder& row) {
         if (!clean.isEmpty() && clean != address_->text()) { const QSignalBlocker block(address_); address_->setText(clean); }
         finished("address");
     });
-    connect(address_, &QLineEdit::textChanged, this, [this] { sync(); });
+    // The test's answer was about the address before this one (#4504).
+    connect(address_, &QLineEdit::textChanged, this, [this] { folderMissing_ = false; sync(); });
     linkBase_ = line("webdavLinkBase", "https://files.example.com/uploads/");
     row(webdavForm_, putgd::strings::settings::dav_destination_panel::link_address(), linkBase_, putgd::strings::settings::dav_destination_panel::optional_url_where_uploaded_files());
     addProblem(webdavForm_, "linkBase");

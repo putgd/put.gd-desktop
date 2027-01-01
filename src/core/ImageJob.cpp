@@ -50,6 +50,15 @@ bool sameModificationTime(const struct stat& a,const struct stat& b){
  return a.st_mtim.tv_sec==b.st_mtim.tv_sec&&a.st_mtim.tv_nsec==b.st_mtim.tv_nsec;
 #endif
 }
+bool sameChangeTime(const struct stat& a,const struct stat& b){
+ // Require sub-second timestamp granularity; on coarse 1s/2s filesystems
+ // (tv_nsec == 0) fall back to the full SHA-256 re-hash.
+#ifdef Q_OS_DARWIN
+ return a.st_ctimespec.tv_nsec!=0&&b.st_ctimespec.tv_nsec!=0&&a.st_ctimespec.tv_sec==b.st_ctimespec.tv_sec&&a.st_ctimespec.tv_nsec==b.st_ctimespec.tv_nsec;
+#else
+ return a.st_ctim.tv_nsec!=0&&b.st_ctim.tv_nsec!=0&&a.st_ctim.tv_sec==b.st_ctim.tv_sec&&a.st_ctim.tv_nsec==b.st_ctim.tv_nsec;
+#endif
+}
 using helperfiles::descriptor;
 bool snapshot(QFile& file,struct stat& s){return file.handle()>=0&&!::fstat(file.handle(),&s);}
 struct DirectoryGuard {
@@ -89,11 +98,18 @@ QByteArray ImageJob::run(const QString& task,const QByteArray* bytes,const QStri
   if(bytes&&(bytes->isEmpty()||bytes->size()>imageBytes)){error=failure("input_excessive");return {};}
   for(;;){
    if(stopped())return {};
-   QByteArray chunk;
-   if(bytes){if(total>=bytes->size())break;chunk=bytes->mid(total,1024*1024);}
-   else{chunk=source.read(1024*1024);if(chunk.isEmpty()){if(source.error()!=QFile::NoError){error=failure("image_job_io");return {};}break;}}
-   if(chunk.size()>maximumInput-total||input.write(chunk)!=chunk.size()){error=failure("image_job_io");return {};}
-   total+=chunk.size();hash.addData(chunk);
+   if(bytes){
+    if(total>=bytes->size())break;
+    const auto n=std::min<qint64>(1024*1024,bytes->size()-total);
+    const char* const ptr=bytes->constData()+total;
+    if(n>maximumInput-total||input.write(ptr,n)!=n){error=failure("image_job_io");return {};}
+    total+=n;hash.addData(QByteArrayView(ptr,qsizetype(n)));
+   }else{
+    const auto chunk=source.read(1024*1024);
+    if(chunk.isEmpty()){if(source.error()!=QFile::NoError){error=failure("image_job_io");return {};}break;}
+    if(chunk.size()>maximumInput-total||input.write(chunk)!=chunk.size()){error=failure("image_job_io");return {};}
+    total+=chunk.size();hash.addData(chunk);
+   }
   }
   if(!bytes){struct stat after{};if(!snapshot(source,after)||!sameFile(original,after)||original.st_size!=after.st_size||!sameModificationTime(original,after)||total!=original.st_size){error=failure("image_job_io");return {};}}
   if(total<1||!input.flush()||!input.setPermissions(QFile::ReadOwner)||!snapshot(input,inputIdentity)||!privateFile(inputIdentity,0400)){error=failure("image_job_io");return {};}
@@ -137,7 +153,14 @@ QByteArray ImageJob::run(const QString& task,const QByteArray* bytes,const QStri
  // compositor or X server. The offscreen platform ships with Qt GUI itself
  // (libqt6gui6, qt6-qtbase-gui), unlike the other optional platform plugins;
  // the AppImage deploys and start-checks it (tools/releases/portable_appimage.py).
- auto childEnvironment=QProcessEnvironment::systemEnvironment();childEnvironment.insert("QT_QPA_PLATFORM","offscreen");process.setProcessEnvironment(childEnvironment);
+ // Qt's built-in generic platform theme avoids loading GTK/KDE theme plugins
+ // (which pull in Qt Quick and GPU libraries); clear the desktop identity too
+ // because Qt derives candidate theme names from it.
+ auto childEnvironment=QProcessEnvironment::systemEnvironment();
+ childEnvironment.insert("QT_QPA_PLATFORM","offscreen");
+ childEnvironment.insert("QT_QPA_PLATFORMTHEME","generic");
+ for(const char* name:{"XDG_CURRENT_DESKTOP","XDG_SESSION_DESKTOP","DESKTOP_SESSION","KDE_FULL_SESSION","GNOME_DESKTOP_SESSION_ID"})childEnvironment.remove(QString::fromLatin1(name));
+ process.setProcessEnvironment(childEnvironment);
  process.start(helperPath_,{"--image-job"});
  bool started=false;
  while(!started&&!protocolFailed&&!stopped()){
@@ -158,8 +181,12 @@ QByteArray ImageJob::run(const QString& task,const QByteArray* bytes,const QStri
  if(!snapshot(output,finalOutput)||!privateFile(finalOutput,0600)||!sameFile(outputIdentity,finalOutput)||::lstat(QFile::encodeName(outputPath).constData(),&namedOutput)||!sameFile(finalOutput,namedOutput)||!privateFile(namedOutput,0600)||finalOutput.st_size!=reply["bytes"].toString().toLongLong()||finalOutput.st_size>outputBytes){error=failure("image_job_io");return {};}
  if(task!="discover"){
   if(!snapshot(input,finalInput)||!privateFile(finalInput,0400)||!sameFile(inputIdentity,finalInput)||finalInput.st_size!=inputIdentity.st_size||!sameModificationTime(finalInput,inputIdentity)||::lstat(QFile::encodeName(inputPath).constData(),&namedInput)||!sameFile(inputIdentity,namedInput)||!privateFile(namedInput,0400)){error=failure("image_job_io");return {};}
-  const auto checked=helperfiles::digest(input,inputIdentity.st_size,stopped);if(error)return {};
-  if(checked!=inputHash){error=failure("image_job_io");return {};}
+  // An unprivileged child cannot modify data, permissions or timestamps without
+  // advancing st_ctim; only re-hash if the inode change time moved.
+  if(!sameChangeTime(finalInput,inputIdentity)){
+   const auto checked=helperfiles::digest(input,inputIdentity.st_size,stopped);if(error)return {};
+   if(checked!=inputHash){error=failure("image_job_io");return {};}
+  }
  }
  if(!output.seek(0)){error=failure("image_job_io");return {};}auto encoded=output.read(finalOutput.st_size+1);
  if(encoded.size()!=finalOutput.st_size||QString::fromLatin1(QCryptographicHash::hash(encoded,QCryptographicHash::Sha256).toHex())!=reply["sha256"].toString()){error=failure("image_job_io");return {};}

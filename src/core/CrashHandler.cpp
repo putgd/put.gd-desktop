@@ -33,9 +33,10 @@ constexpr int signals[]={SIGSEGV,SIGBUS,SIGILL,SIGFPE,SIGABRT};
 constexpr int maximumFrames=128,maximumModules=512,poolBytes=96*1024,maximumBuildId=32;
 // Everything the handler reads is static: nothing is allocated while crashing.
 struct Module {std::uintptr_t start=0,end=0,bias=0;std::uint32_t path=0;std::uint8_t buildIdBytes=0;std::uint8_t buildId[maximumBuildId]{};};
-struct ModuleMap {Module modules[maximumModules];int count=0;char pool[poolBytes];std::uint32_t used=0;};
-// Two maps: a refresh fills the inactive one, then publishes it.
-ModuleMap maps[2];
+struct ModuleMap {Module modules[maximumModules];int count=0;char pool[poolBytes]{};std::uint32_t used=0;};
+// Two maps: a refresh fills the inactive one, then publishes it. constinit, because the first refresh
+// runs before this file's constructors, and one for these would empty the map again.
+constinit ModuleMap maps[2]{};
 std::atomic<int> activeMap{-1};
 std::mutex refreshMutex;
 std::atomic<int> output{STDERR_FILENO};
@@ -83,21 +84,25 @@ const char* signalName(int signal) {
 }
 
 // ---- Modules --------------------------------------------------------------
-// The GNU build ID from a module's PT_NOTE segments, read from memory.
+// The GNU build ID from a module's PT_NOTE segments, read from memory. A segment can mix notes
+// aligned to 4 and to 8 bytes (mold writes one for all of them). Walking it in steps of 4 reads
+// both: the kinds aligned to 8 have sizes that need no more padding, and a gap before one is zero.
 int buildId(std::uintptr_t bias,const ElfW(Phdr)* headers,int count,std::uint8_t* out) {
  for(int i=0;i<count;++i) {
   if(headers[i].p_type!=PT_NOTE)continue;
-  const std::uintptr_t align=headers[i].p_align==8?8:4;
-  auto at=bias+headers[i].p_vaddr;const auto end=at+headers[i].p_memsz;
+  // 64 bits wide, so that a damaged size can't wrap around on a 32-bit system.
+  const auto padded=[](std::uint64_t value){return (value+3)&~std::uint64_t(3);};
+  std::uint64_t at=bias+headers[i].p_vaddr;const std::uint64_t end=at+headers[i].p_memsz;
   while(at+sizeof(ElfW(Nhdr))<=end) {
-   const auto* note=reinterpret_cast<const ElfW(Nhdr)*>(at);
-   const auto name=at+sizeof(ElfW(Nhdr)),desc=name+((note->n_namesz+align-1)&~(align-1)),next=desc+((note->n_descsz+align-1)&~(align-1));
-   if(next>end||next<=at)break;
-   if(note->n_type==NT_GNU_BUILD_ID&&note->n_namesz==4&&std::memcmp(reinterpret_cast<const char*>(name),"GNU",4)==0) {
+   const auto* note=reinterpret_cast<const ElfW(Nhdr)*>(std::uintptr_t(at));
+   if(note->n_namesz==0){at+=4;continue;}
+   const auto name=at+sizeof(ElfW(Nhdr)),desc=padded(name+note->n_namesz);
+   if(desc+note->n_descsz>end)break;
+   if(note->n_type==NT_GNU_BUILD_ID&&note->n_namesz==4&&std::memcmp(reinterpret_cast<const char*>(std::uintptr_t(name)),"GNU",4)==0) {
     const int bytes=note->n_descsz<maximumBuildId?int(note->n_descsz):maximumBuildId;
-    std::memcpy(out,reinterpret_cast<const void*>(desc),std::size_t(bytes));return bytes;
+    std::memcpy(out,reinterpret_cast<const void*>(std::uintptr_t(desc)),std::size_t(bytes));return bytes;
    }
-   at=next;
+   at=padded(desc+note->n_descsz);
   }
  }
  return 0;
@@ -134,6 +139,26 @@ const Module* findModule(const ModuleMap& map,std::uintptr_t address) {
  for(int i=0;i<map.count;++i)if(address>=map.modules[i].start&&address<map.modules[i].end)return &map.modules[i];
  return nullptr;
 }
+// Describes the file whose first page is mapped at `base`, if one of its segments puts the
+// byte at `fileOffset` of the file at `address`.
+bool describeMapped(Module& module,std::uintptr_t base,std::uintptr_t address,std::uintptr_t fileOffset) {
+ const auto* header=reinterpret_cast<const ElfW(Ehdr)*>(base);
+ if(std::memcmp(header->e_ident,ELFMAG,SELFMAG)!=0||header->e_phentsize!=sizeof(ElfW(Phdr)))return false;
+ // Only the first page is known to be mapped.
+ if(header->e_phoff>pageSize||header->e_phnum>(pageSize-header->e_phoff)/sizeof(ElfW(Phdr)))return false;
+ const auto* headers=reinterpret_cast<const ElfW(Phdr)*>(base+header->e_phoff);
+ std::uintptr_t lowest=~std::uintptr_t(0);
+ for(int h=0;h<header->e_phnum;++h)if(headers[h].p_type==PT_LOAD&&headers[h].p_vaddr<lowest)lowest=headers[h].p_vaddr;
+ if(lowest==~std::uintptr_t(0))return false;
+ const std::uintptr_t bias=base-(lowest&~(pageSize-1));
+ for(int h=0;h<header->e_phnum;++h) {
+  if(headers[h].p_type!=PT_LOAD)continue;
+  const std::uintptr_t into=address-(bias+headers[h].p_vaddr);
+  // Not p_memsz: what follows p_filesz isn't from the file, and could match another segment's bytes.
+  if(into<headers[h].p_filesz&&headers[h].p_offset+into==fileOffset){describe(module,bias,headers,header->e_phnum);return true;}
+ }
+ return false;
+}
 // A frame outside the collected map (a library loaded later): find its file in
 // /proc/self/maps and read the build ID from the ELF headers it mapped.
 struct Fallback {Module module;char path[256];bool found=false;};
@@ -147,7 +172,10 @@ void lookupMapped(std::uintptr_t address,Fallback& result) {
  const int fd=::open("/proc/self/maps",O_RDONLY|O_CLOEXEC);
  if(fd<0)return;
  char buffer[4096];char line[512];std::size_t lineLength=0;
- std::uintptr_t lastBase=0;char lastPath[256]="";
+ // Where the current file's first page is mapped. A small library can have it in each of its
+ // segments, and a file can be mapped more than once, so keep the last few.
+ constexpr int maximumBases=4;
+ std::uintptr_t bases[maximumBases]{};unsigned baseCount=0;char lastPath[256]="";
  bool done=false;
  while(!done) {
   const auto count=::read(fd,buffer,sizeof buffer);
@@ -161,6 +189,7 @@ void lookupMapped(std::uintptr_t address,Fallback& result) {
    bool ok=hexValue(at,end,start)&&at<end&&*at=='-';
    if(ok){++at;ok=hexValue(at,end,stop);}
    while(ok&&at<end&&*at==' ')++at;
+   const bool readable=ok&&*at=='r';
    while(ok&&at<end&&*at!=' ')++at; // permissions
    while(ok&&at<end&&*at==' ')++at;
    if(ok)ok=hexValue(at,end,offset);
@@ -168,23 +197,15 @@ void lookupMapped(std::uintptr_t address,Fallback& result) {
    while(ok&&at<end&&*at==' ')++at;
    const char* path=at;
    if(ok&&*path=='/') {
-    if(offset==0||std::strcmp(path,lastPath)!=0) {
-     if(offset==0){lastBase=start;std::strncpy(lastPath,path,sizeof lastPath-1);lastPath[sizeof lastPath-1]=0;}
-     else lastPath[0]=0;
+    if(std::strcmp(path,lastPath)!=0) {
+     baseCount=0;lastPath[0]=0;
+     if(offset==0){std::strncpy(lastPath,path,sizeof lastPath-1);lastPath[sizeof lastPath-1]=0;}
     }
+    if(offset==0&&readable)bases[baseCount++%maximumBases]=start;
     if(address>=start&&address<stop&&lastPath[0]) {
-     const auto* header=reinterpret_cast<const ElfW(Ehdr)*>(lastBase);
-     if(std::memcmp(header->e_ident,ELFMAG,SELFMAG)==0&&header->e_phentsize==sizeof(ElfW(Phdr))) {
-      const auto* headers=reinterpret_cast<const ElfW(Phdr)*>(lastBase+header->e_phoff);
-      std::uintptr_t lowest=~std::uintptr_t(0);
-      for(int h=0;h<header->e_phnum;++h)if(headers[h].p_type==PT_LOAD&&headers[h].p_vaddr<lowest)lowest=headers[h].p_vaddr;
-      const std::uintptr_t page=pageSize;
-      if(lowest!=~std::uintptr_t(0)) {
-       describe(result.module,lastBase-(lowest&~(page-1)),headers,header->e_phnum);
-       std::strncpy(result.path,lastPath,sizeof result.path-1);result.path[sizeof result.path-1]=0;
-       result.found=address>=result.module.start&&address<result.module.end;
-      }
-     }
+     for(unsigned tried=0;tried<baseCount&&tried<maximumBases&&!result.found;++tried)
+      result.found=describeMapped(result.module,bases[(baseCount-1-tried)%maximumBases],address,address-start+offset);
+     if(result.found){std::strncpy(result.path,lastPath,sizeof result.path-1);result.path[sizeof result.path-1]=0;}
      done=true;
     }
    }

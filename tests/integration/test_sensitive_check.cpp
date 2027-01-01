@@ -2,7 +2,6 @@
 // resident's operation service, the real editor helper and the real putgd-ocr.
 // Only test values: Visa's documented test number and AWS's documented example key.
 #include "fixtures/U2Fixtures.h"
-#include "core/SanitizedPng.h"
 #include "core/SensitiveText.h"
 #include "core/AllocatorPolicy.h"
 #include "core/QrImage.h"
@@ -13,13 +12,13 @@
 #include <QBuffer>
 #include <QDirIterator>
 #include <QUuid>
-#include <QElapsedTimer>
 #include <QScopeGuard>
 #include "fixtures/Waits.h"
 #include <QCoreApplication>
 #include <algorithm>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontMetrics>
 #include <QPainter>
 #include <sys/stat.h>
 using namespace putgd;using namespace putgd::test;
@@ -44,11 +43,11 @@ struct Fixture {
  QTemporaryDir dir;ProviderRegistry registry;std::shared_ptr<OpaqueProvider> provider=std::make_shared<OpaqueProvider>();
  std::unique_ptr<SettingsService> settings;Source source;std::unique_ptr<FalseAlarmReports> reports;std::unique_ptr<OperationService> operations;
  // `check` replaces the sensitiveTextCheck object; `languages` the recognition languages.
- Fixture(QImage image,bool check=true,bool keepLocal=false,QJsonObject checkObject={},QJsonArray languages={"eng"},QJsonArray terms={},QJsonObject style={}){
+ Fixture(QImage image,bool check=true,bool keepLocal=false,QJsonObject checkObject={},QJsonArray languages={"eng"},QJsonArray terms={}){
   registry.add("opaque",provider);
   settings=std::make_unique<SettingsService>(dir.filePath("config.json"),[this](auto id,auto value){return registry.validate(id,value);});
   auto doc=configuration(dir.path());auto archive=doc["archive"].toObject();archive["keepUploads"]=keepLocal;doc["archive"]=archive;
-  auto preferences=doc["preferences"].toObject();preferences["sensitiveTextCheck"]=checkObject.isEmpty()?QJsonObject{{"enabled",check},{"categories",QJsonArray{"card","key"}}}:checkObject;preferences["textRecognitionLanguages"]=languages;if(!terms.isEmpty())preferences["quickRedactTerms"]=terms;if(!style.isEmpty())preferences["captureStyle"]=style;doc["preferences"]=preferences;
+  auto preferences=doc["preferences"].toObject();preferences["sensitiveTextCheck"]=checkObject.isEmpty()?QJsonObject{{"enabled",check},{"categories",QJsonArray{"card","key"}}}:checkObject;preferences["textRecognitionLanguages"]=languages;if(!terms.isEmpty())preferences["quickRedactTerms"]=terms;doc["preferences"]=preferences;
   if(!settings->save(doc,{}))qFatal("fixture configuration rejected");
   source.payload.kind="image";source.payload.image=std::move(image);
   operations=std::make_unique<OperationService>(dir.filePath("data"),*settings,registry,source);
@@ -72,7 +71,10 @@ QJsonObject keptOriginal(const Fixture& f,const QJsonObject& sensitive){
  const auto path=sensitive["original"].toObject()["paths"].toArray().first().toString();
  const QFileInfo file(path);
  if(QDir::cleanPath(path)!=path||!file.isFile()||file.canonicalPath()!=QDir(f.dir.filePath("archive/images")).canonicalPath()||!file.fileName().endsWith("-original.png"))return {};
- return {{"paths",QJsonArray{path}},{"status","saved"}};
+ // #4550: whose original it is and its bytes, so Delete… can tell it from another file.
+ QFile kept(path);if(!kept.open(QIODevice::ReadOnly))return {};const auto bytes=kept.readAll();
+ const auto item=sensitive["original"].toObject()["files"].toArray().first().toObject()["itemId"].toString();if(QUuid(item).isNull())return {};
+ return {{"paths",QJsonArray{path}},{"status","saved"},{"files",QJsonArray{QJsonObject{{"itemId",item},{"path",path},{"bytes",bytes.size()},{"sha256",QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex())}}}}};
 }
 // The operation's JSON with each value put.gd or the fixture generated for it put aside, at its own place and only
 // when it equals what was learned elsewhere: the id from the start call; the artifact and publication ids from the
@@ -755,6 +757,27 @@ private slots:
    QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"cancel",r);}).error);
    PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("cancelled"),20000);
   }
+ }
+ // #2851: the only private item on a large capture, on one of its ordinary small lines. They were shrunk away
+ // before recognition looked for text, so the check found nothing and uploaded the picture without asking.
+ // The helper stops reading after 16 s, which a busy machine needs for a 4K picture, so ctest runs this one alone.
+ void oneSmallKeyOnALargeCaptureAsksAndIsCovered(){
+  if(qEnvironmentVariableIsSet("PUTGD_SKIP_LARGE_CAPTURE"))QSKIP("runs alone, as sensitive_check_large_capture_integration");
+  QImage capture(3840,2160,QImage::Format_RGB32);capture.fill(Qt::white);
+  QFont font("DejaVu Sans Mono");font.setPixelSize(13);const QFontMetrics metrics(font);
+  const QPoint at(2300,1370);
+  {QPainter painter(&capture);painter.setFont(font);painter.setPen(Qt::black);
+   for(int row=-8;row<=8;++row)painter.drawText(at+QPoint(0,22*row),row?QStringLiteral("ordinary words fill the lines around it"):key.first());}
+  const auto ink=metrics.tightBoundingRect(key.first().mid(4)).translated(at+QPoint(metrics.horizontalAdvance(key.first().left(4)),0));
+  Fixture f(capture);PUTGD_TRY_VERIFY(f.operations->ready());
+  // The app's own choice of engine: PaddleOCR where its runtime is installed.
+  OcrModelService models(*f.settings,QStringLiteral("/bin/false"));f.operations->setOcrModelService(&models);
+  const auto id=f.start();QVERIFY(!id.isEmpty());
+  QVERIFY(f.reaches(id,"sensitive_text_found"));QCOMPARE(f.provider->uploads.load(),0);
+  QCOMPARE(f.inspect(id)["sensitive"].toObject()["found"].toObject(),(QJsonObject{{"key",1}}));
+  QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"redact_upload",r);}).error);
+  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("completed"),40000);
+  const auto image=uploaded(*f.operations,id);QVERIFY(!image.isNull());QCOMPARE(blackShare(image,ink),1.0);
  }
 };
 QTEST_MAIN(SensitiveCheckTest)

@@ -3,24 +3,28 @@
 // agents unable to drive what a person can. The resident's own page rules (bytes, pins, building) are tested with it.
 #include <QApplication>
 #include <QFocusEvent>
+#include <QFontInfo>
 #include <QJsonArray>
-#include <QJsonDocument>
-#include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QDropEvent>
-#include <QUrl>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRawFont>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QSignalSpy>
 #include <QTest>
+#include <QTextEdit>
 #include <QTimer>
-#include <QToolButton>
+#include "ui/Fonts.h"
 #include "ui/PageComposer.h"
 #include "ui/Ui.h"
+#include "putgd/strings/history.h"
+#include "putgd/strings/platform.h"
+#include "putgd/strings/resident.h"
+#include "putgd/strings/settings.h"
 #include "fixtures/Waits.h"
 using namespace putgd;
 namespace {
@@ -34,15 +38,12 @@ public:
  QJsonArray destinations;QString defaultProfile;int revision=1;
  QHash<QString,QJsonObject> items; // historyId → resolved row (available, uploadedName, encryptedSource…) plus name/type/bytes
  QList<std::pair<QString,QJsonObject>> calls;
- QJsonObject pageInspect,historyDetail;
  QList<QJsonObject> shared; // the drafts page.share took
  // With holdSets, each page.draft set is decided at once but its answer waits in `held` until the test sends it.
  bool holdSets=false;QList<std::function<void()>> held;
  // With holdGets, each page.draft get reads the draft at once (as the resident answers in order) but its answer
  // waits in `held` too.
  bool holdGets=false;
- // The next reads fail (the resident's journal couldn't be read).
- int failGets=0;
  // Answers held by "method" or "method:action": decided at once, or when released for those also in decideLater.
  QSet<QString> hold,decideLater;
  // Another writer (an agent, History) changes the draft behind the window's back.
@@ -72,21 +73,14 @@ private:
  QJsonObject handle(const QString& method,const QJsonObject& p,Error& error){
   if(method=="page.draft"){
    const auto action=p.value("action").toString();
-   if(action=="get"){if(failGets>0){--failGets;error={"history_io","Couldn't read the page draft.",{}};return {};}return answer();}
+   if(action=="get")return answer();
    if(action=="discard"){if((p.contains("revision")||p.contains("expectRevision"))&&!at(p,revision)){error={"page_draft_conflict","The draft changed.",{{"current",answer()}}};return {};}draft=QJsonObject{{"title",""},{"profileId",""},{"encrypt",QJsonValue::Null},{"rows",QJsonArray{}},{"fromPage",""},{"editKind",""}};++revision;return {{"revision",double(revision)}};}
    if(action=="set"){if(!at(p,revision)){error={"page_draft_conflict","The draft changed.",{{"current",answer()}}};return {};}draft=p.value("draft").toObject();++revision;return answer();}
-  }
-  if(method=="page.addToDraft"){
-   auto rows=draft.value("rows").toArray();int added=0;
-   for(const auto& id:p.value("historyIds").toArray()){const auto item=items.value(id.toString());rows.append(QJsonObject{{"historyId",id.toString()},{"caption",""},{"name",item.value("name").toString()},{"type",item.value("type").toString()},{"bytes",item.value("bytes").toInteger()},{"sha256",QString(64,'0')}});++added;}
-   draft["rows"]=rows;++revision;auto out=answer();out["added"]=added;out["leftOut"]=QJsonArray{};return out;
   }
   // As the resident: a share names the revision the window showed, and a changed draft is refused.
   if(method=="page.share"){if(!at(p,revision)){error={"page_draft_conflict","The draft changed.",{{"current",answer()}}};return {};}shared.append(draft);
    // As the resident: the shared draft is emptied, and the answer says at which revision.
    draft=QJsonObject{{"title",""},{"profileId",""},{"encrypt",QJsonValue::Null},{"rows",QJsonArray{}},{"fromPage",""},{"editKind",""}};++revision;return {{"operationId","page-operation"},{"draftRevision",double(revision)}};}
-  if(method=="page.inspect")return pageInspect;
-  if(method=="history.detail")return historyDetail;
   error={"unknown_method","Not part of this test.",{}};return {};
  }
  RequestId next_=0;
@@ -124,6 +118,14 @@ private slots:
  void leftOutItemPreservesUnknownText(){
   const auto reason=QStringLiteral("S3: Échec. Réessayer ?");
   QCOMPARE(PageComposer::leftOutItem({{"name","a.png"},{"reason",reason}}),QString("a.png (")+reason+")");
+ }
+ // #4490: an error message is whole sentences, so it never goes in brackets or before another period.
+ void anErrorInsideAMessageKeepsItsOwnPeriod(){
+  const QString error="Couldn't reach files.example.test. Try again.";
+  for(const auto& text:{strings::settings::settings_dav::revoke_failed(error),strings::settings::settings_dropbox::revoke_failed(error),strings::settings::settings_gdrive::revoke_failed(error),strings::resident::operation_service::not_uploaded_the_destination_chosen(error)})
+   QVERIFY2(text.contains(". "+error+" ")&&text.endsWith('.'),qPrintable(text));
+  QCOMPARE(strings::history::window::couldnt_read_history(error,"journal_busy"),QString("Couldn't read History (journal_busy). "+error+" Retrying automatically."));
+  QCOMPARE(strings::platform::budgie_shortcuts::hotkeys_unavailable(strings::platform::failure::session_bus_missing()),QString("Hotkeys are unavailable. The session bus is unavailable."));
  }
  // Alt+Up/Alt+Down from inside a caption reorders the page, focus stays in that caption, and the resident gets the
  // new order: a step guide shared in the wrong order is wrong in a way the sender wouldn't notice.
@@ -291,6 +293,46 @@ private slots:
   PUTGD_TRY_VERIFY(shareDone);QCOMPARE(shareError.code,QString("page_draft_conflict"));
   QVERIFY(!h.resident.methods().contains("page.share"));QVERIFY(h.resident.shared.isEmpty());
  }
+ // #4502: pressing Share album right after typing takes the keyboard from the field, which saves at once. The resident names
+ // the new revision before it answers that save, while the mouse button is still down. The click shares the album all the same.
+ // Another writer's change in that moment is still read, and nothing is shared unseen.
+ void aClickOnShareRightAfterTypingShares_data(){QTest::addColumn<bool>("elsewhere");QTest::newRow("only the title changed")<<false;QTest::newRow("another writer too")<<true;}
+ void aClickOnShareRightAfterTypingShares(){
+  QFETCH(bool,elsewhere);Harness h;QVERIFY(h.open());PUTGD_TRY_COMPARE(h.captions().size(),3);
+  const auto announce=[&]{h.session.applySnapshot(QJsonObject{{"pageDraft",QJsonObject{{"revision",double(h.resident.revision)},{"rows",3},{"typed",true}}}});};
+  auto* title=h.composer.findChild<QLineEdit*>("pageTitle");auto* share=h.composer.findChild<QPushButton*>("pageShare");
+  title->setFocus();QTest::keyClicks(title,"Demo");QVERIFY(share->isEnabled());
+  h.resident.hold={"page.draft:set","page.draft:get"};const auto reads=h.resident.methods().count("page.draft:get");
+  QTest::mousePress(share,Qt::LeftButton);PUTGD_TRY_COMPARE(int(h.resident.held.size()),1);QCOMPARE(h.resident.methods().last(),QString("page.draft:set"));
+  if(elsewhere)h.resident.changeElsewhere("Theirs");
+  announce();QCoreApplication::processEvents();QVERIFY(share->isEnabled());QVERIFY(share->isDown());
+  QTest::mouseRelease(share,Qt::LeftButton);h.resident.hold.clear();
+  while(!h.resident.held.isEmpty())h.resident.held.takeFirst()();
+  if(!elsewhere){PUTGD_TRY_COMPARE(int(h.resident.shared.size()),1);QCOMPARE(h.resident.shared.first().value("title").toString(),QString("Demo"));QCOMPARE(h.resident.methods().count("page.draft:get"),reads);return;}
+  PUTGD_TRY_COMPARE(h.captions()[0]->toPlainText(),QString("Theirs"));PUTGD_TRY_VERIFY(share->isEnabled());
+  QVERIFY(h.resident.shared.isEmpty());QCOMPARE(title->text(),QString("Demo"));
+ }
+ // #4502: news of a draft while a save is on its way is looked at once the save is answered. An older draft than the window's
+ // is never read again, also when a second save followed at once. A newer one is.
+ void newsOfADraftDuringASaveIsReadOnlyIfItIsNewer(){
+  Harness h;QVERIFY(h.open());PUTGD_TRY_COMPARE(h.captions().size(),3);
+  const auto announce=[&](int revision){h.session.applySnapshot(QJsonObject{{"pageDraft",QJsonObject{{"revision",double(revision)},{"rows",3},{"typed",true}}}});};
+  const auto reads=[&]{return h.resident.methods().count("page.draft:get");};const auto before=reads();
+  auto* title=h.composer.findChild<QLineEdit*>("pageTitle");auto* share=h.composer.findChild<QPushButton*>("pageShare");
+  const auto leave=[&]{QFocusEvent out(QEvent::FocusOut);QCoreApplication::sendEvent(title,&out);};
+  h.resident.holdSets=true;title->setFocus();QTest::keyClicks(title,"De");leave();PUTGD_TRY_COMPARE(int(h.resident.held.size()),1);
+  const int first=h.resident.revision;announce(first);QTest::keyClicks(title,"mo");leave();
+  h.resident.held.takeFirst()();PUTGD_TRY_COMPARE(int(h.resident.held.size()),1);QVERIFY(h.resident.revision>first);
+  h.resident.held.takeFirst()();QCoreApplication::processEvents();
+  QVERIFY(share->isEnabled());QCOMPARE(reads(),before);QCOMPARE(h.composer.state().value("revision").toInteger(),qint64(h.resident.revision));
+  // The same news, late.
+  announce(first-1);announce(first);QVERIFY(share->isEnabled());QCOMPARE(reads(),before);
+  // Another writer's change that comes during a save is read after it.
+  QTest::keyClicks(title,"!");leave();PUTGD_TRY_COMPARE(int(h.resident.held.size()),1);
+  h.resident.changeElsewhere("Theirs");announce(h.resident.revision);QCOMPARE(reads(),before);
+  h.resident.holdSets=false;h.resident.held.takeFirst()();
+  PUTGD_TRY_COMPARE(h.captions()[0]->toPlainText(),QString("Theirs"));QCOMPARE(reads(),before+1);QCOMPARE(title->text(),QString("Demo!"));
+ }
  // #2179 Sol S20: Discard waits on a save; another writer adds an item and the window reads it; then the save answers.
  // The newer draft is never discarded unseen: the person is asked again.
  void aDiscardNeverEmptiesADraftChangedWhileItWaited(){
@@ -374,10 +416,85 @@ private slots:
   PUTGD_TRY_VERIFY(h.composer.state().value("shareReason").toString().startsWith("The destination this album was going to is gone."));
   QCOMPARE(h.composer.state().value("destination").toObject().value("profileId").toString(),QString("team"));QVERIFY(h.resident.shared.isEmpty());
  }
+ // #2931: dragging a row by its handle crashed the window. The row moves where it is dropped, and the list scrolls only
+ // while the drag waits near an edge of what is visible.
+ void aRowDragMovesTheRowAndScrollsOnlyAtTheEdges(){
+  QStringList names;for(int i=0;i<30;++i)names<<QString("%1.png").arg(i);Harness h(names);QVERIFY(h.open());h.composer.resize(h.composer.width(),500);
+  auto* list=h.composer.findChild<QWidget*>("pageRows");auto* area=h.composer.findChild<QScrollArea*>("pageItemsScroll");QVERIFY(list&&area);
+  auto* bar=area->verticalScrollBar();PUTGD_TRY_VERIFY(bar->maximum()>1000);bar->setValue(500);
+  QMimeData mime;mime.setData("application/x-putgd-page-row","0");
+  const auto drag=[&](int y){QDragMoveEvent move(list->mapFrom(area->viewport(),QPoint(40,y)),Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list,&move);};
+  const int middle=area->viewport()->height()/2;QDragEnterEvent enter(list->mapFrom(area->viewport(),QPoint(40,middle)),Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list,&enter);QVERIFY(enter.isAccepted());
+  drag(middle);PUTGD_COMPARE_STEADY(bar->value(),500,150);
+  // A hand is never quite still: moves closer together than the scroll steps don't hold the list back.
+  for(int i=0;i<100&&bar->value()==500;++i){drag(area->viewport()->height()-2);putgd::test::settle(5);}QVERIFY(bar->value()>500);
+  drag(2);const int lowest=bar->value();PUTGD_TRY_VERIFY(bar->value()<lowest);
+  drag(middle);QDropEvent drop(list->mapFrom(area->viewport(),QPoint(40,middle)),Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(list,&drop);
+  PUTGD_TRY_VERIFY(h.order().indexOf("0.png")>0);
+ }
  // ui.page: every action the window offers, as an agent drives it; questions are answered, then acted on with confirm.
  // #2288: on a 1080p screen the window opens as tall as its rows need (six show whole, one isn't a big empty window),
  // twenty take 85% of the height and scroll, rows added while it's open make it taller, and a size the person gave it
  // stays the next time it opens.
+ // #3801: text inputs keep the primary font's metrics while placing the system
+ // color emoji family ahead of Fontconfig symbol fonts.
+ void emojiFieldsKeepMetricsAndRenderColorEmoji(){
+  Fonts::load();Ui::apply(*qApp);
+  const QFont emojiProbe(QStringLiteral("emoji"));
+  const auto emojiFamily=QFontInfo(emojiProbe).family();
+  const auto emojiRaw=QRawFont::fromFont(emojiProbe);
+  const bool systemEmojiIsPicture=!emojiFamily.isEmpty()&&emojiRaw.isValid()&&
+   (!emojiRaw.fontTable("CBLC").isEmpty()||!emojiRaw.fontTable("CPAL").isEmpty()||!emojiRaw.fontTable("sbix").isEmpty()||!emojiRaw.fontTable("SVG ").isEmpty());
+  const auto sample=QString::fromUtf8("ÄÖÜ \xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7\xE2\x80\x8D\xF0\x9F\x91\xA6 \xF0\x9F\x87\xA9\xF0\x9F\x87\xAA \xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD \xF0\x9F\x9A\x80");
+  Harness h({"a.png"});
+  h.resident.draft["title"]=sample;
+  auto rows=h.resident.draft.value("rows").toArray();auto row0=rows[0].toObject();row0["caption"]=sample;rows[0]=row0;h.resident.draft["rows"]=rows;
+  QVERIFY(h.open());
+  auto* title=h.composer.findChild<QLineEdit*>("pageTitle");
+  const auto caps=h.captions();QVERIFY(title&&caps.size()==1);
+  auto* caption=caps.front();
+  const auto baseFont=QApplication::font();
+  QCOMPARE(title->font().pixelSize(),baseFont.pixelSize());
+  QCOMPARE(title->font().weight(),baseFont.weight());
+  QCOMPARE(title->fontMetrics().lineSpacing(),QFontMetrics(baseFont).lineSpacing());
+  QCOMPARE(caption->font().pixelSize(),baseFont.pixelSize());
+  QCOMPARE(caption->font().weight(),baseFont.weight());
+  QCOMPARE(caption->fontMetrics().lineSpacing(),QFontMetrics(baseFont).lineSpacing());
+  if(!systemEmojiIsPicture)return;
+  const auto titleFamilies=title->font().families();
+  const auto captionFamilies=caption->font().families();
+  QVERIFY2(titleFamilies.size()>=2&&titleFamilies.first()!=emojiFamily&&titleFamilies.contains(emojiFamily),qPrintable(titleFamilies.join(",")));
+  QVERIFY2(captionFamilies.size()>=2&&captionFamilies.first()!=emojiFamily&&captionFamilies.contains(emojiFamily),qPrintable(captionFamilies.join(",")));
+  QLineEdit roled;Ui::role(&roled,"editableTitle");roled.ensurePolished();
+  const auto roledFamilies=roled.font().families();
+  QVERIFY2(roledFamilies.size()>=2&&roledFamilies.first()!=emojiFamily&&roledFamilies.contains(emojiFamily),qPrintable(roledFamilies.join(",")));
+  QTextEdit rich;rich.ensurePolished();
+  const auto richFamilies=rich.font().families();
+  QVERIFY2(richFamilies.size()>=2&&richFamilies.first()!=emojiFamily&&richFamilies.contains(emojiFamily),qPrintable(richFamilies.join(",")));
+  title->clearFocus();caption->clearFocus();QCoreApplication::processEvents();
+  auto colorPixels=[](QWidget* w){
+   const QImage img=w->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+   int count=0;
+   for(int y=4;y<img.height()-4;++y)for(int x=4;x<img.width()-4;++x){
+    const QRgb p=img.pixel(x,y);
+    if(std::max({qRed(p),qGreen(p),qBlue(p)})-std::min({qRed(p),qGreen(p),qBlue(p)})>40)++count;
+   }
+   return count;
+  };
+  const int titleColor=colorPixels(title),captionColor=colorPixels(caption);
+  QVERIFY2(titleColor>20,qPrintable(QString("title emoji not color: %1").arg(titleColor)));
+  QVERIFY2(captionColor>20,qPrintable(QString("caption emoji not color: %1").arg(captionColor)));
+  // Open text fields that had no font of their own still follow font size and app family changes.
+  const auto restoreAppFont=qScopeGuard([baseFont]{QApplication::setFont(baseFont);});
+  QFont changed(QStringLiteral("DejaVu Serif"));changed.setPixelSize(baseFont.pixelSize()+6);
+  h.composer.setFont(changed);QCoreApplication::processEvents();
+  QCOMPARE(title->font().pixelSize(),changed.pixelSize());
+  QCOMPARE(caption->font().pixelSize(),changed.pixelSize());
+  QLineEdit standalone;standalone.ensurePolished();
+  QApplication::setFont(changed);QCoreApplication::processEvents();
+  QCOMPARE(standalone.font().pixelSize(),changed.pixelSize());
+  QVERIFY2(standalone.font().families().first()==QStringLiteral("DejaVu Serif")&&standalone.font().families().contains(emojiFamily),qPrintable(standalone.font().families().join(",")));
+ }
 };
 QTEST_MAIN(PageComposerGui)
 #include "test_page_composer.moc"

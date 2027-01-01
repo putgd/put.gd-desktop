@@ -1,16 +1,19 @@
 #pragma once
 #include "ClipboardPayload.h"
 #include "Error.h"
-#include "Settings.h"
+#include "ResourceLimits.h"
+#include "ScreenGate.h"
 #include <QByteArray>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <functional>
 #include <optional>
-#include "putgd/strings/core.h"
 namespace putgd {
 struct CopyPayload { QString kind,text;QStringList files;QByteArray encodedImage; };
+// The answer of a copy that couldn't be tried: put.gd has no way to write this clipboard. Any other refusal can mean that
+// someone else has just copied something.
+inline bool cannotCopy(const Error& error){return error.code=="clipboard_unavailable"||error.code=="source_unsupported";}
 // Calls originate on the session thread. Acquire/copy callbacks may arrive on any
 // thread, including after cancellation; services marshal and lifetime-guard them.
 // cancelAcquisition requests cancellation and need not synchronously drain callbacks.
@@ -18,20 +21,26 @@ struct CopyPayload { QString kind,text;QStringList files;QByteArray encodedImage
 // Capture actions are region, window, desktop, monitor (the output under the
 // pointer when the action is prepared) and repeat (the rectangle of the last
 // region capture, kept in the adapter's memory only; no selector).
-class SourceAdapter {
+class SourceAdapter:public ScreenGate {
 public:
  using PreparedAcquisition=std::function<void(const ResourceLimits&,std::function<void(PayloadResult)>)>;
  virtual ~SourceAdapter()=default;
- // Copy text (#1428) and Copy image (#2178) select exactly as a region does, from
- // their own hotkey, and never replace the rectangle Repeat last region remembers.
- static bool regionOnly(const QString& action) { return action==Settings::textActionName()||action==Settings::imageCopyActionName(); }
+ // Pins and clipboard-only actions use a region ticket without changing Repeat.
+ // The screen tools always freeze first, so skip the live crosshair and pointer hold.
+ static bool regionOnly(const QString& action);
  // The hotkeys that open the region selector: a region, Edit & upload's default
  // source, Copy text and Copy image.
- static bool selectsRegion(const QString& action) { return action=="region"||action=="edit"||regionOnly(action); }
+ static bool selectsRegion(const QString& action);
  // The resident supervisor sets the one live UI helper before it can show a
  // window, and clears it on exit. Native adapters exclude it at invocation.
  virtual void setUiProcess(qint64) {}
+ // Only GNOME delegates pinned window placement to the desktop shell.
+ virtual void placePin(const QJsonObject&,std::function<void(Error,QJsonObject)> done);
  void setCaptureAppearance(const QJsonObject& appearance) { captureAppearance_=appearance; }
+ void setColorPickerFormat(const QString& format) { pickerFormat_=format; }
+ QString screenToolMode(const QString& action) const {
+  return action=="pickcolor"?pickerFormat_:action=="ruler"?action:QString{};
+ }
  void setCaptureOutcome(const QString& outcome) { captureOutcome_=outcome; }
  // Region screenshots only (#629): freeze every monitor before selection and
  // cut the result from those frames. Recording selection always stays live.
@@ -42,11 +51,14 @@ public:
  // are read. Every other delayed capture counts down before its target is
  // frozen, through delayed().
  void setCaptureDelay(int seconds) { captureDelay_=seconds>0?seconds:0; }
+ // "Capture window" from the tray: opening its menu can move the focus, so
+ // Hyprland lets the person click the window. Every other adapter ignores it.
+ void setChooseWindow(bool choose) { chooseWindow_=choose; }
  // Shows the countdown and answers once it has ended and nothing of it is left
  // on screen: {} at expiry, cancelled when the user dismissed it or the
  // acquisition was cancelled, or why this desktop cannot show one. It reads no
  // pixels and freezes no target.
- virtual void countdown(int,std::function<void(Error)> reply) { reply({"delay_unavailable",putgd::strings::core::source_adapter::delayed_capture_is_not_available(),{}}); }
+ virtual void countdown(int,std::function<void(Error)> reply);
  // Whether the session's screen is locked now. A desktop with no way to tell
  // answers false; its capture path then decides.
  virtual void sessionLocked(std::function<void(bool)> reply) { reply(false); }
@@ -60,21 +72,16 @@ public:
    });
   });
  }
- static Error lockedError() { return {"session_locked",putgd::strings::core::source_adapter::the_screen_was_locked_when(),{}}; }
+ static Error lockedError();
  // Repeat last region (#1363): refusals shared by every adapter.
- static Error noLastRegion() { return {"repeat_unavailable",putgd::strings::core::source_adapter::there_is_no_region_to(),{}}; }
- static Error lastRegionLayoutChanged() { return {"repeat_layout_changed",putgd::strings::core::source_adapter::the_monitor_layout_changed_since(),{}}; }
+ static Error noLastRegion();
+ static Error lastRegionLayoutChanged();
  // A capture the compositor is already known to refuse: the adapter reports
  // the source unavailable with code capture_permission (KWin: no restricted
  // entry for this executable, or a refusal already seen). The operation then
  // fails at once with that error, before any selector or countdown is shown.
  // An unknown permission state reports no such code and captures as before.
- static Error knownPermissionRefusal(const QJsonObject& capabilities,const QString& source) {
-  const auto entry=capabilities.value(QLatin1String("capture")).toObject().value(source).toObject();
-  if(entry.value(QLatin1String("available")).toBool(true)||entry.value(QLatin1String("code")).toString()!=QLatin1String("capture_permission"))return {};
-  const auto message=entry.value(QLatin1String("error")).toString();
-  return {QStringLiteral("capture_permission"),message.isEmpty()?putgd::strings::core::source_adapter::the_compositor_refuses_screen_capture():message,{}};
- }
+ static Error knownPermissionRefusal(const QJsonObject& capabilities,const QString& source);
  virtual quint64 clipboardRevision() const=0;
  virtual QJsonObject capabilities() const=0;
  // Freeze native target identity/layout on the session thread before persistence
@@ -118,11 +125,26 @@ public:
  virtual QJsonObject desktopSetup() const {return {{"state","not_applicable"}};}
  // Re-runs that setup. The reply carries the state after it finished.
  virtual void recheckDesktopSetup(std::function<void(QJsonObject)> reply) {reply(desktopSetup());}
+ // #3331: whether a live region selection can open while the tray menu it was chosen from still fades out.
+ // Its selector then reads no pixels, and the picture waits until the last hold is released.
+ virtual bool holdsPixels() const {return false;}
+ // #3763: whether this adapter hides put.gd's own on-screen notification banners itself before grabbing pixels.
+ virtual bool hidesOwnBanners() const {return false;}
+ void holdPixels() {++pixelHolds_;}
+ void releasePixels() {if(pixelHolds_>0&&--pixelHolds_==0)runHeldReads();}
 protected:
+ bool pixelsHeld() const {return pixelHolds_>0;}
+ void afterHold(std::function<void()> read) {heldReads_.append(std::move(read));}
+ // Also for a cancel, whose waiting reads answer at once instead of when the menu is gone.
+ void runHeldReads() {for(const auto& read:std::exchange(heldReads_,{}))read();}
  // Non-secret presentation context; adapters copy it when freezing each request.
  QJsonObject captureAppearance_;
+ QString pickerFormat_="hex";
  QString captureOutcome_;
  bool regionScreenshotFirst_=false;
  int captureDelay_=0;
+ bool chooseWindow_=false;
+private:
+ int pixelHolds_=0;QList<std::function<void()>> heldReads_;
 };
 }

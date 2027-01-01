@@ -9,8 +9,9 @@
 
 namespace putgd::editor {
 // Style (#1893) sets the document's capture style; on the canvas it picks and moves marks like Select.
-enum class Tool {Select,Redact,Blur,Crop,Arrow,Rectangle,Highlight,Text,Step,Pen,Ellipse,Line,CopyText,Style};
-struct ToolStyle {QColor color=QColor(220,38,38);int width=4;int strength=12;bool pixelate=false;int fontPixels=28;QString fontFamily;int stepPixels=defaultStepPixels;};
+enum class Tool {Select,Redact,Blur,Crop,Arrow,Rectangle,Highlight,Text,Step,Pen,Ellipse,Line,CopyText,Style,Bubble,Magnifier};
+inline bool textTool(Tool tool){return tool==Tool::Text||tool==Tool::Bubble;}
+struct ToolStyle {QColor color=QColor(220,38,38);int width=4;int strength=12;bool pixelate=false;int fontPixels=28;QString fontFamily;int stepPixels=defaultStepPixels;Lens lens;};
 
 // Interactive view of one EditDocument. The base stays in the document; only
 // bounded display-resolution effect tiles are retained.
@@ -30,6 +31,8 @@ public:
  void fit();
  void actualSize();
  void zoomBy(double factor,QPointF anchor={-1,-1});
+ void handleDevicePixelRatioChange();
+ static void setDisplayScaleOverrideForTesting(double scale=0.0);
  bool applyCrop();
  void cancelCrop();
  bool cropPending() const {return tool_==Tool::Crop;}
@@ -69,10 +72,19 @@ public:
  // number set here. Undo, redo and agent edits recount from the highest step.
  int nextStepNumber() const {return nextStep_;}
  void setNextStepNumber(int);
+ // Number of times the fitted/zoomed-out base cache or text sprites were rebuilt (used by tests).
+ quint64 scaledBaseRebuilds() const {return scaledBase_.rebuilds;}
+ quint64 textSpriteRebuilds() const {return textSpriteRebuilds_;}
+ // Diagnostic/test toggle to compare cached vs direct canvas rendering; enabled by default.
+ void setRenderCachesEnabled(bool enabled);
+ bool renderCachesEnabled() const {return renderCachesEnabled_;}
  // Copy text (#1428): the recognized words this canvas selects and tints while
  // the tool is active. The window owns the layer and the recognition.
  void setTextLayer(TextLayer* layer) {textLayer_=layer;update();}
  TextLayer* textLayer() const {return textLayer_;}
+ // Largest text/bubble size in [minimumFontPixels, requested.fontPixels] whose
+ // layout box and exported glyph stroke stay inside the allowed bounds.
+ Shape boundedText(const Shape& original,Shape requested,int handle=4) const;
 signals:
  // Copy text: the selection changed, Ctrl+C on the canvas, Escape with nothing selected.
  void textSelectionChanged();
@@ -82,6 +94,7 @@ signals:
  void selectionChanged();
  void toolRequested(putgd::editor::Tool);
 protected:
+ bool event(QEvent*) override;
  void paintEvent(QPaintEvent*) override;
  void resizeEvent(QResizeEvent*) override;
  void mousePressEvent(QMouseEvent*) override;
@@ -101,6 +114,8 @@ private:
  // #1893: the capture style's padding around the shown image, in image pixels; 0 while
  // cropping (the crop edges stay exact) or with no style.
  int styleMargin() const;
+ double displayScale() const;
+ double logicalScale() const {return scale_/displayScale();}
  QPointF toImage(const QPointF&) const;
  QPointF toWidget(const QPointF&) const;
  QRectF toWidget(const QRect&) const;
@@ -110,9 +125,8 @@ private:
  // The selected shape's handle under the pointer: arrow ends, a box's eight
  // handles, or a text label's four corners (text keeps its proportions).
  int selectionHandleAt(const Shape&,const QPointF& widgetPoint) const;
- Shape boundedText(const Shape& original,Shape requested,int handle=4) const;
  Shape scaledText(const Shape& original,int handle,const QPointF& imagePoint) const;
- Shape scaledStep(const Shape& original,int handle,const QPointF& imagePoint) const;
+ Shape scaledCircle(const Shape& original,int handle,const QPointF& imagePoint) const;
  quint64 shapeAt(const QPointF& imagePoint) const;
  quint64 grabAt(const QPointF& imagePoint) const;
  void updateHoverCursor(const QPointF& widgetPoint,Qt::KeyboardModifiers);
@@ -122,9 +136,36 @@ private:
  void placeTextEditor();
  void placeTextWarning();
  void beginText(const QPointF& imagePoint,const Shape* existing);
- const QImage& blurTile(const Shape&);
- const QImage& highlightTile(const Shape&);
- const QImage& cachedTile(const Shape&,const QString& key,QImage (EditDocument::*render)(const Shape&,double) const);
+ struct Tile {QString key;QByteArray source;QImage image;quint64 used=0;bool hasTransparency=false;};
+ struct TextSprite {QString key;QImage image;QPoint relOrigin;quint64 used=0;};
+ struct ScaledBase {
+  QRect bounds;
+  QSize deviceSize;
+  qint64 scaleXKey=0;
+  qint64 scaleYKey=0;
+  int dprMilli=0;
+  int fracXKey=0;
+  int fracYKey=0;
+  quint64 rebuilds=0;
+  QImage image;
+ };
+ struct PaintedView {
+  bool valid=false;
+  QRect bounds;
+  double scale=0.0;
+  QPointF offset;
+  QSize widgetSize;
+  int dprMilli=0;
+ };
+ static constexpr qint64 maxTextSpriteBytes=16*1024*1024;
+ static constexpr qint64 maxSingleTextSpritePixels=512*1024;
+ static constexpr double maxTextSpriteDeviceScale=4.0;
+ static constexpr qint64 maxScaledBasePixels=4*1024*1024;
+ const Tile& blurTile(const Shape&);
+ const Tile& highlightTile(const Shape&);
+ const Tile& cachedTile(const Shape&,const QString& key,bool trackSource,QImage (EditDocument::*render)(const Shape&,double) const);
+ bool paintCachedText(QPainter&,const Shape&,bool activeViewChange);
+ const QImage* ensureScaledBase(const QPainter&,const QRect& bounds,const QRectF& target,bool activeViewChange);
  Shape::Kind kindFor(Tool) const;
  bool drawingTool() const;
  bool selecting() const {return tool_==Tool::Select||tool_==Tool::Style;}
@@ -132,16 +173,20 @@ private:
  Tool tool_=Tool::Redact;
  // The inspector can show another mark while the drawing tool stays armed.
  ToolStyle style_,drawingStyle_;
- double scale_=1;QPointF offset_;
+ double scale_=1,observedDpr_=0;QPointF offset_;
+ inline static double displayScaleOverride_=0.0;
  bool fitted_=true,space_=false;
  Drag drag_=Drag::None;int handle_=-1;bool moved_=false;quint64 editOnClick_=0;
  QPointF press_,last_;Shape original_;
  QRect cropDraft_,cropOriginal_;
  quint64 selected_=0;
- struct Tile {QString key;QImage image;quint64 used=0;};
  QHash<quint64,Tile> tiles_;qint64 cacheBytes_=0;quint64 tick_=0;
+ QHash<quint64,TextSprite> textSprites_;qint64 textSpriteBytes_=0;quint64 textSpriteRebuilds_=0;
+ ScaledBase scaledBase_;
+ PaintedView lastPaintedView_;
+ bool renderCachesEnabled_=true;
  QWidget* textWarning_=nullptr;
- QPointer<QLineEdit> textEditor_;QPointF textAnchor_;quint64 textShape_=0;
+ QPointer<QLineEdit> textEditor_;QFont textEditorFont_;QPointF textAnchor_;quint64 textShape_=0;
  int nextStep_=1,stepStart_=1;
  TextLayer* textLayer_=nullptr;bool selectingText_=false;
  bool textPress(QMouseEvent*);bool textKey(QKeyEvent*);

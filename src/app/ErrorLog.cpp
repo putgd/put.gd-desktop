@@ -1,4 +1,5 @@
 #include "ErrorLog.h"
+#include "OperationService.h"
 #include "core/Shorteners.h"
 #include "core/Log.h"
 #include <QCryptographicHash>
@@ -68,7 +69,7 @@ ErrorLog::ErrorLog(OperationService& operations,QObject* parent):QObject(parent)
  // Copy image (#2178) leaves no journal row: a failure is listed from its terminal record.
  connect(&operations_,&OperationService::imageCopyFinished,this,[this](const QString& id,const QJsonObject& record){
   if(record["state"]!="failed")return;
-  Entry context;context.action=Settings::imageCopyActionName();context.operationId=id;context.subject="copyimage:"+id;
+  Entry context;context.action=record["action"].toString();context.operationId=id;context.subject=context.action+":"+id;
   // "capture": there is nothing kept to retry from, so the entry offers no Retry.
   this->record("capture",errorFrom(record["error"].toObject()),context);
  });
@@ -93,7 +94,7 @@ bool ErrorLog::userFacing(const Error& error) {
  const auto& code=error.code;
  if(code.isEmpty()||protocol.contains(code)||code.endsWith("_busy")||code.startsWith("ui_")||code=="cancelled"||code=="copy_suppressed")return false;
  // A refused request (a file manager's ZIP to an image-only destination, a hotkey's capture) isn't a failure (#2466).
- if(isRuleRefusal(error)||code=="shortener_unset"||code=="clipboard_url"||code=="already_shortened")return false;
+ if(isRuleRefusal(error)||code=="shortener_unset"||code=="clipboard_url"||code=="already_shortened"||code=="credential_fields_missing")return false;
  return true;
 }
 // A subject is matched by its digest: stable across restarts, distinct for distinct subjects,
@@ -123,7 +124,8 @@ void completeEntry(QJsonObject& entry,const QJsonObject& item,const QHash<QStrin
  const auto kind=entry.value("kind").toString(),code=entry.value("code").toString();
  const auto has=[&entry](const char* key){return !entry.value(QLatin1String(key)).toString().isEmpty();};
  const bool removed=destinationRemoved(code);
- if(credentialsNotLoaded(code)&&(has("historyId")||has("profileId")))add("unlock_credentials");
+ const auto reason=entry.value("details").toObject().value("reason").toString();
+ if(credentialsNotLoaded(code)&&reason!=QLatin1String("missing")&&reason!=QLatin1String("incomplete")&&(has("historyId")||has("profileId")))add("unlock_credentials");
  if(has("profileId")&&kind!="settings_save"&&!removed)add("open_destination");
  // Retry repeats a failed outcome. A refused session call (its details name the method) offers no
  // Retry: repeating a refused cancel or a share-only retry as an upload retry would change its effect.

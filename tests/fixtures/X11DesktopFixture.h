@@ -33,9 +33,5 @@ public:
  }
  ~X11GrabbingClient(){release();xcb_destroy_window(connection,window);free(xcb_get_input_focus_reply(connection,xcb_get_input_focus(connection),nullptr));xcb_disconnect(connection);}
  void release(){xcb_ungrab_keyboard(connection,XCB_CURRENT_TIME);xcb_ungrab_pointer(connection,XCB_CURRENT_TIME);free(xcb_get_input_focus_reply(connection,xcb_get_input_focus(connection),nullptr));}
- // Key presses the grab delivered here: the "menu" still sees the keys.
- int keyPresses(){free(xcb_get_input_focus_reply(connection,xcb_get_input_focus(connection),nullptr));while(auto* event=xcb_poll_for_event(connection)){if((event->response_type&127)==XCB_KEY_PRESS)++presses_;free(event);}return presses_;}
  xcb_connection_t* connection=nullptr;xcb_window_t window=0;bool grabbed=false;
-private:
- int presses_=0;
 };

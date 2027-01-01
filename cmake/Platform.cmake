@@ -11,13 +11,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_library(putgd_session_lock STATIC src/platform/SessionLock.cpp src/platform/CountdownProcess.cpp)
   target_include_directories(putgd_session_lock PUBLIC src)
   target_link_libraries(putgd_session_lock PUBLIC Qt6::Core putgd_build_options putgd_build_identity putgd_strings PRIVATE Qt6::DBus)
+  # Idle inhibition while a screen recording runs (#4604).
+  add_library(putgd_recording_inhibit STATIC src/platform/DbusRecordingInhibit.cpp)
+  target_include_directories(putgd_recording_inhibit PUBLIC src)
+  target_link_libraries(putgd_recording_inhibit PUBLIC putgd_core PRIVATE Qt6::DBus)
   add_library(putgd_x11_listeners STATIC src/platform/x11/X11Clipboard.cpp src/platform/x11/X11Shortcuts.cpp)
-  target_link_libraries(putgd_x11_listeners PUBLIC putgd_app putgd_session_lock Qt6::Gui PRIVATE PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_XINPUT Qt6::DBus)
+  target_link_libraries(putgd_x11_listeners PUBLIC putgd_core putgd_session_lock Qt6::Gui PRIVATE PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_XINPUT Qt6::DBus)
   pkg_check_modules(PUTGD_XCB_DAMAGE REQUIRED IMPORTED_TARGET xcb-damage)
-  add_library(putgd_x11 STATIC src/platform/x11/X11Capture.cpp src/platform/x11/CinnamonRegionCapture.cpp
-    src/platform/x11/X11CompositorSettle.cpp src/platform/x11/X11SourceAdapter.cpp src/platform/x11/NativeRegionOverlay.cpp
-    src/ui/RegionOverlay.cpp src/ui/RegionSelector.h)
-  target_link_libraries(putgd_x11 PUBLIC putgd_app putgd_x11_listeners putgd_visual Qt6::Widgets PRIVATE PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_DAMAGE Qt6::DBus)
+  add_library(putgd_x11_capture STATIC src/platform/x11/X11Capture.cpp src/platform/x11/CinnamonRegionCapture.cpp)
+  target_link_libraries(putgd_x11_capture PUBLIC putgd_core PkgConfig::PUTGD_XCB PRIVATE Qt6::DBus)
+  add_library(putgd_region_overlay STATIC src/ui/RegionOverlay.cpp src/ui/RegionSelector.h)
+  target_link_libraries(putgd_region_overlay PUBLIC putgd_core putgd_visual)
+  add_library(putgd_x11 STATIC src/platform/x11/X11CompositorSettle.cpp src/platform/x11/X11SourceAdapter.cpp src/platform/x11/NativeRegionOverlay.cpp)
+  target_link_libraries(putgd_x11 PUBLIC putgd_x11_capture putgd_x11_listeners putgd_region_overlay PRIVATE PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_DAMAGE Qt6::DBus)
   add_library(putgd_capture_control STATIC src/ipc/CaptureControl.cpp)
   target_include_directories(putgd_capture_control PUBLIC src)
   target_link_libraries(putgd_capture_control PUBLIC Qt6::Core putgd_build_options putgd_strings)
@@ -28,11 +34,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_include_directories(putgd_capture_cursor PUBLIC src)
   target_link_libraries(putgd_capture_cursor PUBLIC Qt6::Core putgd_build_options PRIVATE PkgConfig::PUTGD_XCB)
   add_library(putgd_x11_core STATIC src/platform/x11/X11CoreSourceAdapter.cpp src/platform/x11/CaptureProcessController.cpp)
-  target_link_libraries(putgd_x11_core PUBLIC putgd_app putgd_x11_listeners putgd_x11_native_snapshot putgd_capture_control putgd_capture_cursor putgd_build_identity)
+  target_link_libraries(putgd_x11_core PUBLIC putgd_core putgd_x11_listeners putgd_x11_native_snapshot putgd_capture_control putgd_capture_cursor putgd_build_identity)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_library(putgd_gnome STATIC src/platform/gnome/GnomeProtocol.cpp src/platform/gnome/GnomeAdapter.cpp src/platform/gnome/GnomeExtensionSetup.cpp)
-  target_link_libraries(putgd_gnome PUBLIC putgd_app putgd_session_lock Qt6::DBus)
+  target_link_libraries(putgd_gnome PUBLIC putgd_core putgd_session_lock Qt6::DBus)
   # The packaged Shell extension's version: a lower loaded one needs a re-login (#131).
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/integrations/gnome/metadata.json" putgd_gnome_metadata)
   string(JSON putgd_gnome_extension_version GET "${putgd_gnome_metadata}" version)
@@ -86,8 +92,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # with its output and toplevel sources, and both toplevel lists.
   set(putgd_capture_protocol_sources)
   # wlr-virtual-pointer (wlr-protocols, unmodified): the scroll capture's wheel
-  # steps and pointer placement on labwc and Hyprland (#1376).
-  foreach(protocol_name ext-image-copy-capture-v1 ext-image-capture-source-v1 ext-foreign-toplevel-list-v1 wlr-foreign-toplevel-management-unstable-v1 wlr-virtual-pointer-unstable-v1)
+  # steps and pointer placement on labwc and Hyprland (#1376). wlr-screencopy: an
+  # area recording on Hyprland (#3505).
+  foreach(protocol_name ext-image-copy-capture-v1 ext-image-capture-source-v1 ext-foreign-toplevel-list-v1 wlr-foreign-toplevel-management-unstable-v1 wlr-virtual-pointer-unstable-v1 wlr-screencopy-unstable-v1)
     set(protocol_xml "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/wayland/protocols/${protocol_name}.xml")
     add_custom_command(OUTPUT "${protocol_dir}/${protocol_name}-client-protocol.h"
       COMMAND "${PUTGD_WAYLAND_SCANNER}" client-header "${protocol_xml}" "${protocol_dir}/${protocol_name}-client-protocol.h"
@@ -97,28 +104,50 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       DEPENDS "${protocol_xml}" VERBATIM)
     list(APPEND putgd_capture_protocol_sources "${protocol_dir}/${protocol_name}-client-protocol.h" "${protocol_dir}/${protocol_name}-protocol.c")
   endforeach()
+  # The clipboard keeper uses only the data-control protocols. The window
+  # restore code needs only the toplevel list. Keep both independent of Qt.
+  add_library(putgd_wayland_datacontrol_proto STATIC
+    "${protocol_dir}/ext-data-control-v1-client-protocol.h" "${protocol_dir}/ext-data-control-v1-protocol.c"
+    "${protocol_dir}/wlr-data-control-unstable-v1-client-protocol.h" "${protocol_dir}/wlr-data-control-unstable-v1-protocol.c")
+  add_library(putgd_wayland_toplevel_proto STATIC
+    "${protocol_dir}/wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
+    "${protocol_dir}/wlr-foreign-toplevel-management-unstable-v1-protocol.c")
+  list(FILTER putgd_capture_protocol_sources EXCLUDE REGEX "wlr-foreign-toplevel-management")
+  add_library(putgd_wayland_protocols STATIC ${putgd_capture_protocol_sources}
+    "${protocol_dir}/xdg-output-unstable-v1-client-protocol.h" "${protocol_dir}/xdg-output-unstable-v1-protocol.c")
+  foreach(protocol_target putgd_wayland_datacontrol_proto putgd_wayland_toplevel_proto putgd_wayland_protocols)
+    set_target_properties(${protocol_target} PROPERTIES AUTOMOC OFF)
+    target_include_directories(${protocol_target} PUBLIC "${protocol_dir}")
+    target_link_libraries(${protocol_target} PUBLIC PkgConfig::PUTGD_WAYLAND PRIVATE putgd_build_options)
+  endforeach()
+  target_link_libraries(putgd_wayland_protocols PUBLIC putgd_wayland_toplevel_proto)
+  add_library(putgd_wayland_virtual_pointer STATIC src/platform/wayland/VirtualPointer.cpp)
+  set_target_properties(putgd_wayland_virtual_pointer PROPERTIES AUTOMOC OFF)
+  target_include_directories(putgd_wayland_virtual_pointer PUBLIC src)
+  target_link_libraries(putgd_wayland_virtual_pointer PUBLIC Qt6::Core putgd_build_options PRIVATE putgd_wayland_protocols putgd_strings)
+  # A minimised window brought back by labwc's window list (#3570).
+  add_library(putgd_minimized_window STATIC src/platform/wayland/MinimizedWindow.cpp)
+  target_include_directories(putgd_minimized_window PUBLIC src)
+  target_link_libraries(putgd_minimized_window PUBLIC Qt6::Widgets putgd_build_options PRIVATE putgd_wayland_toplevel_proto)
   add_library(putgd_wayland_region STATIC src/platform/wayland/RegionProcess.cpp src/platform/wayland/RegionProtocol.cpp)
-  target_link_libraries(putgd_wayland_region PUBLIC putgd_app putgd_capture_control putgd_build_identity putgd_visual)
+  target_link_libraries(putgd_wayland_region PUBLIC putgd_core putgd_capture_control putgd_build_identity PRIVATE putgd_session_lock)
   find_package(Threads REQUIRED)
-  # Compositor-neutral Wayland code: data control, outputs, the layer-shell
-  # region selector and the fd reader. Desktop adapters link it.
+  # Only the selector draws widgets. Build its unavailable stub on systems without LayerShellQt.
+  add_library(putgd_wayland_overlay STATIC src/platform/wayland/LayerShellRegionOverlay.cpp)
+  target_link_libraries(putgd_wayland_overlay PUBLIC putgd_core putgd_visual PRIVATE PkgConfig::PUTGD_WAYLAND Threads::Threads)
+  # Compositor-neutral Wayland code shared by the desktop adapters.
   add_library(putgd_wayland STATIC src/platform/wayland/AsyncFdReader.cpp
     src/platform/wayland/ClipboardKeeper.cpp src/platform/wayland/DataControlClipboard.cpp src/platform/wayland/DataControlSourceAdapter.cpp
-    src/platform/wayland/LayerShellRegionOverlay.cpp src/platform/wayland/WaylandOutputs.cpp
-    src/platform/wayland/ImageCopyCapture.cpp src/platform/wayland/CaptureConnection.cpp src/platform/wayland/CursorOutputProbe.cpp src/platform/wayland/PortalGlobalShortcuts.cpp src/platform/wayland/ShortcutBackend.h src/platform/wayland/WaylandTransform.h
-    ${putgd_capture_protocol_sources}
-    "${protocol_dir}/ext-data-control-v1-client-protocol.h" "${protocol_dir}/ext-data-control-v1-protocol.c"
-    "${protocol_dir}/wlr-data-control-unstable-v1-client-protocol.h" "${protocol_dir}/wlr-data-control-unstable-v1-protocol.c"
-    "${protocol_dir}/xdg-output-unstable-v1-client-protocol.h" "${protocol_dir}/xdg-output-unstable-v1-protocol.c")
-  target_include_directories(putgd_wayland PRIVATE "${protocol_dir}")
-  target_link_libraries(putgd_wayland PUBLIC putgd_app putgd_wayland_region putgd_session_lock putgd_keyboard_map Qt6::Widgets Qt6::DBus PkgConfig::PUTGD_XKBCOMMON PRIVATE PkgConfig::PUTGD_WAYLAND Threads::Threads)
+    src/platform/wayland/WaylandOutputs.cpp
+    src/platform/wayland/ImageCopyCapture.cpp src/platform/wayland/CaptureConnection.cpp src/platform/wayland/CursorOutputProbe.cpp src/platform/wayland/PortalGlobalShortcuts.cpp src/platform/wayland/ShortcutBackend.cpp src/platform/wayland/WaylandTransform.h)
+  target_link_libraries(putgd_wayland PUBLIC putgd_core putgd_wayland_region putgd_session_lock putgd_keyboard_map Qt6::DBus PkgConfig::PUTGD_XKBCOMMON PRIVATE putgd_wayland_protocols putgd_wayland_datacontrol_proto Threads::Threads)
   # The capture sequence Budgie and Hyprland share (#1446).
   target_sources(putgd_wayland PRIVATE src/platform/wayland/WaylandCaptureAdapter.cpp)
   add_library(putgd_kde STATIC src/platform/kde/KWinTransfer.cpp src/platform/kde/KWinCapture.cpp src/platform/kde/KWinClickEffect.cpp
     src/platform/kde/KdeShortcuts.cpp src/platform/kde/KdeShortcutNormalization.cpp
     src/platform/kde/KdeSourceAdapter.cpp src/platform/kde/KWinWindows.cpp)
   target_include_directories(putgd_kde PRIVATE "${protocol_dir}")
-  target_link_libraries(putgd_kde PUBLIC putgd_wayland PRIVATE PkgConfig::PUTGD_WAYLAND Threads::Threads)
+  target_link_libraries(putgd_kde PUBLIC putgd_wayland putgd_wayland_overlay PRIVATE PkgConfig::PUTGD_WAYLAND Threads::Threads)
   # Budgie 10.10 (labwc) and Magpie: capture, toplevels and data control from
   # the shared Wayland code; the labwc bridge and D-Bus trigger are Budgie's.
   add_library(putgd_budgie STATIC src/platform/budgie/BudgieSourceAdapter.cpp src/platform/budgie/BudgieShortcuts.cpp
@@ -178,15 +207,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   else()
     message(STATUS "wayland-protocols lacks cursor-shape-v1: the press catcher shows no crosshair")
   endif()
-  add_library(putgd_hyprland STATIC src/platform/hyprland/HyprlandIpc.cpp src/platform/hyprland/HyprlandClicks.cpp src/platform/hyprland/HyprlandShortcuts.cpp
+  # Its own library: the tray and the interface ask Hyprland for its animation times (#3076).
+  add_library(putgd_hyprland_ipc STATIC src/platform/hyprland/HyprlandIpc.cpp)
+  target_link_libraries(putgd_hyprland_ipc PUBLIC putgd_core)
+  add_library(putgd_hyprland STATIC src/platform/hyprland/HyprlandClicks.cpp src/platform/hyprland/HyprlandShortcuts.cpp
     src/platform/hyprland/HyprlandSourceAdapter.cpp src/platform/hyprland/HyprlandWayland.cpp src/platform/hyprland/ToplevelMapping.cpp
     ${putgd_hyprland_protocol_sources} "${protocol_dir}/ext-foreign-toplevel-list-v1-client-protocol.h")
   target_include_directories(putgd_hyprland PRIVATE "${protocol_dir}")
-  target_link_libraries(putgd_hyprland PUBLIC putgd_wayland PRIVATE PkgConfig::PUTGD_WAYLAND PkgConfig::PUTGD_XKBCOMMON Threads::Threads)
+  target_link_libraries(putgd_hyprland PUBLIC putgd_wayland putgd_hyprland_ipc PRIVATE PkgConfig::PUTGD_WAYLAND PkgConfig::PUTGD_XKBCOMMON Threads::Threads)
   if(Qt6_VERSION VERSION_GREATER_EQUAL "6.5")
     find_package(LayerShellQt QUIET CONFIG)
     if(TARGET LayerShellQt::Interface)
-      foreach(layer_shell_user putgd_wayland putgd_kde)
+      # The capture adapter checks selector availability but never creates a surface.
+      target_compile_definitions(putgd_wayland PRIVATE PUTGD_HAVE_LAYER_SHELL=1)
+      foreach(layer_shell_user putgd_wayland_overlay putgd_kde)
         target_link_libraries(${layer_shell_user} PRIVATE LayerShellQt::Interface)
         target_compile_definitions(${layer_shell_user} PRIVATE PUTGD_HAVE_LAYER_SHELL=1)
       endforeach()

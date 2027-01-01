@@ -194,7 +194,15 @@ text = "errors.record is for put.gd's own windows. Read the log with errors.list
 context = "Command help and feedback for people using putgd-cli commands."
 
 [cli.main.json_client_the_resident_put]
-text = "JSON client for the resident put.gd session"
+text = """Send a JSON request to the running put.gd session.
+
+Commands
+  upload          Upload files
+  open            Open a shared link
+  page            Share or inspect an album
+  --version-json  Print build details as JSON
+
+Run putgd-cli COMMAND --help for command options."""
 context = "Command help and feedback for people using putgd-cli commands."
 
 [cli.main.json_parameter_object]
@@ -235,6 +243,7 @@ context = "Command help and feedback for people using putgd-cli commands."
 
 [cli.main.request_exceeds_1_mb]
 text = "Request exceeds 1 MB."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using putgd-cli commands."
 
 [cli.main.session_socket_path]
@@ -264,6 +273,26 @@ context = "Command help and feedback for people using putgd-cli commands."
 [cli.main.view_credentials_in_destinations]
 text = "View credentials in Destinations."
 context = "Command help and feedback for people using putgd-cli commands."
+
+[cli.main.credentials_file_option]
+text = "setup.testDestination: JSON file holding temporary test credentials (owner-only, mode 0600)"
+context = "Command-line option description in putgd-cli --help."
+
+[cli.main.test_credentials_require_file]
+text = "Pass temporary test credentials with --credentials-file, never in command arguments."
+context = "Error printed by putgd-cli when setup.testDestination receives credentials directly in JSON parameters."
+
+[cli.main.credentials_file_private]
+text = "The credentials file must be an owner-only regular file (chmod 600)."
+context = "Error printed by putgd-cli when --credentials-file cannot be opened safely or is readable by other users."
+
+[cli.main.credentials_file_json]
+text = "The credentials file must hold one JSON object (at most 256 KB)."
+context = "Error printed by putgd-cli when --credentials-file is empty, too large, or not a JSON object."
+
+[cli.main.credentials_file_only_test]
+text = "--credentials-file is only for setup.testDestination."
+context = "Error printed by putgd-cli when --credentials-file is passed to a method other than setup.testDestination."
 
 [cli.minisign.build_cant_check_signatures]
 text = "This build can't check signatures"
@@ -435,22 +464,27 @@ context = "Command help and feedback for people using communication between putg
 
 [cli.session_request.couldnt_send_the_request_to]
 text = "Couldn't send the request to put.gd."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.put_gd_didnt_a_complete]
 text = "put.gd didn't return a complete response."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.put_gd_isnt_running_start]
 text = "put.gd isn't running. Start put.gd in this user session first."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.response_from_put_gd_exceeds]
 text = "Response from put.gd exceeds 16 MB."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.response_from_put_gd_was]
 text = "Response from put.gd was invalid or didn't match the request."
+used_by = ["cpp", "mcp"]
 context = "Command help and feedback for people using communication between putgd-cli and the running app."
 
 [cli.session_request.the_passphrase_file_isnt_utf]
@@ -509,10 +543,6 @@ context = "Command help and feedback for people using putgd-cli update checks an
 text = "Can't save the update's state."
 context = "Command help and feedback for people using putgd-cli update checks and installation."
 
-[cli.update_install.cannot_write_the_download]
-text = "Can't write the download."
-context = "Command help and feedback for people using putgd-cli update checks and installation."
-
 [cli.update_install.cannot_write_the_download_beside]
 text = "Can't write the download beside the AppImage."
 context = "Command help and feedback for people using putgd-cli update checks and installation."
@@ -551,10 +581,6 @@ context = "Command help and feedback for people using putgd-cli update checks an
 
 [cli.update_install.the_download_doesnt_match_the]
 text = "The download doesn't match the release's SHA256SUMS. Your current AppImage wasn't changed."
-context = "Command help and feedback for people using putgd-cli update checks and installation."
-
-[cli.update_install.the_pkg_put_gd_copy]
-text = "the pkg.put.gd copy doesn't match SHA256SUMS"
 context = "Command help and feedback for people using putgd-cli update checks and installation."
 
 [cli.update_install.the_releases_appimage_size_is]
@@ -617,34 +643,59 @@ text = "The zsync update didn't work: %{reason}"
 params = {reason = "code"}
 context = "putgd-cli update install failure: reason is a code for what went wrong (control_unlisted, mirror_unavailable). zsync is a program's name."
 
-[cli.update_install.larger_than_release]
-text = "larger than the release says"
-context = "Why a download of the new AppImage failed, as a clause inside cli.update_install.download_failed."
+[cli.update_install.download_no_connection]
+text = "Couldn't connect to download the new version. Check your internet connection and try again."
+context = "putgd-cli update install failure when the download server cannot be reached."
 
-[cli.update_install.http_status]
-text = "HTTP %{status}"
+[cli.update_install.download_no_answer]
+text = "The download server didn't answer in time. Try again later."
+context = "putgd-cli update install failure when the server times out or closes the connection."
+
+[cli.update_install.download_refused]
+text = "The server refused the update file. Try again later."
+context = "putgd-cli update install failure when the server refuses the file without an HTTP status code."
+
+[cli.update_install.download_refused_http]
+text = "The server refused the update file (HTTP %{status}). Try again later."
 params = {status = "int"}
-context = "Why a download of the new AppImage failed: the server's HTTP status code, inside cli.update_install.download_failed."
+context = "putgd-cli update install failure when the server returns an HTTP error status."
 
-[cli.update_install.download_failed]
-text = "Can't download the new version: %{reason}"
-params = {reason = "string"}
-context = "putgd-cli update install failure: reason is a clause (cli.update_install.larger_than_release, http_status, mirror's mismatch) or the network's own error text."
+[cli.update_install.download_failed_generic]
+text = "Couldn't download the new version. Try again later."
+context = "putgd-cli update install failure for any other network error."
 
-[cli.ocr_model_download.download_failed]
-text = "Couldn't download %{file}: %{error}."
-params = {file = "path", error = "string"}
-context = "Model download failure: file is the model file's name, error the network's own error text."
+[cli.update_install.download_too_large]
+text = "The downloaded update is larger than the release says. Your current AppImage wasn't changed."
+context = "putgd-cli update install failure when the downloaded bytes exceed the release's stated size."
 
-[cli.ocr_model_download.download_failed_http]
-text = "Couldn't download %{file}: HTTP %{status}."
-params = {file = "path", status = "int"}
-context = "Model download failure: file is the model file's name, status the server's HTTP status code."
+[cli.update_install.download_mirror_mismatch]
+text = "The pkg.put.gd copy doesn't match SHA256SUMS. Your current AppImage wasn't changed."
+context = "putgd-cli update install failure when only the mirror copy was tried and its SHA-256 did not match."
 
-[cli.ocr_model_download.download_failed_network]
-text = "Couldn't download %{file}: network error."
+[cli.ocr_model_download.download_no_connection]
+text = "Couldn't connect to download %{file}. Check your internet connection and try again."
 params = {file = "path"}
-context = "Model download failure with no status or error text: file is the model file's name."
+context = "Model download failure when the server cannot be reached. file is the model file's name."
+
+[cli.ocr_model_download.download_no_answer]
+text = "The server didn't answer while downloading %{file}. Try again later."
+params = {file = "path"}
+context = "Model download failure when the server times out or closes the connection. file is the model file's name."
+
+[cli.ocr_model_download.download_refused]
+text = "The server refused %{file}. Try again later."
+params = {file = "path"}
+context = "Model download failure when the server refuses the file without an HTTP status code. file is the model file's name."
+
+[cli.ocr_model_download.download_refused_http]
+text = "The server refused %{file} (HTTP %{status}). Try again later."
+params = {file = "path", status = "int"}
+context = "Model download failure when the server returns an HTTP error status. file is the model file's name."
+
+[cli.ocr_model_download.download_failed_generic]
+text = "Couldn't download %{file}. Try again later."
+params = {file = "path"}
+context = "Model download failure for any other network error. file is the model file's name."
 
 [cli.options.unknown_option]
 text = "Unknown option %{option}"

@@ -1,3 +1,4 @@
+#include "putgd/strings/core.h"
 #include "LabwcSession.h"
 #include "LabwcBridgeBackend.h"
 #include "core/HostEnvironment.h"
@@ -25,7 +26,7 @@ constexpr qint64 maximumRcBytes=4*1024*1024;
 constexpr int gsettingsTimeoutMs=5000;
 // The bridge starts 10 s after login and rewrites rc.xml within ~120 ms.
 constexpr int patienceMs=30000;
-const QHash<QString,QString> labels{{"region",putgd::strings::platform::labwc_bridge_backend::region_capture()},{"window",putgd::strings::platform::labwc_bridge_backend::window_capture()},{"desktop",putgd::strings::platform::labwc_bridge_backend::desktop_capture()},{"monitor",putgd::strings::platform::labwc_bridge_backend::monitor_capture()},{"repeat",putgd::strings::platform::labwc_bridge_backend::repeat_last_region()},{"edit",putgd::strings::platform::labwc_bridge_backend::region_capture_edit()},{"scroll",putgd::strings::platform::labwc_bridge_backend::capture_scrolling_region()},{"scrolledit",putgd::strings::platform::labwc_bridge_backend::scrolling_region_capture_edit()},{"text",putgd::strings::platform::labwc_bridge_backend::copy_text_from_region()},{"copyimage",putgd::strings::platform::labwc_bridge_backend::copy_image_from_region()},{"record",putgd::strings::platform::labwc_bridge_backend::record_screen()},{"clipboard",putgd::strings::platform::labwc_bridge_backend::upload_clipboard()},{"regionencrypted",putgd::strings::platform::labwc_bridge_backend::capture_region_encrypted()},{"uploadfiles",putgd::strings::platform::labwc_bridge_backend::upload_files()},{"uploadencrypted",putgd::strings::platform::labwc_bridge_backend::upload_encrypted_files()},{"album",putgd::strings::platform::labwc_bridge_backend::make_an_album()},{"shorten",Settings::actionLabel(Settings::shortenActionName())},{"albumimages",putgd::strings::platform::labwc_bridge_backend::make_an_album_from_images()}};
+const QHash<QString,QString> labels{{"region",putgd::strings::platform::labwc_bridge_backend::region_capture()},{"window",putgd::strings::platform::labwc_bridge_backend::window_capture()},{"desktop",putgd::strings::platform::labwc_bridge_backend::desktop_capture()},{"monitor",putgd::strings::platform::labwc_bridge_backend::monitor_capture()},{"repeat",putgd::strings::platform::labwc_bridge_backend::repeat_last_region()},{"edit",putgd::strings::platform::labwc_bridge_backend::region_capture_edit()},{"scroll",putgd::strings::platform::labwc_bridge_backend::capture_scrolling_region()},{"scrolledit",putgd::strings::platform::labwc_bridge_backend::scrolling_region_capture_edit()},{"text",putgd::strings::platform::labwc_bridge_backend::copy_text_from_region()},{"pin",putgd::strings::core::pins::action()},{"copyimage",putgd::strings::platform::labwc_bridge_backend::copy_image_from_region()},{"record",putgd::strings::platform::labwc_bridge_backend::record_screen()},{"clipboard",putgd::strings::platform::labwc_bridge_backend::upload_clipboard()},{"regionencrypted",putgd::strings::platform::labwc_bridge_backend::capture_region_encrypted()},{"uploadfiles",putgd::strings::platform::labwc_bridge_backend::upload_files()},{"uploadencrypted",putgd::strings::platform::labwc_bridge_backend::upload_encrypted_files()},{"album",putgd::strings::platform::labwc_bridge_backend::make_an_album()},{"shorten",Settings::actionLabel(Settings::shortenActionName())},{"albumimages",putgd::strings::platform::labwc_bridge_backend::make_an_album_from_images()}};
 // Qt key names whose GTK keysym name differs.
 const QHash<int,QString> namedKeys{{Qt::Key_Print,"Print"},{Qt::Key_Escape,"Escape"},{Qt::Key_Tab,"Tab"},{Qt::Key_Backspace,"BackSpace"},
  {Qt::Key_Return,"Return"},{Qt::Key_Enter,"KP_Enter"},{Qt::Key_Insert,"Insert"},{Qt::Key_Delete,"Delete"},{Qt::Key_Pause,"Pause"},
@@ -437,7 +438,9 @@ void LabwcBridgeBackend::reread(){
    it=pending_.erase(it);
    const auto gen=pendingWriteGen_.take(action);
    if(gen==actionGen_.value(action)){
-    settled_.insert(action);lastApplied_[action]=requested_.value(action);
+    // Paused, the key goes away again right after this.
+    if(!paused_)settled_.insert(action);
+    lastApplied_[action]=requested_.value(action);
     desktopChanged_.remove(action);commandEdited_.remove(action);previous_.remove(action);desktopKey_.remove(action);restoring_.remove(action);restoreFailedKey_.remove(action);
     finishActionOp(action,gen,{});
    }
@@ -506,7 +509,8 @@ void LabwcBridgeBackend::setPaused(bool paused,std::function<void(Error)> reply)
  // labwc runs a bound key's command instead of sending it to the recorder, so
  // only keys that still invoke put.gd come out of rc.xml while recording and go back afterwards.
  auto remaining=std::make_shared<int>(0);auto failure=std::make_shared<Error>();
- QSet<QString> keys;
+ // A key still being written gets there after this, so it has to be emptied too.
+ QSet<QString> keys=pending_;
  for(const auto& keybind:std::as_const(keybinds_)){
   if(!keybind.bridge.startsWith(ownPrefix)||keybind.command!=trigger(keybind.bridge.mid(ownPrefix.size())))continue;
   const auto action=keybind.bridge.mid(ownPrefix.size());
@@ -516,6 +520,8 @@ void LabwcBridgeBackend::setPaused(bool paused,std::function<void(Error)> reply)
  for(const auto& action:std::as_const(keys)){
   ++*remaining;
   if(desktopChanged_.contains(action)&&!desktopKey_.value(action).isEmpty()){pausedDesktopKeys_.insert(action,desktopKey_.value(action));resumedDesktopBatchOk_.remove(action);}
+  // put.gd empties this key itself: until resuming has written it again, its absence is no removal in Budgie Control Center (#3389).
+  else settled_.remove(action);
   run({"set",entrySchema+':'+pathFor(action),"binding","''"},[remaining,failure,reply](int code,QString){if(code!=0)*failure={"shortcut_recording_failed",putgd::strings::platform::labwc_bridge_backend::budgie_did_not_accept_pausing(),{}};if(--*remaining==0&&reply)reply(*failure);});
  }
  report();

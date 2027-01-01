@@ -30,14 +30,24 @@ namespace putgd::editor::quickRedact {
 QStringList categories();
 // Keys and tokens, as the tool's help lists them.
 QStringList keyShapes();
+struct WordSpan {
+ int word=0; // index into candidates
+ int from=0; // inclusive UTF-16 offset in candidates[word].text
+ int to=0;   // exclusive UTF-16 offset in candidates[word].text
+ bool operator==(const WordSpan&) const = default;
+};
 struct Match {
  QString category;
  QList<int> words; // indexes into the candidates, in reading order
  // #2134: the rule that found it, for a false-alarm report: email, card, ip.v4, ip.v6, phone,
- // name.account, name.prompt, list.word, list.pattern.<n> (1-based), or for keys key.<source> joined
+ // name.account, name.prompt, name.home, list.word, list.pattern.<n> (1-based), or for keys key.<source> joined
  // with commas (key.pem, key.jwt, key.prefix.<n>, key.run, key.structural, key.labelled, key.command,
  // key.two_factor). Never the words or pattern themselves. Not compared: a match is its kind and words.
  QString rule={};
+ // #3779: optional sub-word character spans when only part of a recognized word holds the secret
+ // (such as a password query parameter's value in a web link), keeping the rest of the word readable.
+ // Empty for whole-word matches; any word in `words` without a span here is covered whole.
+ QList<WordSpan> spans={};
  bool operator==(const Match& other) const {return category==other.category&&words==other.words;}
 };
 // #1618: what the name and list categories match. The editor fills `login` and
@@ -49,9 +59,22 @@ struct Sources {
  QString realName; // the GECOS full name, before the first comma
  QStringList terms; // literal words or phrases
  QStringList patterns; // regular expressions, already validated
+ // #3220: the words were read with red spelling lines taken out (TextJob, PaddleOCR), so an address rarely lost its whole ending.
+ bool spellingLinesOut=false;
+};
+// #3777: a decoded code matched by Quick redact against the chosen categories.
+// `index` is the code's 0-based position in the input list; `category` is one of
+// categories(); `kind` names what matched for reporting (otp, wifi, key under key;
+// payment or card under card; or the category name for the rest). Never holds content.
+struct CodeMatch {
+ int index=0;
+ QString category;
+ QString kind;
+ bool operator==(const CodeMatch&) const = default;
 };
 struct Result {
  QList<Match> matches;
+ QList<CodeMatch> codeMatches;
  QList<int> skippedPatterns; // indexes into Sources::patterns that did not finish (time, limits, not compiling)
  bool nameUnchecked=false; // `name` was chosen but the account lookup did not answer in time
  bool unfinished=false; // the run was cut at its deadline: categories may not all have been matched
@@ -64,6 +87,10 @@ struct Result {
 //    \s (or \n) matches across a wrapped line; a literal space does not. A
 //    pair's hit counts only where it crosses the line break: one inside a line
 //    is found in that line, once. Nothing spans three lines.
+//  - each line in which recognition split a dotted name beside a dot
+//    ("node17.corp. invalid", #2941), with such gaps closed. A hit counts only
+//    where it crosses a closed gap, and only where the text beside the gap is
+//    dotted or the pattern holds a word beside it, not at a sentence's end.
 // Each subject is searched once, from its start, as global matching does; a
 // hit marks every word it touches, and an empty hit marks nothing.
 struct PatternHit {int subject=0;qsizetype start=0,length=0;bool operator==(const PatternHit&) const=default;};
@@ -75,20 +102,25 @@ struct PatternOutcome {int pattern=0;bool finished=false;QList<PatternHit> hits;
 // editor's runs one in a child process it kills at the deadline
 // (src/ui/QuickRedactRunner.h), since nothing bounds a regular expression's
 // time in process.
-// `lineBreaks` holds, for each subject, the offset of a pair's line break, or
-// -1 for a single line.
-using PatternMatcher=std::function<QList<PatternOutcome>(const QStringList& subjects,const QList<qsizetype>& lineBreaks,const QStringList& patterns)>;
+// `Breaks` holds, for each subject, the ascending offsets one of which a hit has
+// to reach: a pair's line break, a closed line's gaps (the first character after
+// each), the characters put back in a repaired line, or none for a line as shown.
+using Breaks=QList<QList<qsizetype>>;
+using PatternMatcher=std::function<QList<PatternOutcome>(const QStringList& subjects,const Breaks& breaks,const QStringList& patterns)>;
 // The matching itself, in this process, calling `done` after each pattern in
 // order: what the child runs. Not bounded in time: the editor never calls it on
 // its own threads.
-// With `lineBreaks`, a pair subject's hits that do not cross its break are left
-// out. After a hit, the next search starts on a whole character, even after \C
+// With `breaks`, a subject's hits that reach none of its breaks are left out. After a hit, the next search starts on a whole character, even after \C
 // matched half of one.
-void matchPatterns(const QStringList& subjects,const QStringList& patterns,const std::function<void(PatternOutcome)>& done,const QList<qsizetype>& lineBreaks={});
+void matchPatterns(const QStringList& subjects,const QStringList& patterns,const std::function<void(PatternOutcome)>& done,const Breaks& breaks={});
 // Every match of the chosen categories. A word belongs to one match at most;
 // where kinds overlap the more specific one wins (key, email, card, ip, phone,
 // then name and list).
 QList<Match> find(const QList<RecognizedWord>& candidates,const QStringList& categories);
+// Confirms raw tokens using the clean read and returns whole addresses that
+// agree with nearby rows in the same underlined column.
+QList<RecognizedWord> confirmUnderlinedEmails(QList<RecognizedWord>& raw,const QList<RecognizedWord>& cleaned,const QList<QRect>& lines);
+QRect columnEmailMark(const RecognizedWord&,const QRect& bounds);
 // The same with the name and list sources. Without a matcher, patterns run in
 // this process with matchPatterns, `budgetMs` checked between patterns (tests);
 // a budget of 0 or less skips every pattern. Blocking: call it off the UI
@@ -120,6 +152,11 @@ QList<MarkBox> markBoxes(const QList<RecognizedWord>& candidates,const Match&,co
 // "key" (anything the key rules find in it, read as lines of words), or empty. The content is read
 // only to decide; nothing of it is kept or returned.
 QString codeSecret(const QString& content);
+// #3777: classifies decoded code contents against the chosen categories (in specificity
+// order: key, email, card, ip, phone, name, list) and optional name/list sources, sharing one
+// PatternMatcher call when list patterns run. Matched entries carry their 0-based index into
+// `contents`. Content is read only to decide; nothing of it is kept or returned.
+Result matchCodes(const QStringList& contents,const QStringList& categories,const Sources& sources={},int budgetMs=2000,const std::atomic_bool* cancel=nullptr,const PatternMatcher& matcher={});
 // #1941: codes as text.inspect and editor.inspect return them (textjob::codesJson), with each one whose content
 // holds a secret withheld: its "kind" becomes "withheld", "withheld" names the secret's kind (otp, wifi, key) and
 // it has no "text". What a person shows or copies on screen is not this; agent replies are.

@@ -8,8 +8,7 @@
 #include "IconArt.h"
 #include "RoundedBox.h"
 #include "Dialog.h"
-#include <QFont>
-#include <QIcon>
+#include "UiMetrics.h"
 #include <QList>
 #include <QLabel>
 #include <QLayout>
@@ -19,7 +18,6 @@
 #include <QTabBar>
 #include <QStringList>
 #include <QWidget>
-#include "putgd/strings/ui.h"
 
 class QPushButton;class QApplication;class QLineEdit;
 class QGridLayout;class QFormLayout;class QAbstractButton;class QAbstractScrollArea;class QFontMetricsF;class QBoxLayout;class QFrame;class QHBoxLayout;class QLabel;class QMenu;class QToolButton;
@@ -30,43 +28,6 @@ class QHeaderView;class QComboBox;class QAbstractItemView;
 // input, focus, text editing, accessibility and OS integration. Colours are
 // the Theme tokens, read when painting, so a scheme switch is a repaint.
 namespace putgd::Ui {
-// Geometry in logical pixels at the default text scale.
-namespace Metric {
-constexpr int space = 4, control = 36, controlCompact = 28, compactRadius = 5, iconTarget = 32, radius = 6, segmentRadius = 6, trackRadius = 10, swatchRadius = 4, smallRadius = 4, containerRadius = 10, segmentInset = 4;
-constexpr int header = 56, icon = 20, splitZone = 26;
-// A split button's menu half: a full 32 px pointer target with the same small
-// chevron (combo boxes and menu buttons keep splitZone for their chevron).
-constexpr int splitArrow = 32;
-constexpr int navRow = 38, destinationRow = 68, historyRow = 76, thumbWidth = 80, thumbHeight = 50;
-constexpr int sidebar = 216, settingsSidebar = sidebar, destinationSidebar = sidebar, inspector = 340;
-// Each form family measures its labels up to this bound.
-constexpr int labelGutter = 220;
-// Responsive content (ColumnRule): one readable column up to contentColumn; two columns of at
-// least twoColumnMinimum and at most twoColumnMaximum each where both fit; the History details pane
-// takes historyDetailsShare percent of the list page up to historyDetailsMaximum.
-constexpr int contentColumn = 880, twoColumnMinimum = 600, twoColumnMaximum = 760;
-constexpr int historyDetailsShare = 30, historyDetailsMaximum = 560;
-}
-// Type sizes and minimum line boxes in logical pixels.
-namespace Type {
-constexpr int caption = 12, metadata = caption, micro = caption, maskBadge = 12;
-constexpr int body = 14, label = 14, section = 16, page = 22, compactPage = 20, technical = 13, display = 28;
-constexpr int captionLine = 16, bodyLine = 20, sectionLine = 22, pageLine = 28;
-constexpr int sectionAbove = 24, sectionBelow = 8;
-}
-enum class Space { xs = 4, s = 8, m = 12, l = 16, xl = 24, xxl = 32 };
-// Decorative gaps and insets follow text only up to 1.15x; line boxes and
-// control heights keep following the full font scale through scaled().
-int space(Space);
-int lineHeight(int pixels);
-// Families registered by Fonts::load (IBM Plex) in processes that bundle them;
-// the system families elsewhere.
-QString uiFamily();
-QString monoFamily();
-void setFamilies(const QString& ui, const QString& mono);
-QFont font(int pixels = Type::body, bool strong = false);
-QFont labelFont(bool selected = false);
-QFont monoFont(int pixels = Type::metadata);
 // Escaped HTML segments (including colour spans); wrap only between segments.
 QString separatedLines(QStringList segments, const QFont&, int width);
 // Orthogonal to colour roles; restored on every polish.
@@ -102,10 +63,6 @@ void paintChromeGlyph(QPainter&, const QRectF&, const QString& name, const QColo
 void paintChevron(QPainter&, const QPointF& centre, qreal size, Qt::ArrowType, const QColor&, qreal width = 0);
 // The baseline that puts the ink of text (its tight bounds) on centre.
 qreal opticalBaseline(const QFontMetricsF&, const QString&, qreal centre);
-// The desktop text size against the design's 14 px body (1 to 2); type and
-// control heights scale with it. See Ui.cpp.
-qreal textScale();
-int scaled(int pixels);
 // One edge for History, Settings and Destinations; text enlargement has a bounded cap.
 int railWidth();
 // Top inset above every rail page's header row; the row is Metric::control tall so headings share one centre line across tabs.
@@ -173,9 +130,9 @@ public:
     void setTone(Tone);
     Tone tone() const { return tone_; }
     void setText(const QString&);
-    void setIcon(const QIcon&); // Null restores the tone's glyph.
     void setAction(const QString& text); // Empty hides the action.
-    void setDismissible(bool, const QString& name = putgd::strings::ui::ui::dismiss_notice());
+    void setDismissible(bool);
+    void setDismissible(bool, const QString& name);
     // Fills the box with the tone's surface (warningSurface for Warning), for a standing notice the
     // page leads with. Error banners are always filled.
     void setTinted(bool);
@@ -184,15 +141,15 @@ public:
     QToolButton* dismissButton() const { return dismiss_; }
     // Complex feedback can retain its existing accessible controls and IDs.
     void setContentWidget(QWidget*);
-    void announce(const QString& message = {}); // QAccessible::Alert for a new failure.
+    void announce(const QString& message = {}); // Ui::announceShown, by default for the notice's own text.
 protected:
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;
+    void hideEvent(QHideEvent*) override;
 private:
     void styleContent();
     void placeAction();
     Tone tone_;
-    QIcon icon_;
     QGridLayout* row_;
     QLabel* text_;
     QWidget* content_;
@@ -280,7 +237,7 @@ private:
     bool revealable_ = false;
     QString revealText_;
     QString revealTitle_;
-    QString revealActionName_ = putgd::strings::ui::ui::show_full_text();
+    QString revealActionName_;
     QPointer<QWidget> popup_;
 };
 
@@ -362,6 +319,8 @@ public:
     // Tests and the preview force the custom frame on or off on platforms where
     // it is otherwise decided by the platform name (offscreen). 0: no override.
     static void setCustomFrameOverride(int forced);
+    // Tests: as on Hyprland, which tells every Wayland window that it is maximized (#3250).
+    static void setAlwaysToldMaximized(bool);
     // Makes a top-level window frameless (when customFrame()) with resize
     // edges, and puts this header above its content.
     static WindowHeader* install(QWidget* window, QBoxLayout* rootLayout, QMenu* menu = nullptr, Density density = Density::Standard);
@@ -395,6 +354,7 @@ private:
 };
 // An item view drawn on the surface behind it (no Base fill of its own).
 void transparentView(QAbstractScrollArea*);
+bool hasHannahBackdrop(const QWidget*);
 // One gutter for a page, or a family of forms including hidden pages
 // (widest label, capped at 240 scaled px). Choices cap at 400 scaled px;
 // text and path fields grow. Call once a page's forms are built.
@@ -493,13 +453,6 @@ template<class Control,class... Args> Control* wheelSafe(Args&&... args){
  if constexpr(requires{control->tabBar();})leaveWheelToPane(control->tabBar());else leaveWheelToPane(control);
  return control;
 }
-// A glyph in the active scheme's icon colours. QIcon users repaint it in the
-// new colours after a scheme switch (#60); a pixmap taken from it does not.
-QIcon icon(const QString& name);
-// A glyph in a fixed colour: tray tints, glyphs drawn on the accent.
-QIcon icon(const QString& name,const QColor& color,int percent=-1,int recording=0);
-// One tray frame, for the Qt tray. Never cached: seasonal and progress frames come and go.
-QIcon trayIcon(const IconArt::TrayIcon& icon);
 // Folder of the check, radio, chevron and spin step images painted from the
 // scheme's tokens (1x and @2x) in a private temporary folder for this process,
 // for stylesheets' image urls; empty when it cannot be written.
@@ -512,6 +465,11 @@ void alignFormValue(QLabel* caption,QLabel* value);
 void role(QWidget*,const char*);
 QLabel* floatingFeedback(QWidget* area,const QList<QWidget*>& companions = {});
 void feedback(QLabel*,const QString&,bool error=false);
+// Has a screen reader say text now. Linux ignores QAccessible::Alert, and Qt before 6.8 has nothing else (#2956).
+void announce(QWidget* source,const QString& text);
+// The same for a line or notice that shows text: once, only while it is showing, and not again until its text changes
+// or, for a Banner, it was hidden. An empty text forgets what was said (#2977).
+void announceShown(QWidget* shown,const QString& text);
 void success(QLabel*,const QString&);
 QToolButton* helpButton(const QString& title,const QString& description,QWidget* control,QWidget* parent);
 // The same help dialog without a button (a menu entry opens it).
@@ -520,6 +478,6 @@ QWidget* settingRow(const QString& title,const QString& description,QWidget* con
 // Applies the bundled font and the scheme palette to a window and its
 // descendants, with an optional window stylesheet template (same %token%
 // placeholders, both schemes, see schemeScoped); a scheme switch re-applies
-// the palette. Defined in putgd_ui (UiWindow.cpp): it needs the bundled fonts.
+// the palette. UiWindow.cpp in putgd_ui_window uses the bundled fonts.
 void styleWindow(QWidget& root, const QString& extraTemplate = {});
 }

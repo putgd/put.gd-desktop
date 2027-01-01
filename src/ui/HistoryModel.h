@@ -8,7 +8,7 @@
 #include <QJsonArray>
 #include <QSet>
 namespace putgd {
-struct UiHistoryQuery { int limit=50,offset=0;QString search,category,mime,profileId,uploadStatus,localStatus,remoteStatus,from,to; };
+struct UiHistoryQuery { int limit=50,offset=0;QString search,category,mime,profileId,uploadStatus,localStatus,remoteStatus,from,to;bool operator==(const UiHistoryQuery&)const=default; };
 class HistoryModel final:public QAbstractListModel {
  Q_OBJECT
 public:
@@ -32,13 +32,18 @@ public:
  QVariant data(const QModelIndex&,int role=Qt::DisplayRole)const override;
  // #2182: a row with a saved local copy or a live link can be dragged out.
  Qt::ItemFlags flags(const QModelIndex&)const override;
- void setQuery(const UiHistoryQuery&);void refresh();QJsonObject record(int)const;bool linkAvailable(int)const;
- bool busy()const{return queryBusy_;}
+ void setQuery(const UiHistoryQuery&);void refresh();
+ // Shows the ages ("6 min ago") and day headings as they are now (#4523). They are worked out when a row is drawn.
+ void updateTimes();
+ void retryLoad(bool filtered=false);QJsonObject record(int)const;bool linkAvailable(int)const;
+ bool busy()const{return queryBusy_||initialLoading_;}
+ bool initialLoading()const{return initialLoading_;}
  qint64 total()const{return total_;}
  // Rows with no stored file that have ended (refused, failed or cancelled before storing one): shown under All items
- // beside the stored files, so the All items and day counts include them; paging stays by stored files.
- qint64 noFileRows()const{return noFileCounted_?noFileRows_:0;}
- qint64 noFileRows(const QDate& day)const{return noFileCounted_?noFileByDate_.value(day):0;}
+ // beside the stored files, so the All items, search, pager and day counts include them; paging stays by stored files.
+ qint64 noFileRows()const{return noFileRows_;}
+ qint64 noFileRows(const QDate& day)const{return noFileByDate_.value(day);}
+ qint64 allNoFileRows()const{return allNoFileRows_;}
  const UiHistoryQuery& query()const{return query_;}
  // Stored files the page holds (history.list records, not grouped rows).
  int filesReturned()const{return records_.size();}
@@ -46,8 +51,8 @@ public:
  bool daySections()const{return query_.uploadStatus!="failed";}
  // history.counts for the page shown: totals per category (all, images,
  // videos, text+other, links, failed) ignoring the search and filters, empty until
- // known; and the stored files of each day on the page within the query.
- QJsonObject categoryTotals()const{return categoryTotals_;}
+ // known ("all" includes ended no-file rows); and each day's count on the page within the query.
+ QJsonObject categoryTotals()const;
  QJsonArray dayCounts()const;
  // One long date form for the details pane and tooltips; the time column's text.
  static QString longTimestamp(const QDateTime&);
@@ -88,8 +93,6 @@ public:
  // Facts' words, joined with " · ".
  static QString joined(const QList<Fact>&);
  static QString statusText(const QJsonObject&);
- // failureLead is set when the text starts with the row's failure label (failureLabel).
- static QString statusText(const QJsonObject&,bool* failureLead);
  // The remote or share state that outranks the upload's own outcome, as code reads it ("deletion_failed",
  // "share_changed"), and its words; both empty when none does.
  static QString remoteState(const QJsonObject&);
@@ -158,6 +161,7 @@ public:
  // #2287: whether the row is running work it can cancel, and what its Cancel says: on a file of a batch it stops only
  // that file (operation.cancel itemId), so it says so ("Cancel this file"); the row menu, else, says "Cancel operation"
  // and the details pane "Cancel this upload". The feedback after a file's Cancel says the other files go on.
+ static bool privateRecording(const QJsonObject& operation);
  static bool cancellable(const QJsonObject&);static QString cancelLabel(const QJsonObject&,bool menu);static QString cancelFeedback(bool oneFile);
  // #1496: a row whose files are all uploaded and some of whose wanted links were not
  // confirmed or not made. Its label is "Finish share link", or "Finish share links"
@@ -166,9 +170,12 @@ public:
  static bool retryLocalSave(const QJsonObject&);static bool copyLocalResult(const QJsonObject&);
  // One stored file whose original remote target delete.prepare can accept.
  static bool remoteDeletable(const QJsonObject& file);
+ // Delete… is every file's command (#4550): the resident says so per file (localDeletable), and only where it can't
+ // delete online. While one of these runs, Cancel is.
+ static bool localDeletable(const QList<QJsonObject>& files);
 signals:void activityChanged();void busyChanged(bool);void loaded();void error(const QString&);void countsChanged();
 private:
- void rebuild();void loadThumbnail(const QString&)const;void nextThumbnail()const;bool scanDestinations()const;
+ void rebuild();void loadThumbnail(const QString&)const;void nextThumbnail()const;
  // One counts request per change of the page's files (never per progress update).
  void requestCounts();QString section(int row)const;QString destination(int row,bool* onDevice=nullptr)const;
  // The detail line's facts: kind · size · count · destination · state.
@@ -182,10 +189,10 @@ private:
  QString dayLabel(int row)const;
  // Per row, kept with rows_: the parsed local creation time and facts that
  // every paint asks for many times (#1064).
- UiSession& history_;UiHistoryQuery query_;QList<QJsonObject> rows_;QList<QDateTime> createdAt_;QList<RowFacts> facts_;mutable QStringList dayLabels_;mutable QDate dayLabelsFor_;bool multipleDestinations_=false;QJsonArray records_,operations_;qint64 total_=0;quint64 request_=0;
- qint64 noFileRows_=0;QHash<QDate,qint64> noFileByDate_;bool noFileCounted_=false;
+ UiSession& history_;UiHistoryQuery query_;QList<QJsonObject> rows_;QList<QDateTime> createdAt_;QList<RowFacts> facts_;mutable QStringList dayLabels_;mutable QDate dayLabelsFor_;QJsonArray records_,operations_;qint64 total_=0;quint64 request_=0;
+ qint64 allNoFileRows_=0,noFileRows_=0;QHash<QDate,qint64> noFileByDate_;
  QJsonObject categoryTotals_;QHash<QDate,qint64> dayCounts_;QDate continued_;QString countsKey_;QElapsedTimer countsAge_;quint64 countsRequest_=0;
- bool queryBusy_=false,loadInFlight_=false,loadPending_=false,showCancelled_=false;
+ bool queryBusy_=false,initialLoading_=false,hasLoadedOnce_=false,loadInFlight_=false,loadPending_=false,showCancelled_=false;
  mutable QCache<QString,QImage> thumbnails_{8192};mutable QStringList thumbnailQueue_;mutable QSet<QString> thumbnailRequested_;mutable int thumbnailsLoading_=0;mutable quint64 thumbnailTicket_=0;mutable QHash<QString,quint64> thumbnailTickets_;mutable quint64 thumbnailGeneration_=0;qint64 timesMinute_=0;
 };
 }

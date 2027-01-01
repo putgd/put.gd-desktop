@@ -10,8 +10,12 @@
 #include "ui/Theme.h"
 #include "ui/FontconfigWarmup.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
+#include "core/FastPng.h"
 #include "core/ImageFormat.h"
 #include <QApplication>
+#include "core/ScreenReading.h"
+#include "core/Settings.h"
 #include <QWindow>
 #include <QScreen>
 #include <QSurfaceFormat>
@@ -152,6 +156,11 @@ int main(int argc,char** argv){
  int delaySeconds=0;bool delayPending=false;
  std::optional<putgd::RegionSelectionResult> selection;std::optional<QRectF> selectedRect;QThread* encoder=nullptr;
  QTimer deadline;deadline.setSingleShot(true);deadline.start(10000);
+ // #4497: the read that waits for a clear screen. It never waits longer than this.
+ std::function<void()> screenRead;QTimer screenLate;screenLate.setSingleShot(true);screenLate.setInterval(300);
+ const auto reading=std::make_shared<bool>(true);
+ const auto readScreen=[&]{screenLate.stop();if(auto read=std::exchange(screenRead,{}))read();};
+ QObject::connect(&screenLate,&QTimer::timeout,&app,readScreen);
  const auto envelope=[&]{return QJsonObject{{"nonce",nonce},{"generation",generation}};};
  const auto finish=[&](const putgd::Error& error){
   if(settled)return;
@@ -188,6 +197,10 @@ int main(int argc,char** argv){
     if(settled||cancelled)return;
     if(result.error){auto error=result.error;if(!error.details.contains("stage"))error.details["stage"]="acquire";finish(error);return;}
     putgd::Error changed;if(!native.unchanged(frozen,changed)){finish(changed);return;}
+    if(!target.tool.isEmpty()){
+     auto reply=envelope();reply["reading"]=QJsonDocument::fromJson(result.payload.bytes).object();
+     resultSent=true;control.send("result",reply);deadline.start(10000);return;
+    }
     struct Encoded {QString hash; qint64 bytes=0; int width=0,height=0;putgd::Error error;};auto encoded=std::make_shared<Encoded>();
     const auto output=path,dev=device,ino=inode;const auto acceptedLimits=limits;
     encoder=QThread::create([encoded,image=std::move(result.payload.image),output,dev,ino,acceptedLimits]()mutable{
@@ -196,7 +209,7 @@ int main(int argc,char** argv){
      const qint64 pixels=qint64(image.width())*image.height();if(image.isNull()||pixels>acceptedLimits.imagePixels||image.sizeInBytes()>acceptedLimits.imageBytes){fail("input_excessive","image_limits");return;}
      const int fd=::open(QFile::encodeName(output).constData(),O_RDWR|O_CLOEXEC|O_NOFOLLOW);struct stat s{};if(fd<0||::fstat(fd,&s)||!identity(s,dev,ino)||s.st_size!=0){if(fd>=0)::close(fd);fail("capture_io","artifact_identity");return;}
      BoundedFile file(std::min(acceptedLimits.maxFileBytes,pixels*4+pixels*4/1000+encoded->height+65536));if(!file.open(fd,QIODevice::ReadWrite,QFileDevice::AutoCloseHandle)){::close(fd);fail("capture_io","artifact_open");return;}
-     if(!image.save(&file,"PNG",putgd::capturePngQuality)||!file.flush()){fail(file.exceeded()?"input_excessive":"encoding_failed",file.exceeded()?"png_budget":"png_write");return;}image={};encoded->bytes=file.size();if(encoded->bytes<45||encoded->bytes>acceptedLimits.maxFileBytes||encoded->bytes>pixels*4+pixels*4/1000+encoded->height+65536){fail("input_excessive","png_bytes");return;}file.seek(0);QCryptographicHash hash(QCryptographicHash::Sha256);if(!hash.addData(&file)){fail("capture_io","artifact_hash");return;}encoded->hash=QString::fromLatin1(hash.result().toHex());
+     if(!putgd::fastpng::write(file,image)||!file.flush()){fail(file.exceeded()?"input_excessive":"encoding_failed",file.exceeded()?"png_budget":"png_write");return;}image={};encoded->bytes=file.size();if(encoded->bytes<45||encoded->bytes>acceptedLimits.maxFileBytes||encoded->bytes>pixels*4+pixels*4/1000+encoded->height+65536){fail("input_excessive","png_bytes");return;}file.seek(0);QCryptographicHash hash(QCryptographicHash::Sha256);if(!hash.addData(&file)){fail("capture_io","artifact_hash");return;}encoded->hash=QString::fromLatin1(hash.result().toHex());
     });
     auto* worker=encoder;QObject::connect(worker,&QThread::finished,&app,[&,worker,encoded]{encoder=nullptr;worker->deleteLater();if(settled||cancelled)return;if(encoded->error){finish(encoded->error);return;}putgd::Error changed;if(!native.unchanged(frozen,changed)){finish(changed);return;}resultSent=true;auto reply=envelope();reply["bytes"]=QString::number(encoded->bytes);reply["sha256"]=encoded->hash;reply["width"]=encoded->width;reply["height"]=encoded->height;
      // The resident remembers a captured region for Repeat last region (#1363).
@@ -237,7 +250,8 @@ int main(int argc,char** argv){
  };
  QObject::connect(&control,&putgd::CaptureControl::frame,&app,[&](const QString& type,const QJsonObject& payload){
   if(type=="bootstrap"){
-   if(bootstrapped||payload.size()!=9+int(payload.contains("outcome"))+int(payload.contains("regionMode"))+int(payload.contains("appearance"))+int(payload.contains("delay"))||(payload.contains("regionMode")&&payload["regionMode"]!="screenshot_first")||payload["build"].toObject()!=build||!payload["nonce"].isString()||QUuid(payload["nonce"].toString()).isNull()||!payload["generation"].isString()||!payload["path"].isString()||!payload["device"].isString()||!payload["inode"].isString()||!payload["limits"].isObject()||(payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))){rejectProtocol();return;}
+   if(!bootstrapped)putgd::nativeUpgrade::offerRestart(payload,build);
+   if(bootstrapped||payload.size()!=9+int(payload.contains("tool"))+int(payload.contains("outcome"))+int(payload.contains("regionMode"))+int(payload.contains("appearance"))+int(payload.contains("delay"))+int(payload.contains("clearScreen"))||(payload.contains("clearScreen")&&payload["clearScreen"]!=true)||(payload.contains("regionMode")&&payload["regionMode"]!="screenshot_first")||payload["build"].toObject()!=build||!payload["nonce"].isString()||QUuid(payload["nonce"].toString()).isNull()||!payload["generation"].isString()||!payload["path"].isString()||!payload["device"].isString()||!payload["inode"].isString()||!payload["limits"].isObject()||(payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))){rejectProtocol();return;}
    if(payload.contains("appearance")&&(!payload["appearance"].isObject()||(!payload["appearance"].toObject().isEmpty()&&payload["appearance"]["scheme"]!="light"&&payload["appearance"]["scheme"]!="dark"))){rejectProtocol();return;}
    putgd::Theme::setScheme(payload["appearance"]["scheme"]=="light"?putgd::Theme::Scheme::Light:putgd::Theme::Scheme::Dark);
    nonce=payload["nonce"].toString();generation=payload["generation"].toString();bool ok=false;const auto g=generation.toULongLong(&ok);if(!ok||!g||QString::number(g)!=generation){rejectProtocol();return;}
@@ -249,9 +263,17 @@ int main(int argc,char** argv){
    const auto cursor=payload["cursor"].toObject();bool cursorOk=false;const auto cursorId=cursor["id"].toString().toULongLong(&cursorOk);
    if(cursor.size()!=3||!cursor["id"].isString()||!cursor["cache"].isBool()||!cursor["observe"].isBool()||!cursorOk||cursorId>UINT32_MAX||QString::number(cursorId)!=cursor["id"].toString()||(cursorId&&(!cursor["cache"].toBool()||frozen["action"]!="region"))){rejectProtocol();return;}
    preparedCursor=quint32(cursorId);cacheCursor=cursor["cache"].toBool();observeCursor=cursor["observe"].toBool();
+   // #4497: a recording is under way. The resident empties its frame and controls right before the pixels are read.
+   if(payload.contains("clearScreen"))source.setScreenClearing({[]{return true;},[&](std::function<void()> read){
+     screenRead=std::move(read);control.send("screen_wanted",envelope());screenLate.start();
+    },[&,reading]{return [&,reading]{if(*reading&&!settled&&!resultSent)control.send("screen_read",envelope());};}});
    bootstrapped=true;putgd::Error error;target=native.resolve(frozen,resolver,error);target.outcome=payload["outcome"].toString();
    // Screenshot first (#629) reads pixels, so its selection waits for BEGIN.
    target.screenshotFirst=target.action=="region"&&payload["regionMode"]=="screenshot_first";
+   if(payload.contains("tool")){
+    target.tool=payload["tool"].toString();
+    if(!target.screenshotFirst||!putgd::screen::validMode(target.tool)){rejectProtocol();return;}
+   }
    // Only a live region counts down here; every other delay ends before this helper starts.
    if(payload.contains("delay")){const auto delay=payload["delay"];if(!delay.isDouble()||delay.toDouble()!=delay.toInt()||delay.toInt()<1||!putgd::Settings::captureDelayChoices().contains(delay.toInt())||frozen["action"]!="region"||target.screenshotFirst){rejectProtocol();return;}delaySeconds=delay.toInt();}
    QJsonObject seed;
@@ -292,6 +314,8 @@ int main(int argc,char** argv){
    }
    source.regionPointerReleased(std::move(buttons));return;
   }
+  // The answer can come after this helper went on without it, or ended.
+  if(type=="screen_clear"&&ready&&payload.size()==2&&payload["nonce"]==nonce&&payload["generation"]==generation){readScreen();return;}
   const bool cursorCommand=type=="begin"||type=="preview";
   if(!ready||settled||payload.size()!=(type=="preview"?4:cursorCommand?3:2)||payload["nonce"]!=nonce||payload["generation"]!=generation){rejectProtocol();return;}
   if(type=="cancel"){cancelled=true;selection.reset();source.cancelAcquisition();finish({"cancelled",{},{}});return;}
@@ -335,5 +359,5 @@ int main(int argc,char** argv){
  // read (#1063). The overlay starts it after its first frame instead. The
  // AT-SPI bridge does not use the root object exec() sets; only
  // QAccessibleBridge plugins do.
- const int status=QCoreApplication::exec();if(encoder){encoder->disconnect(&app);encoder->wait();delete encoder;}artifact.cleanup();return status;
+ const int status=QCoreApplication::exec();*reading=false;if(encoder){encoder->disconnect(&app);encoder->wait();delete encoder;}artifact.cleanup();return status;
 }

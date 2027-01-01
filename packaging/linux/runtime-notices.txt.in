@@ -16,6 +16,8 @@ Apache-2.0 (the AWS SDK for C++) and, with the Proton Drive helper, GPL-3.0-or-l
     (ported, in putgd-record)
   IBM Plex Sans Regular, Medium, SemiBold    OFL-1.1             fonts/OFL-sans.txt
   IBM Plex Mono Regular                     OFL-1.1             fonts/OFL-mono.txt
+  Hannah Montana concert photo              CC-BY-SA-2.0        hannah-montana-photo-NOTICE
+    (About portrait and HML window backdrop)
   Emoji templates drawn from Noto Color      OFL-1.1, CC-BY-4.0, below
     Emoji 2.047, 2.051 and 2.057 and Twemoji  Unicode-3.0
     Mozilla 0.7.0, for Unicode Emoji 16.0
@@ -32,6 +34,8 @@ Apache-2.0 (the AWS SDK for C++) and, with the Proton Drive helper, GPL-3.0-or-l
     hyprland-toplevel-mapping-v1 bindings
   wlr-layer-shell-unstable-v1 bindings      MIT-style           wayland-wlr-layer-shell-unstable-v1.xml
   wlr-virtual-pointer-unstable-v1 bindings  MIT-style           wayland-wlr-virtual-pointer-unstable-v1.xml
+    (in putgd-record)
+  wlr-screencopy-unstable-v1 bindings       MIT-style           wayland-wlr-screencopy-unstable-v1.xml
     (in putgd-record)
   AWS SDK for C++, aws-crt-cpp, aws-c-*,    Apache-2.0          aws-*-LICENSE, aws-*-NOTICE
     s2n-tls
@@ -67,8 +71,8 @@ update these libraries. No compiler or Qt runtime is bundled.
 The ext-data-control-v1, wlr-data-control-unstable-v1, zkde-screencast-unstable-v1,
 ext-image-copy-capture-v1, ext-image-capture-source-v1, ext-foreign-toplevel-list-v1,
 wlr-foreign-toplevel-management-unstable-v1, hyprland-global-shortcuts-v1,
-hyprland-toplevel-mapping-v1, wlr-layer-shell-unstable-v1, wlr-virtual-pointer-unstable-v1 and
-KWin fake-input Wayland protocol notices are retained
+hyprland-toplevel-mapping-v1, wlr-layer-shell-unstable-v1, wlr-virtual-pointer-unstable-v1,
+wlr-screencopy-unstable-v1 and KWin fake-input Wayland protocol notices are retained
 in the wayland-<protocol>.xml file of each beside this file, including their original
 copyright and license text. Generated client bindings use those protocols.
 
@@ -128,8 +132,16 @@ subject to the following conditions:
   out of or in connection with the Software or the use or other dealings in the
   Software.
 
-The scrolling capture's tracker in putgd-record (src/core/ScrollTracker.cpp) ports
-the band matcher of wayscrollshot and of mark-shot's shot-stitch crate:
+The scrolling capture tracker in putgd-record ports the band matcher from
+wayscrollshot and mark-shot's shot-stitch crate. The source files in src/core
+include ScrollTracker.h, ScrollTracker.cpp, ScrollFrame.h, ScrollSignature.cpp,
+ScrollScores.h, ScrollScores.cpp, ScrollSearch.cpp, ScrollChoice.cpp,
+ScrollRedraw.cpp, ScrollAlignment.cpp, ScrollLists.cpp, ScrollRepeats.cpp,
+ScrollRecovery.cpp, ScrollWarnings.cpp, ScrollColourCheck.cpp,
+ScrollWait.cpp, ScrollVideoEdge.cpp, ScrollDynamic.cpp, ScrollLatePictures.cpp,
+ScrollVeil.cpp, ScrollLearning.cpp, ScrollGround.cpp, ScrollPinMask.cpp,
+ScrollLoose.cpp, ScrollPaneHistory.cpp, ScrollPaneEdges.cpp,
+ScrollPaneDraw.cpp and ScrollStore.h.
 
 wayscrollshot, https://github.com/jswysnemc/wayscrollshot
 commit 703474ad7b94a504306d7a93d21668ee162ebf1c

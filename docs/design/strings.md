@@ -262,9 +262,7 @@ python3 tools/strings/scan.py --prose
 ```
 
 The first two commands fail on stale generated files. The scanner lists potential
-prose for review. It does not enforce the historical inventories in
-`tools/strings/allow.tsv`, `allow-widget-text.tsv` or `legacy-self-parse.tsv`.
-The [removed tests record](../testing/removed-tests.md) explains which checks
+prose for review. The [removed tests record](https://github.com/putgd/test-harness/blob/trunk/docs/testing/removed-tests.md) explains which checks
 left CI in #2534 and #2539. For wording and layout checks, follow the
 [UI catalog workflow](ui-catalog.md). Nightly and stable builds run the render
 checks. Ordinary pull requests do not.
@@ -301,6 +299,5 @@ moves them:
 4. `python3 tools/strings/migrate.py --plan PATH...` makes a fresh plan for the given
    files, and `--check` checks that every plan entry still matches exactly one literal.
 5. Write a `context` worth reading for each new entry. Build, then run
-   `python3 tools/ci/contracts.py release`. Don't commit `tools/strings/inventory.json` or
-   `tools/strings/text-dump/`. They are working files; the migration's own records are
-   in put.gd-evidence.
+   `python3 tools/ci/contracts.py release`. Don't commit `tools/strings/inventory.json`.
+   It is a working file; the migration's own records are in put.gd-evidence.

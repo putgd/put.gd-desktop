@@ -10,9 +10,9 @@ region as root coordinates inside the root, a window by decimal or `0x` XID
 (captured through `ximagesrc xid=`, so it keeps its identity when moved).
 Dimensions shrink to even values rather than growing into unselected pixels.
 
-The live pipeline is `ximagesrc → queue (leaky) → videoconvert → videorate →
-queue → H.264 encoder → h264parse → matroskamux` with `pulsesrc
-device=@DEFAULT_MONITOR@ → AAC` when system audio is requested (#6, PR #981),
+The live pipeline is `ximagesrc → queue (leaky) → colour converter (vapostproc
+or videoconvert) → videorate → queue → H.264 encoder → h264parse → matroskamux`
+with `pulsesrc device=@DEFAULT_MONITOR@ → AAC` when system audio is requested (#6, PR #981),
 a second `pulsesrc` on the input device when the microphone is, and
 `audiomixer` in front of the AAC encoder when both are
 ([Microphone](microphone-and-clicks.md#capture-and-mix), #1364). Click
@@ -29,11 +29,39 @@ regardless: without it a 10 s recording on a three-monitor desktop played in
 pixel rate (veryfast up to about 1080p30, superfast to 1440p30 or 1080p60,
 ultrafast above); zerolatency's two sliced threads stalled the capture at
 1080p. The CPU stages take about two thirds of the cores, bounded, so the
-desktop being recorded keeps its own. With [Unhinged mode](../text-recognition.md#unhinged-mode) on, `videoconvert`, `x264enc` and `openh264enc` use every logical CPU, at least two threads. Encoders are tried in order `vah264lpenc, vah264enc,
+desktop being recorded keeps its own. With [Unhinged mode](../text-recognition.md#unhinged-mode) on, `videoconvert`, `videoscale` (on GPU-converted PipeWire window streams), `x264enc` and `openh264enc` use every logical CPU, at least two threads. Encoders are tried in order `vah264lpenc, vah264enc,
 vaapih264enc, x264enc, openh264enc` (AAC: `avenc_aac, fdkaacenc, voaacenc`)
 by actually starting the pipeline, GPU first, and the chosen names are
-reported in `recording.inspect` progress. The VA encoders take NV12, the CPU
-encoders I420. Bitrate for the bitrate-driven encoders is about 0.1 bit per
+reported in `recording.inspect` progress (`encoder` and `converter`). A VA encoder is
+skipped when its own description leaves out the size being recorded: `vapostproc`
+would scale the picture to the nearest size the card takes, without an error
+([#4587](https://github.com/putgd/put.gd-desktop/issues/4587)). A window or a scaled
+display tells its real size only with its first frame, so the size is checked there
+again, and the next encoder starts before a frame is in the clip. The VA encoders take NV12, the CPU
+encoders I420. When `vah264lpenc` or `vah264enc` is tried and GStreamer's `va`
+plugin provides `vapostproc`, the pipeline converts RGB (`BGRA`/`BGRx`) to `NV12`
+on the GPU through `video/x-raw → vapostproc` directly into the VA encoder's
+surface pool ([#3519](https://github.com/putgd/put.gd-desktop/issues/3519));
+pinning system-memory `video/x-raw` ahead of `vapostproc` keeps throttled
+PipeWire streams from negotiating `DMA_DRM` past frame stamping and colour
+tagging, and an untagged RGB caps event arriving at `vapostproc`'s sink pad is
+tagged `sRGB` (`tagRgbColorimetry`) and `vapostproc`'s output caps pin
+limited-range BT.709 matrix with sRGB transfer and BT.709 primaries (`2:3:7:1`,
+`gpuOutputColorimetry`) so Intel's `iHD` driver does not apply a BT.709 matrix
+to `smpte170m`-tagged clips below 720p while Mesa avoids an sRGB-to-BT.709
+gamma lift or primaries shift. On PipeWire window streams
+with GPU conversion, `videoscale` (`add-borders=true`, `n-threads` matching the
+CPU share) runs ahead of `vapostproc` so unresized frames pass through, resized
+frames keep black borders, and `vapostproc` stays directly coupled to the VA
+encoder's surface pool. When `vapostproc` is missing, refuses negotiation at
+start, or fails before the first encoded frame (leaving microphone disconnects
+and non-negotiation closed-window source errors on throttled streams to their
+own recovery paths), the pipeline falls back to CPU `videoconvert` on the same
+hardware encoder; if an ambiguous pre-first-frame error on an unthrottled
+PipeWire stream tried throttled GPU conversion first and that also failed at
+launch or before its first frame, the CPU fallback tries unthrottled again
+before settling for throttled. `vaapih264enc`, `x264enc` and
+`openh264enc` use CPU `videoconvert`. Bitrate for the bitrate-driven encoders is about 0.1 bit per
 pixel per frame, bounded to 1.5–20 Mbit/s; the legacy `vaapih264enc` runs
 at constant QP 24 because Intel's iHD driver refuses CBR and VBR for it
 (that refusal, surfacing as "Internal data stream error", was why it used
@@ -106,7 +134,28 @@ A disk stop gives the free space and the reserve and asks to free up space befor
 next recording. Either way the clip recorded so far stays in review, ready to trim,
 save or upload. The resident logs `Recording stopped on its budget` with the figures.
 
-Export runs in the helper with the FFmpeg libraries on the working clip. It keeps
+A capture that fails midway keeps what was recorded too (#4589), whatever failed: the
+video encoder, the source, a converter or the file. The helper sends EOS behind the
+element that failed, so the muxer still writes the clip's length and index, and opens
+review. When the muxer or the file itself failed, the clip stays as written, without
+an index. `stopReason` is `error`, and `stopDetails` holds a `reason` (`encoder_failed`,
+`source_failed`, `disk_space` or `capture_failed`), the `message` that the review
+banner, the notification and the error log show, `durationUs`, and the original error
+as `cause`. The resident logs `Recording ended by itself, clip kept`. The session
+fails only when nothing in the clip can be decoded.
+
+Each export runs in a new `putgd-record` process, on every graphics card
+(`src/record/ExportProcess.cpp`). On an AMD card the second VA-API encode inside
+one process can hang the card's video encoder and break every recording on it
+([#4590](https://github.com/putgd/put.gd-desktop/issues/4590)). A new process avoids
+that; the driver's bug is still there. The helper starts `putgd-record --export -`,
+sends the request on standard input and reads progress and the result, one JSON
+object a line. When the process ends without an answer, the export runs once more
+in software. When that ends without an answer too, the review shows the usual error
+and keeps the recording. Cancel ends that one process and removes its unfinished
+file, and the process never outlives the helper.
+
+The export uses the FFmpeg libraries on the working clip. It keeps
 the **kept spans** (the trim minus every cut, see
 [Kept spans, cuts and frame gaps](#kept-spans-cuts-and-frame-gaps)) and lays them
 end to end. Each kept frame reaches the filter graph already stamped with its output
@@ -148,8 +197,13 @@ each filtered frame with `av_hwframe_transfer_data` and encodes with constant
 QP (24 for H.264, 26 for HEVC), the one rate control every VA driver offers;
 AMD's `radeonsi` and Intel's `iHD` share this path, with no B-frames. An
 encoder that does not open (no driver, no entry point, as HEVC on a UHD 630)
-is skipped for the next candidate, so other machines keep the CPU path. HEVC
-in MP4 is tagged `hvc1` for Apple players. VA-API encoders are opened without
+is skipped for the next candidate, so other machines keep the CPU path. An
+encoder can also open and then refuse every frame: FFmpeg checks the size
+rounded up to whole blocks, so on AMD 120 lines pass for the 128 the card needs
+([#4575](https://github.com/putgd/put.gd-desktop/issues/4575)). When the card
+fails before it has encoded a frame, the export starts over with the software
+encoders only. When it fails later, the export ends with the error and leaves no
+file. HEVC in MP4 is tagged `hvc1` for Apple players. VA-API encoders are opened without
 `AV_CODEC_FLAG_GLOBAL_HEADER`, so the MP4 muxer builds `hvcC`/`avcC` from the
 first packet's in-band parameter sets. `radeonsi` rewrites those sets to what it
 actually coded (HEVC transform depth and 1088-row coding height, H.264
@@ -344,7 +398,8 @@ surfaces and the recorder's own) repaint only the outline strips and the pills
 of the previous and the next state, and the native overlay presents at most
 once per display refresh (#6). `PUTGD_REGION_DEBUG_LOG=<file>` appends one
 line per selection with the pointer moves, paints or presents and their
-timing. `tools/lab/fluidity.py` and `tools/lab/fluidity_run.py` measure a
+timing. The test harness scripts [fluidity.py](https://github.com/putgd/test-harness/blob/trunk/tools/lab/fluidity.py)
+and [fluidity_run.py](https://github.com/putgd/test-harness/blob/trunk/tools/lab/fluidity_run.py) measured a
 recording's distinct frames per second and a drag's cost per build on a
 physical desktop ([receipt](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-31-fluidity-campaign.md)).
 
@@ -367,7 +422,10 @@ clip, the two ends first, and prints one JSON line: `tiles`, `tile` (the tile si
 [Thumbnails and skimming](overlay-and-review.md#thumbnails-and-skimming) are rechecked on a
 build.
 `PUTGD_RECORD_EXPORT_ENCODERS=<comma list>` replaces the encoder preference
-order for such timing runs; `putgd-record --preview CLIP US OUT_PNG` renders a single
+order for such timing runs; `PUTGD_RECORD_GPU_CONVERT=off` disables GPU
+`vapostproc` colour conversion and forces CPU `videoconvert` on the same encoder
+for A/B comparisons ([#3519](https://github.com/putgd/put.gd-desktop/issues/3519));
+`putgd-record --preview CLIP US OUT_PNG` renders a single
 preview frame at `US` microseconds (max edge 1280 px) to `OUT_PNG`; `putgd-record --motion CLIP [SAMPLES]` prints the
 mean frame difference between frames sampled across a clip (about 0.01 for a
 still picture), so a recording test can require that it captured movement.

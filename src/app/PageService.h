@@ -1,9 +1,12 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
+#include <QHash>
 #include <QObject>
 #include <QSet>
 #include <memory>
 namespace putgd {
+class OperationService;
+struct Settings;
 // Share as one page (#2179), called an album wherever people see it (council 2026-12-02): the draft (the unfinished
 // album), page.share, page.inspect and page.addToDraft.
 //
@@ -38,6 +41,10 @@ public:
  // What ui.snapshot carries: {revision, rows, typed}. typed: the draft holds typed work (a title, or a caption), so
  // it counts as a draft even without rows.
  QJsonObject snapshot() const {return {{"revision",double(revision_)},{"rows",draft_.value("rows").toArray().size()},{"typed",typed()}};}
+ // What Delete… leaves alone (#4550): the draft's title, the History items its rows come from and the operations it pins.
+ QJsonObject draftHold() const;
+ // Whether an album share admission or local-image import is currently running (#2976).
+ bool busy() const {return !sharing_.isEmpty()||!pendingCopies_.isEmpty();}
  // The UI view a returned draft opens ("page:returned").
  void setUiActivation(std::function<void(const QString&)> activate) {activate_=std::move(activate);}
  // Tests: runs on the worker that looks up a draft's pins, before it does, so a test can hold it there, or fail the
@@ -123,8 +130,6 @@ private:
  // The next rowId's number, saved with the draft.
  qint64 nextRowId_=1;
  std::function<void()> admissionGateForTesting_;
- // The draft read at startup holds cleanup off until its pins are taken.
- bool startupPinning_=false;
  // The last pin lookup failed: cleanup is held off (one beginPinning) until a later lookup succeeds.
  bool pinsUnknown_=false;
  // The next retry of a failed pin lookup: 0.5 s, doubling to at most a minute, back to 0.5 s once one succeeds.

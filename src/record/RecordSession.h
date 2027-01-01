@@ -11,6 +11,7 @@
 #endif
 #include "RecordingPipeline.h"
 #include "ImageCopySource.h"
+#include "RaiseWatch.h"
 #include "ReviewWindow.h"
 #include "X11Targets.h"
 #include "core/RecordingModel.h"
@@ -37,6 +38,8 @@ public:
     explicit RecordSession(QObject* parent = nullptr);
     ~RecordSession() override;
     void command(const QString& command, const QJsonObject& params, Reply);
+    // An edit as it crosses a pipe, checked against the clip it is for.
+    static bool parseEdit(const QJsonObject&, qint64 durationUs, const QSize& canvas, RecordingEdit&);
     bool exporting() const { return exportThread_ != nullptr; }
 signals:
     void event(const QJsonObject&);
@@ -55,13 +58,15 @@ private:
     void prepareNative(Reply);
     // wlr-capture: ext-image-copy-capture frames into appsrc, no portal and no chooser.
     void prepareImageCopy(Reply);
-    void finishWayland(quint32 node, int fd, const QRect& shared, const QRect& streamRect, const QString& source, Reply);
+    void finishWayland(quint32 node, int fd, const QRect& shared, const QRect& streamRect, const QString& source, Reply, const QSize& streamSize = {}, const QRect& streamCrop = {}, double windowScale = 0.0);
     // A window target: the compositor ended the stream (the window closed).
     void targetLost();
     // A window stream's source failed: reopen it unless the window is gone.
     void sourceLost(const Error&);
     // Finishes a running capture on its own and opens review, like a budget stop.
     void endCapture(const QString& reason);
+    // After a capture that failed: review with what was recorded, or the failure when there is nothing to play.
+    void endedByError(Error, qint64 retainedUs);
     QString portalTokenKey() const;
     QString loadPortalToken() const;
     void storePortalToken(const QString&) const;
@@ -74,18 +79,18 @@ private:
     void releaseAcquisition();
     void preview(const QJsonObject& params, Reply);
     void exportClip(const QJsonObject& params, Reply);
-    bool parseEdit(const QJsonObject&, RecordingEdit&) const;
     void emitProgress();
     void showBar(const QString& state);
     void openReview();
+    void applyLimits(const QJsonObject& limits);
     QString targetLabel() const;
-    QString id_;
     RecordingTarget target_;
     RecordingConfig config_;
     ResolvedTarget resolved_;
     QJsonObject capabilities_, reviewOptions_;
     bool allCores_ = false; // Unhinged mode (#1937), from prepare
-    QString staging_, workingClip_;
+    QString workingClip_;
+    bool residentKeepsWorkingClip_ = false;
     qint64 durationUs_ = 0;
     bool audioCaptured_ = false;
     // #1364: what the clip's audio track holds, the input the session resolved
@@ -96,6 +101,7 @@ private:
     // Click highlights (#1364): on X11 the helper reads presses from the X
     // server; elsewhere the resident sends what the desktop reported (`click`).
     X11ClickSource x11Clicks_;
+    void takePictureSize();
     void startClicks();
     // A press in desktop coordinates (and, for a window recording, the window's
     // rectangle at that moment): drawn where it falls in the picture.
@@ -138,6 +144,7 @@ private:
     int portalFd_ = -1;
     quint32 portalNode_ = 0;
     QRect portalCrop_;
+    QSize portalStreamSize_;
     bool portalTarget_ = false;
     std::unique_ptr<ImageCopySource> imageCopy_;
     QSize imageCopySize_;
@@ -150,8 +157,10 @@ private:
     SelectionOverlay* selection_ = nullptr;
     LayerShellRegionOverlay* kdeSelection_ = nullptr;
     BoundsOverlay bounds_;
+    EmptyDrawing emptyDrawing_;
     ControlBar* bar_ = nullptr;
     ReviewWindow* review_ = nullptr;
+    RaiseWatch raised_{[this](bool behind) { if (review_) emit event({{"event", "reviewBehind"}, {"behind", behind}}); }};
     QThread* exportThread_ = nullptr;
     std::shared_ptr<std::atomic_bool> exportCancel_;
 };

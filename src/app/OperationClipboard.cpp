@@ -5,6 +5,7 @@
 #include "core/HistoryStore.h"
 #include <algorithm>
 #include <QDateTime>
+#include <QCoreApplication>
 #include <QUuid>
 #include <QUrl>
 #include <QMap>
@@ -39,6 +40,19 @@ QString clipboardAddress(const ClipboardPayload& payload){
     (url.scheme()!="https"&&url.scheme()!="http"))return {};
  return text;
 }
+}
+// Read through the native adapter even when an agent pastes into an unfocused
+// Wayland editor. The clipboard import never enters the upload queue.
+void OperationService::setPasteHandler(const std::shared_ptr<EditorSession>& session){
+ session->setPasteHandler([owner=QPointer<OperationService>(this)](std::function<void(PayloadResult)> done){
+  QMetaObject::invokeMethod(QCoreApplication::instance(),[owner,done=std::move(done)]() mutable {
+   if(!owner||owner->stopping_){done({{},{"editor_closed",strings::resident::operation_service::the_editor_closed_before_the(),{}}});return;}
+   auto limits=owner->settings_.snapshot().limits;
+   limits.imagePixels=std::min(limits.imagePixels,EditorJob::admissionPixels);
+   limits.imageBytes=std::min(limits.imageBytes,EditorJob::admissionPixels*4);
+   owner->source_.prepareAcquisition("clipboard",limits)(limits,std::move(done));
+  },Qt::QueuedConnection);
+ });
 }
 void OperationService::shortenClipboard(JsonReply reply) {
  if(shorteningClipboard_){reply({"shortener_busy",linkmsg::busy(),{}},{});return;}
@@ -177,14 +191,7 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
  state->operation=op;state->epoch=uploadCopyEpoch_;state->revision=op.clipboardRevision;
  state->cancellation=active_.value(op.id);
  uploadCopies_.insert(op.id,state);
- if(op.settings.uploadClipboardBehavior=="list") {
-  if(!collectingUploadGroup_||collectingUploadGroup_->pending==0||collectingUploadGroup_->epoch!=state->epoch||collectingUploadGroup_->revision!=state->revision) {
-   collectingUploadGroup_=std::make_shared<UploadCopyGroup>();
-   collectingUploadGroup_->epoch=state->epoch;collectingUploadGroup_->revision=state->revision;
-  }
-  state->group=collectingUploadGroup_;state->waitingForGroup=true;
-  ++state->group->pending;state->group->members.insert(op.invocation,state);
- }
+ if(op.settings.uploadClipboardBehavior=="list")joinUploadList(state);
  if(importing) {
   clipboardImports_.insert(op.id);
   // An unsent native result may already be awaiting acknowledgement. Pause it
@@ -192,6 +199,70 @@ void OperationService::beginUploadCopies(const Operation& op,bool importing) {
   interruptUploadCopy();
  }
  if(currentCopy_&&!currentCopy_->upload){if(currentCopy_->preparationState)currentCopy_->preparationState->cancelled->store(true);source_.invalidateCopyEligibility();}
+}
+void OperationService::refreshCopyAtSubmission(Operation& op,bool upload) {
+ windowCopies_.remove(op.id);
+ const auto revision=source_.clipboardRevision();
+ if(!upload) {
+  abandonUploadCopies(op.id);
+  op.invocation=invocation_;
+  op.clipboardRevision=revision;
+  return;
+ }
+ op.clipboardRevision=revision;
+ const auto state=uploadCopies_.value(op.id);
+ if(!state) {
+  auto created=std::make_shared<UploadCopy>();
+  created->operation=op;created->epoch=uploadCopyEpoch_;created->revision=revision;
+  created->cancellation=active_.value(op.id);
+  uploadCopies_.insert(op.id,created);
+  if(op.settings.uploadClipboardBehavior=="list")joinUploadList(created);
+  return;
+ }
+ if(state->recorded)return;
+ const bool unchanged=state->epoch==uploadCopyEpoch_&&state->revision==revision;
+ if(!unchanged) {
+  if(const auto group=state->group;group&&!state->finished) {
+   // One list with earlier uploads: those keep their own clipboard expectation, this upload starts fresh.
+   group->members.remove(state->operation.invocation);
+   --group->pending;
+   settleUploadGroup(group);
+   state->group.reset();
+   state->waitingForGroup=false;
+  }
+  state->operation=op;
+  state->epoch=uploadCopyEpoch_;
+  state->revision=revision;
+  if(op.settings.uploadClipboardBehavior=="list")joinUploadList(state);
+ } else {
+  state->operation=op;
+ }
+}
+// #4464: a copy made in the window that also uploads (the image editor, the recording review) belongs to that upload: its link still
+// follows it. Call right after invalidateCopyEligibility(). Nothing changes until that copy is on the clipboard, so when it fails or
+// put.gd copies something else after it, the upload still keeps off what is there. The answer comes before the next queued copy starts.
+// performCopy() follows it too, for an operation that only saves (#4548).
+std::function<void(Error)> OperationService::ownWindowCopy(const QString& id,std::function<void(Error)> done) {
+ return [this,id,epoch=uploadCopyEpoch_,ticket=invocation_,done=std::move(done)](Error error){
+  const auto revision=error||epoch!=uploadCopyEpoch_?std::nullopt:source_.lastCopyRevision();
+  if(revision&&active_.contains(id))windowCopies_.insert(id,{ticket,*revision});
+  if(const auto state=uploadCopies_.value(id);revision&&state&&!state->recorded){
+   state->epoch=epoch;state->revision=*revision;
+   if(const auto group=state->group;group&&!state->finished){
+    // One list with other uploads: those keep to the copy they expected, this one goes on without them.
+    group->members.remove(state->operation.invocation);--group->pending;settleUploadGroup(group);joinUploadList(state);
+   }else if(group&&group->members.size()==1){group->epoch=epoch;group->revision=*revision;}
+  }
+  done(error);
+ };
+}
+void OperationService::joinUploadList(const std::shared_ptr<UploadCopy>& state) {
+ if(!collectingUploadGroup_||collectingUploadGroup_->pending==0||collectingUploadGroup_->epoch!=state->epoch||collectingUploadGroup_->revision!=state->revision) {
+  collectingUploadGroup_=std::make_shared<UploadCopyGroup>();
+  collectingUploadGroup_->epoch=state->epoch;collectingUploadGroup_->revision=state->revision;
+ }
+ state->group=collectingUploadGroup_;state->waitingForGroup=true;
+ ++state->group->pending;state->group->members.insert(state->operation.invocation,state);
 }
 void OperationService::joinUploadCopies(const Operation& op,const QString& with) {
  // Build note 4 (Sol A4): a split's second part joins the first part's copy as it is, whatever moved since.

@@ -65,7 +65,7 @@ Error namedCredentials(const QJsonObject& profile, const QMap<QString, QString>&
     }
     return {};
 }
-void importUploaderFile(SettingsService& settings, CredentialStore& credentials, const QJsonObject& params, std::function<void(Error, QJsonObject)> reply, std::chrono::milliseconds storeDeadline) {
+void importUploaderFile(SettingsService& settings, CredentialStore& credentials, const QJsonObject& params, std::function<void(Error, QJsonObject)> reply, std::chrono::milliseconds storeDeadline, std::function<void(const QString& reference)> onKeychainWritten) {
     static const QStringList allowed{"path", "expectedRevision", "label", "profileId", "credentialMode", "allowInsecureHttp"};
     for (auto it = params.begin(); it != params.end(); ++it) if (!allowed.contains(it.key())) { reply(invalid(putgd::strings::storage::http_import::unknown_import_field()), {}); return; }
     const auto path = params["path"].toString();
@@ -170,7 +170,7 @@ void importUploaderFile(SettingsService& settings, CredentialStore& credentials,
     struct Wait { bool storing = true, abandoned = false; };
     const auto wait = std::make_shared<Wait>();
     const auto name = reference["reference"].toString();
-    auto addProfile = [guarded, store, profiles, expected, result, finish, id, reference, storesValues, wait, name, storeDeadline](Error stored) mutable {
+    auto addProfile = [guarded, store, profiles, expected, result, finish, id, reference, keychain, storesValues, wait, name, storeDeadline, onKeychainWritten = std::move(onKeychainWritten)](Error stored) mutable {
         if (wait->abandoned) {
             // The store answered after the import had given up. No destination was made,
             // so what it wrote is removed, and only then is the entry free again.
@@ -181,10 +181,11 @@ void importUploaderFile(SettingsService& settings, CredentialStore& credentials,
         wait->storing = false;
         if (stored) { finish(stored, {}); return; }
         if (!guarded) { finish({"operation_cancelled", putgd::strings::storage::http_import::put_gd_is_closing_so(), {}}, {}); return; }
-        guarded->patchAsync({{"profiles", profiles}}, expected, [guarded, store, result, finish, id, reference, storesValues, storeDeadline](Result saved) mutable {
+        guarded->patchAsync({{"profiles", profiles}}, expected, [guarded, store, result, finish, id, reference, keychain, storesValues, name, storeDeadline, onKeychainWritten = std::move(onKeychainWritten)](Result saved) mutable {
             if (saved.error && saved.written) {
                 // The write went through and only reading the configuration back failed:
                 // the destination is in the file, and it needs what was stored for it.
+                if (keychain && onKeychainWritten) onKeychainWritten(name);
                 auto failed = saved.error;
                 failed.message = putgd::strings::storage::http_import::saved_not_read_back(failed.message);
                 failed.details["destinationWritten"] = true;
@@ -207,6 +208,7 @@ void importUploaderFile(SettingsService& settings, CredentialStore& credentials,
                 store->erase(id, reference, cleaned);
                 return;
             }
+            if (keychain && onKeychainWritten) onKeychainWritten(name);
             if (guarded) result["metadata"] = guarded->metadata();
             logging::info(logApp(), "Custom uploader imported", {{"profileId", id}, {"storedValues", result["storedValues"].toArray().size()}, {"credentialMode", result["credentials"].toObject()["mode"]}});
             finish({}, result);

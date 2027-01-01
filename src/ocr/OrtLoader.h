@@ -17,7 +17,7 @@ inline constexpr uint32_t kOrtApiVersion = 21;
 class OrtRuntime final {
 public:
  OrtRuntime() = default;
- ~OrtRuntime();
+ ~OrtRuntime() = default;
  OrtRuntime(const OrtRuntime&) = delete;
  OrtRuntime& operator=(const OrtRuntime&) = delete;
  OrtRuntime(OrtRuntime&& other) noexcept;
@@ -52,12 +52,10 @@ public:
  QString error() const { return error_; }
 
 private:
- void* handle_ = nullptr;
  const OrtApi* api_ = nullptr;
  QString version_;
  QString libraryPath_;
  QString error_;
- bool keepLoaded_ = false;
 };
 
 } // namespace putgd::ocr

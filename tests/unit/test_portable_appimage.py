@@ -4,7 +4,6 @@ import os
 import importlib.util
 import json
 import sys
-import re
 from pathlib import Path
 import shutil
 import signal
@@ -36,7 +35,7 @@ class AppRunTest(unittest.TestCase):
         self.receipt = self.root / "receipt"
         self.host_data = self.root / "host-data"
         self.env = dict(os.environ, APPDIR=str(self.app), XDG_DATA_HOME=str(self.data),
-                        XDG_DATA_DIRS=str(self.host_data),
+                        XDG_DATA_DIRS=str(self.host_data), XDG_CACHE_HOME=str(self.root / "cache"),
                         XDG_CURRENT_DESKTOP="KDE", PATH=str(self.root / "bin") + ":" + os.environ["PATH"],
                         PG_TEST_RECEIPT=str(self.receipt))
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "APPIMAGE"):
@@ -51,6 +50,21 @@ class AppRunTest(unittest.TestCase):
         path.write_text(data)
         path.chmod(0o755)
 
+    def start_apprun(self):
+        """Start AppRun. When the test ends, whatever AppRun left running ends too: a failed test's
+        launcher otherwise keeps the suite's output open, and the whole group waits for it."""
+        process = subprocess.Popen([str(APP_RUN)], env=self.env, start_new_session=True)
+
+        def stop():
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+        self.addCleanup(stop)
+        return process
+
     def mount_windowed_helpers(self):
         """The image's windowed helpers and the icon AppRun names; synthetic files."""
         for name in ("putgd-ui", "putgd-record"):
@@ -59,11 +73,6 @@ class AppRunTest(unittest.TestCase):
         icon.parent.mkdir(parents=True)
         icon.write_text("<svg/>\n")
         return icon
-
-    @staticmethod
-    def identity(pid):
-        fields = Path("/proc/%d/stat" % pid).read_text().rsplit(") ", 1)[1].split()
-        return "%d %s" % (pid, fields[19])
 
     def entries(self):
         applications = self.data / "applications"
@@ -140,37 +149,47 @@ trap 'exit 0' TERM
 printf '%s\n' "$$" > "$PG_TEST_RECEIPT"
 while :; do sleep 0.05; done
 """)
-        process = subprocess.Popen([str(APP_RUN)], env=self.env)
-        try:
-            deadline = time.monotonic() + 5
-            while not self.receipt.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue(self.receipt.exists())
-            child = int(self.receipt.read_text())
-            process.send_signal(signal.SIGTERM)
-            self.assertEqual(process.wait(timeout=5), 143)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(child, 0)
-            self.assertEqual(self.entries(), [])
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
+        process = self.start_apprun()
+        deadline = time.monotonic() + 5
+        # The shell creates the file before it writes the number.
+        while not (self.receipt.exists() and self.receipt.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        child = int(self.receipt.read_text())
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=5), 143)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+        self.assertEqual(self.entries(), [])
 
-    def plasma_without_kbuildsycoca6(self, *tools):
-        """A PATH holding only what AppRun itself needs, plus the given fake host tools."""
-        bin_dir = self.root / "host-bin"
-        bin_dir.mkdir()
-        for name in ("awk", "cat", "dirname", "fold", "mkdir", "mktemp", "rm", "sed"):
-            (bin_dir / name).symlink_to(shutil.which(name))
-        for name, script in tools:
-            self.write(bin_dir / name, script)
-        self.env.update(PATH=str(bin_dir), LD_LIBRARY_PATH="/ambient/libraries", QT_PLUGIN_PATH="/ambient/plugins",
-                        WAYLAND_DISPLAY="wayland-0")
-        self.write(self.app / "usr/bin/putgd-launcher", "#!/bin/sh\n: > \"$PG_TEST_RECEIPT\"\n")
+    def test_window_icon_keeps_its_path_when_the_mount_moves(self):
+        # GNOME Shell can keep the icon path of an earlier start, and that start's mount is gone (#2909).
+        self.mount_windowed_helpers()
+        self.env.update(XDG_CURRENT_DESKTOP="GNOME", WAYLAND_DISPLAY="wayland-0")
+        self.write(self.app / "usr/bin/putgd-launcher",
+                   "#!/bin/sh\nsed -n 's/^Icon=//p' \"$XDG_DATA_HOME\"/applications/putgd-ui.desktop > \"$PG_TEST_RECEIPT\"\n")
 
-    RECORD_TOOL = "#!/bin/sh\nprintf '%s\\n' \"$LD_LIBRARY_PATH\" \"$QT_PLUGIN_PATH\" \"$@\" >> \"$PG_HOST_RECEIPT\"\nexit {}\n"
+        def start(mount, picture):
+            self.app = self.app.rename(self.root / mount)
+            (self.app / portable.WINDOW_ICON).write_text(picture)
+            done = subprocess.run([str(APP_RUN)], env=dict(self.env, APPDIR=str(self.app)), check=True, timeout=10,
+                                  capture_output=True, text=True)
+            self.assertEqual(done.stderr, "")
+            return Path(self.receipt.read_text().rstrip("\n"))
 
+        first = start("mount 1", "<svg/>\n")
+        self.assertEqual(start("mount 2", "<svg>new</svg>\n"), first)
+        self.assertEqual(first.read_text(), "<svg>new</svg>\n")
+        self.assertEqual([path.name for path in first.parent.iterdir()], [first.name])
+        # Without a place to keep it, the mounted file still gives this start its icon, and put.gd starts.
+        first.unlink()
+        first.mkdir()
+        self.assertEqual(start("mount 3", "<svg/>\n"), self.app / portable.WINDOW_ICON)
+        self.assertEqual(list(first.iterdir()), [])
+        self.env["XDG_CACHE_HOME"] = str(self.receipt)
+        self.assertEqual(start("mount 4", "<svg/>\n"), self.app / portable.WINDOW_ICON)
+        self.env["XDG_CACHE_HOME"] = "relative"
+        self.env.pop("HOME", None)
+        self.assertEqual(start("mount 5", "<svg/>\n"), self.app / portable.WINDOW_ICON)
 
     def test_wayland_keeps_host_and_foreign_entries_and_skips_supervisor(self):
         self.mount_windowed_helpers()
@@ -182,13 +201,66 @@ while :; do sleep 0.05; done
         foreign = applications / "putgd-record.desktop"
         foreign.write_text("[Desktop Entry]\nName=user entry\n")
         self.write(self.app / "usr/bin/putgd-launcher", "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$PG_TEST_RECEIPT\"\n")
-        process = subprocess.Popen([str(APP_RUN)], env=self.env)
+        process = self.start_apprun()
         self.assertEqual(process.wait(timeout=10), 0)
         # Nothing to remove: AppRun executes the launcher in place.
         self.assertEqual(int(self.receipt.read_text()), process.pid)
         self.assertEqual(self.entries(), ["putgd-record.desktop"])
         self.assertEqual(foreign.read_text(), "[Desktop Entry]\nName=user entry\n")
         self.assertEqual((self.host_data / "applications/putgd-ui.desktop").read_text(), "distro entry\n")
+
+    def test_handover_refreshes_appimage_owned_icon_entries_on_usr1(self):
+        self.mount_windowed_helpers()
+        self.env.update(XDG_CURRENT_DESKTOP="GNOME", WAYLAND_DISPLAY="wayland-0",
+                        APPIMAGE=str(self.root / "putgd-new.AppImage"))
+        applications = self.data / "applications"
+        applications.mkdir(parents=True)
+        # Simulate another running AppImage owning the icon entries when the new one starts.
+        holder = subprocess.Popen(["/bin/sleep", "30"])
+        self.addCleanup(lambda: (holder.kill(), holder.wait()) if holder.poll() is None else None)
+        holder_stat = Path(f"/proc/{holder.pid}/stat").read_text()
+        holder_start = holder_stat.rsplit(") ", 1)[1].split()[19]
+        old_owner = f"{holder.pid} {holder_start}"
+        for name in ("putgd-ui.desktop", "putgd-record.desktop"):
+            (applications / name).write_text(
+                f"[Desktop Entry]\nType=Application\nExec=\"/old.AppImage\"\nX-PutGD-AppImage-Owner={old_owner}\n"
+            )
+        ready_flag = self.root / "ready"
+        proceed_flag = self.root / "proceed"
+        quit_flag = self.root / "quit"
+        self.write(self.app / "usr/bin/putgd-launcher", f"""#!/bin/sh
+printf '%s %s\\n' "${{PUTGD_APPRUN_PID-}}" "${{PUTGD_APPRUN_START-}}" > "$PG_TEST_RECEIPT"
+: > "{ready_flag}"
+while [ ! -f "{proceed_flag}" ]; do sleep 0.05; done
+kill -USR1 "$PUTGD_APPRUN_PID"
+while [ ! -f "{quit_flag}" ]; do sleep 0.05; done
+""")
+        process = self.start_apprun()
+        deadline = time.monotonic() + 10
+        while not ready_flag.exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        # AppRun kept its supervisor alive and exported its PID and start time.
+        exported = self.receipt.read_text().strip().split()
+        self.assertEqual(len(exported), 2)
+        self.assertEqual(int(exported[0]), process.pid)
+        # Old AppImage exits and removes its entries; new launcher signals USR1.
+        holder.kill()
+        holder.wait(timeout=5)
+        (applications / "putgd-ui.desktop").unlink()
+        (applications / "putgd-record.desktop").unlink()
+        proceed_flag.write_text("go\n")
+        deadline = time.monotonic() + 10
+        while not ((applications / "putgd-ui.desktop").exists() and (applications / "putgd-record.desktop").exists()):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        ui_text = (applications / "putgd-ui.desktop").read_text()
+        self.assertIn(f'Exec="{self.root / "putgd-new.AppImage"}"', ui_text)
+        self.assertIn(f"X-PutGD-AppImage-Owner={process.pid} ", ui_text)
+        # New launch exits cleanly and cleans up the refreshed entries.
+        quit_flag.write_text("bye\n")
+        self.assertEqual(process.wait(timeout=10), 0)
+        self.assertEqual(self.entries(), [])
 
     def test_cli_flag_and_argv0_dispatch_headless(self):
         self.mount_windowed_helpers()
@@ -240,6 +312,83 @@ exit 0
         self.assertEqual(completed.returncode, 0)
         self.assertEqual(self.receipt.read_text(), "launcher:--version\n")
         self.assertFalse(cli_receipt.exists())
+
+
+    # Use private SONAMEs so the builder's installed libva cannot satisfy the
+    # fixture's ELF dependency (or alter the missing-library controls).
+    sonames = ("libva-fixture.so.2", "libva-drm-fixture.so.2")
+
+    def prepare_va_launcher(self):
+        self.graphics = self.root / "opengl-driver/lib"
+        self.fallback = self.app / "usr/lib/putgd-host-fallback"
+        self.fallback.mkdir(parents=True)
+        self.env.update(XDG_CURRENT_DESKTOP="", LD_LIBRARY_PATH=str(self.root / "host path"))
+        self.write(self.root / "bin/ldconfig", "#!/bin/sh\nexit 0\n")
+        self.write(self.app / "usr/bin/putgd-launcher", """#!/bin/sh
+printf '%s\\n' "$LD_LIBRARY_PATH" "$PUTGD_HOST_LD_LIBRARY_PATH" > "$PG_TEST_RECEIPT"
+""")
+        self.launcher = self.app / "AppRun"
+        script = APP_RUN.read_text().replace("/run/opengl-driver/lib", str(self.graphics))
+        for original, fixture in zip(("libva.so.2", "libva-drm.so.2"), self.sonames):
+            script = script.replace(original, fixture)
+        self.write(self.launcher, script)
+
+    def build_recorder(self, libraries, runpath=None):
+        libraries.mkdir(parents=True)
+        for soname in self.sonames:
+            subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", "-", f"-Wl,-soname,{soname}",
+                            "-o", libraries / soname], input="void fixture(void) {}", text=True, check=True)
+        subprocess.run(["cc", "-x", "c", "-", "-Wl,--no-as-needed", "-L", libraries,
+                        *(f"-l:{soname}" for soname in self.sonames),
+                        *([f"-Wl,-rpath,{runpath}"] if runpath else []),
+                        "-o", self.app / "usr/bin/putgd-record"],
+                       input="int main(void) { return 18; }", text=True, check=True)
+
+    def assert_library_path(self, extra=None):
+        host = self.env["LD_LIBRARY_PATH"]
+        expected = [str(self.app / "usr/lib"), str(self.app / "usr/lib/putgd"), host]
+        if extra:
+            expected.append(str(extra))
+        shells = [["/bin/sh"]]
+        if bash := shutil.which("bash"):
+            shells.append([bash, "--posix"])
+        for shell in shells:
+            with self.subTest(shell=shell):
+                subprocess.run([*shell, self.launcher, "--version"], env=self.env, check=True, timeout=10)
+                self.assertEqual(self.receipt.read_text().splitlines(), [":".join(expected), host])
+
+    @unittest.skipUnless(shutil.which("cc"), "requires cc for ELF fixtures")
+    def test_loader_finds_libva_outside_the_cache(self):
+        # RUNPATH gives this fixture the same loader result as NIX_LD_LIBRARY_PATH
+        # gives nix-ld on NixOS, without depending on that interpreter in Ubuntu CI.
+        self.prepare_va_launcher()
+        nix_lib = self.root / "nix-ld/lib"
+        self.build_recorder(nix_lib, runpath=nix_lib)
+        self.assert_library_path()
+
+    @unittest.skipUnless(shutil.which("cc"), "requires cc for ELF fixtures")
+    def test_graphics_driver_directory_resolves_both_libraries(self):
+        self.prepare_va_launcher()
+        self.build_recorder(self.graphics)
+        self.assert_library_path(self.graphics)
+        # Even with both files present, a failed probe must leave the directory out.
+        (self.graphics / self.sonames[1]).write_bytes(b"invalid ELF fixture")
+        self.assert_library_path(self.fallback)
+
+    @unittest.skipUnless(shutil.which("cc"), "requires cc for ELF fixtures")
+    def test_missing_host_libva_uses_the_fallback(self):
+        self.prepare_va_launcher()
+        self.build_recorder(self.fallback / "build-inputs")
+        self.assert_library_path(self.fallback)
+
+    def test_distro_libva_in_the_cache_keeps_the_existing_search_path(self):
+        self.prepare_va_launcher()
+        entries = [f"echo ' {name} (libc6,x86-64) => /lib/{name}'\n" for name in self.sonames]
+        self.write(self.root / "bin/ldconfig", "#!/bin/sh\n" + "".join(entries))
+        self.assert_library_path()
+        # libva and libva-drm are separately installed on Debian and Ubuntu.
+        self.write(self.root / "bin/ldconfig", "#!/bin/sh\n" + entries[0])
+        self.assert_library_path(self.fallback)
 
 
 class DeploymentRejectionTest(unittest.TestCase):

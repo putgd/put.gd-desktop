@@ -2,7 +2,9 @@
 #include "putgd/strings/core.h"
 #include "HelperFiles.h"
 #include "BuildInfo.h"
+#include "NativeUpgrade.h"
 #include "PaddleModel.h"
+#include "SpellingLine.h"
 #include "ParentDeath.h"
 #include "ipc/UiControl.h"
 #include <QCoreApplication>
@@ -88,13 +90,17 @@ TextResult TextJob::recognize(QImage image,const Options& options,Error& error,C
  const QFileInfo helper(helperPath_);if(!helper.isFile()||!helper.isExecutable()){error=textjob::failure("text_helper_missing");return {};}
  Descriptor input{memfd("putgd-text-input",true)},output{memfd("putgd-text-output",false)};
  if(input.fd<0||output.fd<0||!writeAt(input.fd,textjob::encodeInputHeader(header).constData(),textjob::inputHeaderBytes,0)){error=textjob::failure("text_job_failed");return {};}
+ const QString effectiveEngine=!options.engine.isEmpty()?options.engine:engine_;
+ // #3220: the normal Tesseract read keeps its spelling lines. Quick redact
+ // can use a separate read to confirm an address without replacing this result.
+ const bool spellingLinesOut=effectiveEngine.isEmpty()||effectiveEngine==QLatin1String("paddle");
  // In strips of 256 rows, so the parent never holds a second full copy: each
  // strip is flattened onto white, then written as packed grey rows and packed
  // RGB rows at their places in the two planes. Then sealed, so the child reads
  // exactly what was written here and nothing can change under it.
  const auto writePixels=[&]()->bool{
   constexpr int strip=256;const int width=header.width;
-  QByteArray grey,colour;
+  QByteArray grey,colour;SpellingLines lines(header.height);
   for(int y=0;y<header.height;y+=strip){
    if(stopped())return false;
    const int rows=std::min(strip,header.height-y);
@@ -102,6 +108,7 @@ TextResult TextJob::recognize(QImage image,const Options& options,Error& error,C
    // An explicit target: drawn at a point, an image with a device pixel ratio
    // (a scaled screen's capture) would be drawn at its logical size.
    flat.fill(Qt::white);{QPainter painter(&flat);painter.drawImage(QRect(0,0,width,rows),image,QRect(0,y,width,rows));}
+   if(spellingLinesOut)lines.add(flat);
    const auto greyRows=flat.convertToFormat(QImage::Format_Grayscale8),colourRows=flat.convertToFormat(QImage::Format_RGB888);
    if(greyRows.isNull()||colourRows.isNull())return false;
    grey.resize(qsizetype(width)*rows);colour.resize(qsizetype(width)*3*rows);
@@ -112,8 +119,19 @@ TextResult TextJob::recognize(QImage image,const Options& options,Error& error,C
    if(!writeAt(input.fd,grey.constData(),grey.size(),textjob::inputHeaderBytes+qint64(y)*header.stride)
       ||!writeAt(input.fd,colour.constData(),colour.size(),textjob::colourOffset(header)+qint64(y)*header.colourStride))return false;
   }
-  // The memfd holds the pixels now; the image never counts in this process again.
+  // The planes hold the pixels now; the image never counts in this process again.
   image=QImage();
+  // In this copy only: the picture itself keeps its lines.
+  const auto patches=lines.clean(stopped);if(stopped())return false;
+  for(const auto& [at,pixels]:patches){
+   const auto greyRows=pixels.convertToFormat(QImage::Format_Grayscale8),colourRows=pixels.convertToFormat(QImage::Format_RGB888);
+   if(stopped()||greyRows.isNull()||colourRows.isNull())return false;
+   for(int row=0;row<pixels.height();++row){
+    const qint64 y=at.y()+row;
+    if(!writeAt(input.fd,reinterpret_cast<const char*>(greyRows.constScanLine(row)),pixels.width(),textjob::inputHeaderBytes+y*header.stride+at.x())
+       ||!writeAt(input.fd,reinterpret_cast<const char*>(colourRows.constScanLine(row)),3*qint64(pixels.width()),textjob::colourOffset(header)+y*header.colourStride+3*qint64(at.x())))return false;
+   }
+  }
   return ::fcntl(input.fd,F_ADD_SEALS,textjob::requiredSeals|F_SEAL_SEAL)==0;
  };
  const auto nonce=QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -151,7 +169,6 @@ TextResult TextJob::recognize(QImage image,const Options& options,Error& error,C
   for(int fd=textjob::outputDescriptor+1;fd<last;++fd)::fcntl(fd,F_SETFD,FD_CLOEXEC);
  });
  QStringList helperArgs;
- const QString effectiveEngine=!options.engine.isEmpty()?options.engine:engine_;
  const QString effectiveModelDir=!options.modelDirectory.isEmpty()?options.modelDirectory:modelDirectory_;
  if(!effectiveEngine.isEmpty())helperArgs<<QStringLiteral("--engine")<<effectiveEngine;
  if(!effectiveModelDir.isEmpty())helperArgs<<QStringLiteral("--model-dir")<<effectiveModelDir;
@@ -180,6 +197,8 @@ TextResult TextJob::recognize(QImage image,const Options& options,Error& error,C
  if(process.state()!=QProcess::NotRunning){control.stop();process.terminate();if(!process.waitForFinished(500)){process.kill();process.waitForFinished(1500);}}
  control.stop();
  if(!error&&(!started||process.state()!=QProcess::NotRunning||process.exitStatus()!=QProcess::NormalExit||process.exitCode()!=0||!ready||!result))error=textjob::failure("text_job_failed");
+ // #4571: the package was updated under this resident, so its new helper refused it.
+ if(error&&!ready&&started&&!stopped()&&nativeUpgrade::replaced(QCoreApplication::applicationPid()))error={"package_updated",strings::core::native_upgrade::restart(),{}};
  if(error)return {};
  if(childError){
   error=childError;
@@ -233,5 +252,45 @@ TextResult TextJob::recognize(QImage image,const Options& options,Error& error,C
  decoded.spawnMs=spawnMs;decoded.totalMs=clock.elapsed();
  return decoded;
 #endif
+}
+TextJob::SpellingRead TextJob::readWithoutSpellingLines(QImage image,const Options& options,Cancel cancelled) const {
+ QElapsedTimer clock;clock.start();
+ const auto stopped=[&]{return (cancelled&&cancelled->load())||clock.hasExpired(timeoutMs_);};
+ const QString& engine=options.engine.isEmpty()?engine_:options.engine;
+ if(engine!=QLatin1String("tesseract")||
+    image.width()>textjob::maximumEdge||
+    !textjob::admitted(image.width(),image.height(),image.width(),3*image.width()))return {};
+ SpellingLines lines(image.height());
+ constexpr int strip=256;
+ for(int y=0;y<image.height();y+=strip){
+  if(stopped())return {};
+  const QRect source(0,y,image.width(),std::min(strip,image.height()-y));
+  QImage flat(source.size(),QImage::Format_RGB32);if(flat.isNull())return {};
+  flat.fill(Qt::white);
+  {QPainter painter(&flat);painter.drawImage(flat.rect(),image,source);}
+  lines.add(flat);
+ }
+ const auto patches=lines.clean(stopped);
+ if(patches.isEmpty()||stopped())return {};
+ SpellingRead read;
+ {
+  image=std::move(image).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+  image.setDevicePixelRatio(1);
+  QPainter painter(&image);
+  if(!painter.isActive())return {};
+  painter.setCompositionMode(QPainter::CompositionMode_Source);
+  for(const auto& [at,pixels]:patches){
+   const QRect area(at,pixels.size());painter.drawImage(area,pixels);
+   read.lines.append(area);
+  }
+ }
+ const auto remaining=timeoutMs_-clock.elapsed();
+ if(remaining<100||stopped())return {};
+ auto retry=*this;retry.timeoutMs_=int(remaining);
+ auto request=options;request.words=false;request.candidates=true;request.detectScript=false;
+ Error error;auto result=retry.recognize(std::move(image),request,error,cancelled);
+ if(error||result.truncated)return {};
+ read.candidates=std::move(result.candidates);
+ return read;
 }
 }

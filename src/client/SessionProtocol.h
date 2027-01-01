@@ -8,8 +8,7 @@
 // --upload client (#1105) and SessionClient (QLocalSocket, QtNetwork) share
 // these so the resident never links QtNetwork (acceptance matrix gate C).
 namespace putgd {
-// The resident answers these only after a destination test or an upload (#123);
-// LocalServer::replyDeadlineMs gives them the same time.
+// The resident answers these only after a destination test or an upload (#123).
 inline constexpr int diagnosticsBundleReplyMs = 600000, diagnosticsUploadTargetReplyMs = 300000;
 // history.preview answers once a missing preview is made (#190), after at most
 // a short wait behind other previews and one bounded decode.
@@ -28,15 +27,33 @@ inline constexpr int uploaderImportReplyMs = 120000;
 // operation.reportFalseAlarm (#2134) answers once the editor helper has encoded the covered image and the
 // resident has saved the report.
 inline constexpr int falseAlarmReplyMs = 90000;
+// Recording and scroll commands that may run the first capability probe before
+// answering (RecordingBackend.h / ScrollBackend.h, #3607).
+inline constexpr int recordingProbeReplyMs = 40000, recordingStopReplyMs = 30000, scrollProbeReplyMs = 30000, scrollPrepareReplyMs = 55000;
+// history.copyLink, history.copyLinks and history.qr ask the server first when a signed link has expired.
+inline constexpr int linkRefreshReplyMs = 630000;
+// Unlocking waits while a person answers the keyring's own prompt; an error log step may be that unlock (#1753).
+inline constexpr int keyringUnlockReplyMs = 300000;
+// text.cancel and editor.apply answer once recognition has stopped or finished; editor.saveCopy once a helper wrote the file.
+inline constexpr int textJobReplyMs = 35000, editorCopyReplyMs = 80000;
+// update.check waits for its child; the text.* model commands may verify or stop a download first (#293, #2364).
+inline constexpr int updateCheckReplyMs = 55000, textModelReplyMs = 45000;
+// The recording and scroll commands that wait for one answer from the helper.
+inline constexpr int recordingCommandReplyMs = 30000, scrollCommandReplyMs = 40000;
 namespace SessionProtocol {
 inline constexpr qsizetype maximumRequest = 1024 * 1024;
 inline constexpr qsizetype maximumResponse = 16 * 1024 * 1024;
 // One request frame: the compact JSON envelope and its terminating newline.
 QByteArray encodeRequest(const QString& wireId, const QString& session, const QString& method,
                          const QJsonObject& params);
-// How long a request waits for its reply: 15 s, or longer for the methods
-// the resident answers late, plus the time for the reply to cross the socket.
-int deadlineMs(const QString& method);
+QString defaultRuntimeDirectory();
+QString defaultSocketPath();
+// Callers filter private fields before sending a reply.
+QJsonObject response(const QString& requestId, const Error& error, const QJsonObject& result);
+
+enum class Client { WindowOrUpload, Cli };
+inline constexpr int defaultDeadlineMs = 15000;
+int deadlineMs(const QString& method, Client client = Client::WindowOrUpload);
 // One complete reply frame checked against the request's wireId. False when
 // the frame does not match the protocol; error and result are then untouched.
 bool decodeReply(const QByteArray& frame, const QString& wireId, Error& error, QJsonObject& result);

@@ -213,7 +213,7 @@ with a 30-second timeout, working directory equal to the clean source57 checkout
 and `PUTGD_KDE_MEMORY_RUN` pointing to that result directory. Its command was:
 
 ```sh
-python3 -B /home/patrick/work/put.gd/work/kde-native-boundary/evaluate.py \
+python3 -B ~/work/put.gd/work/kde-native-boundary/evaluate.py \
   "${PUTGD_KDE_MEMORY_RUN:?Set result directory}"
 ```
 
@@ -310,7 +310,7 @@ saves build identities, installed binary hashes, test parameters, actual result
 references, retained failures and pending gates. It explicitly grants no keeper,
 full native, memory, remote-storage or current-version sibling acceptance.
 The user changed KDE's power settings during this run. Preserve those settings;
-the later environment-maintenance task is recorded in [vm-lab.md](../lab/vm-lab.md).
+the later environment-maintenance task is recorded in [vm-lab.md](https://github.com/putgd/put.gd-desktop/blob/211c70f1a377b04497d966e2dff934080a62185d/docs/lab/vm-lab.md).
 
 
 ## Reproducing allocator attribution

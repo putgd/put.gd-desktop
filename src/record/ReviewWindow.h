@@ -2,6 +2,7 @@
 #include "core/KeptSpans.h"
 #include "core/RecordingModel.h"
 #include "core/StorageProvider.h"
+#include "FrameTimes.h"
 #include "MaskNames.h"
 #include <QElapsedTimer>
 #include <QImage>
@@ -34,6 +35,7 @@ class QStackedWidget;
 class QVBoxLayout;
 class QThread;
 class QToolButton;
+class QWindow;
 namespace putgd { class FileDialog; }
 namespace putgd::Ui { class WindowHeader; class Banner; class SegmentTrack; }
 
@@ -83,8 +85,8 @@ public:
     void setLinkedHover(const QString& coverId);
     bool skimming() const { return !skim_.isNull(); }
     qint64 skimTime() const { return skimUs_; }
-    // A failed refresh: a frame still shown is dimmed and marked as an earlier
-    // one; the window shows the message with Retry preview. Empty clears it.
+    // A failed refresh: a frame still shown is dimmed and its time named; the
+    // window shows the message with Retry preview. Empty clears it.
     void setPreviewError(const QString& message);
     QString previewError() const { return error_; }
     // The error with which frame is still shown, as the window's message says it.
@@ -111,6 +113,7 @@ public:
     bool actualSize() const { return actual_; }
     int zoomPercent() const;
     int fitZoomPercent() const;
+    void handleDevicePixelRatioChange();
     // #1613: pans a picture at 100 % by source pixels (the arrow keys and
     // recording.review viewerPan); the pan clamps so the picture stays in view.
     void panBy(const QPointF& sourcePixels);
@@ -169,6 +172,8 @@ signals:
     // The cover under the pointer on the picture ("" when none) (Q22).
     void hoveredCoverChanged(const QString& id);
     void arrowsClaimedChanged(bool claimed);
+    // The button was let go, or the drag was cancelled.
+    void dragEnded();
     // Esc gave the arrows back: the window returns focus to the timeline.
     void arrowsReleased();
     void previewErrorChanged();
@@ -199,6 +204,7 @@ private:
     void beginLive(const QString& id);
     const QImage& livePicture();
     void applyDrag(const QPointF&);
+    void endDrag();
     bool pastDeadZone(const QPointF&) const;
     QRect placementAt(const QPointF& p) const;
     void claimArrows(bool);
@@ -209,6 +215,7 @@ private:
     std::shared_ptr<MaskNames> maskNames_;
     QString selected_, hovered_, armed_, error_;
     bool playing_ = false, actual_ = false;
+    qreal observedDpr_ = 0.0;
     int rightInset_ = 0;
     QPointF pan_;  // at 100 %: the source point at the area's centre, minus the source centre
     enum class Drag { None, Create, Move, Resize, Pan } drag_ = Drag::None;
@@ -286,6 +293,7 @@ public:
     void setExporting(bool exporting, const QString& label);
     void setExportProgress(double fraction);
     void setSavedCopy(const QString& path, quint64 revision, const RecordingConfig& config);
+    void copySavedPath() const;
     QSize minimumSizeHint() const override;
     // An operational error above the viewer, kept until dismissed or a new edit.
     // code and namesStep as reopen takes them.
@@ -299,7 +307,8 @@ public:
     // window then says that exact size and keeps Upload to that destination off.
     // code is the export error's code and namesStep whether its message already says what failed (the resident's
     // "raise"); a retryable export failure whose message doesn't is shown as "Couldn't export the recording: …".
-    void reopen(const QString& error, bool retry = true, const QJsonObject& exported = {}, const QString& code = {}, bool namesStep = false);
+    // activationToken: the desktop's permission to come forward, from the click that asked for the window.
+    void reopen(const QString& error, bool retry = true, const QJsonObject& exported = {}, const QString& code = {}, bool namesStep = false, const QString& activationToken = {});
     // The resident's animation limits, for a warning before an export is refused.
     void setLimits(qint64 animationMaxUs, int animationMaxEdge);
     // #283: the review session method (recording.review) drives the window as a
@@ -322,6 +331,7 @@ public:
     // {code, message, revision, proposal} names the last one the resident refused.
     struct DriveResult { QString code, message; QJsonObject state; };
     DriveResult drive(const QJsonObject& params);
+    Error requestDiscard(const QString& activationToken);
     QJsonObject inspect() const;
     // 1440×900 (#1613: the 1366×768 rule is lifted for this window), bounded by
     // the work area when the window first shows.
@@ -341,6 +351,8 @@ signals:
     void retryExportRequested();
     void cancelExportRequested();
     void saveCopyRequested(const QString& path, quint64 revision);
+    // The resident copies the path, so the link of this recording's upload can still follow it (#4464).
+    void copyPathRequested();
     void cancelRequested();
 protected:
     void closeEvent(QCloseEvent*) override;
@@ -375,6 +387,7 @@ private:
     // Why `choice` can't take this upload ({} when it can, or when its size isn't known yet).
     Error uploadProblem(const UploadChoice& choice) const;
     const UploadChoice* activeChoice() const;
+    bool keepsInArchive() const { return options_.sharingMode == QLatin1String("local"); }
     // "Other uploads go to": the destination the clip goes to with nothing chosen, when the recording's own
     // refuses its format (an MP4 on an image host) and the one it links takes it; null otherwise.
     const UploadChoice* followedChoice() const;
@@ -392,6 +405,10 @@ private:
     void refreshBanners();
     void refreshFold();
     void placeOverlayInset();
+    int toolsHeight() const;
+    // Too low for the picture's 180 px, a message and the whole timeline.
+    bool smallWindow() const;
+    int footerRoom_ = 0;  // the footer's height when the window is not small
     int minTimelineHeight() const;
     int maxTimelineHeight() const;
     void setTimelineHeight(int px);
@@ -400,6 +417,7 @@ private:
     // Discard, the close button and the drive's discard ask before anything is
     // lost; recording.cancel (an agent's explicit cancel) never asks.
     void askDiscard();
+    bool plasmaLogsOut() const;
     void answerDiscard(bool discard);
     // Save a copy…: the desktop's chooser (#259); false while one is open or exporting.
     bool chooseCopy(std::optional<quint64> refusalsAtPress = std::nullopt);
@@ -450,7 +468,7 @@ private:
     // Time and selection.
     qint64 playhead() const { return playhead_; }
     void seek(qint64 us, bool user = true);
-    void stepFrames(int frames);
+    void stepFrames(int direction);  // 1 or -1
     void stepTime(qint64 us);
     qint64 frameUs() const;
     qint64 frameIndex(qint64 us) const;
@@ -607,6 +625,7 @@ private:
     QGridLayout* footerGrid_ = nullptr;
     QStackedWidget* inspectorStack_ = nullptr;
     QWidget* exportBar_ = nullptr;
+    QWidget* messageRow_ = nullptr;
     QLabel* exportLabel_ = nullptr;
     QProgressBar* exportProgress_ = nullptr;
     QPushButton* exportCancelBtn_ = nullptr;
@@ -619,14 +638,14 @@ private:
     EditsOverlay* overlay_ = nullptr;
     Filmstrip* filmstrip_ = nullptr;
     FrameSkimmer* skimmer_ = nullptr;
+    FrameTimes frameTimes_;  // for the frame buttons and keys
     FrameSkimmer* frames_ = nullptr;  // the playhead's frames (its own decoder)
     QString playbackDecoder_;         // diagnostic label of the last/active playback decoder
     QTimer tileTimer_;
     QLabel *notice_ = nullptr, *time_ = nullptr, *clipTime_ = nullptr, *silent_ = nullptr, *draftState_ = nullptr;
     QWidget* noticeBand_ = nullptr;
     QWidget* viewerToolBand_ = nullptr;
-    bool toolBannersInViewer_ = false;
-    void dockToolBanners(bool toViewer);
+    void dockToolBanners(QWidget* destParent);
     ViewerBanner *placeBanner_ = nullptr, *blurBanner_ = nullptr, *frameError_ = nullptr, *toolNote_ = nullptr;
     QWidget* toolMessages_ = nullptr;
     QList<StatusEntry> shownStatus_;
@@ -637,6 +656,7 @@ private:
     QString messageCode_;
     bool messageNamesStep_ = false;
     QPointer<QMessageBox> discard_;
+    QTimer logoutEnds_; // Runs while a logout has the window closed.
     QToolButton *select_ = nullptr, *cut_ = nullptr, *redact_ = nullptr, *blur_ = nullptr, *annotate_ = nullptr, *undo_ = nullptr, *redo_ = nullptr, *pictureZoom_ = nullptr, *pictureZoomActual_ = nullptr, *editsToggle_ = nullptr;
     Ui::SegmentTrack* pictureZoomTrack_ = nullptr;
     QToolButton *play_ = nullptr, *previousFrame_ = nullptr, *nextFrame_ = nullptr, *timelineZoom_ = nullptr, *skimToggle_ = nullptr, *snapToggle_ = nullptr, *playSpeed_ = nullptr;
@@ -668,7 +688,11 @@ private:
     std::shared_ptr<std::atomic_bool> playStop_, playEnded_;
     bool playing_ = false;
     double speed_ = 1.0;
+    QPointer<QWindow> screenHandle_;
     bool exporting_ = false, closing_ = false;
+    // The control with the keyboard before a copy is saved, and the one the person moved it to meanwhile (#3499).
+    QPointer<QWidget> keyboardBefore_, keyboardChosen_;
+    bool switchingControls_ = false;
     qint64 animationMaxUs_ = 0;
     int animationMaxEdge_ = 0;
 };

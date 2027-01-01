@@ -31,7 +31,11 @@ Choose [annotation defaults](../user/annotation-defaults.md) for **Photo** in Se
 2. The editor opens with the selection fitted to the window. The result goes
    to the output configured for the edit action when the edit started.
 3. Edit, then press **Upload** or Ctrl+Enter. Plain Enter never uploads: it
-   finishes text entry or applies a pending crop.
+   finishes text entry or applies a pending crop. With no output enabled (when
+   editing a clipboard image or file with no upload destination and Keep a local
+   copy off), **Upload** is hidden, Ctrl+Enter does nothing, `editor.inspect`
+   reports `uploadLabel: null`, and `editor.submit` answers `output_required`;
+   **Copy image** and **Save a copy…** stay available.
 4. Only the sanitized PNG becomes an artifact, history preview, local archive
    copy and upload. Normal progress, retry and link copying follow.
 5. **Cancel**, closing the window (after confirming unsaved edits) or cancelling
@@ -44,7 +48,8 @@ written before this feature inherit the region output route with no hotkey.
 
 | Tool | Key | Behavior |
 | --- | --- | --- |
-| Select | V | Pick, move, resize (handles) or delete (Delete) a mark; arrows nudge, Shift×10 |
+| Select | V | Pick a mark to move, resize or delete. Arrows move it, Shift+arrows resize it and Ctrl changes the step to ten pixels. |
+| Insert image | Ctrl+V | Paste an image, or choose **Insert image → Choose image file…** to add a local PNG or JPEG. The picture starts centered inside the crop. |
 | Redact | X | Opaque black rectangle; covered source pixels are removed from the result |
 | Blur | B | Box blur with a strength slider, or **Pixelate** (Style: Blur / Pixelate): square blocks of the chosen size; both are **a visual effect only** and carry the same warning |
 | Crop | C | Drag the area to keep; Apply (Enter) or Cancel (Esc) |
@@ -55,18 +60,22 @@ written before this feature inherit the region output route with no hotkey.
 | Pen | P | Freehand stroke with light smoothing (a short moving average, then points within half a pixel of the line are dropped; at most 2,000 points); color and width; a click leaves a dot |
 | Highlight | H | Marker paper: the box becomes a band of the marker colour and the text keeps the contrast it had, as dark lettering on the band, on light and dark pages alike; photos get a luminance-keeping wash; snaps to text lines (Alt for a free box); click a word, double-click a line, Shift-click adds a word |
 | Text | T | One line of bold outlined text; choose any installed font family and a size from 8 to 200 image pixels |
+| Speech bubble | Q | Click or press Insert, type and press Enter. Drag the tip independently or use **Tail X** and **Tail Y**. Moving the balloon moves the tip too. Drag a corner to scale the words. |
+| Magnifier | M | Drag or press Insert to enlarge a detail. Choose **Round** or **Rectangle** and set **Magnification** from 2× to 8×. The default is a round 2× lens. Canvas zoom leaves the saved magnification unchanged. |
 | Step number | N | Click to drop a numbered disc (40 image pixels across by default, 16–256). Numbers count up from 1; **Next number** sets the next one, and following clicks count on from it. Deleting a step leaves the others as they are; undo, redo and agent edits count on from the highest step left. The disc takes the palette colour with a white label and rim, or a near-black one where white would fall under 3:1 (yellow, orange, green, white). Dragging a corner resizes it and keeps it round; a selected step's field edits its number |
 | Style | S | Puts the image on a backdrop with padding, rounded corners and a shadow when it is exported; the canvas shows the frame. **Style this image**, **Look** and **Padding**. It adds no mark and, on the canvas, picks marks like Select. See [capture style](capture-style.md) |
 | Copy text | G | Reads the text in the image so it can be selected and copied, and lists the QR codes it finds. It is the last tool, after Blur and behind its own separator, and it adds no mark. See [Copy text and Quick redact](#copy-text-and-quick-redact) |
 
 You don't need Select to adjust a mark:
 
-- Any drawing tool picks up what you can see under the pointer, and the cursor
+- Most drawing tools pick up what you can see under the pointer, and the cursor
   shows a move arrow there. Drag to move the mark, or click it to select it and
   edit its color, width or strength.
   - A rectangle or ellipse is grabbed by its outline, so you can still draw inside it.
   - An arrow, a line or a pen stroke is grabbed by its line.
   - Redactions, blurs, highlights and steps are grabbed anywhere they cover.
+  - Redact, Blur, Highlight and Magnifier draw over a picture. Use Select to move the picture.
+  - Magnifier draws over a redaction and Redact draws over a magnifier. Both leave the other mark in place.
 - Hold Ctrl to draw a new mark on top of an existing one.
 - With Text, dragging a label moves it, and clicking it edits it.
 - A selected text label has four corner handles. Dragging one scales the
@@ -210,7 +219,8 @@ instead of the editor (#2183). It never decodes the image.
   route, it adds that put.gd can't check an image this large. The resident passes the
   setting in the bootstrap's `tooLarge: {sensitiveCheck}`.
 - **Choices.**
-  - **Upload without editing**: on a local-only route it reads **Keep in archive**.
+  - **Upload without editing**: on a local-only route it reads **Keep in archive**, and is
+    hidden when no output is enabled.
   - **Save a copy…**: copies the staged bytes to a chosen file. The status takes the
     hint's place, so the fixed-size panel never resizes.
   - **Discard**: it reads **Close** after a saved copy.
@@ -224,11 +234,13 @@ instead of the editor (#2183). It never decodes the image.
 Agents drive the panel with the editor's methods:
 
 - `editor.inspect` answers `phase: too_large` with `width`, `height`, `megapixels`
-  (rounded up to one decimal), `limitMegapixels`, `destination`, `uploadLabel`, `shown`,
+  (rounded up to one decimal), `limitMegapixels`, `destination`, `uploadLabel` (`null`
+  when no output is enabled), `shown`,
   `choices` (empty while a copy saves or once decided), `saving` and `fileDialog`. It adds
   `saved` (the path) after a saved copy and `saveError` after a failed one.
 - `editor.submit` uploads (or keeps) without editing and answers `submitted: true,
-  withoutEditing: true`.
+  withoutEditing: true` (`output_required` when no output is enabled; `choices` then omits
+  `upload`).
 - `editor.saveCopy {path, overwrite?}` writes the capture as captured. It has an 80 s reply
   deadline, because the file is copied whole.
 - While a copy saves, `editor.submit`, `editor.saveCopy`, `editor.fileDialog` and
@@ -288,7 +300,7 @@ Upload has the PNG.
   local (for **Capture scrolling region & edit**, the `edit` route too; for a file-manager image,
   its `captureDefaults`), its destination is cleared, and the job is local-only, on Retry and
   after a restart too. Nothing is uploaded. History's note says why: "Not uploaded: the destination
-  chosen in the editor couldn't take it (…). It was kept on this computer."
+  chosen in the editor couldn't take it. … The image was kept on this computer."
 
 Agents use `editor.destination {id, profileId}` and read `editor.inspect`'s `upload`
 ([agent control](#agent-and-mcp-control)). The codes are in
@@ -379,7 +391,12 @@ through the resident's native clipboard adapter, the one that copies links:
    sanitized-PNG chunk structure and the 24-megapixel admission, and hands the
    bytes to the native adapter as an explicit copy (it supersedes pending
    automatic link copies, like History's Copy image). It answers `copyResult`
-   with the same copy ID.
+   with the same copy ID. put.gd notes what is on the clipboard when **Upload**
+   (or **Keep in archive**) is clicked (#4598), without cancelling an in-flight
+   copy from the editor. Only a copy made after that click keeps the result off
+   the clipboard; anything copied earlier (in the editor, in another app or from
+   History, even after a failed Copy image) is replaced by the link (or whatever
+   put.gd is set to copy) once the upload or save finishes.
 3. Nothing else keeps the bytes: no artifact, History item, archive copy or
    upload input, and the operation stays `editing`. A failed check or an
    unavailable clipboard (`clipboard_unavailable`) is reported to the window and
@@ -387,20 +404,27 @@ through the resident's native clipboard adapter, the one that copies links:
 
 ## Sanitized export
 
-Every edit is geometry in source-image pixels; no pixel snapshots are kept for
-undo. Export renders once at full resolution into a fresh raster that carries
-none of the reader's text, color-space or container data:
+The editor keeps geometry in source-image pixels. Undo steps share the original pixels
+of inserted pictures. Export renders a fresh, full-resolution image without the source
+files' metadata. It keeps the orientation of an inserted photo and drops its camera and
+location data. A saved PNG reopens as one image.
 
-1. Copy the crop rectangle of the immutable base.
-2. Overwrite every redaction rectangle with opaque black using Source composition
-   and no antialiasing. Canvas drags round outward, so a partly covered pixel is
-   covered.
+1. Copy the crop from the capture. Overwrite every redaction rectangle with opaque black
+   using Source composition and no antialiasing. Canvas drags round outward, so a partly
+   covered pixel is covered.
+2. Draw inserted pictures in insertion order. Before scaling each picture, mask every
+   source pixel that overlaps a redaction. Leave redacted areas black when drawing it.
 3. Blur and pixelate, reading only already-redacted pixels and only inside their
    own rectangles. Pixelation blocks sit on a grid anchored at the mark's own
    top-left corner, so a crop never shifts them; each block is the average of
    its pixels inside the mark.
-4. Draw arrows, lines, rectangles, ellipses, pen strokes, step numbers,
-   highlights and text.
+4. Tint highlights, then draw arrows, lines, rectangles, ellipses, pen strokes,
+   step numbers, text, speech bubbles and magnifiers. Highlights choose colors from the
+   redacted image before blur and tint the result after blur. At an overlap the later
+   highlight wins.
+   Each lens reads a fresh copy of the covered capture and inserted pictures at native
+   resolution, applies blur and pixelation there and enlarges the center. It skips covered
+   pixels at the destination too. Adding a redaction before or after a lens has the same effect.
 5. Clear the hidden color of fully transparent pixels.
 6. With a [capture style](capture-style.md) on, place the result on its styled canvas (backdrop,
    shadow, rounded corners), clearing hidden colours again; encode PNG. The pixels inside the
@@ -483,11 +507,11 @@ what the editor itself guarantees.
 - Choosing the tool starts recognition for the current revision. Nothing is recognized before
   that, and the editor never recognizes in the background. While the tool is active a new
   recognition revision starts recognition again by itself. With any other tool active it does not.
-- Recognition reads the source pixels inside the current crop with every Redact mark already
-  painted opaque black. Arrows, text, blur and highlight are not part of its input. **Blur does not
-  hide text from it.** The panel says "Reads the original image. Marks you added are not included,
-  and Blur does not hide text from it."
-- The recognition revision changes only when a Redact mark or the crop changes, including by
+- Recognition reads the capture and inserted pictures inside the crop with Redact applied.
+  It skips annotations, magnifiers, blur and highlight. **Blur does not hide text from it.**
+  Check inserted pictures with Quick redact and review the result before uploading. Pressing
+  Upload in the editor skips the automatic sensitive text check.
+- The recognition revision changes when a picture, Redact mark or the crop changes, including by
   undo and redo. A new revision cancels a running job, clears the result, the selection and the
   code list, and rejects a result that arrives late. A word or code that touches a Redact mark is
   dropped from the result before it can be shown, selected, copied or returned by
@@ -501,9 +525,11 @@ what the editor itself guarantees.
   URL's row shows the whole URL so it is in view before Open link is pressed, and Open link opens it
   at once with no dialog. A binary code shows its kind and length only.
 - **Quick redact** adds ordinary Redact marks as one undo step and says "Added 3 suggested
-  redactions" or "No matches found. Check the image manually.". It always carries "Check the image before
-  uploading. Detection can miss text.". It never says a page is safe. **Redact is what removes pixels.** If a
-  Redact mark or the crop changes while Quick redact waits for recognition or while it matches, it
+  redactions" or "No matches found. Check the image manually.". When it stopped at a time or size limit, it
+  says "No matches found in the part that was checked." in place of the second, and always adds that it
+  stopped before checking every line and that the whole picture needs a check by hand. It always carries
+  "Check the image before uploading. Detection can miss text.". It never says a page is safe. **Redact is what removes pixels.** If a
+  picture, Redact mark or the crop changes while Quick redact waits for recognition or while it matches, it
   ends with `edit_stale` and adds nothing. Its menu is Email addresses, Phone numbers, IP
   addresses, Card numbers, Keys and tokens, **My username and name**, **My redaction list**, All
   of these and **Remove suggestions**.
@@ -522,7 +548,10 @@ what the editor itself guarantees.
     named as skipped ("Pattern 3 didn't finish and was skipped."; PCRE2's own limits can end a
     pattern before the deadline). A pattern sees the OCR text as shown: each visual line, and each
     pair of consecutive lines joined with a line break, so `quick\sredact` matches across a
-    wrapped line and a literal space does not. The child cannot write files, has an environment
+    wrapped line and a literal space does not. A line in which recognition split a name at a dot
+    (`node17.corp. invalid`) is also tried with that gap closed, and a line
+    with `l`, `I` or `O` beside a digit, or with a lost dot where the pattern has one, with that put right;
+    see [text recognition](text-recognition.md). The child cannot write files, has an environment
     of only `LC_ALL=C.UTF-8` and no new privileges, and (best effort, with Landlock) cannot open
     files once it has its input, which it reads after those limits are in place. It never logs and dies with the editor.
     Closing the editor kills it.
@@ -544,7 +573,7 @@ what the editor itself guarantees.
     waits for the drag to end, for up to 20 s from the start of Quick redact, and becomes its own
     undo step; if the drag is still active then, the command returns `editor_busy` and adds
     nothing. Switching tools or panning mid-drag abandons the drag and drops its half-drawn mark.
-    A Redact mark or crop change that was undone still counts as a change, so the result is
+    A change to a picture, Redact mark or crop that was undone still counts as a change, so the result is
     `edit_stale`. The matcher answers within its budget plus 1 s, which is separate from the drag
     wait.
   - While a pointer gesture is open, agent commands that change the document or the selection
@@ -565,8 +594,11 @@ Every editor capability is available through session methods, the production
 | `editor.apply` | `edit_image` | `id`, `commands` (1–100); atomic: all or nothing |
 | `editor.preview` | `preview_editor` | `id`, optional `maxEdge` 64–1600; sanitized PNG (base64 / MCP image) |
 | `editor.saveCopy` | `save_editor_copy` | `id`, absolute `.png` `path`, optional `overwrite` |
+| `editor.pin` | `manage_pins` | Supply only the editor `id`. For MCP also set `action` to `editor`. The snapshot opens in a separate window, leaving the edit and clipboard unchanged. Returns `pinned`, `pinId`, `bytes`, `sha256`, `width` and `height`. |
 | `editor.copy` | `copy_editor_image` | `id`; Copy image: the sanitized PNG on the clipboard; returns `copied`, `bytes`, `sha256`, `width`, `height` |
 | `editor.destination` | `choose_editor_destination` | `id`, `profileId` (MCP `profile_id`; `""` for the capture's own); the **Upload to** switcher. Answers `upload`: `checked`, `profileId`, `destination`, `chosen`, `bytes`, `warning`, `action`, `switcherShown` and `choices` `[{profileId, label, active, eligible, reason?, maximumBytes?}]`, which `editor.inspect` also reports. A refusal is `destination_unavailable` with the reason |
+| `editor.encrypt` | `set_encrypt` via `operation.encrypt` | Set the current upload’s Encrypt toggle with `id` and `on` (MCP `enabled`). |
+| `operation.reportFalseAlarm` | `report_false_alarm` | Use the operation `id` while the sensitive text prompt or the editor opened by that check is on screen. The resident asks the editor to save the report. |
 | `editor.submit` | `submit_editor` | `id`; same as Upload |
 | `editor.cancel` | `cancel_editor` | `id`; discard without confirmation |
 | `editor.recognize` | `recognize_editor_text` | `id`; starts recognition for the current revision, as choosing Copy text does. Returns `state` and `result`. `editor.inspect` then has a `text` member: `state`, `result` (the identity of this recognition result), `words`, `codes`, `truncated` and `selection`, in source pixels |
@@ -575,7 +607,13 @@ Every editor capability is available through session methods, the production
 | `editor.copyCode`, `editor.openCode` | `copy_editor_code`, `open_editor_code` | `id`, `result`, `index` into the codes. Open is refused for anything but a valid http or https URL |
 | `editor.raise` | `raise_editor` | `id`, optional `activationToken`; asks the desktop to bring the window to front and answers what it did: `raised: true` once the window is active, otherwise after 1.5 s `raised: false` with `reason: activation_refused` and a message (#911) |
 
-Commands: `add {shape}`, `update {shapeId, shape}`, `remove {shapeId}`,
+To add a picture, send `insertImage` as the only command in `editor.apply` (MCP `edit_image`).
+Use `source` set to `clipboard`, or `file` with an absolute `path` to a PNG or JPEG up to 64 MiB.
+Inserted pictures can total up to 24 million decoded pixels. When a new picture fits but
+older undo steps would exceed that limit, the editor drops the oldest steps. It selects the new
+`image` layer and returns its ID in `created`. Use that ID with `update` to change its `rect`.
+
+The other commands are `add {shape}`, `update {shapeId, shape}`, `remove {shapeId}`,
 `crop {rect}`, `resetCrop`, `undo`, `redo`, `redactText {categories}`, and
 `style {enabled?, preset?, backdrop?, padding?, corners?, shadow?}` ([capture style](capture-style.md#agents)).
 `editor.inspect` reports the document's `style` and `exportSize`. Rectangles are `[x, y, width, height]`.
@@ -592,11 +630,18 @@ matches empty text (the shape of a pattern is not judged), fails the whole comma
 or the batch is refused with `edit_command_invalid` before any recognition. It answers when it is
 done, not at once, and returns the created shape IDs and counts per category, and `skippedPatterns`
 (0-based indexes) when a pattern did not finish, and `nameUnchecked: true` when `name` was chosen and
-the account lookup did not answer within 1 s (the other categories ran without it). A request for `list` alone with nothing saved and no
+the account lookup did not answer within 1 s (the other categories ran without it). `truncated: true` means
+recognition stopped at its time or size limit, and `unfinished: true` that matching stopped
+at its time limit: part of the image was not checked. A request for `list` alone with nothing saved and no
 `terms` or `patterns` answers `created: []` and `counts: {list: 0}` at once, without recognition. Marks it adds report `suggested` in the shape's state; `add` cannot set
 it and `update` keeps it.
 A `result` that is no longer current is refused with `edit_stale` by every method that takes
 one, before anything is copied.
+
+Use the `tool` action in `editor.view` (MCP `drive_editor`) to choose `bubble` or `magnifier`.
+The `magnifier` action sets `style`, `zoom` or both for the selected lens or the next lens.
+The view reports `style.lensShape` and `style.lensZoom`.
+
 `editor.view` also takes `blurStyle {style: blur|pixelate}` (the Blur tool's
 Style buttons; it restyles a selected blur) and `stepNumber {number}` (Next
 number, or the selected step's Number); its state reports `nextStepNumber`,
@@ -607,6 +652,9 @@ or selection-changing `editor.apply` op and `editor.view` action answers `editor
 
 | Shape kind | Geometry | Optional style |
 | --- | --- | --- |
+| `image` | `rect` (update only, create with `insertImage`) | none |
+| `bubble` | `at` for the top left, `text` as for a label, optional `tail` point `[x, y]` | `color`, `fontPixels`, `font`. Changing `at` moves the tip by the same amount unless you supply `tail`. |
+| `magnifier` | `rect` inside the image. A round lens uses the largest centered square that fits. | `style` of `round` (default) or `rectangle`, integer `zoom` 2–8 (default 2) |
 | `redact` | `rect` (clamped to the image) | none; always opaque black |
 | `blur` | `rect` | `strength` 2–64 (the block size when pixelated), `style` `blur` (default) or `pixelate` |
 | `arrow` | `from`, `to` `[x, y]` | `color` `#RRGGBB`, `width` 1–64 |
@@ -618,10 +666,16 @@ or selection-changing `editor.apply` op and `editor.view` action answers `editor
 | `highlight` | `rect`, or `at` `[x, y]` with `snap` `word`/`line` | `color`; `snap` `none` (default, the rect is used as given), `text` (the rect snaps to the text lines it crosses), `word` or `line` (the mark is the word or line at `at`; `edit_command_invalid` "No text at that point" when there is none) |
 | `text` | `at` `[x, y]`, `text` (one line, ≤500) | `color`, `fontPixels` 8–200, `font` (family name ≤100 printable characters; `""` is the default sans-serif) |
 
+This example uses a 960 × 560 image and a picture on the clipboard. Replace
+`OPERATION-ID` with the `operationId` from `editor.open`. The last command saves a local copy.
+
 ```sh
-putgd-cli editor.open '{"source":"file","path":"/home/me/Pictures/screen.png"}'
+putgd-cli editor.open '{"source":"file","path":"/tmp/screen.png"}'
+putgd-cli editor.apply '{"id":"OPERATION-ID","commands":[{"op":"insertImage","source":"clipboard"}]}'
+putgd-cli editor.apply '{"id":"OPERATION-ID","commands":[{"op":"add","shape":{"kind":"bubble","at":[630,99],"text":"Best day","tail":[453,207]}}]}'
+putgd-cli editor.apply '{"id":"OPERATION-ID","commands":[{"op":"add","shape":{"kind":"magnifier","rect":[459,106,206,206],"zoom":3}}]}'
 putgd-cli editor.apply '{"id":"OPERATION-ID","commands":[{"op":"add","shape":{"kind":"redact","rect":[40,30,80,20]}}]}'
-putgd-cli editor.submit '{"id":"OPERATION-ID"}'
+putgd-cli editor.saveCopy '{"id":"OPERATION-ID","path":"/tmp/marked.png"}'
 ```
 
 Commands sent while the window is still opening return `editor_starting`; retry
@@ -638,6 +692,7 @@ R = width × height × 4 bytes (31.6 MiB for 4K, 91.6 MiB for 24 MP).
 | --- | --- |
 | Resident | Acquired raster until staged, then none; finalized PNG during handoff |
 | Helper steady state | One base raster R, Qt backing store, ≤64 MiB display blur tiles (each ≤1.5 MP) |
+| Inserted pictures | Up to 24 MP shared across layers and history, plus a masked copy when needed |
 | Undo/redo | Geometry snapshots; ≤200 steps and ≤4 MiB, oldest step evicted first |
 | Export peak | Base R + crop-sized render ≤R + PNG encoder buffers |
 
@@ -674,7 +729,7 @@ checks that an uploaded edit leaves no unredacted pixels in any retained raster,
 that a failed upload retries only the edited bytes, that cancellation stores
 nothing, and that an interrupted edit recovers without uploading. Highlight
 paint, handles, keyboard editing, undo bounds, the drawing tools and the editor
-window went in the second round of [removed tests](../testing/removed-tests.md#second-round). Synthetic screenshots of the themed window are produced by
+window went in the second round of [removed tests](https://github.com/putgd/test-harness/blob/trunk/docs/testing/removed-tests.md#second-round). Synthetic screenshots of the themed window are produced by
 `putgd-ui-catalog` (`20-`–`29-editor-*.png`; the step, pen, ellipse, line,
 pixelate, Copy image and narrow-toolbar states are `30-`–`30k-editor-*.png`; the Style tool's are
 `30q-editor-style` and `30r-editor-style-canvas`).
@@ -682,4 +737,4 @@ pixelate, Copy image and narrow-toolbar states are `30-`–`30k-editor-*.png`; t
 against the real helper and resident. Offscreen results are not
 desktop acceptance. Graphical, memory and MCP evidence is in the
 [2026-10-17 receipt](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-17-issue51-edit-and-upload.md), and the
-lab drivers are described in the [VM lab guide](../lab/vm-lab/input-and-evidence.md#editor-acceptance-drivers).
+current proof requirements are in the [harness matrix](https://github.com/putgd/test-harness/blob/trunk/docs/testing/acceptance-matrix.md).

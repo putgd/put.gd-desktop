@@ -2,9 +2,11 @@
 
 Reads ride out transient GitHub failures: a read that fails without a permanent
 HTTP status (a 5xx, a dropped connection, an empty body gh cannot parse) is tried
-again after a short wait. Writes run once, because a retried POST or DELETE can
-act twice. No new attempt starts after DEADLINE_SECONDS, and each attempt keeps
-its own subprocess timeout, so a long outage still ends inside the job's timeout.
+again after a short wait. So is delete_release(), because GitHub never uses a
+release ID twice and a second attempt can hit nothing else. Every other write runs
+once, because a retry could act twice. No new attempt starts after DEADLINE_SECONDS,
+and each attempt keeps its own subprocess timeout, so a long outage still ends
+inside the job's timeout.
 """
 import json
 import re
@@ -31,15 +33,16 @@ def _text(value):
     return value or ''
 
 
+def _status(error):
+    """The HTTP status gh reported, or None."""
+    statuses = re.findall(r'\bHTTP (\d{3})\b', _text(error.stderr))
+    return int(statuses[-1]) if statuses else None
+
+
 def _transient(error):
     """True unless gh reported an HTTP status that retrying cannot change."""
-    if isinstance(error, subprocess.TimeoutExpired):
-        return True
-    statuses = re.findall(r'\bHTTP (\d{3})\b', _text(error.stderr))
-    if not statuses:
-        return True
-    code = int(statuses[-1])
-    return code in RETRYABLE_4XX or 500 <= code < 600
+    code = _status(error)
+    return code is None or code in RETRYABLE_4XX or 500 <= code < 600
 
 
 class GitHub:
@@ -51,7 +54,7 @@ class GitHub:
         self._clock = clock
 
     def _read(self, attempt_once, what):
-        """Run one read, retrying transient failures; the last error escapes unchanged."""
+        """Run one read or delete, retrying transient failures; the last error escapes unchanged."""
         give_up = self._clock() + DEADLINE_SECONDS
         for attempt in range(1, ATTEMPTS + 1):
             try:
@@ -91,6 +94,19 @@ class GitHub:
         # Every read returns a JSON document; an empty body is a failed response, so it is retried.
         return self._read(lambda: json.loads(subprocess.check_output(command, text=True, stderr=subprocess.PIPE,
                                                                      timeout=60)), path)
+
+    def delete_release(self, release_id):
+        """Delete one release. Already gone counts: an attempt can work and its reply get lost."""
+        if type(release_id) is not int or release_id <= 0:
+            raise ValueError('Invalid release ID')
+        path = 'releases/' + str(release_id)
+        command = ['gh', 'api', 'repos/' + self.repository + '/' + path, '--method', 'DELETE']
+        try:
+            self._read(lambda: subprocess.check_output(command, text=True, stderr=subprocess.PIPE, timeout=60),
+                       'DELETE ' + path)
+        except subprocess.CalledProcessError as error:
+            if _status(error) != 404:
+                raise
 
     def asset_bytes(self, asset_id):
         if type(asset_id) is not int or asset_id <= 0:

@@ -710,8 +710,10 @@ def classify_links(appdir: Path, components: list[dict], names: list[str]) -> No
 
 
 def finish(appdir: Path, *, qt: Path, lock: dict, license_sources: list[Path], distro_packages,
-           version: str, build: dict, gpl: list[dict]) -> dict:
+           version: str, build: dict, gpl: list[dict], codec_parser: Path) -> dict:
     """Write the image's notices after deployment; return a receipt summary.
+
+    `codec_parser` is appimage_gst's rebuilt library, which replaces the distro's.
 
     `distro_packages(appdir, claimed)` copies the distro copyright notices and
     returns {binary package: [AppDir paths]} for the ELF files not in `claimed`."""
@@ -739,7 +741,7 @@ def finish(appdir: Path, *, qt: Path, lock: dict, license_sources: list[Path], d
     removed["distroDocCopies"] = remove_distro_doc_copies(appdir)
     removed["protonDocLinks"] = link_proton_doc_copies(appdir)
     distro = distro_components(appdir, packages, lock["buildInputs"]["distribution"])
-    appimage_gst.install(appdir, distro)
+    appimage_gst.install(appdir, distro, codec_parser)
     components = upstream + qt_parts + distro
     unused = sorted(set(sources) - {component["id"] for component in upstream + qt_parts})
     if unused:

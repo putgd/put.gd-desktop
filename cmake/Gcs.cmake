@@ -16,7 +16,7 @@ add_library(putgd_gcs STATIC src/storage/gcs/GcsProvider.cpp)
 target_link_libraries(putgd_gcs PRIVATE putgd_provider_exchange PUBLIC putgd_gcs_rules putgd_core putgd_credentials PRIVATE Qt6::Core)
 
 add_executable(putgd-gcs-worker src/storage/gcs/GcsWorkerMain.cpp)
-target_link_libraries(putgd-gcs-worker PRIVATE putgd_gcs_rules putgd_gcs_crypto putgd_worker_stdio putgd_core putgd_build_identity Qt6::Network OpenSSL::Crypto Threads::Threads)
+target_link_libraries(putgd-gcs-worker PRIVATE putgd_worker_http putgd_gcs_rules putgd_gcs_crypto putgd_worker_stdio putgd_core putgd_build_identity Qt6::Network OpenSSL::Crypto Threads::Threads)
 
 target_compile_definitions(putgd_gcs PRIVATE
   PUTGD_GCS_BUILD_APP_DIR="${CMAKE_CURRENT_BINARY_DIR}"

@@ -3,9 +3,9 @@
 #include "LoginStartScript.h"
 #include "LoginStartup.h"
 #include "core/Log.h"
+#include "core/SaveFile.h"
 #include <QCryptographicHash>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -17,11 +17,7 @@
 #include <QDateTime>
 #include <sys/stat.h>
 #include <cerrno>
-#include <cstring>
 #include <fcntl.h>
-#include <grp.h>
-#include <optional>
-#include <pwd.h>
 #include <unistd.h>
 #include <algorithm>
 #include "putgd/strings/resident.h"
@@ -82,7 +78,7 @@ Write commit(const QString& path,const QByteArray& bytes,QFile::Permissions mode
  }
  if(!QDir().mkpath(info.path()))return Write::Failed;
  QSaveFile file(path);file.setDirectWriteFallback(false);
- if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(mode)||file.write(bytes)!=bytes.size()||!file.commit())return Write::Failed;
+ if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(mode)||file.write(bytes)!=bytes.size()||!putgd::commitSaved(file))return Write::Failed;
  return Write::Written;
 }
 // Remove a file put.gd owns: in its own folder any regular file of this user,
@@ -663,35 +659,6 @@ QStringList dingScriptPaths(const FileManagerContext& c) {
  const QDir scripts(QDir(c.home).filePath(".local/share/nautilus/scripts"));
  return {scripts.filePath(scriptName),scripts.filePath(encryptedScriptName)};
 }
-std::optional<gid_t> ownPrivateGroup() {
- const auto uid=::getuid(),gid=::getgid();
- const auto* pw=::getpwuid(uid);const auto* gr=::getgrgid(gid);
- if(!pw||!gr||!pw->pw_name||!gr->gr_name||std::strcmp(pw->pw_name,gr->gr_name)!=0)return std::nullopt;
- for(auto** member=gr->gr_mem;member&&*member;++member)if(std::strcmp(*member,pw->pw_name)!=0)return std::nullopt;
- return gid;
-}
-// Owned by the user and writable by nobody else (matches appimage-login-start.sh's private()).
-bool privatePath(const QString& path) {
- struct stat s{};
- if(::stat(QFile::encodeName(path).constData(),&s)!=0||s.st_uid!=::getuid())return false;
- if(s.st_mode&S_IWOTH)return false;
- if(s.st_mode&S_IWGRP) {
-  const auto own=ownPrivateGroup();
-  if(!own||s.st_gid!=*own)return false;
- }
- return true;
-}
-bool replacementImageName(const QString& name) {
- static const QRegularExpression versioned(QStringLiteral("^putgd-[0-9][0-9A-Za-z.+-]*-x86_64(?:_[^/]*)?\\.(?:AppImage|appimage)$"));
- static const QRegularExpression canonical(QStringLiteral("^(?:putgd|put\\.gd(?:[._-].+)?)\\.(?:AppImage|appimage)$"));
- return versioned.match(name).hasMatch()||canonical.match(name).hasMatch();
-}
-bool isAppImage(const QString& path) {
- const QFileInfo info(path);
- if(!info.isFile()||info.isSymLink()||!info.isExecutable()||!privatePath(path))return false;
- QFile file(path);
- return file.open(QIODevice::ReadOnly)&&file.read(11).mid(8)=="AI\x02";
-}
 Error ioError(const QString& message,const QString& path) {return {"file_manager_io",message,{{"path",path}}};}
 }
 
@@ -964,15 +931,14 @@ void upgradeAppImageLauncher(const FileManagerContext& c,const QStringList& know
   if(!values.contains("ID")&&line.startsWith("integration_id='")&&line.endsWith('\''))values.insert("ID",line.mid(16,line.size()-17));
  }
  const auto discovery=loginDiscovery();
- const auto legacyDiscovery=QString::fromUtf8(putgdLoginDiscoveryB15f47d).trimmed();
  const auto render=[&](const char* source,const QString& snippet){return substitute(QString::fromUtf8(source).replace("# __PUTGD_DISCOVERY__",snippet),values).toUtf8();};
  if(!values.contains("USER_RUNTIME"))values.insert("USER_RUNTIME",shellQuoted(c.userRuntime.isEmpty()?QStringLiteral("/run/user/%1").arg(::getuid()):c.userRuntime));
  const auto current=render(putgdFileManagerLauncher,discovery);
  if(text.toUtf8()!=current) {
-  bool earlier=render(putgdFileManagerLauncher,legacyDiscovery)==text.toUtf8()||
-   render(putgdFileManagerLauncherFd2207f,discovery)==text.toUtf8();
-  for(const char* legacy:{putgdFileManagerLauncher987483d,putgdFileManagerLauncher2f1bc55,putgdFileManagerLauncher217621f,putgdFileManagerLauncher4631e27,putgdFileManagerLauncherAf0b119,putgdFileManagerLauncherFd2207f})
-   earlier|=render(legacy,legacyDiscovery)==text.toUtf8();
+  bool earlier=false;
+  for(const auto& snippet:{discovery,QString::fromUtf8(putgdLoginDiscovery7a26494).trimmed(),QString::fromUtf8(putgdLoginDiscoveryB15f47d).trimmed()})
+   for(const char* source:{putgdFileManagerLauncher,putgdFileManagerLauncher987483d,putgdFileManagerLauncher2f1bc55,putgdFileManagerLauncher217621f,putgdFileManagerLauncher4631e27,putgdFileManagerLauncherAf0b119,putgdFileManagerLauncherFd2207f,putgdFileManagerLauncher02f31f5})
+    earlier|=render(source,snippet)==text.toUtf8();
   if(!earlier||values.size()<9||discovery.isEmpty()) {logging::info(logApp(),"Left the AppImage's file manager launcher as it is: it isn't one put.gd wrote",{{"path",path}});return;}
   // Its own mode stays (R3-1).
   if(commit(path,current,QFileInfo(path).permissions()&modeBits)==Write::Failed){fail(ioError(putgd::strings::resident::file_manager_integration::update_launcher_failed(),path));return;}
@@ -1057,7 +1023,7 @@ QByteArray FileManagerIntegration::earlierLauncherForTesting(const FileManagerCo
   for(const auto& [name,key]:names)if(!values.contains(key)&&line.startsWith(name+'='))values.insert(key,line.mid(name.size()+1));
   if(!values.contains("ID")&&line.startsWith("integration_id='")&&line.endsWith('\''))values.insert("ID",line.mid(16,line.size()-17));
  }
- return substitute(QString::fromUtf8(putgdFileManagerLauncher4631e27).replace("# __PUTGD_DISCOVERY__",QString::fromUtf8(putgdLoginDiscoveryB15f47d).trimmed()),values).toUtf8();
+ return substitute(QString::fromUtf8(putgdFileManagerLauncher).replace("# __PUTGD_DISCOVERY__",QString::fromUtf8(putgdLoginDiscovery7a26494).trimmed()),values).toUtf8();
 }
 QByteArray FileManagerIntegration::earlierMenuForTesting(const FileManagerContext& c,const QString& relative) {
  for(const auto& format:menuFormats)if(format.legacy&&relative==QString::fromLatin1(format.directory)+'/'+QString::fromLatin1(format.name)) {
@@ -1418,38 +1384,7 @@ bool FileManagerIntegration::announceOnce(const FileManagerContext& c,const Erro
  if(!QDir().mkpath(ownDirectory(c)))return true;
  QSaveFile file(path);file.setDirectWriteFallback(false);
  // An unrecorded failure is announced again next time rather than never.
- if(file.open(QIODevice::WriteOnly)&&file.write(text)==text.size())file.commit();
+ if(file.open(QIODevice::WriteOnly)&&file.write(text)==text.size())putgd::commitSaved(file);
  return true;
-}
-
-Error FileManagerIntegration::cleanupIfMissing(const FileManagerContext& c) {
- const auto own=ownDirectory(c),ownedPath=recordPath(c,"appimage");
- const auto record=readRecord(ownedPath);
- if(record.image.isEmpty()||QFileInfo::exists(record.image))return {};
- // An update or Gear Lever metadata reload (#2337) may have written the next image beside it under a new name.
- const auto folder=QFileInfo(record.image).path();
- if(!record.updateInformation.isEmpty()&&privatePath(folder)) {
-  QDirIterator images(folder,{
-   QStringLiteral("putgd-*.AppImage"),QStringLiteral("putgd-*.appimage"),
-   QStringLiteral("putgd.AppImage"),QStringLiteral("putgd.appimage"),
-   QStringLiteral("put.gd.appimage"),QStringLiteral("put.gd.AppImage"),
-   QStringLiteral("put.gd[._-]?*.appimage"),QStringLiteral("put.gd[._-]?*.AppImage"),
-  },QDir::Files);
-  while(images.hasNext()) {
-   const auto candidate=images.next();
-   if(replacementImageName(QFileInfo(candidate).fileName())&&isAppImage(candidate)&&
-      LoginStartup::appImageUpdateInformation(candidate)==record.updateInformation)return {};
-  }
- }
- Error error;
- auto image=c;image.installation="appimage";
- if(auto stopped=monitor(image,false))error=stopped;
- if(record.cosmic==cosmicPath(c)) {
-  if(auto change=mergeCosmic(record.cosmic,launcherPath(c),false,true);change.error&&!error)error=change.error;
- }
- // Only files still exactly as put.gd wrote them go; anything changed stays where it is (#2132 S2).
- for(const auto& path:record.files)if(retire(c,path,own,nullptr,launcherPath(c),record.files,record.hashes.value(path))==Retired::Failed&&!error)error=ioError(putgd::strings::resident::file_manager_integration::cannot_remove_a_file_manager(),path);
- if(!QFile::remove(ownedPath)&&QFileInfo::exists(ownedPath)&&!error)error=ioError(putgd::strings::resident::file_manager_integration::cannot_remove_the_file_manager(),ownedPath);
- return error;
 }
 }

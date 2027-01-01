@@ -25,7 +25,7 @@ test_packages=(build-essential ccache git ca-certificates passwd util-linux pyth
   libxcb-xtest0-dev xvfb xauth dbus-daemon gjs libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev
   libcurl4-openssl-dev libssl-dev zlib1g-dev libwayland-dev wayland-protocols libgstreamer1.0-dev
   libgstreamer-plugins-base1.0-dev libavcodec-dev libavformat-dev libavfilter-dev libavutil-dev libswscale-dev
-  libswresample-dev)
+  libswresample-dev libsecret-1-dev)
 
 # Ubuntu: rank the mirrors first, and put the image's own sources back afterwards.
 sources_backup=
@@ -113,7 +113,7 @@ case "$profile" in
     ;;
   pipewire)
     # PipeWire 1.6, its plugin headers and a compiler for the check's probe, as the check itself lists them.
-    bash "$root/tests/desktop/pipewire/ci_check.sh" --install
+    bash "$root/tests/native/pipewire/ci_check.sh" --install
     ;;
   *) echo "Unknown CI image profile: $profile" >&2; exit 64 ;;
 esac

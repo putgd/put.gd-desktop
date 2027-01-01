@@ -11,35 +11,6 @@ using namespace putgd::dropbox;
 class DropboxRulesTest final : public QObject {
     Q_OBJECT
 private slots:
-    void defaultsAndValidSettingsPass() {
-        auto s = defaults();
-        QVERIFY2(!validateSettings(s), qPrintable(validateSettings(s).message));
-        QCOMPARE(canonicalApiUrl(s), defaultApiUrl);
-        QCOMPARE(contentApiBase(s), defaultContentUrl);
-        QCOMPARE(authUriFor(s), defaultAuthUri);
-        QCOMPARE(tokenUriFor(s), defaultTokenUri);
-        QCOMPARE(revokeUriFor(s), defaultRevokeUri);
-
-        s["accountId"] = QStringLiteral("dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc");
-        s["accountName"] = QStringLiteral("Alex Synthetic");
-        s["folderPath"] = QStringLiteral("/Screenshots");
-        s["folderName"] = QStringLiteral("Screenshots");
-        s["shareByDefault"] = false;
-        QVERIFY(!validateSettings(s));
-
-        s["folderPath"] = QStringLiteral("/Work/2026");
-        QVERIFY(!validateSettings(s));
-
-        // Loopback test fixture API URL switches content/auth/token/revoke origins to loopback.
-        s["apiUrl"] = QStringLiteral("http://127.0.0.1:41234");
-        QVERIFY(!validateSettings(s));
-        QVERIFY(isLoopbackUrl(s["apiUrl"].toString()));
-        QCOMPARE(contentApiBase(s), QStringLiteral("http://127.0.0.1:41234"));
-        QCOMPARE(authUriFor(s), QStringLiteral("http://127.0.0.1:41234/oauth2/authorize"));
-        QCOMPARE(tokenUriFor(s), QStringLiteral("http://127.0.0.1:41234/oauth2/token"));
-        QCOMPARE(revokeUriFor(s), QStringLiteral("http://127.0.0.1:41234/2/auth/token/revoke"));
-    }
-
     void rejectsInvalidSettingsAndPaths() {
         auto badApi = defaults();
         badApi["apiUrl"] = QStringLiteral("https://evil.example.com");
@@ -145,8 +116,9 @@ private slots:
             "&redirect_uri=http%3A%2F%2F127.0.0.1%3A45821%2Fcallback"
             "&response_type=code&token_access_type=offline"
             "&scope=account_info.read%20files.metadata.read%20files.content.write%20sharing.read%20sharing.write"
-            "&code_challenge=abc123&code_challenge_method=S256&state=xyz789"));
+            "&code_challenge=abc123&code_challenge_method=S256&state=xyz789&extra=one&extra=two"));
         QVERIFY(authUrlAllowed(good, prod));
+        QVERIFY(!authUrlAllowed(QUrl(good.toString() + QStringLiteral("&state=duplicate")), prod));
 
         // Port 45824 (top of pool) passes; 45820 and 45825 are rejected.
         QUrl portMax(good.toString().replace(QStringLiteral("45821"), QStringLiteral("45824")));

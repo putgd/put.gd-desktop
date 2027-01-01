@@ -14,16 +14,22 @@ import subprocess
 import time
 from urllib.parse import urlencode
 
-SOURCE_JOBS = frozenset({'contracts', 'linux (24.04)', 'linux (26.04)',
-                         'sanitizers (clang ASan/UBSan)', 'CI'})
+# ci.yml's linux and sanitizers matrices.
+LINUX_JOBS = frozenset(f'linux ({distribution}, {part})' for distribution in ('24.04', '26.04')
+                       for part in ('build', 1, 2, 3, 4))
+# All three sanitizer test jobs are required. The independent full compile
+# has its own push workflow and cannot supply any of these results.
+SANITIZER_JOBS = frozenset(f'sanitizers (clang ASan/UBSan, {part})'
+                           for part in ('core', 'resident', 'scroll-1'))
+SOURCE_JOBS = LINUX_JOBS | SANITIZER_JOBS | {'contracts', 'contracts (surface)', 'contracts (secrets, viewer)', 'CI'}
 # package.yml's matrix and collect.py's NATIVE_TARGETS.
 NATIVE = ('ubuntu24.04', 'ubuntu26.04', 'debian13', 'fedora44', 'fedora45')
 PACKAGE_JOBS = frozenset({*(f'packages / native ({name})' for name in NATIVE),
-                          *(f'packages / {name}' for name in ('arch', 'arch-install', 'appimage', 'appimage-sources',
-                                                              'appimage-pipewire', 'sbom'))})
+                          *(f'packages / {name}' for name in ('source-build', 'arch', 'arch-install', 'appimage',
+                                                              'appimage-sources', 'appimage-pipewire', 'sbom'))})
 # What collect.py reads for a nightly (--installers-only).
 PACKAGE_ARTIFACTS = (*(f'release-native-{name}' for name in (*NATIVE, 'archlinux')),
-                     'release-appimage', 'appimage-sources', 'release-sbom')
+                     'release-source-build', 'release-appimage', 'appimage-sources', 'release-sbom')
 WORKFLOW = '.github/workflows/ci.yml'
 
 
@@ -93,12 +99,12 @@ def reusable(repository, run, *, api=github):
 
 
 def find_package_run(repository, commit, *, wait, api=github, sleep=time.sleep, clock=time.monotonic, log=print):
-    """The push-CI run that tested and packaged this commit, waiting up to `wait` seconds while it runs.
+    """Wait up to `wait` seconds for push CI, or leave the deadline to the caller when None.
 
     Returns (proof or None, reason).
     """
     query = urlencode({'event': 'push', 'branch': 'nightly', 'head_sha': commit, 'per_page': 100})
-    deadline = clock() + wait
+    deadline = None if wait is None else clock() + wait
     while True:
         runs = [run for run in api(f'repos/{repository}/actions/workflows/ci.yml/runs?' + query)['workflow_runs']
                 if nightly_push(repository, commit, run)]
@@ -113,10 +119,10 @@ def find_package_run(repository, commit, *, wait, api=github, sleep=time.sleep, 
                 return None, 'no push-CI run of this commit'
             outcomes = ', '.join(f'run {run["id"]} {run.get("conclusion")}' for run in runs)
             return None, f'no successful push-CI run with every job and unexpired artifacts ({outcomes})'
-        if clock() >= deadline:
+        if deadline is not None and clock() >= deadline:
             return None, f'push-CI run {pending[0]["id"]} still {pending[0].get("status")} after {wait // 60} minutes'
         log(f'Waiting for push-CI run {pending[0]["id"]} ({pending[0].get("status")}) of {commit[:12]}', flush=True)
-        sleep(max(1, min(60, deadline - clock())))
+        sleep(15 if deadline is None else max(1, min(60, deadline - clock())))
 
 
 def rehearse_run(repository, commit, run_id, *, api=github):
@@ -191,11 +197,14 @@ def main():
     found = commands.add_parser('packages', help='Find the push-CI run whose packages a nightly can publish')
     found.add_argument('--commit', required=True)
     found.add_argument('--output', type=Path, required=True)
-    found.add_argument('--wait-minutes', type=int, default=0, help='How long to wait for a run still in progress')
+    wait = found.add_mutually_exclusive_group()
+    wait.add_argument('--wait-minutes', type=int, default=0, help='How long to wait for a run still in progress')
+    wait.add_argument('--wait-for-completion', action='store_true', help='Wait for push CI until the plan job times out')
     found.add_argument('--rehearse-run', type=int, help='Rehearsals only: accept this ci.yml run of the commit '
                        'whatever its event or branch; publish.py refuses the record')
     args = parser.parse_args()
-    packages(os.environ['GITHUB_REPOSITORY'], args.commit, args.output, wait=args.wait_minutes * 60,
+    packages(os.environ['GITHUB_REPOSITORY'], args.commit, args.output,
+             wait=None if args.wait_for_completion else args.wait_minutes * 60,
              rehearse=args.rehearse_run)
 
 

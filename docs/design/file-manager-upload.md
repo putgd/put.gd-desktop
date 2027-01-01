@@ -135,7 +135,24 @@ ownership record (`<installation>.owned`), version stamp
 live in `<dataRoot>/file-manager/`. The launcher finds the current AppImage the
 way login startup does, so it survives updates and renamed images. When the
 AppImage is deleted, the integration's own systemd path watch removes the files
-it owns and its COSMIC entry, whether or not Launch at login is on.
+it owns and its COSMIC entry, whether or not Launch at login is on. The watch
+ends at log-out, and put.gd arms it again when it starts. If the AppImage is
+deleted in a session in which put.gd hasn't started, the files stay until
+someone uses one of the menu entries.
+
+The same clean-up removes what else put.gd made for that AppImage (#2939): the
+`putgd` and `putgd-cli` commands in `~/.local/bin`, only while they are exactly
+what put.gd wrote for it; the icon copy `putgd/putgd.svg` in the cache folder;
+the version stamp; and the markers `encrypted-entry-hidden` and
+`upload-images-only`. The markers stay once a DEB or RPM has run for this user
+(`system.stamp` exists), because its menus read them. The resident writes them
+again at every start, so a reinstall shows the right entries. All of these stay
+when the AppImage's folder is missing too, because it may be on a drive that
+isn't mounted.
+
+If the AppImage comes back under the same name while put.gd still runs, put.gd
+writes these files again, as it does at every start (#3014). It waits until the
+file is executable and hasn't changed for a few seconds.
 
 The watch and login startup run in the user's own service manager.
 `systemctl --user` and `systemd-run --user` find that manager through
@@ -567,11 +584,11 @@ lowercase extension per line (a trailing `*` matches every extension it starts).
 at start and after every settings change, only when the answer changes, and removes it once
 the destination takes any file or names another for the rest.
 
-The Files (Nautilus), Caja and Peony plugins read it at each menu (one small read) and leave
-**Upload with put.gd** out unless every selected item's name ends in one of those extensions.
-They read names only: a folder is left out unless its own name ends in one of them. The rule is `putgd_fm_takes` in
-`src/filemanager/encrypted-entry.h`, the same plain C the plugins and the resident's tests
-share. **Upload encrypted with put.gd** keeps following its own marker.
+The Files (Nautilus), Caja and Peony plugins read the marker at each menu.
+They check file names and remote items against the extension list with `putgd_fm_takes`
+in `src/filemanager/encrypted-entry.h`. Local folders pass this check because
+**Upload each file** can send a folder of images. The resident checks the contents
+at upload time. **Upload encrypted with put.gd** keeps following its own marker.
 
 Static entries can't read it: Dolphin's service menu, Nemo, PCManFM-Qt, Thunar, Pantheon,
 COSMIC, the AppImage's Scripts entries and the DING script still show the entry. Choosing it
@@ -589,10 +606,14 @@ both have their own copy of the files before it exits.
 
 Notifications go to `org.freedesktop.Notifications` whether or not a
 StatusNotifier tray exists, so tray-less GNOME shows the finished banner (with
-its Open in browser button) and failures. The urgency is a D-Bus byte: 1 for
-success, 2 for failure. Turn notifications off with **Show desktop
-notifications**; the client's own refusal notices still appear, since nothing
-else would report them. With no notification server, those refusals show in a
+its Open in browser button) and failures. The urgency is always 1 (normal), a
+D-Bus byte. Nothing is sent as critical: Cinnamon shows one banner at a time and
+never lets a critical one expire, so it would hold back every program's later
+notifications ([#3384](https://github.com/putgd/put.gd-desktop/issues/3384)).
+Failures and warnings carry put.gd's own `x-putgd-warning` hint instead. Turn
+notifications off with **Show desktop notifications**; the client's own refusal
+notices still appear, and a running put.gd keeps them in its
+[error log](diagnostics.md#error-log). With no notification server, those refusals show in a
 dialog from the host's `zenity`, `kdialog` or `xmessage`, whichever comes first.
 
 ## Agents and the CLI

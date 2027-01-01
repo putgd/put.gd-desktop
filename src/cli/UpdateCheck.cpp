@@ -25,8 +25,9 @@ int print(const QJsonObject& object) {
 }
 int finish(const Error& error,const QJsonObject& result={}) {return print({{"schemaVersion",1},{"ok",!error},{"result",error?QJsonObject{}:result},{"error",error.toJson()}});}
 QJsonObject manifest() {return QJsonDocument::fromJson(buildManifestJson()).object();}
-// --open-software-updates: Update Manager, Discover or GNOME Software, for a
-// DEB/RPM install whose repository file from pkg.put.gd is in use.
+// --open-software-updates: Update Manager, Discover, GNOME Software or
+// Software Updater, for a DEB/RPM install whose repository file from
+// pkg.put.gd is in use.
 int openUpdater(int argc,char** argv) {
  QCoreApplication app(argc,argv);
  const auto build=update::build(manifest());
@@ -57,6 +58,37 @@ QString networkErrorText(const QNetworkReply& reply) {
  const auto code=reply.error();
  const char* name=QMetaEnum::fromType<QNetworkReply::NetworkError>().valueToKey(code);
  return name?QString::fromLatin1(name):QString("NetworkError %1").arg(int(code));
+}
+NetworkFailureKind classifyNetworkError(QNetworkReply::NetworkError code,int httpStatus) {
+ if(httpStatus>=400)return NetworkFailureKind::Refused;
+ switch(code){
+ case QNetworkReply::ConnectionRefusedError:
+ case QNetworkReply::HostNotFoundError:
+ case QNetworkReply::TemporaryNetworkFailureError:
+ case QNetworkReply::NetworkSessionFailedError:
+ case QNetworkReply::ProxyConnectionRefusedError:
+ case QNetworkReply::ProxyNotFoundError:
+  return NetworkFailureKind::NoConnection;
+ case QNetworkReply::TimeoutError:
+ case QNetworkReply::RemoteHostClosedError:
+ case QNetworkReply::ProxyTimeoutError:
+ case QNetworkReply::ProxyConnectionClosedError:
+  return NetworkFailureKind::NoAnswer;
+ case QNetworkReply::ContentAccessDenied:
+ case QNetworkReply::ContentOperationNotPermittedError:
+ case QNetworkReply::ContentNotFoundError:
+ case QNetworkReply::AuthenticationRequiredError:
+ case QNetworkReply::ContentGoneError:
+ case QNetworkReply::InternalServerError:
+ case QNetworkReply::OperationNotImplementedError:
+ case QNetworkReply::ServiceUnavailableError:
+ case QNetworkReply::UnknownContentError:
+ case QNetworkReply::UnknownServerError:
+ case QNetworkReply::ProxyAuthenticationRequiredError:
+  return NetworkFailureKind::Refused;
+ default:
+  return NetworkFailureKind::Other;
+ }
 }
 QJsonObject fetchUpdate(const update::Build& build,const QString& requested,Error& error) {
  // How this installation updates: the system's updater while the package's

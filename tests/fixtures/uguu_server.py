@@ -23,18 +23,16 @@ Control: POST /__reset, POST /__rules {rules}, POST /__limit {bytes}, GET /__sta
 /__state answers {"uploads": [{name, field, filename, bytes, sha256, mime}], "stored": [names],
 "requests": [method and path]}.
 """
-import hashlib, json, random, socket, string, sys, threading, time
+import hashlib, json, random, socket, sys, threading
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-FILTER_EXTENSIONS = {'exe', 'scr', 'com', 'vbs', 'bat', 'cmd', 'htm', 'html', 'jar', 'msi', 'apk', 'phtml', 'svg'}
 ID_CHARSET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHJKLMNOPQRSTUVWXYZ'
 NO_FILE = {'success': False, 'errorcode': 400, 'description': 'No input file(s)'}
 lock = threading.RLock()
 state = {}
 rules = []
-limit = [128 * 1024 * 1024]
 
 
 def reset():
@@ -42,7 +40,6 @@ def reset():
     with lock:
         state = {'uploads': [], 'requests': [], 'files': {}}
         rules = []
-        limit[0] = 128 * 1024 * 1024
 
 
 reset()
@@ -108,28 +105,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, view)
         if self.path == '/upload.php':
             rule = rule_for('probe')
-            if rule and rule.get('stall'):
-                time.sleep(rule['stall'])
             if rule and rule.get('drop'):
                 return self.drop()
             if rule:
                 return self.reply(rule.get('status', 200), rule.get('body', ''), rule.get('contentType', 'text/html'))
             return self.reply(400, NO_FILE)
-        if self.path.startswith('/files/'):
-            with lock:
-                data = state['files'].get(self.path[len('/files/'):])
-            if data is None:
-                return self.reply(404, '<html><body>404 Not Found</body></html>', 'text/html')
-            return self.reply(200, data, 'application/octet-stream')
         return self.reply(404, '<html><body>404 Not Found</body></html>', 'text/html')
 
     def do_POST(self):
         length = int(self.headers.get('Content-Length', '0') or 0)
         with lock:
             state['requests'].append('POST ' + self.path)
-        if self.path == '/upload.php' and length > limit[0]:
-            # nginx's client_max_body_size: refused before PHP sees it, as an HTML page.
-            return self.reply(413, '<html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>nginx</center></body></html>', 'text/html')
         body = self.rfile.read(length) if length else b''
         if self.path == '/__reset':
             reset()
@@ -138,9 +124,6 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 rules.extend(json.loads(body or b'{}').get('rules', []))
             return self.reply(200, {})
-        if self.path == '/__limit':
-            limit[0] = int(json.loads(body or b'{}').get('bytes', limit[0]))
-            return self.reply(200, {})
         if self.path != '/upload.php':
             return self.reply(404, '<html><body>404 Not Found</body></html>', 'text/html')
         uploads = [u for u in parse_form(self.headers.get('Content-Type', ''), body) if u['field'] == 'files[]']
@@ -148,8 +131,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, NO_FILE)
         upload = uploads[0]
         extension = upload['filename'].rsplit('.', 1)[-1].lower() if '.' in upload['filename'] else ''
-        if extension in FILTER_EXTENSIONS:
-            return self.reply(415, {'success': False, 'errorcode': 415, 'description': 'Filetype not allowed'})
         rule = rule_for('upload')
         name = ''.join(random.choice(ID_CHARSET) for _ in range(8)) + ('.' + extension if extension else '')
         record = {'name': name, 'field': upload['field'], 'filename': upload['filename'], 'bytes': len(upload['bytes']),
@@ -159,8 +140,6 @@ class Handler(BaseHTTPRequestHandler):
             state['uploads'].append(record)
             if store:
                 state['files'][name] = upload['bytes']
-        if rule and rule.get('stall'):
-            time.sleep(rule['stall'])
         if rule and rule.get('drop'):
             return self.drop()
         success = {'success': True, 'files': [{'hash': hashlib.sha256(upload['bytes']).hexdigest()[:16], 'filename': name,

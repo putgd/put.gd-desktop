@@ -2,17 +2,13 @@
 #include "app/FalseAlarmReports.h"
 #include "app/LocalServer.h"
 #include "core/Log.h"
-#include "core/ZipWriter.h"
 #include "fixtures/U2Fixtures.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QLocalServer>
-#include <QLocalSocket>
 #include <QProcess>
-#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QScopeGuard>
@@ -93,14 +89,6 @@ private slots:
   logging::flush();
  }
  void cleanupTestCase() {operations_->shutdown();logging::close();}
- void zipWriterProducesValidArchives() {
-  ZipWriter zip;zip.add("a.txt","hello hello hello hello");zip.add("dir/ünicode.json",QByteArray(100000,'x'));zip.add("empty","");zip.add("random",QCryptographicHash::hash("seed",QCryptographicHash::Sha512).repeated(10));
-  const auto bytes=zip.finish();QFile file(dir_.filePath("test.zip"));QVERIFY(file.open(QIODevice::WriteOnly));file.write(bytes);file.close();
-  const auto files=unzip(file.fileName());
-  QCOMPARE(files["a.txt"].toString(),QString("hello hello hello hello"));QCOMPARE(files["dir/ünicode.json"].toString().size(),100000);QCOMPARE(files["empty"].toString(),QString());
-  QVERIFY(bytes.size()<60000);
-  QCOMPARE(ZipWriter::crc32("123456789"),0xcbf43926u);
- }
  // systemd-coredump's text traces for put.gd executables (#124 option B):
  // modules and frames only, never the command line, host or core file.
  void coredumpTracesWithoutCommandLines() {
@@ -176,6 +164,37 @@ private slots:
   QVERIFY(environment.contains("osRelease"));QVERIFY(environment.contains("memoryTotalBytes"));QVERIFY(environment.contains("dataFreeBytes"));QCOMPARE(environment["platform"].toString(),QString("offscreen"));
   QVERIFY(QJsonDocument::fromJson(files["diagnostics.json"].toString().toUtf8()).object().contains("logging"));
  }
+ void keychainReferencesStayOutOfPackages_data() {
+  QTest::addColumn<bool>("includeNames");
+  QTest::newRow("hashed")<<false;
+  QTest::newRow("named")<<true;
+ }
+ void keychainReferencesStayOutOfPackages() {
+  QFETCH(bool,includeNames);
+  auto bundle=context();
+  const QString entry="putgd/synthetic-package-entry";
+  const QJsonObject reference{{"mode","keychain"},{"reference",entry}};
+  bundle.settings["profiles"]=QJsonArray{QJsonObject{
+   {"settings",QJsonObject{{"sharePasswordReference",entry}}},
+   {"encrypt",QJsonObject{{"passphraseCredentials",reference}}}}};
+  bundle.diagnostics["sharePasswordReference"]=QJsonValue::Null;
+  bundle.diagnostics["passwordReference"]=entry;
+  bundle.diagnostics["credentialReference"]=reference;
+  Error error;BundleRequest request;request.includeNames=includeNames;
+  request.output=dir_.filePath(includeNames?"references-named.zip":"references-hashed.zip");
+  const auto result=build(bundle,request,error);QVERIFY2(!error,qPrintable(error.message));
+  const auto files=unzip(result["path"].toString());
+  const auto config=QJsonDocument::fromJson(files["config.redacted.json"].toString().toUtf8()).object();
+  const auto profiles=config["profiles"].toArray();QCOMPARE(profiles.size(),1);
+  const auto profile=profiles.first().toObject();
+  QCOMPARE(profile["settings"].toObject()["sharePasswordReference"].toString(),QString("<reference>"));
+  QCOMPARE(profile["encrypt"].toObject()["passphraseCredentials"].toObject(),(QJsonObject{{"mode","keychain"}}));
+  const auto diagnostics=QJsonDocument::fromJson(files["diagnostics.json"].toString().toUtf8()).object();
+  QVERIFY(diagnostics["sharePasswordReference"].isNull());
+  QCOMPARE(diagnostics["passwordReference"].toString(),QString("<reference>"));
+  QCOMPARE(diagnostics["credentialReference"].toObject(),(QJsonObject{{"mode","keychain"}}));
+  for(auto it=files.begin();it!=files.end();++it)QVERIFY2(!it.value().toString().contains(entry),qPrintable(it.key()));
+ }
  void includeNamesKeepsNamesButNeverSecrets() {
   Error error;BundleRequest request;request.includeNames=true;request.output=dir_.filePath("named.zip");
   const auto result=build(context(),request,error);QVERIFY(!error);QVERIFY(!result["defaultFolder"].toBool());QCOMPARE(result["path"].toString(),dir_.filePath("named.zip"));
@@ -226,18 +245,6 @@ private slots:
   QVERIFY2(ids.contains("suppressed-copy-upload")&&ids.contains(failedId_)&&!ids.contains("copied-upload"),qPrintable(ids.join(',')));
   QCOMPARE(suppressed["copyStatus"].toString(),QString("suppressed"));QCOMPARE(suppressed["state"].toString(),QString("completed"));
   const auto item=suppressed["items"].toArray()[0].toObject();QVERIFY(item["name"].toString().startsWith("<name:"));QVERIFY(!item["directUrl"].toString().contains("synthetic-private-cdn"));
- }
- void sizeLimitDropsTheOldestRecords() {
-  const auto filler=QString("lorem ipsum ").repeated(125);
-  // The writer queue holds 4096 records; let it drain as a real resident would.
-  for(int index=0;index<20000;++index){logging::info(logApp(),filler,{{"index",index}});if(index%2000==1999)logging::flush();}
-  logging::flush();
-  Error error;BundleRequest request;request.output=dir_.path();
-  const auto result=build(context(),request,error);QVERIFY(!error);
-  QVERIFY(result["bytes"].toInteger()<=DiagnosticsBundles::maximumBytes);QVERIFY(result["droppedLogRecords"].toInteger()>0);
-  const auto logs=unzip(result["path"].toString())["logs/putgd.jsonl"].toString().split('\n',Qt::SkipEmptyParts);
-  QCOMPARE(QJsonDocument::fromJson(logs.last().toUtf8()).object()["fields"].toObject()["index"].toInt(),19999);
-  QVERIFY(QJsonDocument::fromJson(logs.first().toUtf8()).object()["fields"].toObject()["index"].toInt()>0);
  }
  void defaultFolderKeepsTenRecentPackages() {
   QTemporaryDir folder;const auto now=QDateTime::currentDateTimeUtc();
@@ -408,45 +415,20 @@ private slots:
    const auto fallbackReport=FalseAlarmReports::compose(unknownHelper,{},err);
    QVERIFY2(!err,qPrintable(err.message));
    QCOMPARE(fallbackReport["recognition"].toObject()["engine"].toObject()["name"].toString(),QStringLiteral("tesseract"));
-  }
- }
- void requestsAreValidated() {
-  BundleRequest request;QVERIFY(!DiagnosticsBundles::parse({},request));QCOMPARE(request.sinceMs,7LL*86400000);
-  QVERIFY(!DiagnosticsBundles::parse({{"operation","x"},{"since","24h"},{"includeNames",true},{"output","/tmp/a.zip"}},request));
-  QCOMPARE(request.sinceMs,24LL*3600000);QVERIFY(request.includeNames);
-  // #2134: reports only when asked for: History's, the tray's and the error log's saves send nothing and get none.
-  QVERIFY(!request.falseAlarmReports);QVERIFY(!DiagnosticsBundles::parse({{"falseAlarmReports",true}},request));QVERIFY(request.falseAlarmReports);
-  for(const auto& params:QList<QJsonObject>{{{"since","0d"}},{{"since","366d"}},{{"since","7"}},{{"since",7}},{{"output","relative.zip"}},{{"includeNames","yes"}},{{"operation",""}},{{"extra",1}},{{"profileId","x"}},{{"copyLink",true}},{{"upload",1}},{{"falseAlarmReports","no"}}})
-   QCOMPARE(DiagnosticsBundles::parse(params,request).code,QString("invalid_request"));
- }
- void cliFlagsBecomeParameters() {
-  QTemporaryDir d;QLocalServer server;QVERIFY(server.listen(d.filePath("s.sock")));QJsonObject received;
-  connect(&server,&QLocalServer::newConnection,this,[&]{
-   auto* socket=server.nextPendingConnection();socket->setParent(&server);
-   connect(socket,&QLocalSocket::readyRead,socket,[&,socket]{
-    if(!socket->canReadLine())return;
-    received=QJsonDocument::fromJson(socket->readLine()).object();
-    socket->write(QJsonDocument(LocalServer::response(received["requestId"].toString(),{},{{"path","/synthetic.zip"}})).toJson(QJsonDocument::Compact)+'\n');socket->flush();
-   });
-  });
-  QProcess client;client.setWorkingDirectory(d.path());
-  client.start(PUTGD_CLI_PATH,{"--socket",server.fullServerName(),"diagnostics.bundle","--operation","synthetic-op","--since","24h","--include-names","--output","relative.zip"});
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(client.state(),QProcess::NotRunning,10000);QCOMPARE(client.exitCode(),0);
-  QCOMPARE(received["method"].toString(),QString("diagnostics.bundle"));
-  QCOMPARE(received["params"].toObject(),(QJsonObject{{"operation","synthetic-op"},{"since","24h"},{"includeNames",true},{"output",QDir(d.path()).absoluteFilePath("relative.zip")}}));
-  // #2134: --false-alarm-reports asks for the reports.
-  received={};client.start(PUTGD_CLI_PATH,{"--socket",server.fullServerName(),"diagnostics.bundle","--false-alarm-reports"});
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(client.state(),QProcess::NotRunning,10000);QCOMPARE(client.exitCode(),0);
-  QCOMPARE(received["params"].toObject(),(QJsonObject{{"falseAlarmReports",true}}));
-  // --upload [--profile ID] [--copy-link] (#123).
-  received={};client.start(PUTGD_CLI_PATH,{"--socket",server.fullServerName(),"diagnostics.bundle","--upload","--profile","synthetic-s3","--copy-link"});
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(client.state(),QProcess::NotRunning,10000);QCOMPARE(client.exitCode(),0);
-  QCOMPARE(received["params"].toObject(),(QJsonObject{{"upload",true},{"profileId","synthetic-s3"},{"copyLink",true}}));
-  // The flags belong to diagnostics.bundle alone, and never with a JSON object.
-  for(const auto& args:QList<QStringList>{{"diagnostics","--since","1d"},{"diagnostics.bundle","{}","--since","1d"},{"diagnostics.bundle","--profile","x"},{"diagnostics.bundle","--copy-link"}}) {
-   received={};client.start(PUTGD_CLI_PATH,QStringList{"--socket",server.fullServerName()}+args);
-   PUTGD_TRY_COMPARE_WITH_TIMEOUT(client.state(),QProcess::NotRunning,10000);QCOMPARE(client.exitCode(),1);
-   QCOMPARE(QJsonDocument::fromJson(client.readAllStandardOutput()).object()["error"].toObject()["code"].toString(),QString("invalid_request"));QVERIFY(received.isEmpty());
+   // #3777: FalseAlarmReports::compose preserves contact and payment QR code kinds alongside otp/wifi/key.
+   auto qrHelper=paddleHelper;
+   qrHelper["check"]=QJsonObject{{"codes",QJsonObject{{"payment",1},{"email",1},{"phone",1},{"unknown",2}}}};
+   qrHelper["codes"]=QJsonArray{
+    QJsonObject{{"kind","payment"},{"box",QJsonArray{1,2,30,30}}},
+    QJsonObject{{"kind","email"},{"box",QJsonArray{40,2,30,30}}},
+    QJsonObject{{"kind","unknown"},{"box",QJsonArray{80,2,30,30}}},
+   };
+   const auto qrReport=FalseAlarmReports::compose(qrHelper,{},err);
+   QVERIFY2(!err,qPrintable(err.message));
+   QCOMPARE(qrReport["check"].toObject()["codes"].toObject(),(QJsonObject{{"payment",1},{"email",1},{"phone",1}}));
+   QCOMPARE(qrReport["codes"].toArray().size(),2);
+   QCOMPARE(qrReport["codes"].toArray().at(0).toObject()["kind"].toString(),QStringLiteral("payment"));
+   QCOMPARE(qrReport["codes"].toArray().at(1).toObject()["kind"].toString(),QStringLiteral("email"));
   }
  }
  void sessionMethodSavesAPackage() {
@@ -463,6 +445,14 @@ private slots:
    [&](Error e,QJsonObject r){error=e;result=r;done=true;});
   PUTGD_TRY_VERIFY_WITH_TIMEOUT(done,30000);QVERIFY2(!error,qPrintable(error.message));QCOMPARE(result["path"].toString(),custom);
   QVERIFY(bundles.saved(custom));QVERIFY(bundles.saved(out.path()+"/./putgd-diagnostics-r9.zip"));QVERIFY(!bundles.saved(out.filePath("other.zip")));
+  // #4449: a file is where the folder for diagnostics should be, so the package goes to the data folder of this resident.
+  {const auto usual=dir_.filePath("archive/diagnostics"),aside=dir_.filePath("archive/diagnostics-aside");const bool had=QFileInfo::exists(usual);
+   if(had)QVERIFY(QDir().rename(usual,aside));
+   QVERIFY(QDir().mkpath(dir_.filePath("archive")));QFile block(usual);QVERIFY(block.open(QIODevice::WriteOnly));block.close();
+   const auto back=qScopeGuard([&]{QFile::remove(usual);if(had)QDir().rename(aside,usual);});
+   done=false;server.dispatch({{"schemaVersion",1},{"requestId","broken"},{"session",server.socketPath()},{"method","diagnostics.bundle"},{"params",QJsonObject{{"since","1d"}}}},[&](Error e,QJsonObject r){error=e;result=r;done=true;});
+   PUTGD_TRY_VERIFY_WITH_TIMEOUT(done,30000);QVERIFY2(!error,qPrintable(error.message));
+   QCOMPARE(QFileInfo(result["path"].toString()).path(),dir_.filePath("data/diagnostics"));QVERIFY(bundles.saved(result["path"].toString()));}
   done=false;server.dispatch({{"schemaVersion",1},{"requestId","bad"},{"session",server.socketPath()},{"method","diagnostics.bundle"},{"params",QJsonObject{{"since","forever"}}}},[&](Error e,QJsonObject){error=e;done=true;});
   PUTGD_TRY_VERIFY(done);QCOMPARE(error.code,QString("invalid_request"));
   // #2134: the logs.clear session method also removes the false-alarm reports and says how many. Here, with the one

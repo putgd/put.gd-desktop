@@ -42,10 +42,16 @@ lines during `upload`, then one `{"ok":true,"result":...}` or
 `{"ok":false,"error":{"code":...,"message":...,"details":{}}}` line.
 Auth URLs are transient UI events. Errors are generic, never provider exception
 text. Secrets and account names never appear on the command line. The required
-`PUTGD_PROTON_DATA_DIR` is an owned, private, real directory. Timeout defaults
-to 120 seconds and is bounded to 1–86,400 seconds (24 hours); login can use 600 seconds.
-Deadline errors carry a generic reason and the request budget. A deadline after
-mutation dispatch preserves `unknown`; cancellation is distinguished from expiry.
+`PUTGD_PROTON_DATA_DIR` is an owned, private, real directory. Timeout defaults to 120 seconds and is bounded to 1–86,400 seconds (24 hours);
+login can use 600 seconds. For `upload` only, both put.gd and the helper count
+the stall limit (`max(requestTimeoutMs, 300000)` ms) from the last strictly
+increasing `bytesTransferred` (ignoring repeats and rollbacks), and switch once
+to the finalizing limit (`max(requestTimeoutMs, 300000)` ms) when the SDK sends
+its revision commit (`PUT /drive/v2/volumes/:v/files/:f/revisions/:r`). All
+other requests keep their whole-request deadline. Deadline errors carry a
+generic reason, the active budget (and `phase:"finalizing"` during commit), and
+a truthful message. A deadline after mutation dispatch preserves `unknown`;
+cancellation is distinguished from expiry.
 
 `--session` answers several requests for one account from one process, a JSON
 line each (the same 128 KiB bound), until the caller closes stdin. It accepts
@@ -287,7 +293,7 @@ Every request carries `schemaVersion:1`, `method`, and `destination` containing
 service are fixed. No plaintext credential store is supported.
 
 Methods: `connect`, `inspectAccount`, `createFolder`, `storeSharePassword`,
-`checkName`, `upload`, `stat`, `reconcile`, `share`, `remove`.
+`checkName`, `upload`, `stat`, `reconcile`, `share`, `remove`, `forgetCredentials`.
 Account inspection lists only top-level MyFiles folders. Folder creation takes
 `options.name` and creates directly under MyFiles. File operations require
 configured root/folder UIDs and a folder equal to MyFiles or its direct child.
@@ -319,6 +325,14 @@ reference holding anything else answers `reference_in_use`, and the helper told
 `sessionRetry` saves under a new `putgd/proton/link/<uuid>` reference and returns
 it, which Settings stores. The leftover entry stays, holding nothing readable.
 
+`forgetCredentials` is for a destination about to be removed (#3151). It ends
+put.gd's session at Proton, waiting 20 seconds at most, and deletes the login and
+the link password named in `options.passwordReference` from the keychain. It
+answers `{deleted:true,revoked}`; `revoked:false` means that Proton didn't confirm
+the sign-out, and the entries are gone all the same. With no login there it
+answers `authentication_required`, and the application checks whether a locked
+keychain hides it. The caller leaves out what another destination still uses.
+
 Upload accepts only `condition:"absent"`, plus `candidate`, `publicationId`,
 and `artifact:{path,name,mime,bytes,sha256}`. It hashes and streams the same open
 regular file, rejects a final symlink, and provides expected size/SHA-1 to the
@@ -331,8 +345,10 @@ Upload progress uses the SDK's callback and a bounded reporter with one pending
 stdout write and one replaceable latest event. It drains before final completion.
 The pinned SDK reports encrypted transfer traffic, can roll back during retries,
 and supplies no matching total. The helper leaves `bytesTotal` absent rather
-than dividing by plaintext artifact size. It exposes preparing/uploading phases;
-there is no public SDK commit-start callback from which to infer finalizing.
+than dividing by plaintext artifact size. It exposes preparing, uploading and
+finalizing phases, emitting `finalizing` once when the SDK sends its revision
+commit request (`PUT /drive/v2/volumes/:v/files/:f/revisions/:r`) after all
+blocks have finished uploading.
 Progress never supplies receipt identities or establishes publication.
 
 Stat takes the receipt; reconciliation takes the original candidate,

@@ -1,5 +1,6 @@
 #include "KdeScreencast.h"
 #include "DebugLog.h"
+#include "KdeRegionPlan.h"
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
@@ -27,6 +28,13 @@ struct KdeScreencast::Impl {
     Done done;
     Stream pending;
     bool lostSignalled = false;
+    static bool isTurned(const Output& output) {
+        return output.transform == WL_OUTPUT_TRANSFORM_90 || output.transform == WL_OUTPUT_TRANSFORM_270 ||
+               output.transform == WL_OUTPUT_TRANSFORM_FLIPPED_90 || output.transform == WL_OUTPUT_TRANSFORM_FLIPPED_270;
+    }
+    static double outputScale(const Output& output) {
+        return inferKdeOutputScale(output.mode, output.logical.size(), isTurned(output));
+    }
     explicit Impl(KdeScreencast& owner) : q(owner) {}
     static void logical_position(void* data, zxdg_output_v1*, int32_t x, int32_t y) { auto* o = static_cast<Output*>(data); o->logical.moveTopLeft({x, y}); }
     static void logical_size(void* data, zxdg_output_v1*, int32_t w, int32_t h) { auto* o = static_cast<Output*>(data); o->logical.setSize({w, h}); }
@@ -126,6 +134,27 @@ bool KdeScreencast::available(QJsonObject& facts, QString* reason) {
     return true;
 }
 
+QList<CaptureFrame> KdeScreencast::outputFrames() {
+    QList<CaptureFrame> frames;
+    if (!d_->connect()) return frames;
+    if (d_->display && !d_->stream && !d_->done) wl_display_roundtrip(d_->display);
+    for (const auto* o : std::as_const(d_->outputs)) {
+        if (o->name.isEmpty() || o->logical.isEmpty()) continue;
+        const QSize phys = kdeOutputPhysicalSize(o->mode, Impl::isTurned(*o));
+        const double density = phys.isValid() ? Impl::outputScale(*o) : 0.0;
+        CaptureFrame frame;
+        frame.identity = o->name;
+        frame.logicalRect = o->logical;
+        frame.rotation = (o->transform % 4) * 90;
+        if (phys.isValid() && std::isfinite(density) && density > 0.0) {
+            frame.density = density;
+            frame.nativeRect = QRect(QPoint(qRound(o->logical.x() * density), qRound(o->logical.y() * density)), phys);
+        }
+        frames.append(std::move(frame));
+    }
+    return frames;
+}
+
 void KdeScreencast::streamOutput(const QString& name, Done done, bool pointerHidden) {
     QJsonObject facts;
     QString reason;
@@ -134,29 +163,19 @@ void KdeScreencast::streamOutput(const QString& name, Done done, bool pointerHid
     Impl::Output* chosen = nullptr;
     for (auto* output : std::as_const(d_->outputs)) if (name.isEmpty() || output->name == name) { chosen = output; break; }
     if (!chosen) { done({"recording_target", putgd::strings::record::failure::monitor_missing(), {{"identity", name}}}, {}); return; }
-    d_->pending = {0, chosen->logical, chosen->name};
+    const QSize phys = kdeOutputPhysicalSize(chosen->mode, Impl::isTurned(*chosen));
+    d_->pending = {0, chosen->logical, chosen->name, phys, {}};
+    if (phys.isValid()) {
+        debugLog(QStringLiteral("kde screencast: output %1 logical %2,%3 %4x%5 physical %6x%7, pointer %8")
+                     .arg(chosen->name)
+                     .arg(chosen->logical.x()).arg(chosen->logical.y())
+                     .arg(chosen->logical.width()).arg(chosen->logical.height())
+                     .arg(phys.width()).arg(phys.height())
+                     .arg(pointerHidden ? "hidden" : "embedded"));
+    }
     d_->done = std::move(done);
     d_->stream = zkde_screencast_unstable_v1_stream_output(d_->screencast, chosen->native, Impl::pointerMode(pointerHidden));
     d_->listen(d_->stream);
-}
-
-double KdeScreencast::regionScale(const QRect& logical) {
-    QJsonObject facts;
-    if (!available(facts)) return 1.0;
-    if (d_->screencastVersion >= 5) return 0.0;
-    // The output under the region's centre, else the one sharing most of it.
-    const Impl::Output* chosen = nullptr;
-    qint64 best = 0;
-    for (const auto* output : std::as_const(d_->outputs)) {
-        if (output->logical.contains(logical.center())) { chosen = output; break; }
-        const QRect piece = output->logical.intersected(logical);
-        if (qint64(piece.width()) * piece.height() > best) { best = qint64(piece.width()) * piece.height(); chosen = output; }
-    }
-    if (!chosen || chosen->logical.width() < 1 || chosen->mode.isEmpty()) return 1.0;
-    // A turned output's mode is its panel's: width and height change places.
-    const bool turned = chosen->transform == WL_OUTPUT_TRANSFORM_90 || chosen->transform == WL_OUTPUT_TRANSFORM_270 || chosen->transform == WL_OUTPUT_TRANSFORM_FLIPPED_90 || chosen->transform == WL_OUTPUT_TRANSFORM_FLIPPED_270;
-    const double scale = double(turned ? chosen->mode.height() : chosen->mode.width()) / chosen->logical.width();
-    return scale >= 0.5 && scale <= 8.0 ? scale : 1.0;
 }
 
 void KdeScreencast::streamRegion(const QRect& logical, Done done, bool pointerHidden, bool outputScale) {
@@ -164,10 +183,66 @@ void KdeScreencast::streamRegion(const QRect& logical, Done done, bool pointerHi
     QString reason;
     if (!available(facts, &reason)) { done({"recording_unsupported", putgd::strings::record::kde_screencast::kwin_screen_casting_is_unavailable_reason(reason), {}}, {}); return; }
     if (d_->done || d_->stream) { done({"recording_state", putgd::strings::record::kde_screencast::a_kwin_screen_cast_is(), {}}, {}); return; }
-    d_->pending = {0, logical, {}};
+    d_->pending = {0, logical, {}, {}, {}};
     d_->done = std::move(done);
-    const double scale = outputScale ? regionScale(logical) : 1.0;
-    if (outputScale) debugLog(QStringLiteral("kde screencast: region at scale %1 (0 = KWin's choice), pointer %2").arg(scale).arg(pointerHidden ? "hidden" : "embedded"));
+    if (outputScale) {
+        const bool kwinChooses = d_->screencastVersion >= 5;
+        std::vector<KdeOutputInfo> infos;
+        infos.reserve(size_t(d_->outputs.size()));
+        for (const auto* o : std::as_const(d_->outputs)) {
+            const QSize phys = kdeOutputPhysicalSize(o->mode, Impl::isTurned(*o));
+            const double inferred = Impl::outputScale(*o);
+            const double effective = kwinChooses ? inferred : wl_fixed_to_double(wl_fixed_from_double(inferred));
+            infos.push_back({o->logical, phys, effective});
+        }
+        if (const auto selected = planKdeRegionForOutputs(logical, infos, kwinChooses)) {
+            const Impl::Output* chosen = d_->outputs[selected->outputIndex];
+            const KdeRegionPlan& plan = selected->plan;
+            const double sendScale = kwinChooses ? 0.0 : Impl::outputScale(*chosen);
+            d_->pending.streamSize = plan.streamSize;
+            d_->pending.crop = plan.crop;
+            const QString cropText = plan.crop.isValid()
+                ? QStringLiteral("%1,%2 %3x%4").arg(plan.crop.x()).arg(plan.crop.y()).arg(plan.crop.width()).arg(plan.crop.height())
+                : QStringLiteral("none");
+            if (plan.useOutput) {
+                d_->pending.output = chosen->name;
+                debugLog(QStringLiteral("kde screencast: region %1,%2 %3x%4 via output (%5x%6) crop %7 scale %8, pointer %9")
+                             .arg(logical.x()).arg(logical.y()).arg(logical.width()).arg(logical.height())
+                             .arg(plan.streamSize.width()).arg(plan.streamSize.height()).arg(cropText)
+                             .arg(selected->scale, 0, 'f', 4).arg(pointerHidden ? "hidden" : "embedded"));
+                d_->stream = zkde_screencast_unstable_v1_stream_output(d_->screencast, chosen->native, Impl::pointerMode(pointerHidden));
+                d_->listen(d_->stream);
+                return;
+            }
+            debugLog(QStringLiteral("kde screencast: region %1,%2 %3x%4 aligned %5,%6 %7x%8 (%9x%10) crop %11 scale %12 (asked %13), pointer %14")
+                         .arg(logical.x()).arg(logical.y()).arg(logical.width()).arg(logical.height())
+                         .arg(plan.streamLogical.x()).arg(plan.streamLogical.y()).arg(plan.streamLogical.width()).arg(plan.streamLogical.height())
+                         .arg(plan.streamSize.width()).arg(plan.streamSize.height()).arg(cropText)
+                         .arg(selected->scale, 0, 'f', 4).arg(sendScale).arg(pointerHidden ? "hidden" : "embedded"));
+            d_->stream = zkde_screencast_unstable_v1_stream_region(d_->screencast, plan.streamLogical.x(), plan.streamLogical.y(),
+                                                                   uint32_t(plan.streamLogical.width()), uint32_t(plan.streamLogical.height()),
+                                                                   wl_fixed_from_double(sendScale), Impl::pointerMode(pointerHidden));
+            d_->listen(d_->stream);
+            return;
+        }
+        // Fallback when no single aligned output plan applies (spanning outputs,
+        // sub-100% output on v5+, or overlapping higher-scale output): predict
+        // KWin's stream texture size so recordings still crop odd physical axes
+        // to even dimensions and set the true physical canvas.
+        const double sendScale = kwinChooses ? 0.0 : kdeRegionKwinScale(logical, infos);
+        const double effectiveScale = kwinChooses
+            ? kdeRegionKwinScale(logical, infos)
+            : wl_fixed_to_double(wl_fixed_from_double(sendScale));
+        d_->pending.streamSize = kdeFallbackRegionSize(logical, effectiveScale);
+        debugLog(QStringLiteral("kde screencast: region %1,%2 %3x%4 fallback (%5x%6) scale %7 (asked %8), pointer %9")
+                     .arg(logical.x()).arg(logical.y()).arg(logical.width()).arg(logical.height())
+                     .arg(d_->pending.streamSize.width()).arg(d_->pending.streamSize.height())
+                     .arg(effectiveScale, 0, 'f', 4).arg(sendScale).arg(pointerHidden ? "hidden" : "embedded"));
+        d_->stream = zkde_screencast_unstable_v1_stream_region(d_->screencast, logical.x(), logical.y(), uint32_t(logical.width()), uint32_t(logical.height()), wl_fixed_from_double(sendScale), Impl::pointerMode(pointerHidden));
+        d_->listen(d_->stream);
+        return;
+    }
+    const double scale = 1.0;
     d_->stream = zkde_screencast_unstable_v1_stream_region(d_->screencast, logical.x(), logical.y(), uint32_t(logical.width()), uint32_t(logical.height()), wl_fixed_from_double(scale), Impl::pointerMode(pointerHidden));
     d_->listen(d_->stream);
 }
@@ -177,7 +252,18 @@ void KdeScreencast::streamWindow(const QString& uuid, const QRect& logical, Done
     QString reason;
     if (!available(facts, &reason)) { done({"recording_unsupported", putgd::strings::record::kde_screencast::kwin_screen_casting_is_unavailable_reason(reason), {}}, {}); return; }
     if (d_->done || d_->stream) { done({"recording_state", putgd::strings::record::kde_screencast::a_kwin_screen_cast_is(), {}}, {}); return; }
-    d_->pending = {0, logical, putgd::strings::record::kde_screencast::window_uuid(uuid)};
+    std::vector<KdeOutputInfo> infos;
+    infos.reserve(size_t(d_->outputs.size()));
+    for (const auto* o : std::as_const(d_->outputs))
+        infos.push_back({o->logical, kdeOutputPhysicalSize(o->mode, Impl::isTurned(*o)), Impl::outputScale(*o)});
+    const double scale = kdeWindowOutputScale(logical, infos);
+    d_->pending = {0, logical, putgd::strings::record::kde_screencast::window_uuid(uuid), {}, {}, scale};
+    if (scale > 0.0) {
+        debugLog(QStringLiteral("kde screencast: window %1 logical %2,%3 %4x%5 scale %6, pointer %7")
+                     .arg(uuid)
+                     .arg(logical.x()).arg(logical.y()).arg(logical.width()).arg(logical.height())
+                     .arg(scale, 0, 'f', 4).arg(pointerHidden ? "hidden" : "embedded"));
+    }
     d_->done = std::move(done);
     d_->stream = zkde_screencast_unstable_v1_stream_window(d_->screencast, uuid.toUtf8().constData(), Impl::pointerMode(pointerHidden));
     d_->listen(d_->stream);

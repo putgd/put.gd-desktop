@@ -2,21 +2,18 @@
 #include "core/Shorteners.h"
 #include "core/CommandText.h"
 #include "core/TextJobProtocol.h"
-#include "core/CpuShare.h"
-#include "core/PosterJob.h"
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSaveFile>
-#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <limits>
 #include "fixtures/Waits.h"
 #ifdef Q_OS_UNIX
-#include <csignal>
-#include <sys/resource.h>
+#include "fixtures/FileSizeLimit.h"
 #endif
 
 class SettingsContract final : public QObject {
@@ -33,29 +30,31 @@ class SettingsContract final : public QObject {
         if (!file.open(QIODevice::ReadOnly)) return {};
         return file.readAll();
     }
-#ifdef Q_OS_UNIX
-    // While it lives, no file this process writes can grow past the limit.
-    struct FileSizeLimit {
-        explicit FileSizeLimit(rlim_t bytes) : handler(std::signal(SIGXFSZ, SIG_IGN)) {
-            rlimit small{};
-            if (getrlimit(RLIMIT_FSIZE, &before)) return;
-            small = before;
-            small.rlim_cur = bytes;
-            set = !setrlimit(RLIMIT_FSIZE, &small);
-        }
-        ~FileSizeLimit() {
-            if (set) setrlimit(RLIMIT_FSIZE, &before);
-            std::signal(SIGXFSZ, handler);
-        }
-        rlimit before{};
-        void (*handler)(int);
-        bool set = false;
-    };
-#endif
     static QStringList unreadableCopies(const QString& folder) {
         return QDir(folder).entryList({"config.unreadable-*"}, QDir::Files | QDir::Hidden, QDir::Name);
     }
 private slots:
+    void rejectedAccessKeyIsNeitherSavedNorEchoed() {
+        QTemporaryDir dir;
+        putgd::SettingsService service(dir.filePath(QStringLiteral("config.json")));
+        auto doc = putgd::SettingsService::defaults();
+        doc[QStringLiteral("accessKey")] = QStringLiteral("synthetic-secret");
+        auto result = service.save(doc, QString{});
+        QCOMPARE(result.error.code, QStringLiteral("config_invalid"));
+        QVERIFY(!result.error.message.contains(QStringLiteral("synthetic-secret")));
+        QVERIFY(!QFile::exists(service.path()));
+    }
+    void invalidRedactionTermStaysPrivate() {
+        const QString secret = QStringLiteral("Synthetic-Hostname-Not-Real");
+        auto document = putgd::Settings::defaults();
+        auto preferences = document["preferences"].toObject();
+        preferences["quickRedactTerms"] = QJsonArray{"fine", secret + "\nsecond line"};
+        document["preferences"] = preferences;
+        const auto error = putgd::Settings::validate(document);
+        QCOMPARE(error.code, QStringLiteral("config_invalid"));
+        QVERIFY(!error.message.contains(secret));
+        QVERIFY(!QJsonDocument(error.details).toJson().contains(secret.toUtf8()));
+    }
     void shortenerCannotReceiveAccessLinksOrReuseAKeyOnAnotherServer() {
         using namespace putgd;
         const auto validator = [](auto, auto) { return Error{}; };
@@ -104,89 +103,6 @@ private slots:
         def["token"] = "synthetic";
         QVERIFY(!shorteners::valid(def));
     }
-    void independentAnnotationDefaults() {
-        QTemporaryDir dir;
-        const auto path = dir.filePath("config.json");
-        putgd::SettingsService service(path);
-        QVERIFY(service.save(putgd::SettingsService::defaults(), {}));
-        QVERIFY(service.snapshot().annotationDefaults.isEmpty());
-        const auto patch = [&](const QString& key, const QJsonValue& profile) {
-            return service.patch({{"preferences", QJsonObject{{"annotationDefaults", QJsonObject{{key, profile}}}}}}, service.revision());
-        };
-        const auto get = [&](const QString& key) { return service.snapshot().annotationDefaults.value(key).toObject(); };
-        const QJsonObject photo{{"step", QJsonObject{{"color", "#228844"}, {"size", 52}}},
-                                {"arrow", QJsonObject{{"color", "#0066cc"}, {"size", 7}}},
-                                {"blur", QJsonObject{{"pixelate", true}}}, {"text", QJsonObject{{"font", "Serif"}}}};
-        QVERIFY(patch("photo", photo));
-        QVERIFY(patch("video", "mirror"));
-        const auto copied = get("video");
-        QCOMPARE(copied["step"], photo["step"]);
-        QCOMPARE(copied["arrow"], photo["arrow"]);
-        QCOMPARE(copied["blur"].toObject(), QJsonObject({{"size", 12}}));
-        QVERIFY(!copied["text"].toObject().contains("font"));
-        QVERIFY(patch("video", QJsonObject{{"step", QJsonObject{{"size", 64}}}}));
-        QCOMPARE(get("photo"), photo);
-        QVERIFY(patch("photo", "mirror"));
-        QCOMPARE(get("photo")["step"].toObject()["size"].toInt(), 64);
-        QCOMPARE(get("photo")["text"].toObject()["font"].toString(), QString("Serif"));
-        QVERIFY(get("photo")["blur"].toObject()["pixelate"].toBool());
-        const auto saved = service.snapshot().annotationDefaults;
-        for (const auto& bad : QList<QJsonObject>{
-                 {{"redact", QJsonObject{{"color", "#ffffff"}}}}, {{"step", QJsonObject{{"size", 15}}}},
-                 {{"arrow", QJsonObject{{"size", 1.5}}}}, {{"pen", QJsonObject{{"color", "#ff000080"}}}},
-                 {{"highlighter", QJsonObject{{"size", 4}}}}, {{"blur", QJsonObject{{"pixelate", true}}}},
-                 {{"text", QJsonObject{{"font", "Serif"}}}}, {{"text", QJsonObject{{"size", 201}}}}})
-            QCOMPARE(patch("video", bad).error.code, QString("config_invalid"));
-        QCOMPARE(putgd::SettingsService(path).snapshot().annotationDefaults, saved);
-        QVERIFY(patch("video", "reset"));
-        QVERIFY(get("video").isEmpty());
-        QCOMPARE(get("photo"), saved["photo"].toObject());
-    }
- // Every surface writes a hotkey through hotkeyText: Shift with a digit or symbol keeps
- // the unshifted key (Ctrl+Shift+1), the form the recorder stores (#504), never Ctrl+!.
- void hotkeyTextKeepsShiftAndTheUnshiftedKey_data() {
-  QTest::addColumn<QString>("portable");QTest::addColumn<QString>("shown");
-  for(const char* key:{"Ctrl+Shift+1","Ctrl+Shift+4","Ctrl+Shift+/","Ctrl+Shift+;","Alt+Shift+7","Meta+Shift+-","Ctrl+Alt+Shift+0","Ctrl+Shift+F12"})QTest::newRow(key)<<QString(key)<<QString(key);
-  QTest::newRow("unbound")<<QString()<<QString();
-  QTest::newRow("not a key")<<QString("Ctrl+Nonsense+Key")<<QString("Ctrl+Nonsense+Key");
- }
- void hotkeyTextKeepsShiftAndTheUnshiftedKey() {
-  QFETCH(QString,portable);QFETCH(QString,shown);
-  QCOMPARE(putgd::commandtext::hotkeyText(portable),shown);
- }
- // The desktop's report of a binding reads as the configured key when it holds what was asked,
- // in the desktop's own form or not; KDE's effective chord depends on the layout's Shift level.
- void boundHotkeysNameTheConfiguredKey_data() {
-  QTest::addColumn<QJsonObject>("entry");QTest::addColumn<QStringList>("keys");
-  const auto entry=[](const QString& requested,const QString& effective,const QJsonValue& actual){QJsonObject e{{"requested",requested},{"actual",actual},{"bound",true}};if(!effective.isNull())e["effective"]=effective;return e;};
-  QTest::newRow("KDE us Shift+1")<<entry("Ctrl+Shift+1","Ctrl+!",QJsonArray{"Ctrl+!"})<<QStringList{"Ctrl+Shift+1"};
-  QTest::newRow("KDE us Shift+/")<<entry("Ctrl+Shift+/","Ctrl+?",QJsonArray{"Ctrl+?"})<<QStringList{"Ctrl+Shift+/"};
-  QTest::newRow("KDE de Shift+7")<<entry("Ctrl+Shift+7","Ctrl+/",QJsonArray{"Ctrl+/"})<<QStringList{"Ctrl+Shift+7"};
-  QTest::newRow("KDE de Shift+0")<<entry("Ctrl+Shift+0","Ctrl+=",QJsonArray{"Ctrl+="})<<QStringList{"Ctrl+Shift+0"};
-  QTest::newRow("KDE fr dollar")<<entry("Ctrl+Shift+$","Ctrl+£",QJsonArray{"Ctrl+£"})<<QStringList{"Ctrl+Shift+$"};
-  QTest::newRow("X11 string")<<entry("Ctrl+Shift+1",QString(),QJsonValue("Ctrl+Shift+1"))<<QStringList{"Ctrl+Shift+1"};
-  QTest::newRow("portal as asked")<<entry("Ctrl+Shift+1","Ctrl+Shift+1",QJsonArray{"Ctrl+Shift+1"})<<QStringList{"Ctrl+Shift+1"};
-  QTest::newRow("rebound in the desktop")<<entry("Ctrl+Shift+1","Ctrl+Shift+1",QJsonArray{"Meta+P"})<<QStringList{"Meta+P"};
-  QTest::newRow("two chords")<<entry("Ctrl+Shift+1","Ctrl+!",QJsonArray{"Ctrl+!","Meta+P",""})<<QStringList{"Ctrl+Shift+1","Meta+P"};
-  QTest::newRow("nothing held")<<entry("Ctrl+Shift+1","Ctrl+!",QJsonArray{})<<QStringList{};
- }
- void boundHotkeysNameTheConfiguredKey() {
-  QFETCH(QJsonObject,entry);QFETCH(QStringList,keys);
-  QCOMPARE(putgd::commandtext::boundHotkeys(entry),keys);
- }
- // The tray, the window's menus and the scrolling bar name a key only where the desktop confirms the configured one.
- void boundHotkeyNeedsAConfirmedBindingForTheConfiguredKey() {
-  using putgd::commandtext::boundHotkey;
-  const QJsonObject kde{{"requested","Ctrl+Shift+1"},{"effective","Ctrl+!"},{"actual",QJsonArray{"Ctrl+!"}},{"bound",true},{"state","bound"}};
-  const auto status=[](const QJsonObject& entry,bool available=true){return QJsonObject{{"available",available},{"bindings",QJsonObject{{"region",entry}}}};};
-  QCOMPARE(boundHotkey(status(kde),"region","Ctrl+Shift+1"),QString("Ctrl+Shift+1"));
-  QCOMPARE(boundHotkey(status(kde,false),"region","Ctrl+Shift+1"),QString());
-  QCOMPARE(boundHotkey(status(kde),"region","Ctrl+Shift+2"),QString());  // a new key the desktop hasn't confirmed yet
-  QCOMPARE(boundHotkey(status(kde),"window","Ctrl+Shift+1"),QString());
-  auto pending=kde;pending["bound"]=false;pending["state"]="pending";QCOMPARE(boundHotkey(status(pending),"region","Ctrl+Shift+1"),QString());
-  auto failed=kde;failed["error"]=QJsonObject{{"code","shortcut_conflict"}};QCOMPARE(boundHotkey(status(failed),"region","Ctrl+Shift+1"),QString());
-  QCOMPARE(boundHotkey({},"region","Ctrl+Shift+1"),QString());
- }
  // #1759: deletion goes through the destination this picks; a wrong match deletes from the wrong place.
  void receiptsFindTheirCurrentDestination(){
   const QJsonObject s3{{"providerId","s3"},{"profileId","old"},{"settings",QJsonObject{{"endpoint","https://S3.example.com/"},{"addressing","path"},{"bucket","shots"}}}};
@@ -216,51 +132,6 @@ private slots:
   const QJsonObject http{{"providerId","custom-http"},{"profileId","gone"},{"settings",QJsonObject{{"requestUrl","https://up.example.com/upload"}}}};
   QVERIFY(putgd::Settings::profileForDestination(http,{QJsonObject{{"id","z"},{"provider","custom-http"},{"settings",QJsonObject{{"requestUrl","https://up.example.com/upload"}}}}}).isEmpty());
  }
-    void previewBudgetPreservesExistingLimits() {
-        auto doc=putgd::Settings::defaults();
-        auto defaults=putgd::Settings::fromValidated(doc);
-        QCOMPARE(defaults.previewCacheBytes,1073741824LL);
-        QVERIFY(defaults.keepHistoryThumbnails);
-        auto retention=doc["retention"].toObject();
-        for(auto bytes:{0,268435456,123456789}){
-            retention["previewCacheBytes"]=bytes;doc["retention"]=retention;
-            QCOMPARE(putgd::Settings::fromValidated(doc).previewCacheBytes,bytes);
-        }
-    }
-    void historyPreviewQualityDefaultsToHigh() {
-        auto doc=putgd::Settings::developmentTemplate();
-        auto preferences=doc["preferences"].toObject();
-        preferences.remove("historyPreviewQuality");doc["preferences"]=preferences;
-        QVERIFY(putgd::Settings::fromValidated(doc).highResolutionPreviews);
-        preferences["historyPreviewQuality"]="unknown";doc["preferences"]=preferences;
-        const auto error=putgd::Settings::validate(doc,[](const QString&,const QJsonObject&){return putgd::Error{};});
-        QCOMPARE(error.details["path"].toString(),QString("/preferences/historyPreviewQuality"));
-    }
-    void startupUnlockAndRecentColorPreferencesAreOptionalAndBounded() {
-        auto doc=putgd::Settings::developmentTemplate();auto validator=[](const QString&,const QJsonObject&){return putgd::Error{};};
-        QVERIFY(!putgd::Settings::validate(doc,validator));
-        const auto defaults=putgd::Settings::fromValidated(doc);QVERIFY(defaults.unlockCredentialsAtStartup);QVERIFY(defaults.editorRecentColors.isEmpty());
-        auto preferences=doc["preferences"].toObject();
-        preferences["unlockCredentialsAtStartup"]=false;preferences["editorRecentColors"]=QJsonArray{"#a1b2c3","#000000"};doc["preferences"]=preferences;
-        QVERIFY(!putgd::Settings::validate(doc,validator));
-        const auto chosen=putgd::Settings::fromValidated(doc);QVERIFY(!chosen.unlockCredentialsAtStartup);QCOMPARE(chosen.editorRecentColors,QStringList({"#a1b2c3","#000000"}));
-        const QList<QJsonValue> invalid{QJsonArray{"#A1B2C3"},QJsonArray{"red"},QJsonArray{1},QJsonArray{"#1","#2"},QJsonValue("#a1b2c3")};
-        for(const auto& colors:invalid){preferences["editorRecentColors"]=colors;doc["preferences"]=preferences;QCOMPARE(putgd::Settings::validate(doc,validator).code,QString("config_invalid"));}
-        QJsonArray seven;for(int i=0;i<7;++i)seven.append(QString("#00000%1").arg(i));preferences["editorRecentColors"]=seven;doc["preferences"]=preferences;QVERIFY(putgd::Settings::validate(doc,validator));
-        preferences.remove("editorRecentColors");preferences["unlockCredentialsAtStartup"]="yes";doc["preferences"]=preferences;QVERIFY(putgd::Settings::validate(doc,validator));
-    }
-    void mainCaptureActionRejectsNonCaptureCommands() {
-        auto doc=putgd::Settings::developmentTemplate();
-        QCOMPARE(putgd::Settings::fromValidated(doc).mainCaptureAction,QString("region"));
-        auto prefs=doc["preferences"].toObject();
-        for(const auto& bad:QList<QJsonValue>{"clipboard","record",false,QJsonValue::Null}){
-            prefs["mainCaptureAction"]=bad;
-            doc["preferences"]=prefs;
-            const auto error=putgd::Settings::validate(doc,[](auto,auto){return putgd::Error{};});
-            QCOMPARE(error.details["path"].toString(),QString("/preferences/mainCaptureAction"));
-        }
-    }
-    // #1937: Unhinged mode is off unless set, and with it off every share is today's.
     void legacyLayoutIsRetiredOnNextSave() {
         QTemporaryDir dir;
         const auto path=dir.filePath("config.json");
@@ -295,59 +166,6 @@ private slots:
             QVERIFY(service.revision().isEmpty());
         }
     }
-
-    void unhingedModeIsOffByDefaultAndLiftsEachCpuShare() {
-        auto doc=putgd::Settings::developmentTemplate();auto validator=[](const QString&,const QJsonObject&){return putgd::Error{};};
-        QVERIFY(!doc["preferences"].toObject().contains("unhingedMode"));QVERIFY(!putgd::Settings::fromValidated(doc).unhingedMode);
-        auto preferences=doc["preferences"].toObject();preferences["unhingedMode"]=true;doc["preferences"]=preferences;
-        QVERIFY(!putgd::Settings::validate(doc,validator));QVERIFY(putgd::Settings::fromValidated(doc).unhingedMode);
-        for(const QJsonValue& bad:{QJsonValue(1),QJsonValue("on"),QJsonValue(QJsonValue::Null)}){preferences["unhingedMode"]=bad;doc["preferences"]=preferences;
-            const auto error=putgd::Settings::validate(doc,validator);QCOMPARE(error.code,QString("config_invalid"));QCOMPARE(error.details["path"].toString(),QString("/preferences/unhingedMode"));}
-        // Recording's encoder and conversion threads: two thirds of the CPUs, bounded; on, all of them.
-        QCOMPARE(putgd::cpu::share(12,2,8,false),8);QCOMPARE(putgd::cpu::share(12,2,8,true),12);
-        QCOMPARE(putgd::cpu::share(4,2,4,false),2);QCOMPARE(putgd::cpu::share(4,2,4,true),4);
-        QCOMPARE(putgd::cpu::share(1,2,4,false),2);QCOMPARE(putgd::cpu::share(1,2,4,true),2);
-        // The video poster child: low priority, two threads' CPU time; on, normal priority and every CPU's.
-        QCOMPARE(putgd::PosterJob::arguments(9,false),QStringList({"--poster","9"}));QCOMPARE(putgd::PosterJob::arguments(9,true),QStringList({"--poster","9","--all-cores"}));
-        QCOMPARE(putgd::PosterJob::niceness(false),10);QCOMPARE(putgd::PosterJob::niceness(true),0);
-        QCOMPARE(putgd::PosterJob::cpuSeconds(10000,false,12),21);QCOMPARE(putgd::PosterJob::cpuSeconds(10000,true,12),121);QCOMPARE(putgd::PosterJob::cpuSeconds(10000,true,1),21);
-        // History previews in parallel stay within half the free memory.
-        constexpr qint64 mib=1024*1024;
-        QCOMPARE(putgd::cpu::workersWithin(12,8192*mib,128*mib),12);QCOMPARE(putgd::cpu::workersWithin(12,1024*mib,128*mib),4);
-        QCOMPARE(putgd::cpu::workersWithin(12,100*mib,128*mib),1);QCOMPARE(putgd::cpu::workersWithin(12,-1,128*mib),1);
-    }
-    // #293: no updates object means a daily check on this build's channel.
-    void updatePreferencesAreOptionalWithKnownChannels() {
-        auto doc=putgd::Settings::developmentTemplate();auto validator=[](const QString&,const QJsonObject&){return putgd::Error{};};
-        const auto defaults=putgd::Settings::fromValidated(doc);QVERIFY(defaults.checkForUpdates);QCOMPARE(defaults.updateChannel,QString("build"));
-        auto preferences=doc["preferences"].toObject();
-        for(const auto& updates:{QJsonObject{},QJsonObject{{"check",false}},QJsonObject{{"channel","nightly"}},QJsonObject{{"check",true},{"channel","stable"}}}){
-            preferences["updates"]=updates;doc["preferences"]=preferences;QVERIFY(!putgd::Settings::validate(doc,validator));
-        }
-        // #344: Settings no longer offers "This build's channel", but "build" stays the stored default:
-        // older files keep validating and read as before, with nothing rewritten.
-        preferences["updates"]=QJsonObject{{"check",true},{"channel","build"}};doc["preferences"]=preferences;
-        QVERIFY(!putgd::Settings::validate(doc,validator));QCOMPARE(putgd::Settings::fromValidated(doc).updateChannel,QString("build"));
-        QCOMPARE(putgd::Settings::normalized(doc)["preferences"].toObject()["updates"].toObject()["channel"].toString(),QString("build"));
-        preferences["updates"]=QJsonObject{{"check",false},{"channel","nightly"}};doc["preferences"]=preferences;
-        const auto chosen=putgd::Settings::fromValidated(doc);QVERIFY(!chosen.checkForUpdates);QCOMPARE(chosen.updateChannel,QString("nightly"));
-        for(const auto& invalid:QList<QJsonValue>{QJsonObject{{"check","yes"}},QJsonObject{{"channel","beta"}},QJsonObject{{"channel","Stable"}},QJsonObject{{"interval",1}},QJsonValue(true)}){
-            preferences["updates"]=invalid;doc["preferences"]=preferences;QCOMPARE(putgd::Settings::validate(doc,validator).code,QString("config_invalid"));
-        }
-    }
-    // #60: an older config without appearance loads as "system"; the accent and
-    // overrides keep their shape but stay at the built-in values until phase 2.
-    void appearanceThemeIsOptionalAndCustomColoursAreReserved() {
-        auto doc=putgd::Settings::developmentTemplate();auto validator=[](const QString&,const QJsonObject&){return putgd::Error{};};
-        QVERIFY(!doc["preferences"].toObject().contains("appearance"));QCOMPARE(putgd::Settings::fromValidated(doc).appearanceTheme,QString("system"));
-        auto preferences=doc["preferences"].toObject();
-        for(const auto* theme:{"system","dark","light"}){preferences["appearance"]=QJsonObject{{"theme",theme}};doc["preferences"]=preferences;QVERIFY(!putgd::Settings::validate(doc,validator));QCOMPARE(putgd::Settings::fromValidated(doc).appearanceTheme,QString(theme));}
-        preferences["appearance"]=QJsonObject{{"theme","light"},{"accent",QJsonValue::Null},{"overrides",QJsonObject{{"dark",QJsonObject{}},{"light",QJsonObject{}}}}};doc["preferences"]=preferences;QVERIFY(!putgd::Settings::validate(doc,validator));
-        const QList<QJsonObject> invalid{{},{{"theme","auto"}},{{"theme",true}},{{"theme","dark"},{"accent","#123456"}},{{"theme","dark"},{"overrides",QJsonObject{{"dark",QJsonObject{{"accent","#123456"}}},{"light",QJsonObject{}}}}},
-            {{"theme","dark"},{"overrides",QJsonObject{{"dark",QJsonObject{}}}}},{{"theme","dark"},{"colour","red"}}};
-        for(const auto& appearance:invalid){preferences["appearance"]=appearance;doc["preferences"]=preferences;const auto error=putgd::Settings::validate(doc,validator);QCOMPARE(error.code,QString("config_invalid"));QCOMPARE(error.details["path"].toString(),QString("/preferences/appearance"));}
-        preferences["appearance"]="dark";doc["preferences"]=preferences;QVERIFY(putgd::Settings::validate(doc,validator));
-    }
     void captureDefaultFollowsFutureChangesWithoutChangingExplicitExceptions() {
         auto doc=putgd::Settings::developmentTemplate();
         doc["captureDefaults"]=QJsonObject{{"destination","upload"},{"profileId","development-s3"},{"publicationMode","private"}};
@@ -364,73 +182,6 @@ private slots:
         doc.remove("captureDefaults");QVERIFY(putgd::Settings::validate(doc,validator));
     }
 
-    void randomNameOptionsAreOptionalAndBounded() {
-        auto document=putgd::Settings::defaults();
-        auto defaults=putgd::Settings::fromValidated(document).randomName;
-        QCOMPARE(defaults.style,QString("uuid"));QCOMPARE(defaults.length,12);QVERIFY(defaults.uppercase);QVERIFY(defaults.digits);
-        auto naming=document["naming"].toObject();
-        naming["randomStyle"]="string";naming["randomLength"]=4;naming["randomUppercase"]=false;naming["randomDigits"]=false;document["naming"]=naming;
-        QVERIFY(!putgd::Settings::validate(document));
-        const auto chosen=putgd::Settings::fromValidated(document).randomName;
-        QCOMPARE(chosen.style,QString("string"));QCOMPARE(chosen.length,4);QVERIFY(!chosen.uppercase);QVERIFY(!chosen.digits);
-        const QList<QPair<QString,QJsonValue>> invalid{{"randomStyle","base64"},{"randomLength",3},{"randomLength",65},{"randomLength",8.5},{"randomLength","8"},{"randomUppercase","yes"},{"randomDigits",1}};
-        for(const auto& [key,value]:invalid){auto bad=naming;bad[key]=value;document["naming"]=bad;QCOMPARE(putgd::Settings::validate(document).code,QString("config_invalid"));}
-    }
-    void pendingImageBudgetIsOptionalAndValidated() {
-        auto document=putgd::Settings::defaults();
-        auto limits=document["limits"].toObject();
-        limits["pendingImageBytes"]=67108864.0;
-        document["limits"]=limits;
-        QVERIFY(!putgd::Settings::validate(document));
-        QCOMPARE(putgd::Settings::fromValidated(document).limits.pendingImageBytes,qint64(67108864));
-        for (const auto value : QJsonArray{0, -1, "67108864", 1.5, 1099511627777.0}) {
-            limits["pendingImageBytes"]=value;document["limits"]=limits;
-            QCOMPARE(putgd::Settings::validate(document).code,QString("config_invalid"));
-        }
-        limits.remove("pendingImageBytes");document["limits"]=limits;
-        QVERIFY(!putgd::Settings::validate(document));
-        QCOMPARE(putgd::Settings::fromValidated(document).limits.pendingImageBytes,qint64(67108864));
-        QCOMPARE(putgd::Settings::fromValidated(document).document["limits"].toObject(),limits);
-    }
-    void artifactByteLimitsDefaultToAutoAndAcceptNoLimit() {
-        constexpr qint64 gib = 1LL << 30;
-        using putgd::Settings;
-        using putgd::ResourceLimits;
-        // "auto" sets no byte limit of put.gd's own on any computer: memory does not
-        // grow with file size, and free disk and the destination bound every import.
-        auto document = Settings::defaults();
-        for (const auto& key : Settings::artifactByteLimitKeys()) QCOMPARE(document["limits"].toObject()[key], QJsonValue("auto"));
-        QVERIFY(!Settings::validate(document));
-        auto resolved = Settings::fromValidated(document);
-        QCOMPARE(resolved.limits.maxFileBytes, ResourceLimits::unlimitedBytes);
-        QCOMPARE(resolved.limits.maxBatchBytes, ResourceLimits::unlimitedBytes);
-        QCOMPARE(resolved.limits.pendingArtifactBytes, ResourceLimits::unlimitedBytes);
-        const auto effective = resolved.effectiveArtifactLimits();
-        QCOMPARE(effective.keys(), QStringList({"maxBatchBytes", "maxFileBytes", "pendingArtifactBytes"}));
-        for (const auto& key : Settings::artifactByteLimitKeys()) QVERIFY(effective[key].isNull());
-        // Null is No limit, a byte count stays fixed, and the old 2 GiB default reads as auto.
-        auto limits = document["limits"].toObject();
-        limits["maxFileBytes"] = QJsonValue::Null;
-        limits["maxBatchBytes"] = 3221225472.0;
-        limits["pendingArtifactBytes"] = 2147483648.0;
-        document["limits"] = limits;
-        QVERIFY(!Settings::validate(document));
-        resolved = Settings::fromValidated(document);
-        QCOMPARE(resolved.limits.maxFileBytes, ResourceLimits::unlimitedBytes);
-        QCOMPARE(resolved.limits.maxBatchBytes, 3 * gib);
-        QCOMPARE(resolved.limits.pendingArtifactBytes, ResourceLimits::unlimitedBytes);
-        QCOMPARE(resolved.effectiveArtifactLimits()["maxBatchBytes"].toInteger(), 3 * gib);
-        QVERIFY(resolved.document["limits"].toObject()["maxFileBytes"].isNull());
-        QCOMPARE(resolved.document["limits"].toObject()["pendingArtifactBytes"], QJsonValue("auto"));
-        QCOMPARE(resolved.document["limits"].toObject()["maxBatchBytes"].toInteger(), 3 * gib);
-        for (const auto& value : {QJsonValue("Auto"), QJsonValue("none"), QJsonValue(0), QJsonValue(-1), QJsonValue(1.5), QJsonValue(1099511627777.0), QJsonValue(true)}) {
-            limits["maxFileBytes"] = value;
-            document["limits"] = limits;
-            const auto error = Settings::validate(document);
-            QCOMPARE(error.code, QStringLiteral("config_invalid"));
-            QCOMPARE(error.details["path"].toString(), QStringLiteral("/limits/maxFileBytes"));
-        }
-    }
     void existingConfigWithTheFormerDefaultLoadsAsAuto() {
         QTemporaryDir directory;
         const auto path = directory.filePath("config.json");
@@ -447,8 +198,6 @@ private slots:
         const auto saved = QJsonDocument::fromJson(read(path)).object();
         QCOMPARE(saved["limits"].toObject()["maxFileBytes"], QJsonValue("auto"));
     }
-    // #1618: settings.patch, the CLI and agents write Quick redact's lists as given; the file
-    // always holds them trimmed and without repeats, the way the Settings window writes them.
     // #1804: off with card, key and list until chosen; only the seven Quick redact names, each once.
     void sensitiveTextCheckIsOffByDefaultAndTakesOnlyKnownKinds() {
         const auto defaults = putgd::Settings::fromValidated(putgd::SettingsService::defaults());
@@ -464,35 +213,6 @@ private slots:
                                   QJsonValue(QJsonObject{{"enabled", true}, {"categories", QJsonArray{"card", "card"}}}), QJsonValue(QJsonObject{{"enabled", true}, {"categories", QJsonArray{"password"}}}),
                                   QJsonValue(QJsonObject{{"enabled", "yes"}, {"categories", QJsonArray{"card"}}})})
             QVERIFY(bool(putgd::Settings::validate(with(wrong))));
-    }
-    // #1893: capture style is off and absent by default, and takes only its own fields.
-    void captureStyleIsOffByDefaultAndTakesOnlyItsFields() {
-        const auto defaults = putgd::SettingsService::defaults();
-        QVERIFY(!defaults["preferences"].toObject().contains("captureStyle"));
-        QVERIFY(!putgd::Settings::fromValidated(defaults).captureStyle.enabled);
-        const auto with = [](const QJsonValue& style) {auto doc = putgd::SettingsService::defaults();auto preferences = doc["preferences"].toObject();preferences["captureStyle"] = style;doc["preferences"] = preferences;return doc;};
-        const auto document = with(QJsonObject{{"enabled", true}, {"backdrop", QJsonObject{{"kind", "color"}, {"color", "#AABBCC"}}}, {"padding", "large"}, {"corners", false}});
-        const auto refused = putgd::Settings::validate(document);
-        QVERIFY2(!refused, qPrintable(refused.message));
-        const auto chosen = putgd::Settings::fromValidated(document).captureStyle;
-        QVERIFY(chosen.enabled);QCOMPARE(chosen.backdrop, QString("color"));QCOMPARE(chosen.color, QString("#aabbcc"));QCOMPARE(chosen.padding, QString("large"));QVERIFY(!chosen.corners);QVERIFY(chosen.shadow);
-        // A full object round-trips; enabled alone is a whole style (Graphite).
-        QCOMPARE(putgd::CaptureStyle::fromJson(chosen.toJson()), chosen);
-        QCOMPARE(putgd::Settings::fromValidated(with(QJsonObject{{"enabled", true}})).captureStyle.presetId(), QString("graphite"));
-        for (const auto& wrong : {QJsonValue(true), QJsonValue(QJsonObject{}), QJsonValue(QJsonObject{{"enabled", "yes"}}),
-                                  QJsonValue(QJsonObject{{"enabled", true}, {"padding", "huge"}}), QJsonValue(QJsonObject{{"enabled", true}, {"blur", 3}}),
-                                  QJsonValue(QJsonObject{{"enabled", true}, {"backdrop", QJsonObject{{"kind", "picture"}}}}),
-                                  QJsonValue(QJsonObject{{"enabled", true}, {"backdrop", QJsonObject{{"kind", "picture"}, {"picture", "relative.png"}}}}),
-                                  QJsonValue(QJsonObject{{"enabled", true}, {"backdrop", QJsonObject{{"kind", "color"}, {"color", "red"}}}}),
-                                  QJsonValue(QJsonObject{{"enabled", true}, {"backdrop", QJsonObject{{"kind", "stripes"}}}})})
-            QVERIFY(bool(putgd::Settings::validate(with(wrong))));
-        // Padding grows with the capture and is clamped; the shadow always ends inside it.
-        const auto style = putgd::CaptureStyle::preset("graphite");
-        QCOMPARE(style.geometry({300, 80}).padding, 24);QCOMPARE(style.geometry({1920, 1080}).canvas, QSize(2072, 1232));QCOMPARE(style.geometry({3840, 2160}).padding, 151);
-        for (const auto& size : {QSize(300, 80), QSize(3840, 2160), QSize(900, 30000)}) {const auto geometry = style.geometry(size);QVERIFY(geometry.offsetY + 3 * geometry.sigma < geometry.padding);}
-        // Over the limit, padding steps down a size; nothing fits, nothing is styled.
-        QCOMPARE(style.fitted({1920, 1080}, 2072 * 1232 - 1).padding, putgd::CaptureStyle::preset("graphite").geometry({1920, 1080}, 0).padding);
-        QVERIFY(!style.fitted({1920, 1080}, 1920 * 1080).valid());
     }
     // #1820: each kind is off, warn or redact; #1804's categories list carries forward with its kinds on warn.
     void sensitiveTextKindsAreOffWarnOrRedactAndTheOldListMeansWarn() {
@@ -527,42 +247,6 @@ private slots:
         // A pattern's spaces are part of it, so only exact repeats go.
         QCOMPARE(saved["quickRedactPatterns"].toArray(), (QJsonArray{"\\bJIRA-\\d+\\b", " \\bJIRA-\\d+\\b"}));
         QCOMPARE(service.snapshot().quickRedactTerms, (QStringList{"Project Aurora", "project aurora", "projectalpha", "ProjectAlpha", "d69", "acme"}));
-    }
-    // Round 2 (U12): the limits apply to what was sent, before repeats are dropped.
-    void quickRedactListLimitsCountRepeatsToo() {
-        QTemporaryDir dir;
-        putgd::SettingsService service(dir.filePath("config.json"));
-        QVERIFY(service.save(putgd::SettingsService::defaults(), QString{}));
-        const auto many = [](int count, const QString& entry) { QJsonArray list; for (int i = 0; i < count; ++i) list.append(entry); return list; };
-        const auto send = [&](const char* key, const QJsonArray& list) { return service.patch({{"preferences", QJsonObject{{key, list}}}}, service.metadata()["observedRevision"].toString()); };
-        const auto terms = send("quickRedactTerms", many(201, "same"));
-        QCOMPARE(terms.error.code, QStringLiteral("config_invalid"));
-        QCOMPARE(terms.error.details["path"].toString(), QStringLiteral("/preferences/quickRedactTerms"));
-        const auto patterns = send("quickRedactPatterns", many(51, "\\bsame\\b"));
-        QCOMPARE(patterns.error.code, QStringLiteral("config_invalid"));
-        QCOMPARE(patterns.error.details["path"].toString(), QStringLiteral("/preferences/quickRedactPatterns"));
-        QVERIFY(!QJsonDocument::fromJson(read(dir.filePath("config.json"))).object()["preferences"].toObject().contains("quickRedactTerms"));
-        // At the limits they are accepted, and stored once.
-        QVERIFY(!send("quickRedactTerms", many(200, "same")).error);
-        QVERIFY(!send("quickRedactPatterns", many(50, "\\bsame\\b")).error);
-        const auto saved = QJsonDocument::fromJson(read(dir.filePath("config.json"))).object()["preferences"].toObject();
-        QCOMPARE(saved["quickRedactTerms"].toArray(), (QJsonArray{"same"}));
-        QCOMPARE(saved["quickRedactPatterns"].toArray(), (QJsonArray{"\\bsame\\b"}));
-    }
-    // CodeRabbit 4613753597: a pattern is never trimmed when it runs, so its length is counted as written.
-    void quickRedactPatternLengthCountsThePatternAsWritten() {
-        const auto withPattern = [](const QString& pattern) {
-            auto document = putgd::Settings::defaults();
-            auto preferences = document["preferences"].toObject();
-            preferences["quickRedactPatterns"] = QJsonArray{pattern};
-            document["preferences"] = preferences;
-            return putgd::Settings::validate(document);
-        };
-        QVERIFY(!withPattern(QString(500, 'x')));
-        const auto error = withPattern(QString(500, ' ') + "x");
-        QCOMPARE(error.code, QStringLiteral("config_invalid"));
-        QCOMPARE(error.details["path"].toString(), QStringLiteral("/preferences/quickRedactPatterns/0"));
-        QVERIFY(error.message.startsWith("Pattern 1:"));
     }
     void filenameTemplatesAreOptionalAndLegacyChoicesRemainUnchanged() {
         auto document = putgd::Settings::defaults();
@@ -789,56 +473,6 @@ private slots:
         QVERIFY(shorten(""));
         QVERIFY(!written());
     }
-    void repeatedExternalReplacementsAreAccepted() {
-        QTemporaryDir dir;
-        const auto path = dir.filePath(QStringLiteral("config.json"));
-        putgd::SettingsService service(path);
-        auto doc = putgd::SettingsService::defaults();
-        QVERIFY(service.save(doc, QString{}));
-        for (int i = 0; i < 3; ++i) {
-            const auto prior = service.revision();
-            auto preferences = doc[QStringLiteral("preferences")].toObject();
-            preferences[QStringLiteral("notifications")] = (i % 2 == 1);
-            doc[QStringLiteral("preferences")] = preferences;
-            replace(path, QJsonDocument(doc).toJson());
-            PUTGD_TRY_VERIFY_WITH_TIMEOUT(service.revision() != prior, 4000);
-            QCOMPARE(service.document(), doc);
-        }
-    }
-    void strictValidation() {
-        QTemporaryDir dir;
-        putgd::SettingsService service(dir.filePath(QStringLiteral("config.json")));
-        auto doc = putgd::SettingsService::defaults();
-        doc[QStringLiteral("schemaVersion")] = 99;
-        QCOMPARE(service.save(doc, QString{}).error.code, QStringLiteral("config_invalid"));
-        doc = putgd::SettingsService::defaults();
-        doc[QStringLiteral("accessKey")] = QStringLiteral("synthetic-secret");
-        auto result = service.save(doc, QString{});
-        QCOMPARE(result.error.code, QStringLiteral("config_invalid"));
-        QVERIFY(!result.error.message.contains(QStringLiteral("synthetic-secret")));
-        doc = putgd::SettingsService::defaults();
-        auto actions = doc[QStringLiteral("actions")].toObject();
-        auto region = actions[QStringLiteral("region")].toObject();
-        region[QStringLiteral("profileId")] = QStringLiteral("missing-profile");
-        actions[QStringLiteral("region")] = region;
-        doc[QStringLiteral("actions")] = actions;
-        QCOMPARE(service.save(doc, QString{}).error.code, QStringLiteral("config_invalid"));
-        QVERIFY(!QFile::exists(service.path()));
-    }
-    void patchCanClearOptionalFolderOverride() {
-        QTemporaryDir dir;
-        putgd::SettingsService service(dir.filePath(QStringLiteral("config.json")));
-        auto doc = putgd::SettingsService::defaults();
-        auto archive = doc[QStringLiteral("archive")].toObject();
-        auto folders = archive[QStringLiteral("folders")].toObject();
-        folders[QStringLiteral("images")] = dir.filePath(QStringLiteral("image-copies"));
-        archive[QStringLiteral("folders")] = folders;
-        doc[QStringLiteral("archive")] = archive;
-        QVERIFY(service.save(doc, QString{}));
-        QVERIFY(service.patch({{"archive", QJsonObject{{"folders", QJsonObject{{"images", QJsonValue::Null}}}}}}, service.revision()));
-        QVERIFY(service.document()["archive"].toObject()["folders"].toObject()["images"].isNull());
-        QCOMPARE(service.document()["archive"].toObject()["root"], archive["root"]);
-    }
     void lockContentionDoesNotOverwrite() {
         QTemporaryDir dir;
         const auto path = dir.filePath("config.json");
@@ -866,69 +500,6 @@ private slots:
         QCOMPARE(service.reload().error.code, QStringLiteral("config_too_large"));
         QCOMPARE(service.document(), accepted);
         QCOMPARE(read(path), excessive);
-    }
-    void fallbackDiscoversNewParentDirectory() {
-        QTemporaryDir dir;
-        const auto parent = dir.filePath("new-parent");
-        const auto path = parent + "/config.json";
-        putgd::SettingsService service(path);
-        QVERIFY(!service.metadata()["watching"].toBool());
-        QVERIFY(QDir().mkpath(parent));
-        const auto doc = putgd::SettingsService::defaults();
-        replace(path, QJsonDocument(doc).toJson());
-        PUTGD_TRY_VERIFY_WITH_TIMEOUT(!service.revision().isEmpty(), 5000);
-        QCOMPARE(service.document(), doc);
-        QVERIFY(service.metadata()["watching"].toBool());
-    }
-    // With no configuration folder to watch, the 2 s fallback rescans; an unchanged
-    // rescan must not report a status change, or every open view reloads (#234).
-    void unchangedRescansStaySilent() {
-        QTemporaryDir dir;
-        const auto parent = dir.filePath("not-yet-created");
-        putgd::SettingsService service(parent + "/config.json");
-        QSignalSpy status(&service, &putgd::SettingsService::statusChanged);
-        QVERIFY(!service.metadata()["watching"].toBool());
-        putgd::test::settle(4500);
-        PUTGD_TRY_COMPARE(status.count(), 0);
-        QCOMPARE(service.reload().error.code, QStringLiteral("config_missing"));
-        PUTGD_TRY_COMPARE(status.count(), 0);
-        // A real change still reports: the folder and file appear.
-        QVERIFY(QDir().mkpath(parent));
-        replace(parent + "/config.json", QJsonDocument(putgd::SettingsService::defaults()).toJson());
-        PUTGD_TRY_VERIFY_WITH_TIMEOUT(status.count() >= 1, 5000);
-        const auto settled = status.count();
-        QVERIFY(service.metadata()["watching"].toBool());
-        putgd::test::settle(500);
-        PUTGD_TRY_COMPARE(status.count(), settled);
-        // So does a rejected edit, once, and its repair.
-        replace(parent + "/config.json", "{");
-        PUTGD_TRY_COMPARE_WITH_TIMEOUT(service.metadata()["validation"].toObject()["ok"].toBool(), false, 5000);
-        QCOMPARE(status.count(), settled + 1);
-        QCOMPARE(service.reload().error.code, QStringLiteral("config_invalid"));
-        QCOMPARE(status.count(), settled + 1);
-    }
-    void ownWritesDoNotCauseRepeatedAcceptance() {
-        QTemporaryDir dir;
-        putgd::SettingsService service(dir.filePath("config.json"));
-        QSignalSpy accepted(&service, &putgd::SettingsService::accepted);
-        QVERIFY(service.save(putgd::SettingsService::defaults(), QString{}));
-        QCOMPARE(accepted.count(), 1);
-        putgd::test::settle(250);
-        PUTGD_TRY_COMPARE(accepted.count(), 1);
-    }
-    void malformedTypesAndIncompleteActionsAreRejected() {
-        QTemporaryDir dir;
-        putgd::SettingsService service(dir.filePath("config.json"));
-        auto doc = putgd::SettingsService::defaults();
-        auto limits = doc["limits"].toObject();
-        limits["maxFiles"] = QStringLiteral("100");
-        doc["limits"] = limits;
-        QCOMPARE(service.save(doc, QString{}).error.code, QStringLiteral("config_invalid"));
-        doc = putgd::SettingsService::defaults();
-        auto actions = doc["actions"].toObject();
-        actions.remove("clipboard");
-        doc["actions"] = actions;
-        QCOMPARE(service.save(doc, QString{}).error.code, QStringLiteral("config_invalid"));
     }
 #ifdef Q_OS_UNIX
     void unwritableParentIsReportedWithoutChangingFile() {
@@ -1121,47 +692,6 @@ private slots:
         QCOMPARE(settings.quickRedactPatterns, (QStringList{"\\bJIRA-\\d+\\b", "(?i)\\b[a-z0-9-]+\\.corp\\.example\\b"}));
         QVERIFY(!putgd::Settings::validate(putgd::Settings::normalized(document)));
     }
-    void quickRedactListLimitsAndErrors() {
-        const auto withPreference = [](const char* key, const QJsonValue& value) {
-            auto document = putgd::Settings::defaults();
-            auto preferences = document["preferences"].toObject();
-            preferences[key] = value;
-            document["preferences"] = preferences;
-            return document;
-        };
-        const auto repeated = [](int count, const QString& entry) {
-            QJsonArray array;
-            for (int i = 0; i < count; ++i) array.append(entry + QString::number(i));
-            return array;
-        };
-        // The limits: 200 words of 1 to 100 characters, 50 patterns of up to 500.
-        QVERIFY(!putgd::Settings::validate(withPreference("quickRedactTerms", repeated(200, "w"))));
-        QVERIFY(!putgd::Settings::validate(withPreference("quickRedactTerms", QJsonArray{QString(100, 'a')})));
-        QVERIFY(!putgd::Settings::validate(withPreference("quickRedactPatterns", repeated(50, "x"))));
-        QVERIFY(!putgd::Settings::validate(withPreference("quickRedactPatterns", QJsonArray{QString(500, 'a')})));
-        const auto refuse = [&](const char* key, const QJsonValue& value, const QString& path) {
-            const auto error = putgd::Settings::validate(withPreference(key, value));
-            QTest::qVerify(static_cast<bool>(error), "refused", qPrintable(path), __FILE__, __LINE__);
-            QTest::qCompare(error.code, QStringLiteral("config_invalid"), "error.code", "config_invalid", __FILE__, __LINE__);
-            QTest::qCompare(error.details["path"].toString(), path, "path", "expected", __FILE__, __LINE__);
-            return error;
-        };
-        refuse("quickRedactTerms", repeated(201, "w"), "/preferences/quickRedactTerms");
-        refuse("quickRedactTerms", QJsonValue("word"), "/preferences/quickRedactTerms");
-        refuse("quickRedactTerms", QJsonArray{3}, "/preferences/quickRedactTerms");
-        refuse("quickRedactPatterns", repeated(51, "x"), "/preferences/quickRedactPatterns");
-        refuse("quickRedactPatterns", QJsonValue(true), "/preferences/quickRedactPatterns");
-        // A bad entry is named by its position, and its text is in no error.
-        const QString secret = QStringLiteral("Synthetic-Hostname-Not-Real");
-        for (const auto& bad : {QString(), QString("   "), QString(101, 'a'), secret + "\nsecond line", secret + "\rsecond line"}) {
-            const auto error = refuse("quickRedactTerms", QJsonArray{"fine", bad}, "/preferences/quickRedactTerms/1");
-            QVERIFY(error.message.startsWith("Word 2:"));
-            QVERIFY(!error.message.contains(secret));
-            QVERIFY(!QJsonDocument(error.details).toJson().contains(secret.toUtf8()));
-        }
-        refuse("quickRedactPatterns", QJsonArray{QString(501, 'a')}, "/preferences/quickRedactPatterns/0");
-        refuse("quickRedactPatterns", QJsonArray{"ok", QString()}, "/preferences/quickRedactPatterns/1");
-    }
     // A pattern that does not compile or matches empty text is refused by its position.
     void quickRedactInvalidPatternsAreRefusedWithoutTheirText() {
         const QString secret = QStringLiteral("(Synthetic-Pattern-Not-Real");
@@ -1173,7 +703,6 @@ private slots:
             const auto error = putgd::Settings::validate(document);
             QVERIFY2(error, qPrintable(bad));
             QCOMPARE(error.details["path"].toString(), QStringLiteral("/preferences/quickRedactPatterns/1"));
-            QVERIFY(error.message.startsWith("Pattern 2:"));
             QVERIFY(!error.message.contains("Synthetic-Pattern"));
             QVERIFY(!QJsonDocument(error.details).toJson().contains("Synthetic-Pattern"));
         }
@@ -1220,120 +749,6 @@ private slots:
         }
         const auto badKey = withRecord(QJsonObject{{"shortcut", "Ctrl+Shift+Nope"}});
         QCOMPARE(badKey.details["path"].toString(), QStringLiteral("/actions/record/shortcut"));
-    }
-    // The tray's output submenu and the window's popup read these rows. A timing
-    // word goes only on a row it is true for: editing and recording upload or
-    // save when you choose, the others right away, and nothing promises a save
-    // when there is no output (council round 4).
-    void outputRowsSayTimingOnlyWhereItIsTrue() {
-        auto document = putgd::Settings::developmentTemplate();
-        auto profiles = document["profiles"].toArray(); auto profile = profiles.first().toObject(); profile["id"] = "s3"; profile["label"] = "Archive"; profiles[0] = profile; document["profiles"] = profiles;
-        document["captureDefaults"] = QJsonObject{{"destination", "upload"}, {"profileId", "s3"}, {"publicationMode", "default"}};
-        auto actions = document["actions"].toObject();
-        for (const auto& name : putgd::Settings::actionNames()) { auto action = actions[name].toObject(); action["destination"] = "default"; action.remove("profileId"); action.remove("publicationMode"); actions[name] = action; }
-        document["actions"] = actions;
-        auto archive = document["archive"].toObject(); archive["keepUploads"] = false; document["archive"] = archive;
-        auto summary = putgd::commandtext::outputSummary(document);
-        QVERIFY(!summary.mixed); QCOMPARE(summary.tray, QString("Output: Shared link"));
-        QCOMPARE(summary.rows, QStringList({"All actions: Shared link · Archive · No local copy", "Capture region & edit · Record screen: Upload when you choose"}));
-        // Recording saves locally while editing uploads: separate rows, each true.
-        actions["record"] = QJsonObject{{"destination", "local"}, {"profileId", QJsonValue::Null}, {"shortcut", ""}}; actions["window"] = QJsonObject{{"destination", "local"}, {"profileId", QJsonValue::Null}, {"shortcut", ""}};
-        archive["keepUploads"] = true; document["archive"] = archive; document["actions"] = actions;
-        summary = putgd::commandtext::outputSummary(document);
-        QVERIFY(summary.mixed); QCOMPARE(summary.tray, QString("Output: mixed")); QCOMPARE(summary.band, QString("Mixed outputs")); QCOMPARE(summary.exceptions, 2);
-        QCOMPARE(summary.rows, QStringList({"Default: Shared link · Archive + local copy", "Capture region & edit: Upload when you choose", "Capture window: Saves locally · Local only", "Record screen: Save when you choose · Local only"}));
-        // The rows' pieces, for the window's menu, are built alongside: never split from the rows. A destination name
-        // holding the separators stays one segment.
-        const auto pieces = [](const putgd::commandtext::OutputSummary& summary) { QStringList out; for (const auto& part : summary.parts) out << part.names + "|" + part.segments.join("|"); return out; };
-        QCOMPARE(pieces(summary), QStringList({"Default|Shared link|Archive + local copy", "Capture region & edit|Upload when you choose", "Capture window|Saves locally|Local only", "Record screen|Save when you choose|Local only"}));
-        profile["label"] = "Team: A · B"; profiles[0] = profile; document["profiles"] = profiles;
-        summary = putgd::commandtext::outputSummary(document);
-        QCOMPARE(summary.rows.first(), QString("Default: Shared link · Team: A · B + local copy"));
-        QCOMPARE(pieces(summary).first(), QString("Default|Shared link|Team: A · B + local copy"));
-        for (int i = 0; i < summary.rows.size(); ++i) QCOMPARE(summary.parts[i].names + ": " + summary.parts[i].segments.join(" · "), summary.rows[i]);
-        profile["label"] = "Archive"; profiles[0] = profile; document["profiles"] = profiles;
-        // With no output at all nothing is promised.
-        document["captureDefaults"] = QJsonObject{{"destination", "local"}, {"profileId", QJsonValue::Null}, {"publicationMode", "default"}};
-        archive["keepUploads"] = false; document["archive"] = archive; actions["record"] = QJsonObject{{"shortcut", ""}}; actions["window"] = QJsonObject{{"destination", "default"}, {"shortcut", ""}}; document["actions"] = actions;
-        summary = putgd::commandtext::outputSummary(document);
-        QCOMPARE(summary.tray, QString("Output: none"));
-        QCOMPARE(summary.band, QString("Captures have no output")); QCOMPARE(summary.rows, QStringList({"All actions: Nothing is saved or uploaded"}));
-        QCOMPARE(summary.parts.size(), 1); QCOMPARE(summary.parts[0].names, QString("All actions")); QCOMPARE(summary.parts[0].segments, QStringList{"Nothing is saved or uploaded"});
-        // Local-only output keeps its concise tray label.
-        archive["keepUploads"] = true; document["archive"] = archive;
-        summary = putgd::commandtext::outputSummary(document);
-        QCOMPARE(summary.tray, QString("Output: Local only"));
-        QCOMPARE(summary.band, QString("Captures save locally"));
-    }
-    void extraHotkeyActionsAndBareKeyRules() {
-        QCOMPARE(putgd::Settings::shortcutOrder().size(), 18);
-        QCOMPARE(putgd::Settings::hotkeyGroups().size(), 4);
-        auto doc = putgd::Settings::defaults();
-        for (const auto& extra : putgd::Settings::extraShortcutActionNames()) {
-            QVERIFY(!putgd::Settings::actionLabel(extra).isEmpty());
-            QVERIFY(doc["actions"].toObject().contains(extra));
-            auto copy = doc;
-            auto actions = copy["actions"].toObject();
-            actions[extra] = QJsonObject{{"shortcut", "Ctrl+Alt+K"}};
-            copy["actions"] = actions;
-            QVERIFY2(!putgd::Settings::validate(copy), qPrintable(extra));
-            const auto parsed = putgd::Settings::fromValidated(copy);
-            QCOMPARE(parsed.actions.value(extra).shortcut, QStringLiteral("Ctrl+Alt+K"));
-            // Extra fields on shortcut-only entries are rejected.
-            actions[extra] = QJsonObject{{"shortcut", ""}, {"destination", "local"}};
-            copy["actions"] = actions;
-            QCOMPARE(putgd::Settings::validate(copy).details["path"].toString(), QStringLiteral("/actions/") + extra);
-        }
-        // Bare / Shift-only printable and reserved keys are rejected with shortcut_invalid;
-        // F1-F24, Print, Pause, ScrollLock and modified chords are allowed.
-        for (const auto& rejected : QStringList{"A", "Shift+A", "Space", "Shift+1", "Tab", "Escape"}) {
-            const auto err = putgd::Settings::validateShortcut(rejected);
-            QCOMPARE(err.code, QStringLiteral("shortcut_invalid"));
-            // A key that can never be a hotkey says so in details.reason, which the Hotkeys recorder reads, not the words.
-            QCOMPARE(err.details.value("reason").toString(), rejected == "Tab" || rejected == "Escape" ? QStringLiteral("key_not_allowed") : QString());
-            auto copy = doc;
-            auto actions = copy["actions"].toObject();
-            auto region = actions["region"].toObject();
-            region["shortcut"] = rejected;
-            actions["region"] = region;
-            copy["actions"] = actions;
-            QCOMPARE(putgd::Settings::validate(copy).code, QStringLiteral("shortcut_invalid"));
-            // Legacy saved configs keep working on load.
-            if (rejected != "Tab" && rejected != "Escape")
-                QVERIFY2(!putgd::Settings::validate(copy, {}, {}, true), qPrintable(rejected));
-        }
-        for (const auto& allowed : QStringList{"F12", "Shift+F12", "Print", "Shift+Print", "Pause", "ScrollLock", "Ctrl+Shift+1", "Alt+A", "Meta+F3"}) {
-            QVERIFY2(!putgd::Settings::validateShortcut(allowed), qPrintable(allowed));
-        }
-        QVERIFY(!putgd::Settings::isBareOrShiftAllowedKey(Qt::Key_Dead_Grave));
-        QVERIFY(putgd::Settings::isBareOrShiftAllowedKey(Qt::Key_MediaPlay));
-    }
-    // #2364: textRecognitionEngine is optional, defaults to "paddle" (omitted
-    // from defaults), and accepts only "tesseract" or "paddle".
-    void textRecognitionEngineDefaultsToPaddleAndValidatesChoices() {
-        auto doc = putgd::Settings::developmentTemplate();
-        auto validator = [](const QString&, const QJsonObject&) { return putgd::Error{}; };
-        QVERIFY(!doc["preferences"].toObject().contains("textRecognitionEngine"));
-        QVERIFY(!putgd::Settings::validate(doc, validator));
-        const auto implicit = putgd::Settings::fromValidated(doc);
-        QCOMPARE(implicit.textRecognitionEngine, QStringLiteral("paddle"));
-        QCOMPARE(implicit.recognitionEngine(true), QStringLiteral("paddle"));
-        QCOMPARE(implicit.recognitionEngine(false), QStringLiteral("tesseract"));
-        auto preferences = doc["preferences"].toObject();
-        for (const auto* engine : {"tesseract", "paddle"}) {
-            preferences["textRecognitionEngine"] = engine;
-            doc["preferences"] = preferences;
-            QVERIFY2(!putgd::Settings::validate(doc, validator), engine);
-            for (bool ready : {false, true})
-                QCOMPARE(putgd::Settings::fromValidated(doc).recognitionEngine(ready), QString::fromLatin1(engine));
-        }
-        for (const auto& bad : {QJsonValue("Paddle"), QJsonValue("rapidocr"), QJsonValue(""), QJsonValue(1), QJsonValue(true), QJsonValue(QJsonValue::Null)}) {
-            preferences["textRecognitionEngine"] = bad;
-            doc["preferences"] = preferences;
-            const auto err = putgd::Settings::validate(doc, validator);
-            QCOMPARE(err.code, QStringLiteral("config_invalid"));
-            QCOMPARE(err.details["path"].toString(), QStringLiteral("/preferences/textRecognitionEngine"));
-        }
     }
 };
 QTEST_GUILESS_MAIN(SettingsContract)

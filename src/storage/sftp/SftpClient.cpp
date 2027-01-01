@@ -2,6 +2,7 @@
 #include "SftpSsh.h"
 #include <QElapsedTimer>
 #include <cerrno>
+#include <limits>
 #include <poll.h>
 #include <unistd.h>
 #include "putgd/strings/storage.h"
@@ -9,6 +10,9 @@ namespace putgd::sftp {
 namespace {
 // No reply for this long means the connection is gone; ssh's own keepalive ends a dead one sooner.
 constexpr int replyDeadlineMs = 120000;
+// A kept connection is asked for a sign of life when the server's last reply is older than this, and
+// given up when none comes in time. A big upload can hold an answer back for seconds on a slow line.
+constexpr int askAfterMs = 1000, answerDeadlineMs = 10000;
 // What one pump() reads at most before it parses: a server can't make put.gd buffer more.
 constexpr qsizetype receiveBudget = 1024 * 1024;
 // put.gd's own cap on one read or write request's data.
@@ -22,6 +26,18 @@ Error Client::lost() {
     if (!protocolError_.isEmpty()) return {"sftp_protocol", protocolError_, {}};
     // ssh's own words stay out of the error: they can name hosts, users and paths.
     return {"sftp_connection_lost", putgd::strings::storage::sftp_client::the_connection_to_the_server(), {}};
+}
+bool Client::probeAlive() {
+    if (broken_ || eof_ || ssh_.output() < 0) return false;
+    if (pump(0)) return false;
+    return !broken_ && !eof_;
+}
+bool Client::answers() {
+    if (!probeAlive()) return false;
+    if (heard_.isValid() && heard_.elapsed() < askAfterMs) return true;
+    const auto id = nextId();
+    wire::Reply reply;
+    return !request(id, wire::path(wire::Realpath, id, "."), answerDeadlineMs) && !await(id, reply, answerDeadlineMs);
 }
 Error Client::pump(int milliseconds) {
     if (broken_) return lost();
@@ -54,6 +70,7 @@ Error Client::pump(int milliseconds) {
             protocolError_ = putgd::strings::storage::sftp_client::the_server_sent_an_unexpected();
             return lost();
         }
+        heard_.start();
         if (abandoned_.erase(reply->id)) continue;  // a request given up on (a cancelled write)
         replies_[reply->id] = std::move(*reply);
     }
@@ -96,8 +113,8 @@ Error Client::request(quint32 id, const QByteArray& packet, int deadlineMs) {
     }
     return {};
 }
-Error Client::await(quint32 id, wire::Reply& reply, int deadlineMs) {
-    QElapsedTimer waited;
+Error Client::await(quint32 id, wire::Reply& reply, int deadlineMs, const AfterCancel* after) {
+    QElapsedTimer waited, cancelled;
     waited.start();
     while (true) {
         if (const auto found = replies_.find(id); found != replies_.end()) {
@@ -110,11 +127,12 @@ Error Client::await(quint32 id, wire::Reply& reply, int deadlineMs) {
             abandoned_.insert(id);
             return cancelledError();
         }
-        if (waited.elapsed() > deadlineMs) { broken_ = true; return {"sftp_timeout", putgd::strings::storage::sftp_client::the_server_stopped_responding(), {}}; }
+        if (after && !cancelled.isValid() && after->cancelled.load()) cancelled.start();
+        if (waited.elapsed() > deadlineMs || (cancelled.isValid() && cancelled.elapsed() > after->milliseconds)) { broken_ = true; return {"sftp_timeout", putgd::strings::storage::sftp_client::the_server_stopped_responding(), {}}; }
         if (auto e = pump(100)) return e;
     }
 }
-Error Client::handshake(bool& noise) {
+Error Client::handshake(bool& noise, QByteArray* home, Status* homeStatus) {
     noise = false;
     if (auto e = send(wire::init())) return e;
     QElapsedTimer waited;
@@ -144,23 +162,52 @@ Error Client::handshake(bool& noise) {
         extensions_ = reply->extensions;
         break;
     }
-    if (has("limits@openssh.com", "1")) {
-        const auto id = nextId();
-        if (auto e = request(id, wire::extended(id, "limits@openssh.com", {}))) return e;
+    const bool wantLimits = has("limits@openssh.com", "1");
+    const bool wantHome = home != nullptr && homeStatus != nullptr;
+    quint32 limitsId = 0, homeId = 0;
+    if (wantLimits) {
+        limitsId = nextId();
+        if (auto e = request(limitsId, wire::extended(limitsId, "limits@openssh.com", {}))) return e;
+    }
+    if (wantHome) {
+        homeId = nextId();
+        if (auto e = request(homeId, wire::path(wire::Realpath, homeId, QByteArray(".")))) return e;
+    }
+    if (wantLimits) {
         wire::Reply reply;
-        if (auto e = await(id, reply)) return e;
-        if (reply.type != wire::ExtendedReply) { protocolError_ = putgd::strings::storage::sftp_client::unexpected_limits_reply(); return lost(); }
-        const auto l = wire::limits(reply.data);
-        if (!l) { protocolError_ = putgd::strings::storage::sftp_client::the_server_sent_malformed_sftp(); return lost(); }
-        // Zero means no limit of that kind; a packet limit bounds the data with the header around it.
-        auto fit = [&](quint64 data) {
-            auto chunk = data ? qMin(data, maximumChunk) : maximumChunk;
-            if (l->packet) chunk = l->packet > overhead(256) ? qMin(chunk, l->packet - overhead(256)) : 0;
-            return chunk;
-        };
-        writeChunk_ = fit(l->write);
-        readChunk_ = fit(l->read);
-        if (writeChunk_ < 512 || readChunk_ < 512) { protocolError_ = putgd::strings::storage::sftp_client::the_servers_sftp_packet_limits(); return lost(); }
+        if (auto e = await(limitsId, reply)) return e;
+        if (reply.type == wire::Status && reply.code == wire::Unsupported) {
+            // Keep default chunk sizes when the server advertises limits@openssh.com but declines it.
+        } else if (reply.type != wire::ExtendedReply) {
+            protocolError_ = putgd::strings::storage::sftp_client::unexpected_limits_reply();
+            return lost();
+        } else {
+            const auto l = wire::limits(reply.data);
+            if (!l) { protocolError_ = putgd::strings::storage::sftp_client::the_server_sent_malformed_sftp(); return lost(); }
+            // Zero means no limit of that kind; a packet limit bounds the data with the header around it.
+            auto fit = [&](quint64 data) {
+                auto chunk = data ? qMin(data, maximumChunk) : maximumChunk;
+                if (l->packet) chunk = l->packet > overhead(256) ? qMin(chunk, l->packet - overhead(256)) : 0;
+                return chunk;
+            };
+            writeChunk_ = fit(l->write);
+            readChunk_ = fit(l->read);
+            if (writeChunk_ < 512 || readChunk_ < 512) { protocolError_ = putgd::strings::storage::sftp_client::the_servers_sftp_packet_limits(); return lost(); }
+        }
+    }
+    if (wantHome) {
+        wire::Reply reply;
+        if (auto e = await(homeId, reply)) return e;
+        if (reply.type == wire::Status) {
+            *homeStatus = {reply.code == wire::Ok ? quint32(wire::Failure) : reply.code, reply.message};
+            home->clear();
+        } else if (reply.type == wire::Name && reply.names.size() == 1) {
+            *home = reply.names.first().name;
+            *homeStatus = {};
+        } else {
+            protocolError_ = putgd::strings::storage::sftp_client::unexpected_path_reply();
+            return lost();
+        }
     }
     return {};
 }
@@ -206,24 +253,22 @@ Error Client::lstat(const QByteArray& path, wire::Attributes& attributes, Status
     status = {};
     return {};
 }
-Error Client::fstat(const QByteArray& handle, wire::Attributes& attributes, Status& status, int deadlineMs) {
+Error Client::fstat(const QByteArray& handle, wire::Attributes& attributes, Status& status, const AfterCancel* after) {
     const auto id = nextId();
-    QElapsedTimer budget;
-    budget.start();
-    if (auto e = request(id, wire::path(wire::Fstat, id, handle), deadlineMs)) return e;
+    if (auto e = request(id, wire::path(wire::Fstat, id, handle))) return e;
     wire::Reply reply;
-    if (auto e = await(id, reply, int(qMax<qint64>(0, deadlineMs - budget.elapsed())))) return e;
+    if (auto e = await(id, reply, replyDeadlineMs, after)) return e;
     if (reply.type == wire::Status) { status = {reply.code == wire::Ok ? quint32(wire::Failure) : reply.code, reply.message}; return {}; }
     if (reply.type != wire::Attrs) { protocolError_ = putgd::strings::storage::sftp_client::unexpected_stat_reply(); return lost(); }
     attributes = reply.attributes;
     status = {};
     return {};
 }
-Error Client::openExclusive(const QByteArray& path, QByteArray& handle, Status& status, int deadlineMs) {
+Error Client::openExclusive(const QByteArray& path, QByteArray& handle, Status& status, const AfterCancel* after) {
     const auto id = nextId();
     if (auto e = request(id, wire::open(id, path, wire::OpenWrite | wire::OpenCreate | wire::OpenExclusive))) return e;
     wire::Reply reply;
-    if (auto e = await(id, reply, deadlineMs)) return e;
+    if (auto e = await(id, reply, replyDeadlineMs, after)) return e;
     if (reply.type == wire::Status) { status = {reply.code == wire::Ok ? quint32(wire::Failure) : reply.code, reply.message}; return {}; }
     if (reply.type != wire::Handle) { protocolError_ = putgd::strings::storage::sftp_client::unexpected_open_reply(); return lost(); }
     handle = reply.handle;
@@ -290,23 +335,122 @@ Error Client::write(const QByteArray& handle, QIODevice& source, qint64 total, Q
 Error Client::readHash(const QByteArray& handle, qint64 bound, QCryptographicHash& hash, qint64& size, Status& status) {
     size = 0;
     status = {};
-    quint64 offset = 0;
-    while (size <= bound) {
-        // One read at a time, in order: a short read at the end needs no reassembly.
-        const auto id = nextId();
-        if (auto e = request(id, wire::read(id, handle, offset, quint32(readChunk_)))) return e;
-        wire::Reply reply;
-        if (auto e = await(id, reply)) return e;
-        if (reply.type == wire::Status) {
-            if (reply.code == wire::Eof) return {};
-            status = {reply.code, reply.message};
-            return {};
+    if (bound < 0) return {};
+    constexpr int window = 16;
+    const quint64 maxOffset = quint64(bound);
+    const quint64 windowBytes = quint64(window) * readChunk_;
+    struct Pending { quint64 offset; quint32 length; };
+    std::map<quint32, Pending> inFlight;  // request id → requested range
+    std::map<quint64, quint32> gaps;      // short-read tails waiting to be re-requested
+    std::map<quint64, QByteArray> ready;  // out-of-order bytes waiting for hashOffset
+    quint64 hashOffset = 0, nextOffset = 0;
+    std::optional<quint64> eofOffset, errorOffset;
+    Status firstError;
+    const auto stopOffset = [&] {
+        constexpr auto none = std::numeric_limits<quint64>::max();
+        return qMin(eofOffset.value_or(none), errorOffset.value_or(none));
+    };
+    const auto done = [&] { return size > bound || hashOffset >= stopOffset(); };
+    const auto give = [&] {
+        for (const auto& entry : inFlight)
+            if (replies_.erase(entry.first) == 0 && outstanding_.count(entry.first)) abandoned_.insert(entry.first);
+    };
+    const auto drainReady = [&] {
+        const quint64 stop = stopOffset();
+        while (size <= bound && hashOffset < stop && !ready.empty() && ready.begin()->first == hashOffset) {
+            auto it = ready.begin();
+            hash.addData(it->second);
+            size += it->second.size();
+            hashOffset += quint64(it->second.size());
+            ready.erase(it);
         }
-        if (reply.type != wire::Data || reply.data.isEmpty() || quint64(reply.data.size()) > readChunk_) { protocolError_ = putgd::strings::storage::sftp_client::unexpected_read_reply(); return lost(); }
-        hash.addData(reply.data);
-        size += reply.data.size();
-        offset += quint64(reply.data.size());
+    };
+    QElapsedTimer progress;
+    progress.start();
+    while (!done() || !inFlight.empty()) {
+        if (cancelled_ && cancelled_->load()) { give(); return cancelledError(); }
+        if (!done()) {
+            const quint64 stop = stopOffset();
+            while (!gaps.empty() && int(inFlight.size()) < window) {
+                auto it = gaps.begin();
+                const quint64 off = it->first;
+                quint32 len = it->second;
+                gaps.erase(it);
+                if (off >= stop || off > maxOffset) { gaps.clear(); break; }
+                if (quint64(len) > stop - off) len = quint32(stop - off);
+                const auto id = nextId();
+                if (auto e = request(id, wire::read(id, handle, off, len))) { give(); return e; }
+                inFlight[id] = {off, len};
+            }
+            while (gaps.empty() && int(inFlight.size()) < window && nextOffset <= maxOffset && nextOffset < stop &&
+                   nextOffset - hashOffset + readChunk_ <= windowBytes) {
+                const auto len = quint32(qMin<quint64>(readChunk_, stop - nextOffset));
+                const auto id = nextId();
+                if (auto e = request(id, wire::read(id, handle, nextOffset, len))) { give(); return e; }
+                inFlight[id] = {nextOffset, len};
+                nextOffset += len;
+            }
+        }
+        if (inFlight.empty()) break;
+        bool queued = false;
+        for (const auto& entry : inFlight)
+            if (replies_.count(entry.first)) { queued = true; break; }
+        if (auto e = pump(queued ? 0 : 100)) { give(); return e; }
+        bool answered = false;
+        for (auto it = inFlight.begin(); it != inFlight.end();) {
+            const auto found = replies_.find(it->first);
+            if (found == replies_.end()) { ++it; continue; }
+            auto reply = std::move(found->second);
+            replies_.erase(found);
+            const auto req = it->second;
+            it = inFlight.erase(it);
+            answered = true;
+            if (reply.type == wire::Status) {
+                if (reply.code == wire::Eof) {
+                    if (!eofOffset || req.offset < *eofOffset) eofOffset = req.offset;
+                } else if (!errorOffset || req.offset < *errorOffset) {
+                    errorOffset = req.offset;
+                    firstError = {reply.code, reply.message};
+                }
+                continue;
+            }
+            if (reply.type != wire::Data || reply.data.isEmpty() || quint64(reply.data.size()) > req.length) {
+                protocolError_ = putgd::strings::storage::sftp_client::unexpected_read_reply();
+                give();
+                return lost();
+            }
+            const auto got = quint64(reply.data.size());
+            if (size <= bound && req.offset < stopOffset()) {
+                if (req.offset == hashOffset) {
+                    hash.addData(reply.data);
+                    size += reply.data.size();
+                    hashOffset += got;
+                    drainReady();
+                } else if (req.offset > hashOffset) {
+                    auto next = ready.lower_bound(req.offset);
+                    if (next != ready.begin()) {
+                        auto prev = std::prev(next);
+                        if (prev->first + quint64(prev->second.size()) == req.offset) prev->second.append(reply.data);
+                        else ready.emplace_hint(next, req.offset, std::move(reply.data));
+                    } else {
+                        ready.emplace_hint(next, req.offset, std::move(reply.data));
+                    }
+                }
+                if (got < req.length) {
+                    const quint64 gapOffset = req.offset + got;
+                    if (gapOffset <= maxOffset && gapOffset < stopOffset()) gaps[gapOffset] = quint32(req.length - got);
+                }
+            }
+        }
+        if (answered) progress.restart();
+        else if (eof_) { give(); return lost(); }
+        else if (progress.elapsed() > replyDeadlineMs) {
+            give();
+            broken_ = true;
+            return {"sftp_timeout", putgd::strings::storage::sftp_client::the_server_stopped_responding(), {}};
+        }
     }
+    if (size <= bound && errorOffset && (!eofOffset || *errorOffset < *eofOffset)) status = firstError;
     return {};
 }
 Error Client::fsync(const QByteArray& handle, Status& status) {

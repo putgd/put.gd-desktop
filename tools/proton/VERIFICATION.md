@@ -1,3 +1,88 @@
+# Helper 47e0c9c7: upload stall and finalizing deadlines (#3982), native relink and P6
+
+For `upload` only, both the helper and `ProtonProvider` now count the stall
+limit (`max(requestTimeoutMs, 300000)` ms) from the last strictly increasing
+`bytesTransferred` (high-water mark, because pinned SDK `StreamUploader.uploadBlock`
+retries `TimeoutError` and `404` without checking `MAX_BLOCK_UPLOAD_RETRIES`),
+and switch once to the finalizing limit (`max(requestTimeoutMs, 300000)` ms)
+when the SDK sends its revision commit (`PUT /drive/v2/volumes/:v/files/:f/revisions/:r`),
+emitting `phase:"finalizing"`. The 5-minute floor covers up to 5 concurrent
+4 MiB whole-block uploads on a ~1 Mbit/s uplink (~170 s before the first block
+reports, because `HTTPClient.fetchBlob` does not stream upload progress) and the
+SDK's commit plus `isRevisionUploaded` retry budget (~184 s worst case). All
+other requests keep their configured whole-request deadline.
+
+This made the helper
+`47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a`, which
+reopened the native relink and P6 gates in `notices/SOURCES.json`. Offline tests
+only (114 Bun tests / 1,038 assertions, 12 stdio cases, 3 session cases,
+1,048,337-byte stdout regression, `audit_redistribution.py`, `proton_transport`,
+`proton_contract`, and `contracts.py proton`/`release` on `nixos66`) came first.
+Both gates then passed on 2027-01-01, and an upload over a slowed-down connection
+ran with a real account.
+
+**Native relink.** It passed for this helper on 2027-01-01, in one Kubernetes pod
+on lab69. Bun 1.4.5 was built from the published sources without a network (13:35
+to 14:39 UTC, 7:35 to 8:39 AM CST, resumed once after `npm ci` hung), and the helper
+relinked with it passed 114 helper tests (1,038 assertions), 12 stdio cases, 3
+session cases, the full stdout case and the Argon/OpenPGP fixture. No account was
+used and native byte identity is not claimed. The receipt is
+`native_relink/evidence/native-proof-47e0c9c7.json`; the run is described in
+`native_relink/README.md`.
+
+**Desktop/resource and package acceptance (P6).** On 2027-01-01, 16:00 to 16:20 UTC
+(10:00 to 10:20 AM CST), with the published 27.101.13251-nightly (`641b1694f`). This
+run is smaller than the earlier ones, as the maintainer approved it: one Kubuntu
+Wayland desktop in a lab container with a virtual display, not three physical
+desktops.
+
+- **With the real lab account** (one sign-in, four minutes): an 8 MB upload, slowed to
+  62 kB/s, took 140 seconds and finished. Before #3982 it would have stopped at two
+  minutes. A 64 KB upload with a link password and a delayed picture of a made-up
+  desktop passed too. Three links were made and revoked. Each was opened in a clean
+  browser before and after: first the page showed the file or asked for the password,
+  then it said that the link was gone. The sign-out ended put.gd's session at Proton
+  and deleted the login from the keychain.
+- **With a stand-in for the helper**, without an account or a network: the 13 capture,
+  batch and cancel cases and a private upload from the editor. They show put.gd's side
+  only. For them the helper's checksum inside `/usr/bin/putgd` was replaced in the
+  container.
+- **Not run as such**, 7 of the earlier 27 cases: put.gd's own folder test, a plain
+  64 KB upload, a 1 MB upload, a text upload, the two that revoke all links, and the
+  HTTP status of the links. For the 1 MB upload, which goes up in blocks, the nearest
+  evidence is the 217 KB picture and the 8 MB file above. For most of the others it is
+  the daily provider test on Mint, which passed with this helper on seven nightlies. It
+  uploads one 7 KB picture in a single request, downloads it through its link, compares
+  the bytes, revokes the link and sees that Proton reports it as gone.
+- **Idle**, on the same put.gd after the sign-out and a 180-second settle: two quiet
+  windows of 301 seconds with 11.4 MiB RSS, 6.2 MiB PSS, no counted CPU time, no swap,
+  one process and no helper.
+- **Installers:** `audit_assets.py --proton-ci` passed for the nightly's seven
+  installers, each with helper `47e0c9c7…` and Bun 1.4.5.
+
+Also not run: the end of the 90 seconds for which put.gd keeps a helper, the
+resources under load, GNOME for these cases, KWallet, an account with
+two-factor sign-in or a second password, and an upload that reaches one of the
+five-minute limits. The receipt is
+`native_relink/evidence/desktop-resource-47e0c9c7.json`, with
+`native_relink/evidence/installers-47e0c9c7.json` and the evidence record
+`2027-01-01-proton-helper-47e0c9c7` (put.gd-evidence `066c7b0f`).
+
+# Helper 0e89e88c: a removed destination's login (#3151), superseded
+
+`forgetCredentials` ends put.gd's session at Proton and deletes the login and the
+link password from the keychain. It made the helper
+`0e89e88c536c9260544ea22779ad2a5631066a2647892422a011a7f204c1cf72`, which
+reopened the native relink and P6 gates. Neither ran for this helper; both passed
+for the next one, `47e0c9c7` (above), which has the same sign-out.
+
+The compiled helper ran against a private gnome-keyring with made-up entries and
+no network: the login and its link password went, another login stayed, and a
+missing login and a locked keyring were both reported as no session, which the
+application then tells apart. The sign-out itself (`DELETE /auth/v4?Child=1`) is
+tested here against made-up answers only. Proton's real answer was checked on
+2027-01-01 with helper `47e0c9c7`: it ends put.gd's own session and no other (#3310).
+
 # Helper 51b50c9c: native relink and P6 (#2459)
 
 #2459's helper changes (reads joining the first connection choice, the read
@@ -5,7 +90,7 @@ beside the link and the wait for a token refresh before exit, at the end of this
 file) made the helper
 `51b50c9c8f4a6edc6952ba697ba44a449024a7ff3b09d0386d6b2b67b0acf09c`, which
 reopened the native relink and P6 gates. Both ran again on 2026-12-08, and
-`notices/SOURCES.json` has no open gate.
+`notices/SOURCES.json` then had no open gate.
 
 **Native relink.** On aurora-amd's `putgd-build` Toolbx, at head `367a73c49`,
 from 21:46 to 22:08 UTC (15:46 to 16:08 US Central). The transport
@@ -43,7 +128,12 @@ desktop/resource acceptance (P6) again" in `native_relink/README.md`): after an
 upload or a cancel, within 15 seconds `activeHelpers` is 0 and every helper
 process left is counted in `keptHelpers` (at most one); the kept-helper wait
 runs after the UI exit, before the 180-second settle; and every live link met
-during revoke-all was checked for HTTP 200, not only the first.
+during revoke-all was asked for its HTTP status, not only the first, and answered 200.
+
+Correction (2027-01-01): those 200 answers don't show that the links worked. Proton's
+share page answers 200 even for a link that never existed. What the run shows is that
+put.gd reported each link as made and later as revoked. The receipt keeps its old
+wording, because its checksum is recorded.
 
 | Host | Functional | Idle window 1 / 2 (resident RSS, CPU of one core) | Active |
 | --- | --- | --- | --- |
@@ -101,9 +191,9 @@ operation (`ProtonProvider::KeptHelperMs`, boot clock) instead of ending it; wit
 the sensitive text check on, an upload to Proton Drive is warmed when it is
 invoked, not at enqueue. That change left the helper binary alone: it was made
 and tested with `148d4c62…` and reopened none of its gates (the native relink
-proof and the desktop acceptance of helper 148d4c62 below). The current helper
-is `51b50c9c…`, from the helper changes at the end of this file; its native
-relink and P6 gates passed on 2026-12-08 (the section above). The application's
+proof and the desktop acceptance of helper 148d4c62 below). The next helper
+was `51b50c9c…`, from the helper changes at the end of this file; its native
+relink and P6 gates passed on 2026-12-08 (its section above). The application's
 lifecycle for the helper has changed, the tests below are synthetic, and live
 account checks are a separate run. These rules are what the tests below hold the transport to:
 
@@ -443,7 +533,7 @@ transfer mode is tracked as #2456; #2457 neither causes nor changes it.
 helper to `148d4c6234bb26cd7b3173a03120aa45ae160781d8439d011a930e170187183b`,
 which reopened the native relink and P6 gates. Both ran again on 2026-12-08,
 and `notices/SOURCES.json` then had no open gate. The helpers since reopened
-both; for the current helper, `51b50c9c…`, both passed again (top of this file).
+both; for helper `51b50c9c…`, both passed again (top of this file).
 
 **Native relink.** On aurora-amd's `putgd-build` Toolbx, the transport
 `proton-sources-0.25.0-crypto2.2.0-bun1.4.5` was downloaded again from the

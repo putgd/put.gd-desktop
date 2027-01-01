@@ -90,6 +90,8 @@ bool validUploadUri(const QString& uri, const QJsonObject& settings);
 // Parse and serialize the OAuth2 session stored in CredentialStore under oauthSessionKey().
 std::optional<OAuthSession> parseOAuthSessionJson(const QString& jsonText);
 QString serializeOAuthSession(const OAuthSession& session);
+// Failed exchanges can lack an account or refresh token. Never use this for login or storage.
+std::optional<OAuthSession> parseSessionForRevocation(const QString& jsonText);
 
 // SetupService named-credential contract for Google Drive ("oauthClientJson" — optional user override).
 Error namedCredentials(const QJsonObject& profile, const QMap<QString, QString>& values, QStringList* names = nullptr);

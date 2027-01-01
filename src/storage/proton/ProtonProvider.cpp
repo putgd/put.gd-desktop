@@ -2,12 +2,10 @@
 #include "OutputBudget.h"
 #include "ProtonProvider.h"
 #include "core/HostEnvironment.h"
+#include "secrets/KeyringState.h"
 #include "core/ByteSize.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QDBusConnection>
-#include <QDBusMessage>
-#include <QDBusVariant>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -39,22 +37,6 @@
 
 namespace putgd {
 namespace {
-// Whether the desktop's Secret Service has its default collection, where the Proton session is
-// saved, locked. A locked collection hides its items from a search (oo7-daemon, the Secret
-// Service of Fedora 45, answers no match at all, and an autologin leaves its login collection
-// locked), so the helper finds no session and says authentication_required for an account that
-// is still connected. Asking the user to reconnect would save a second session beside the
-// hidden one; unlocking the keychain brings the first one back.
-bool defaultKeychainLocked() {
- auto bus=QDBusConnection::sessionBus();
- if(!bus.isConnected())return false;
- auto get=QDBusMessage::createMethodCall("org.freedesktop.secrets","/org/freedesktop/secrets/aliases/default","org.freedesktop.DBus.Properties","Get");
- get.setArguments({QStringLiteral("org.freedesktop.Secret.Collection"),QStringLiteral("Locked")});
- // A read-only probe: never start a keyring daemon for it.
- get.setAutoStartService(false);
- const auto reply=bus.call(get,QDBus::Block,2000);
- return reply.type()==QDBusMessage::ReplyMessage&&!reply.arguments().isEmpty()&&reply.arguments().first().value<QDBusVariant>().variant().toBool();
-}
 Error parseError(const QJsonObject& value) {auto code=value["code"].toString();if(code=="request_timeout")code="proton_request_timeout";return {code,value["message"].toString(),value["details"].toObject()};}
 bool nodeUid(const QString& value) {
  static const QRegularExpression pattern("^([A-Za-z0-9=_-]{88,108}|[A-Za-z0-9_-]{22})~([A-Za-z0-9=_-]{88,108}|[A-Za-z0-9_-]{22})$");
@@ -448,10 +430,6 @@ QProcessEnvironment ProtonProvider::helperEnvironment(const QProcessEnvironment&
  env.insert("PUTGD_PROTON_DATA_DIR",dataDirectory);
  return env;
 }
-QJsonObject ProtonProvider::defaults() {
- return {{"accountRootUid",""},{"folderUid",""},{"shareByDefault",true},{"linkExpirationDays",0},
-  {"sharePasswordReference",QJsonValue::Null},{"requestTimeoutMs",120000}};
-}
 std::optional<int> ProtonProvider::retryRequestTimeout(const Destination& accepted,const QJsonObject& profile) const {
  if(profile["id"]!=accepted.profileId||profile["provider"]!=accepted.providerId||profile["credentials"].toObject()!=accepted.credentialReference)return {};
  const auto current=profile["settings"].toObject();if(validateSettings(current))return {};
@@ -516,9 +494,14 @@ QJsonObject ProtonProvider::call(const QString& method,const Destination& destin
  // status they report stays as it is.
  auto nested=result.value("error").toObject();
  const bool nestedAuth=nested.value("code")=="authentication_required";
+ // A locked keyring hides its entries from a search (oo7-daemon, the Secret Service of Fedora 45,
+ // answers no match at all, and an autologin leaves its login keyring locked), so the helper finds
+ // no session and says authentication_required for an account that is still connected. Asking the
+ // user to reconnect would save a second session beside the hidden one; unlocking the keychain
+ // brings the first one back.
  // A cancelled request returns as it is, without waiting on the keychain.
  const bool wasCancelled=cancelled&&cancelled->load();
- if((error.code=="authentication_required"||nestedAuth)&&!wasCancelled&&defaultKeychainLocked()){
+ if((error.code=="authentication_required"||nestedAuth)&&!wasCancelled&&defaultKeyringLocked()){
   const Error locked{"keychain_unavailable",putgd::strings::storage::proton_provider::keychain_locked(),{{"locked",true}}};
   if(error.code=="authentication_required")error=locked;
   if(nestedAuth)result["error"]=locked.toJson();
@@ -632,6 +615,12 @@ QJsonObject ProtonProvider::callOnce(const QString& method,const Destination& de
  if(!helper.lines)process.closeInput();
  bytes.fill('\0');bytes.clear();
  QByteArray pending;QJsonObject final;bool gotResult=false,gotAuth=false;ProtonOutputBudget outputBudget;
+ const bool isUpload=method=="upload";
+ const int stallLimit=isUpload?std::max(timeout,uploadStallFloorMs_.load()):timeout;
+ const int finalizeLimit=isUpload?std::max(timeout,uploadFinalizeFloorMs_.load()):timeout;
+ qint64 maxBytes=0,windowStart=0;
+ int activeLimit=stallLimit;
+ bool finalizing=false;
  const auto consume=[&]{
   // The first violation decides the outcome; output left after a kill is not parsed.
   if(error)return;
@@ -647,6 +636,15 @@ QJsonObject ProtonProvider::callOnce(const QString& method,const Destination& de
    }else if(value["event"]=="progress"){
     auto fields=value;fields.remove("event");const auto report=UploadProgress::fromJson(fields);
     if(method!="upload"||gotResult||!report){error={"proton_protocol",putgd::strings::storage::proton_provider::the_proton_helper_sent_invalid(),{}};return;}
+    if(isUpload&&!finalizing){
+     if(report->phase=="finalizing"){
+      finalizing=true;
+      if(report->bytesTransferred&&*report->bytesTransferred>maxBytes)maxBytes=*report->bytesTransferred;
+      windowStart=elapsed.elapsed();activeLimit=finalizeLimit;
+     }else if(report->bytesTransferred&&*report->bytesTransferred>maxBytes){
+      maxBytes=*report->bytesTransferred;windowStart=elapsed.elapsed();
+     }
+    }
     if(progress)progress(*report);
    }else if(gotResult||!value["ok"].isBool()||value.size()!=2||(value["ok"].toBool()?!value["result"].isObject():!value["error"].isObject())){error={"proton_protocol",putgd::strings::storage::proton_provider::invalid_final_reply(),{}};return;}
    else{final=value;gotResult=true;}
@@ -660,10 +658,11 @@ QJsonObject ProtonProvider::callOnce(const QString& method,const Destination& de
  enum class Effect { File, ShareLink, Folder, Password, None };
  const Effect effect=method=="upload"?Effect::File:sharing?Effect::ShareLink:method=="createFolder"?Effect::Folder:method=="storeSharePassword"?Effect::Password:Effect::None;
  // The same words whether put.gd's clock or the helper's ran out.
- const auto deadlineMessage=[&]()->QString{
-  const auto seconds=QStringLiteral("%1").arg(timeout/1000.0);
+ const auto deadlineMessage=[&](int limitMs,bool inFinalizing)->QString{
+  const auto seconds=QStringLiteral("%1").arg(limitMs/1000.0);
   switch(effect){
-  case Effect::File:return putgd::strings::storage::proton_provider::deadline_file(seconds);
+  case Effect::File:return inFinalizing?putgd::strings::storage::proton_provider::deadline_file_finalizing(seconds)
+                                       :putgd::strings::storage::proton_provider::deadline_file(seconds);
   case Effect::ShareLink:return putgd::strings::storage::proton_provider::deadline_share_link(seconds);
   case Effect::Folder:return putgd::strings::storage::proton_provider::deadline_folder(seconds);
   case Effect::Password:return putgd::strings::storage::proton_provider::deadline_password(seconds);
@@ -671,6 +670,10 @@ QJsonObject ProtonProvider::callOnce(const QString& method,const Destination& de
   }
   return method=="connect"?putgd::strings::storage::proton_provider::deadline_connect(seconds)
                           :putgd::strings::storage::proton_provider::deadline_other(seconds);
+ };
+ const auto deadlineText=[&](const QJsonObject& details){
+  const bool inFinalizing=isUpload&&(finalizing||details.value("phase").toString()=="finalizing");
+  return deadlineMessage(inFinalizing?finalizeLimit:activeLimit,inFinalizing);
  };
  const auto cancelledMessage=[&]()->QString{
   switch(effect){
@@ -697,7 +700,7 @@ QJsonObject ProtonProvider::callOnce(const QString& method,const Destination& de
   // A helper that answers in turn has answered, and waits for its next request.
   if(helper.lines&&gotResult)break;
   if(stopping_.load()||(cancelled&&cancelled->load())){error={"proton_result_unknown",cancelledMessage(),{{"reason",stopping_.load()?"shutdown":"cancelled"}}};process.kill();break;}
-  if(elapsed.elapsed()>timeout){error={"proton_request_timeout",deadlineMessage(),{{"reason","deadline"},{"timeoutMs",timeout},{"method",method}}};process.kill();break;}
+  if(elapsed.elapsed()-windowStart>activeLimit){QJsonObject details{{"reason","deadline"},{"timeoutMs",activeLimit},{"method",method}};if(finalizing)details["phase"]="finalizing";error={"proton_request_timeout",deadlineMessage(activeLimit,finalizing),details};process.kill();break;}
  }
  const bool waiting=helper.lines&&!error&&gotResult&&process.running();
  // A name check, link request, stat or reconcile that took longer than KeptSlowMs from its write to
@@ -714,14 +717,14 @@ QJsonObject ProtonProvider::callOnce(const QString& method,const Destination& de
  if(!final["ok"].toBool()||!final["result"].toObject()["error"].toObject().isEmpty())end();
  if(!final["ok"].toBool()){
   error=parseError(final["error"].toObject());if(!error)error={"proton_failed",putgd::strings::storage::proton_provider::proton_drive_request_failed(),{}};
-  if(error.code=="proton_request_timeout")error.message=deadlineMessage();
+  if(error.code=="proton_request_timeout")error.message=deadlineText(error.details);
   // Only protocol-defined pre-mutation failures prove no remote side effect.
   if(outcomeUncertain&&QStringList{"invalid_request","authentication_required","session_unread","account_changed","artifact_changed","keychain_unavailable","invalid_destination","invalid_receipt","keychain_required","unsupported_request","unsupported_condition","unsupported_safe_removal","unsafe_data_directory","destination_unavailable"}.contains(error.code))*outcomeUncertain=false;
   return {};
  }
  // An upload or share the helper stopped at its own deadline reports it inside the result.
  auto result=final["result"].toObject();
- if(auto nested=result.value("error").toObject();nested.value("code")=="request_timeout"){nested["message"]=deadlineMessage();result["error"]=nested;}
+ if(auto nested=result.value("error").toObject();nested.value("code")=="request_timeout"){nested["message"]=deadlineText(nested.value("details").toObject());result["error"]=nested;}
  return result;
 }
 void ProtonProvider::checkName(const Destination& d,const QString& name,std::function<void(NameCheck)> reply,std::shared_ptr<std::atomic_bool> cancellation){Error e;auto r=call("checkName",d,{{"candidate",name}},e,cancellation);reply({e?"inconclusive":r["status"].toString("inconclusive"),r["objectReference"].toObject(),r["concurrencyToken"].toString(),e?e:parseError(r["error"].toObject())});}
@@ -759,7 +762,25 @@ void ProtonProvider::share(const ShareRequest& req,DurableCheckpoint checkpoint,
  if(!e&&expires.isValid())result.expiresAt=expires.toUTC().toString(Qt::ISODateWithMs);
  reply(result);
 }
+void ProtonProvider::unlockSession(QObject* parent,const Destination& destination,std::function<void(bool)> done){
+ const auto reference=destination.credentialReference["reference"].toString();
+ if(destination.credentialReference["mode"]!="keychain"||reference.isEmpty()){done(false);return;}
+ // Match Bun.secrets' Linux lookup so libsecret backends that found a locked item don't prompt twice.
+ unlockDefaultKeyring(parent,{{"xdg:schema","com.oven-sh.bun.Secret"},{"service","ch.proton.drive/putgd"},
+                             {"account",reference}},
+                      [done=std::move(done)](KeyringUnlock result){done(result==KeyringUnlock::Unlocked);});
+}
 QJsonObject ProtonProvider::setup(const QString& method,const Destination& d,const QJsonObject& input,Error& e,SetupEvent event){
+ if(method=="forgetCredentials"){
+  // #3151: for a destination about to be removed. A locked keychain says so in the credential store's words, and
+  // before the helper starts: it can't see the login there, but could still delete the link password.
+  const Error locked{"credential_access_denied",putgd::strings::storage::proton_provider::keychain_locked(),{{"locked",true}}};
+  if(defaultKeyringLocked()){e=locked;return {};}
+  auto out=call(method,d,{{"options",input},{"requestTimeoutMs",120000}},e);
+  if(e.code=="keychain_unavailable"&&(e.details["locked"].toBool()||defaultKeyringLocked()))e=locked;
+  else if(e.code=="authentication_required"){e={};return {{"deleted",false}};}     // nothing was saved
+  return out;
+ }
  if(method!="testDestination")return call(method,d,{{"options",input}},e,{},std::move(event));
  const auto root=d.settings["accountRootUid"].toString(),folder=d.settings["folderUid"].toString();
  if(root.isEmpty()||folder.isEmpty()){

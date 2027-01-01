@@ -16,7 +16,6 @@
 #include <climits>
 #include <cstring>
 #include <vector>
-#ifdef Q_OS_LINUX
 #include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -24,7 +23,6 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace putgd::paddleModel {
 namespace {
@@ -34,7 +32,6 @@ QString trimmedPath(QString path) {
  return path;
 }
 
-#ifdef Q_OS_LINUX
 struct ScopedFd {
  int fd = -1;
  ScopedFd() = default;
@@ -466,7 +463,6 @@ int ensureSafeDirectoryImpl(const QString& directory, QString& canonicalPath, bo
  }
  return dirFd.release();
 }
-#endif
 
 } // namespace
 
@@ -555,29 +551,17 @@ QString displayDirectory(const QString& directory) {
 }
 
 bool isOwnedAndPrivate(unsigned int uid, unsigned int gid, unsigned int mode) {
-#ifndef Q_OS_LINUX
- Q_UNUSED(uid);
- Q_UNUSED(gid);
- Q_UNUSED(mode);
- return false;
-#else
  struct stat st{};
  st.st_uid = uid_t(uid);
  st.st_gid = gid_t(gid);
  st.st_mode = mode_t(mode);
  return ownedAndPrivate(st);
-#endif
 }
 
 bool splitParentAndLeaf(const QString& directory, QString& parentDir, QString& leafName, QString* reason) {
  parentDir.clear();
  leafName.clear();
  if (reason) reason->clear();
-#ifndef Q_OS_LINUX
- Q_UNUSED(directory);
- if (reason) *reason = QStringLiteral("unsupported_platform");
- return false;
-#else
  QString normPath, walkPath;
  QStringList walkParts;
  Home home;
@@ -600,7 +584,6 @@ bool splitParentAndLeaf(const QString& directory, QString& parentDir, QString& l
   return false;
  }
  return true;
-#endif
 }
 
 ModelLock::~ModelLock() { release(); }
@@ -632,18 +615,15 @@ ModelLock& ModelLock::operator=(ModelLock&& other) noexcept {
 }
 
 void ModelLock::releaseReaderFence() {
-#ifdef Q_OS_LINUX
  if (readLockFd_ >= 0) {
   ::flock(readLockFd_, LOCK_UN);
   ::close(readLockFd_);
   readLockFd_ = -1;
  }
-#endif
 }
 
 void ModelLock::release() {
  releaseReaderFence();
-#ifdef Q_OS_LINUX
  if (lockFd_ >= 0) {
   ::flock(lockFd_, LOCK_UN);
   ::close(lockFd_);
@@ -653,7 +633,6 @@ void ModelLock::release() {
   ::close(parentFd_);
   parentFd_ = -1;
  }
-#endif
  canonicalParent_.clear();
  leafName_.clear();
 }
@@ -663,13 +642,6 @@ bool ModelLock::acquireReaderFence(Error& error,
                                    const std::function<bool()>& isCancelled,
                                    const std::function<void()>& onContended) {
  error = {};
-#ifndef Q_OS_LINUX
- Q_UNUSED(timeoutMs);
- Q_UNUSED(isCancelled);
- Q_UNUSED(onContended);
- error = {QStringLiteral("ocr_model_unsupported"), putgd::strings::core::paddle_model::paddleocr_model_management_is_only(), {}};
- return false;
-#else
  if (!locked() || parentFd_ < 0 || leafName_.isEmpty()) {
   error = {QStringLiteral("ocr_model_io"), putgd::strings::core::paddle_model::model_lock_must_be_held(), {}};
   return false;
@@ -723,19 +695,12 @@ bool ModelLock::acquireReaderFence(Error& error,
  }
  readLockFd_ = rfd.release();
  return true;
-#endif
 }
 
 bool ModelLock::acquire(const QString& directory, bool createParent, Error& error, bool* missingParent) {
  release();
  error = {};
  if (missingParent) *missingParent = false;
-#ifndef Q_OS_LINUX
- Q_UNUSED(directory);
- Q_UNUSED(createParent);
- error = {QStringLiteral("ocr_model_unsupported"), putgd::strings::core::paddle_model::paddleocr_model_management_is_only(), {}};
- return false;
-#else
  QString parentDir, leaf;
  QString reason;
  if (!splitParentAndLeaf(directory, parentDir, leaf, &reason)) {
@@ -799,39 +764,18 @@ bool ModelLock::acquire(const QString& directory, bool createParent, Error& erro
  canonicalParent_ = canonicalParent;
  leafName_ = leaf;
  return true;
-#endif
 }
 
 int openSafeDirectory(const QString& directory, QString& canonicalPath, bool* missing, QString* reason) {
-#ifndef Q_OS_LINUX
- Q_UNUSED(directory);
- canonicalPath.clear();
- if (missing) *missing = false;
- if (reason) *reason = QStringLiteral("unsupported_platform");
- return -1;
-#else
  return openSafeDirectoryImpl(directory, canonicalPath, true, true, missing, reason);
-#endif
 }
 
 int ensureSafeDirectory(const QString& directory, QString& canonicalPath, Error& error) {
-#ifndef Q_OS_LINUX
- Q_UNUSED(directory);
- canonicalPath.clear();
- error = {QStringLiteral("ocr_model_unsupported"), putgd::strings::core::paddle_model::paddleocr_model_management_is_only(), {}};
- return -1;
-#else
  return ensureSafeDirectoryImpl(directory, canonicalPath, true, true, error);
-#endif
 }
 
 bool directoryHasOnlyPackFiles(int dirFd, const Pack& pack, QString* unexpected) {
  if (unexpected) unexpected->clear();
-#ifndef Q_OS_LINUX
- Q_UNUSED(dirFd);
- Q_UNUSED(pack);
- return false;
-#else
  if (dirFd < 0) return false;
  struct stat st{};
  if (::fstat(dirFd, &st) != 0 || !S_ISDIR(st.st_mode) || !ownedAndPrivate(st)) {
@@ -875,7 +819,6 @@ bool directoryHasOnlyPackFiles(int dirFd, const Pack& pack, QString* unexpected)
  }
  ::closedir(dir);
  return true;
-#endif
 }
 
 Status inspect(const QString& directory,
@@ -886,16 +829,6 @@ Status inspect(const QString& directory,
                const std::function<void()>& onLockContended) {
  Status out;
  out.totalBytes = pack.totalBytes();
-#ifndef Q_OS_LINUX
- Q_UNUSED(directory);
- Q_UNUSED(verifyHashes);
- Q_UNUSED(isCancelled);
- Q_UNUSED(lockTimeoutMs);
- Q_UNUSED(onLockContended);
- out.state = QStringLiteral("missing");
- for (const auto& f : pack.files) out.missingFiles.append(f.fileName);
- return out;
-#else
  if (isCancelled && isCancelled()) {
   out.state = QStringLiteral("unsafe");
   out.error = QStringLiteral("cancelled");
@@ -1108,14 +1041,9 @@ Status inspect(const QString& directory,
                                             : QStringLiteral("incomplete_pack");
  }
  return out;
-#endif
 }
 
 void cleanStaleStagingLocked(const ModelLock& lock, const Pack& pack) {
-#ifndef Q_OS_LINUX
- Q_UNUSED(lock);
- Q_UNUSED(pack);
-#else
  if (!lock.locked() || lock.parentFd() < 0) return;
  const int dupParent = ::dup(lock.parentFd());
  if (dupParent >= 0) {
@@ -1168,19 +1096,12 @@ void cleanStaleStagingLocked(const ModelLock& lock, const Pack& pack) {
    }
   }
  }
-#endif
 }
 
 void removeSwappedPackDirLocked(const ModelLock& lock, const QString& swappedName, const Pack& pack) {
-#ifndef Q_OS_LINUX
- Q_UNUSED(lock);
- Q_UNUSED(swappedName);
- Q_UNUSED(pack);
-#else
  if (!lock.locked() || lock.parentFd() < 0) return;
  if (!validGeneratedStageName(swappedName, stagingPrefix, lock.leafName())) return;
  (void)removeOwnedPackDirAt(lock.parentFd(), swappedName, pack, false, false);
-#endif
 }
 
 void cleanStaleStaging(const QString& directory, const Pack& pack) {
@@ -1194,12 +1115,6 @@ void cleanStaleStaging(const QString& directory, const Pack& pack) {
 bool remove(const QString& directory, Error& error, bool* existed, const Pack& pack) {
  error = {};
  if (existed) *existed = false;
-#ifndef Q_OS_LINUX
- Q_UNUSED(directory);
- Q_UNUSED(pack);
- error = {QStringLiteral("ocr_model_unsupported"), putgd::strings::core::paddle_model::paddleocr_model_removal_is_only(), {}};
- return false;
-#else
  ModelLock lock;
  bool missingParent = false;
  if (!lock.acquire(directory, false, error, &missingParent)) {
@@ -1243,14 +1158,9 @@ bool remove(const QString& directory, Error& error, bool* existed, const Pack& p
  }
  if (existed) *existed = true;
  return true;
-#endif
 }
 
 bool ortLibraryPresent(const QString& applicationDir) {
-#ifndef Q_OS_LINUX
- Q_UNUSED(applicationDir);
- return false;
-#else
  QStringList prefixes;
  const QString appDir = applicationDir.isEmpty() ? QCoreApplication::applicationDirPath() : applicationDir;
  if (!appDir.isEmpty()) {
@@ -1286,7 +1196,6 @@ bool ortLibraryPresent(const QString& applicationDir) {
   if (QFileInfo(qdir + QStringLiteral("/libonnxruntime.so.1")).isFile() || hasVersionedOrtIn(qdir)) return true;
  }
  return false;
-#endif
 }
 
 QString ortInstallHint() {

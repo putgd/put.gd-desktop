@@ -101,8 +101,11 @@ GStreamer plugins come from the builder's own `gstreamer1.0-plugins-base`,
 checkout under `build/dependencies/appimage/ffmpeg` is passed as a
 `--license-source`, so its COPYING.GPLv2, COPYING.LGPLv2.1 and LICENSE.md travel
 with the image. After assembly, `build-appimage.sh` runs
-`appimage_media_sources.py`, which needs `deb-src` entries for Ubuntu 24.04 (the
-CI job adds them) to fetch the bundled GPL source packages for the
+`tools/releases/appimage_complete_sources.py` unless `PUTGD_APPIMAGE_SOURCES=0`
+is set. In CI, the `appimage` job sets `PUTGD_APPIMAGE_SOURCES=0` and the
+separate `appimage-sources` job runs it instead. The script needs Ubuntu 24.04
+`deb-src` entries (which the `appimage-sources` job adds) to fetch the bundled
+distro source packages alongside the other bundled component sources for the
 corresponding-source asset.
 
 Use the pinned SDK provisioning instructions in `docs/release/build.md`; build the SDK
@@ -197,7 +200,7 @@ while libpipewire and the daemon are the host's, often newer, so the recorder
 doesn't rely on the plugin's defaults for negotiation. This plugin asks for at least
 8 buffers, KWin offers 2-4, and PipeWire 1.5.81 and later refuse to link
 ranges that don't overlap, so the recorder sets `min-buffers=1` (#137;
-`tests/desktop/pipewire/run_buffers.sh` checks a plugin against a host's
+`tests/native/pipewire/run_buffers.sh` checks a plugin against a host's
 PipeWire without a desktop). A plugin from a newer PipeWire is not a drop-in
 replacement: PipeWire 1.6's imports functions that libpipewire 1.0 lacks.
 
@@ -245,9 +248,11 @@ with `APPDIR` set and no display. It fails unless GStreamer initialises, every
 `requiredElements` entry loads, every plugin comes from `usr/lib/gstreamer-1.0`,
 FFmpeg's H.264 decoder opens, MP4, WebM, GIF and WebP export are available,
 the bundled `x264enc` encodes, the bundled libx264 and libx265 open, and no
-host-matched library was bundled. A builder without a GPU (CI) has only those
-fallbacks, so the audit proves them; the host's VA-API and NVENC encoders are
-exercised on the lab desktops. The receipt keeps the result under
+host-matched library was bundled. An audit without a GPU proves only the software
+paths. For [container recording checks](https://github.com/putgd/lab/blob/main/docs/workloads.md),
+verify actual Intel or AMD encoder use separately from rendering and record
+software fallback. Hardware the lab does not own remains untested.
+The receipt keeps the result under
 `postDeploymentAudit.recording` and the media list, fallbacks, FFmpeg pin and
 GPL components under `recordingRuntime`.
 
@@ -361,18 +366,21 @@ natively. Before the image carried `xdg-shell` it answered `region_unavailable`.
 A Wayland compositor takes a window's icon from the desktop entry named by its
 app ID (`putgd-ui` for the views and the editor, `putgd-record` for the
 recorder's bar and review), not from the window; Qt 6.12 sends a window icon
-only to compositors that offer `xdg-toplevel-icon-v1`. So in a Wayland session AppRun writes
+only to compositors that offer `xdg-toplevel-icon-v1`. So in a graphical session AppRun writes
 `putgd-ui.desktop` and `putgd-record.desktop` into the user's applications
 directory while the image runs: NoDisplay entries with `StartupWMClass` set to
-the app ID, `Icon` naming the mounted
+the app ID, `Icon` naming a copy of the image's
 `usr/share/icons/hicolor/scalable/apps/putgd.svg` (the build rejects an image
-without it) and `Exec` naming the persistent `APPIMAGE`. The file name must be
+without it) and `Exec` naming the persistent `APPIMAGE`. The copy is
+`putgd/putgd.svg` in the user's cache directory: GNOME Shell can keep the icon
+path of an earlier start, and the mount has a new name each time (#2909). If the
+copy can't be written, `Icon` names the mounted file. The file name must be
 the app ID: KWin looks the entry up by name only, so `StartupWMClass` in an
 integrated install's own entry (AppImageLauncher, Gear Lever) would restore
 GNOME's icon but not KWin's. AppRun skips an ID the host already has, in
 `XDG_DATA_HOME` or `XDG_DATA_DIRS` (a DEB/RPM install, a user's own entry, or
 another running launch), and publishes each entry with `ln`, so it never
-replaces one. On X11 the windows carry their own icon and nothing is written.
+replaces one.
 Acceptance:
 [2026-10-19 native Wayland](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-19-appimage-native-wayland.md),
 [2026-10-19 window icons](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-19-appimage-wayland-icons.md).
@@ -401,11 +409,11 @@ enabled. A missing/rejected host registration is an explicit startup failure.
 
 Every entry AppRun writes carries `X-PutGD-AppImage-Owner`, the PID and start
 time of the launch that wrote it. On exit or termination AppRun removes the
-entries it wrote (and on Plasma rebuilds the KDE cache), so nothing remains once
-the image stops, and nothing is left to remove when the file is deleted. A
+entries it wrote (and on Plasma rebuilds the KDE cache), so no entry remains once
+the image stops. Only the icon copy in the cache directory stays. A
 killed wrapper cannot clean up; its entries name an unmounted executable and
-cannot grant access to a later mount, and the next launch in a Plasma or
-Wayland session removes every entry whose owner no longer runs. Entries without
+cannot grant access to a later mount, and the next launch in a
+graphical session removes every entry whose owner no longer runs. Entries without
 the key (a user's own, or ones written by older images) are never touched.
 
 AppRun uses a lightweight shell supervisor to keep these entries alive; measure

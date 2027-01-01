@@ -41,6 +41,7 @@ public:
     void clearTypedSecrets();
     // From setup.credentialHint: which of the two are stored, or unknown while locked.
     void setStored(const QStringList& stored, bool known);
+    bool passwordStored() const;
     // What ssh -G resolved, or why it couldn't; empty hides the line.
     void setResolved(const QString& line, bool problem = false);
     // A test's outcome: an unknown or changed host key (with its fingerprint), a missing folder.
@@ -85,7 +86,7 @@ private:
     // The Folder on server a test found missing: Create folder makes only that one.
     QString offeredFolderSetting_, offeredServerSetting_;
     // A problem the panel found itself (a password left out of a paste), kept past refreshProblems.
-    QString pinnedField_, pinnedProblem_;
+    QString pinnedField_, pinnedProblem_, pinnedLink_;
     QLabel* resolved_ = nullptr;
     Ui::Banner *hostKey_ = nullptr, *createFolder_ = nullptr;
     QString offeredFingerprint_, offeredFolder_, hostKeyFingerprint_;

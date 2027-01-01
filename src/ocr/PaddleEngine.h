@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <thread>
 
@@ -17,11 +18,11 @@
 // Implements the validated Turbo configuration (#2364):
 //  - Post-confinement preWarm() overlaps ORT dlopen + det init with pixel transfer
 //  - Background rec session preload during det execution, with det destroyed before rec
-//  - SHARED_SESSION LPT multi-worker rec (1 shared OrtSession, intra_op=1,
-//    DisableMemPattern, use_env_allocators=0, up to 6 physical cores widest-first)
+//  - SHARED_SESSION multi-worker rec (1 shared OrtSession, intra_op=1,
+//    DisableMemPattern, use_env_allocators=0, up to 6 physical cores in reading order)
 //    for compact pure-CNN recognizers (<= 5 MiB), with 1xN fallback for larger models
-//  - DBNet bilinear resize (limit_side_len = 768) + pure-C++ CCL with clamped
-//    perimeter min(exposedEdges, 2*(bw+bh)) + unclip + tiling for 24 MP / tall scroll
+//  - DBNet detection at the picture's own size, in overlapping tiles + pure-C++ CCL
+//    with clamped perimeter min(exposedEdges, 2*(bw+bh)) + unclip
 //  - H=48 aspect-preserving resize + ultra-wide chunking + vectorized CTC decode
 //  - Mandatory CTC timestep-to-x sub-line Word & Symbol box slicing + gap splitting.
 namespace putgd::ocr {
@@ -41,8 +42,6 @@ struct PaddleOptions {
  // non-owning). When >= 0, PaddleEngine reads model files strictly via openat()
  // on this descriptor without re-resolving modelDir by pathname.
  int modelDirFd = -1;
- // Optional explicit ORT library probe candidates (empty => OrtRuntime::shared()).
- QStringList ortCandidates;
 
  // When true (always enabled by production putgd-ocr), bypasses filename
  // discovery and enforces exact manifest filenames, byte sizes and SHA-256
@@ -54,18 +53,23 @@ struct PaddleOptions {
  PinnedModelFile expectedLicense;
 
  // DBNet detection parameters (locked from Stage 0).
- int detLimitSideLen = 768;
  float detThreshold = 0.3f;
  float detBoxThreshold = 0.5f;
  float detUnclipRatio = 1.5f;
  int detMinBoxSize = 3;
+ // How far each box is widened on both sides before it is read, in box heights.
+ float detWiden = 2.0f;
  int detMaxBoxes = 4096;
 
- // Safe tiling thresholds for oversized / 24 MP / tall scrolling captures.
- qint64 tileTriggerPixels = 8500000;
- int tileTriggerEdge = 4096;
- int tileMaxSide = 2400;
+ // The largest side, in picture pixels, detection reads in one piece; a larger
+ // picture is read in overlapping tiles. Never scale a large picture down to
+ // fit instead: small text disappears and Quick redact leaves it readable (#2851).
+ // The tile's size bounds detection's memory.
+ int tileMaxSide = 960;
  int tileOverlap = 128;
+ // From this many pixels on, a picture is found and read one row of tiles at a time, so that a result cut at the time
+ // budget has text at all (#3116). A 4K screen is below it: finding its lines first takes little of the time, and less memory.
+ qint64 byRowsPixels = 10000000;
 
  // SVTR recognition parameters (locked from Stage 0).
  int recHeight = 48;
@@ -78,7 +82,7 @@ struct PaddleOptions {
  // Maximum worker/intra-op threads (0 => physical CPU cores within affinity, capped at 6).
  int intraOpThreads = 0;
  // Maximum recognizer model byte size eligible for SHARED_SESSION multi-worker
- // LPT execution (1 shared OrtSession with intra_op=1 across N worker threads).
+ // execution (1 shared OrtSession with intra_op=1 across N worker threads).
  // Compact pure-CNN models like PP-OCRv6_tiny_rec (4.46 MB) scale ~6x without
  // thrashing L3; larger SVTR models fall back to 1xN intra-op parallelism.
  // Set to 0 to force 1xN sequential crop execution.
@@ -94,24 +98,9 @@ struct PaddleOptions {
  // Optional test-only hooks for deterministic deadline/fault-injection testing.
  // Always nullptr in production.
  struct TestHooks {
-  std::function<void(const std::atomic<bool>* cancel)> onWarmBeforeDetSession;
-  std::function<void()> onWarmDone;
-  std::function<void(bool asyncTimerActive, bool cancelAlreadySet)> onRecJoinWatchdogArmed;
-  std::function<void(const std::atomic<bool>* cancel)> onRecPreloadBeforeSession;
   std::function<void(const std::atomic<bool>* timedOut)> onBeforeDetRun;
-  std::function<void(bool terminatedOk)> onDetRunTerminated;
-  std::function<void(bool runSucceeded)> onDetRunResult;
-  bool failRunOptionsCreate = false;
  };
  const TestHooks* testHooks = nullptr;
-};
-
-struct PaddleModelFiles {
- QString detPath;
- QString recPath;
- QString dictPath;
- bool detIsOrt = false;
- bool recIsOrt = false;
 };
 
 struct PaddleTile {
@@ -144,6 +133,7 @@ struct PaddleCtcToken {
  float confidence = 0.0f; // [0, 1]
  int startStep = 0;       // inclusive timestep index
  int endStep = 0;         // exclusive timestep index
+ bool nearlyZero = false; // an "O" the model found hardly likelier than a "0"
 };
 
 // Positioned CTC token in source-crop pixel coordinates [x0, x1] (for chunk merging & slicing).
@@ -153,18 +143,10 @@ struct PaddleSpanToken {
  double x0 = 0.0;         // crop-local pixels [0, cropWidth]
  double x1 = 0.0;
  double stepWidth = 1.0;  // crop-local pixels per CTC timestep
+ bool nearlyZero = false; // as in PaddleCtcToken
 };
 
 namespace paddle {
-
-// Validate and discover det (.ort/.onnx), rec (.ort/.onnx), and dictionary
-// (ppocrv6_rec.yml / inference.yml / ppocrv5_en_dict.txt / dict.txt) inside
-// modelDir. Rejects symlinks, non-regular files, empty files, and oversized files.
-bool discoverModels(const QString& modelDir,
-                    PaddleModelFiles& out,
-                    QString& error,
-                    qint64 maxModelBytes = 64ll * 1024 * 1024,
-                    qint64 maxDictBytes = 2ll * 1024 * 1024);
 
 // Parse a UTF-8 plain-text character dictionary (index 0 = CTC blank; lines become 1..N).
 QStringList parseDictionary(const QByteArray& bytes);
@@ -173,18 +155,11 @@ QStringList parseDictionary(const QByteArray& bytes);
 // (index 0 = CTC blank; YAML sequence entries become 1..N).
 QStringList parseDictionaryYaml(const QByteArray& bytes);
 
-// Load and parse a dictionary file (.yml/.yaml or plain text) with O_NOFOLLOW + regular-file + size checks.
-bool loadDictionary(const QString& dictPath,
-                    QStringList& vocab,
-                    QString& error,
-                    qint64 maxBytes = 2ll * 1024 * 1024);
+// A tile's DBNet input size: its own size, rounded to multiples of 32.
+QSize dbNetInputSize(int width, int height);
 
-// Compute DBNet resized dimensions (multiples of 32, >= 32; downscales only when
-// max(width, height) > limitSideLen).
-QSize dbNetResizeSize(int width, int height, int limitSideLen);
-
-// Plan detection tiles (single tile for standard screenshots; overlapping tiles
-// for >8.5 MP, >4096 px edges, or extreme-aspect tall/wide scrolling captures).
+// Plan detection tiles: one for a picture within tileMaxSide, else uniform
+// overlapping tiles.
 QList<PaddleTile> planTiles(int width, int height, const PaddleOptions& options);
 
 // Pure-C++ DBNet probability map post-processing:
@@ -200,12 +175,21 @@ QList<PaddleBox> extractDbNetBoxes(const float* probMap,
                                    bool* truncated = nullptr,
                                    int maxBoxesOverride = 0);
 
-// Cross-tile deduplication and internal-edge clipped-box suppression.
-QList<PaddleBox> deduplicateTileBoxes(QList<PaddleBox> boxes);
-
 // Strict-weak-ordering reading-order sort (visual rows top-to-bottom, boxes
-// left-to-right within each row).
-void sortReadingOrder(QList<PaddleBox>& boxes);
+// left-to-right within each row). Returns how many boxes come before the first row
+// that reaches down to ABOVE.
+int sortReadingOrder(QList<PaddleBox>& boxes, int above = std::numeric_limits<int>::max());
+
+// Join the pieces of a line that detection broke at a space, in boxes that
+// sortReadingOrder() put in order. Read alone, a short piece has nothing beside it
+// that shows how tall its letters are, and "Row" comes out as "RoW" (#3122). Only
+// pieces of one height that are no more than a space apart: columns and buttons are not.
+void joinLinePieces(QList<PaddleBox>& boxes);
+
+// Widen boxes sideways by share of their height, since detection can stop short of a
+// line's first or last characters (the dashes of a PEM header, #2851). A side with
+// another box on the same row ends halfway to it, so no text is read twice.
+void widenBoxes(QList<PaddleBox>& boxes, int imageWidth, double share);
 
 // CTC greedy decoder over [timesteps, numClasses] probabilities or raw logits.
 // Handles blank collapse, repeated-token merging, automatic space class mapping
@@ -226,16 +210,6 @@ QList<PaddleSpanToken> tokensToCropSpans(const QList<PaddleCtcToken>& tokens,
 // Slice crop-local span tokens into tight source-pixel Words and Symbols,
 // splitting on whitespace tokens and wide inter-word visual gaps.
 QList<Word> sliceSpanWords(const QList<PaddleSpanToken>& spans,
-                           const QRect& cropRect,
-                           const QSize& imageSize,
-                           int lineIndex,
-                           float minConfidence = 0.0f);
-
-// Convenience wrapper combining tokensToCropSpans + sliceSpanWords for a single crop.
-QList<Word> sliceLineWords(const QList<PaddleCtcToken>& tokens,
-                           int timesteps,
-                           int recInputWidth,
-                           int recContentWidth,
                            const QRect& cropRect,
                            const QSize& imageSize,
                            int lineIndex,

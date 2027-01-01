@@ -1,14 +1,18 @@
 #include "FileDialog.h"
 #include "Theme.h"
 #include "Ui.h"
+#include "WindowActivation.h"
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QComboBox>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QLoggingCategory>
 #include <QPalette>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
 #include <QHeaderView>
@@ -20,6 +24,9 @@
 #include <QUuid>
 #include <QWidget>
 #include "putgd/strings/ui.h"
+#include <atomic>
+#include <memory>
+#include <thread>
 #ifdef Q_OS_LINUX
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -41,13 +48,13 @@ const QString chooserInterface=QStringLiteral("org.freedesktop.portal.FileChoose
 const QString requestInterface=QStringLiteral("org.freedesktop.portal.Request");
 // Accepting a request is quick once the portal runs; the chooser itself then
 // stays open as long as the person needs. A first use may start the portal.
-int portalCallTimeoutMs=8000;
+constexpr int portalCallTimeoutMs=8000;
 // Response 2 is "ended in some other way" (#781). The GTK and GNOME backends
 // answer it when the person presses Escape or closes the chooser's window; the
 // portal answers it when a running backend fails (a backend that fails to start
 // makes the call itself error). The chooser takes about 300 ms to get focus after
 // the request is accepted, so a 2 this soon is a failure, not a person.
-int portalFailureWindowMs=250;
+constexpr int portalFailureWindowMs=250;
 QString modeName(FileDialog::Mode mode){return mode==FileDialog::Mode::Save?"save":mode==FileDialog::Mode::Folder?"folder":mode==FileDialog::Mode::OpenMany?"openMany":"open";}
 QJsonValue text(const QString& value){return value.isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(value);}
 // Qt's widget dialog in the Theme tokens: the generic platform theme gives it
@@ -108,8 +115,6 @@ FileDialog::~FileDialog(){
 }
 QFileDialog* FileDialog::fallbackDialog()const{return fallback_.data();}
 void FileDialog::setOwner(QWidget* owner){if(!isOpen())owner_=owner;}
-void FileDialog::setPortalCallTimeoutMs(int milliseconds){portalCallTimeoutMs=qMax(1,milliseconds);}
-void FileDialog::setPortalFailureWindowMs(int milliseconds){portalFailureWindowMs=qMax(0,milliseconds);}
 QString FileDialog::parentWindow(const QWidget* owner){
  if(!owner||QGuiApplication::platformName()!="xcb")return {};
  const auto* window=owner->window();
@@ -118,6 +123,8 @@ QString FileDialog::parentWindow(const QWidget* owner){
 bool FileDialog::open(const Options& options,Done done){
  if(isOpen()||!owner_)return false;
  options_=options;done_=std::move(done);backend_.clear();parent_.clear();reason_.clear();handle_.clear();
+ // Left to itself, GTK's chooser can open on Recent, where a typed folder can't be chosen (#3340).
+ if(options_.mode==Mode::Folder&&!QDir::isAbsolutePath(options_.folder))options_.folder=QDir::homePath();
 #ifdef Q_OS_LINUX
  if(qEnvironmentVariable("PUTGD_FILE_DIALOG")=="fallback"){openFallback("disabled");return true;}
  startPortal();
@@ -141,9 +148,25 @@ void FileDialog::startPortal(){
   const QDBusPendingReply<QDBusVariant> reply=*watcher;
   if(reply.isError()){openFallback(reply.error().name());return;}
   if(reply.value().variant().toUInt()<3){openFallback("portal_version");return;}
-  requestPortal();
+  checkFolder();
  });
 #endif
+}
+// Opens in the home folder when the set one is gone. A network folder that no longer answers can hold the check
+// for minutes, so it runs beside the window, which waits a second for it.
+void FileDialog::checkFolder(){
+ auto there=std::make_shared<std::atomic<int>>(-1);
+ std::thread([there,folder=options_.folder]{there->store(QFileInfo(folder).isDir()?1:0);}).detach();
+ auto* look=new QTimer(this);
+ connect(look,&QTimer::timeout,this,[this,look,there,attempt=attempt_,left=100]()mutable{
+  const int found=*there;
+  if(attempt==attempt_&&found<0&&--left>0)return;
+  look->stop();look->deleteLater();
+  if(attempt!=attempt_)return;
+  if(found!=1)options_.folder=QDir::homePath();
+  requestPortal();
+ });
+ look->start(10);
 }
 void FileDialog::requestPortal(){
 #ifdef Q_OS_LINUX
@@ -231,6 +254,7 @@ void FileDialog::openFallback(const QString& reason){
  block(false);
  if(!owner_){finish("failed",{},putgd::strings::ui::file_dialog::the_window_closed(),putgd::strings::ui::file_dialog::window_closed_clause());return;}
  phase_=Phase::Fallback;backend_="fallback";reason_=reason;
+ if(options_.mode==Mode::Folder&&!QFileInfo(options_.folder).isDir())options_.folder=QDir::homePath();
  qCInfo(lcFileDialog).noquote()<<"fallback dialog, reason"<<reason;
  auto* dialog=new QFileDialog(owner_,options_.title,options_.folder);
  dialog->setObjectName("putgdFileDialog");dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowModality(Qt::ApplicationModal);
@@ -294,7 +318,13 @@ void FileDialog::block(bool on){
  // Modal like the dialog it replaces: the window takes no input while the
  // portal's chooser is open. Qt does the same for its own native dialogs: a
  // modal widget that is never mapped.
- if(!on){if(blocker_){blocker_->hide();blocker_->deleteLater();blocker_.clear();}return;}
+ if(!on){
+  if(!blocker_)return;
+  blocker_->hide();blocker_->deleteLater();blocker_.clear();
+  // Plasma gives the window the focus as the chooser closes, before the portal's answer lifts the block.
+  if(owner_)noticeRegainedFocus(owner_);
+  return;
+ }
  if(blocker_||!owner_)return;
  auto* blocker=new QWidget(owner_->window(),Qt::Dialog);
  blocker->setObjectName("putgdPortalDialogModal");blocker->setAttribute(Qt::WA_DontShowOnScreen);blocker->setWindowModality(Qt::ApplicationModal);

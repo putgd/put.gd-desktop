@@ -14,13 +14,14 @@
   # Generic image previews use the production transient GUI worker even under
   # a Core-only test parent; this remains a widget/dependency contract.
   add_dependencies(test_payload putgd-ui)
-  add_dependencies(test_operations putgd-ui)
+  # The crash recovery test also starts the production encryption helper.
+  add_dependencies(test_operations putgd-ui putgd-cli)
   set_tests_properties(payload_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   if(PUTGD_SANITIZER STREQUAL "thread")
     # The 10,000-row contract instruments SQLite and Qt as well as the app.
     set_tests_properties(history_contract PROPERTIES TIMEOUT 300)
   endif()
-  foreach(contract storage_contract cli config_reload storage_locations page_history)
+  foreach(contract storage_contract cli config_reload storage_locations page_history local_delete)
     add_executable(test_${contract} tests/integration/test_${contract}.cpp)
     target_link_libraries(test_${contract} PRIVATE putgd_app Qt6::Test)
     target_include_directories(test_${contract} PRIVATE tests)
@@ -50,3 +51,6 @@
   target_compile_definitions(test_storage_locations PRIVATE PUTGD_CLI_PATH="$<TARGET_FILE:putgd-cli>" PUTGD_APP_PATH="$<TARGET_FILE:putgd>")
   add_dependencies(test_storage_locations putgd-cli putgd)
   set_tests_properties(storage_locations_integration PROPERTIES TIMEOUT 180)
+  # This test launches the resident. On a pull request, it builds the
+  # resident and its backends while the other job builds the UI.
+  set_property(TEST storage_locations_integration APPEND PROPERTY LABELS asan-resident)

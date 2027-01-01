@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -57,6 +58,9 @@ private slots:
  void aRefusedSendIsNotRecorded(){
   SettingsService settings(dir.filePath("config.json"));configure(settings,true);answer(false);
   auto count=service(settings);count->attempt();PUTGD_TRY_COMPARE(calls().size(),1);
+  // The script logs its call before it answers, and attempt() does nothing while
+  // it runs. The service deletes its child once it has read the refusal.
+  PUTGD_TRY_VERIFY(!count->findChild<QProcess*>());
   PUTGD_VERIFY_STEADY(count->status()["lastSentDay"].isNull(),100);QVERIFY(!QFile::exists(dir.filePath("version-count.json")));
   answer(true);count->attempt();PUTGD_TRY_COMPARE(calls().size(),2);PUTGD_TRY_COMPARE(count->status()["lastSentDay"].toString(),QString("2026-12-10"));
  }

@@ -8,8 +8,10 @@
 #include "ui/CountdownPill.h"
 #include "ui/FontconfigWarmup.h"
 #include "platform/CountdownProcess.h"
+#include "core/ScreenReading.h"
 #include "core/Settings.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include <QApplication>
 #include <QJsonDocument>
 #include <QScopeGuard>
@@ -51,7 +53,7 @@ int main(int argc,char** argv) {
  const bool countdownMode=argc>1&&std::strcmp(argv[1],putgd::CountdownProcess::argument)==0;
  int countdownSeconds=0;
  if(countdownMode) {
-  if(argc!=5) return 2;
+  if(argc!=5&&argc!=6) return 2;
   if(std::strcmp(argv[4],putgd::buildVersion())!=0) return putgd::CountdownProcess::buildExit;
   bool numeric=false; countdownSeconds=QByteArray(argv[2]).toInt(&numeric);
   if(!numeric||countdownSeconds<1||!putgd::Settings::captureDelayChoices().contains(countdownSeconds)) return 2;
@@ -89,7 +91,9 @@ int main(int argc,char** argv) {
     putgd::hideLayerShellCountdown(*pill,[&](bool acknowledged,bool presented) { pill.reset(); app.exit(!acknowledged?4:presented?0:putgd::CountdownProcess::hiddenExit); });
    });
   });
-  if(!putgd::showLayerShellCountdown(*pill)) return 1;
+  QScreen* display=nullptr;
+  if(argc==6) for(auto* screen:QGuiApplication::screens()) if(screen->name()==QString::fromUtf8(argv[5])) display=screen;
+  if(!putgd::showLayerShellCountdown(*pill,display)) return 1;
   pill->start();
   const int status=app.exec();
   // The exit status is the countdown's answer, and the pill's surface is gone by
@@ -111,10 +115,11 @@ int main(int argc,char** argv) {
  putgd::CaptureControl control(pipes); QTimer deadline; deadline.setSingleShot(true); deadline.start(10000);
  const auto build=QJsonDocument::fromJson(putgd::buildManifestJson()).object();
  QString nonce,generation; QList<putgd::CaptureFrame> frozen;
- std::unique_ptr<putgd::LayerShellRegionOverlay> selector;QString outcome;bool screenshotFirst=false;QList<putgd::CaptureFrame> backdrop;
+ std::unique_ptr<putgd::LayerShellRegionOverlay> selector;QString outcome,tool;QJsonArray windows;bool screenshotFirst=false;QList<putgd::CaptureFrame> backdrop;
  // Delayed region (#1363): the pill shows between selection and the result.
  std::unique_ptr<putgd::CountdownPill> pill;int delaySeconds=0;
  bool bootstrapped=false,ready=false,begun=false,resultSent=false,settled=false,teardownPending=false,deferKeyboard=false;
+ bool checkInputFocus=false;
  QTimer teardownDeadline;teardownDeadline.setSingleShot(true);
  std::function<void(bool)> teardownReply;
 #ifdef PUTGD_REGION_TEARDOWN_FENCE
@@ -180,7 +185,8 @@ int main(int argc,char** argv) {
  QObject::connect(&control,&putgd::CaptureControl::frame,&app,[&](const QString& type,const QJsonObject& payload){
   if(settled||teardownPending) return;
   if(type=="bootstrap") {
-   if(bootstrapped || payload.size()!=4+int(payload.contains("outcome"))+int(payload.contains("frozen"))+int(payload.contains("appearance"))+int(payload.contains("deferKeyboard"))+int(payload.contains("delay")) || payload["build"].toObject()!=build ||
+   if(!bootstrapped) putgd::nativeUpgrade::offerRestart(payload,build);
+   if(bootstrapped || payload.size()!=4+int(payload.contains("tool"))+int(payload.contains("windows"))+int(payload.contains("outcome"))+int(payload.contains("frozen"))+int(payload.contains("appearance"))+int(payload.contains("deferKeyboard"))+int(payload.contains("checkInputFocus"))+int(payload.contains("delay")) || payload["build"].toObject()!=build ||
       (payload.contains("frozen")&&(!payload["frozen"].isObject()||payload["frozen"].toObject().size()!=2||!payload["frozen"]["fd"].isDouble()||!payload["frozen"]["frames"].isArray())) ||
       !payload["nonce"].isString() || QUuid(payload["nonce"].toString()).isNull() ||
       !payload["generation"].isString() || !payload["layout"].isArray() || (payload.contains("outcome")&&(!payload["outcome"].isString()||payload["outcome"].toString().size()>256))) { close(4); return; }
@@ -190,6 +196,8 @@ int main(int argc,char** argv) {
    if(!numeric || !number || QString::number(number)!=g) { close(4); return; }
    if(payload.contains("deferKeyboard")&&payload["deferKeyboard"]!=true){close(4);return;}
    deferKeyboard=payload.contains("deferKeyboard");
+   if(payload.contains("checkInputFocus")&&(payload["checkInputFocus"]!=true||deferKeyboard||payload.contains("frozen"))){close(4);return;}
+   checkInputFocus=payload.contains("checkInputFocus");
    // Only a live selection counts down here; a frozen one was delayed before its freeze.
    if(payload.contains("delay")) {
     const auto delay=payload["delay"];
@@ -207,6 +215,12 @@ int main(int argc,char** argv) {
     if(fd<3 || fd>65535 || !putgd::waylandFrozenPixels(int(fd),descriptor["frames"].toArray(),backdrop,error)) { close(4); return; }
     screenshotFirst=true;
    }
+   if(payload.contains("tool")){
+    tool=payload["tool"].toString();
+    if(!screenshotFirst||!putgd::screen::validMode(tool)){close(4);return;}
+   }
+   if(payload.contains("windows")!=(tool=="window")){close(4);return;}
+   windows=payload["windows"].toArray();
    ready=true; auto message=envelope(); message["build"]=build;
    if(!control.send("ready",message)) { close(4); return; }
    if(!QGuiApplication::platformName().startsWith("wayland")) { fail("region_unavailable"); return; }
@@ -230,6 +244,7 @@ int main(int argc,char** argv) {
    if(begun || !putgd::waylandRegionLayoutsMatch(frozen,layout())) { if(begun) close(4); else fail("display_changed"); return; }
    begun=true; deadline.start(120000);
    selector=std::make_unique<putgd::LayerShellRegionOverlay>(screenshotFirst?backdrop:frozen,nullptr,false,outcome,screenshotFirst);
+   selector->setTool(tool,windows);
    QObject::connect(selector.get(),&putgd::LayerShellRegionOverlay::cancelled,&app,[&](const putgd::Error& error){
     // Destroy outside the emitting Surface event handler.
     const auto code=error.code; QTimer::singleShot(0,&app,[&,code]{fail(code);});
@@ -241,10 +256,12 @@ int main(int argc,char** argv) {
      if(settled || teardownPending || resultSent) return;
      if(!putgd::waylandRegionLayoutsMatch(frozen,layout())) { fail("display_changed"); return; }
      putgd::Error error; const auto encoded=putgd::waylandRegionRectangle(rectangle);
-     putgd::waylandRegionRectangle(encoded,frozen,error); if(error) { fail("capture_geometry"); return; }
+     const auto reading=selector->reading();
+     if(tool.isEmpty())putgd::waylandRegionRectangle(encoded,frozen,error);
+     if(error) { fail("capture_geometry"); return; }
      selector.reset();
-     const auto report=[&,encoded] {
-      resultSent=true; auto message=envelope(); message["rectangle"]=encoded;
+     const auto report=[&,encoded,reading] {
+      resultSent=true; auto message=envelope(); if(tool.isEmpty())message["rectangle"]=encoded;else message["reading"]=reading;
       if(!control.send("result",message)) { close(4); return; }
       deadline.start(10000);
      };
@@ -274,6 +291,7 @@ int main(int argc,char** argv) {
     });
    });
    selector->setDeferKeyboard(deferKeyboard);
+   selector->setCheckInputFocus(checkInputFocus);
    selector->start(); return;
   }
   if(type=="accept" && resultSent) { close(0); return; }

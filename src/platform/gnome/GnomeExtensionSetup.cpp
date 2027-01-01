@@ -1,6 +1,7 @@
 #include "platform/gnome/GnomeExtensionSetup.h"
 #include "platform/gnome/GnomeProtocol.h"
 #include "core/HostEnvironment.h"
+#include "core/SaveFile.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDBusConnection>
@@ -112,7 +113,7 @@ bool hasSystemCopy(const QStringList& dataDirs,int* version,QString* where=nullp
 bool writeFile(const QString& path,const QByteArray& bytes){
  QSaveFile file(path);if(!file.open(QIODevice::WriteOnly))return false;
  if(file.write(bytes)!=bytes.size())return false;
- return file.commit();
+ return putgd::commitSaved(file);
 }
 bool removeCopyFiles(const QString& userDir,const QStringList& files){
  const QDir dir(userDir);
@@ -417,8 +418,8 @@ SetupStatus runExtensionSetup(const SetupInputs& in){
  const auto disabledReply=runGet(in,"disabled-extensions");
  if(!disabledReply.started||disabledReply.exitCode!=0)return settingsUnavailable(disabledReply);
  const auto disabled=parseStringList(disabledReply.standardOutput);
- if(disabled&&disabled->contains(extensionUuid))
-  return status("disabled_by_user","gnome_extension_disabled",putgd::strings::platform::gnome_extension_setup::the_put_gd_extension_is(),details);
+ const auto turnedOff=[&]{return status("disabled_by_user","gnome_extension_disabled",putgd::strings::platform::gnome_extension_setup::the_put_gd_extension_is(),details);};
+ if(disabled&&disabled->contains(extensionUuid))return turnedOff();
 
  const auto disableUserReply=runGet(in,"disable-user-extensions");
  const bool userExtensionsOff=disableUserReply.started&&disableUserReply.exitCode==0&&disableUserReply.standardOutput.trimmed()=="true";
@@ -429,6 +430,9 @@ SetupStatus runExtensionSetup(const SetupInputs& in){
  if(!enabled)return settingsUnavailable({true,enabledReply.exitCode,{},putgd::strings::platform::gnome_extension_setup::unexpected_reply_with(enabledReply.standardOutput.trimmed())});
  bool enabledChanged=false;
  if(!enabled->contains(extensionUuid)){
+  // The Shell takes an extension out of enabled-extensions before it adds it to
+  // disabled-extensions. Between the two it looks like one that was never set up (#4252).
+  if(in.wasActive)return turnedOff();
   const auto appended=appendToStringList(enabledReply.standardOutput,extensionUuid);
   if(!appended)return settingsUnavailable({true,0,{},putgd::strings::platform::gnome_extension_setup::unexpected_reply()});
   const auto writable=in.gsettings(in.settingsEnvironment,{"writable",settingsSchema,"enabled-extensions"});
@@ -443,10 +447,12 @@ SetupStatus runExtensionSetup(const SetupInputs& in){
  if(userExtensionsOff)
   return status("user_extensions_disabled","gnome_user_extensions_off",putgd::strings::platform::gnome_extension_setup::gnome_extensions_are_turned_off(),details);
  shell=in.shell();
- for(int waited=0;enabledChanged&&waited<30;++waited){
+ for(int waited=0;waited<100&&!QThread::currentThread()->isInterruptionRequested();++waited){
   const auto current=shell.extension.value("state").toInt();
-  if(current==extensionActive||current==extensionError||current==extensionOutOfDate)break;
-  if(shell.extension.isEmpty())break;
+  // The Shell calls an extension an error while it still loads it, for seconds at a login (#2879).
+  // A real failure comes with a text.
+  const bool loading=current==extensionError&&shell.extension.value("error").toString().isEmpty();
+  if(!loading&&(!enabledChanged||waited>=30||shell.extension.isEmpty()||current==extensionActive||current==extensionError||current==extensionOutOfDate))break;
   QThread::msleep(100);
   shell=in.shell();
  }

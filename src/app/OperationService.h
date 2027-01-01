@@ -3,6 +3,8 @@
 #include "core/HistoryStore.h"
 #include "core/SourceAdapter.h"
 #include "core/EditorJob.h"
+#include "AwaitProvider.h"
+#include "JsonReply.h"
 #include "RecordingService.h"
 #include "ScrollCaptureService.h"
 #include "TextService.h"
@@ -19,11 +21,8 @@
 #include <QLockFile>
 #include <atomic>
 #include <mutex>
-#include <future>
 #include <optional>
-#include "putgd/strings/resident.h"
 namespace putgd {
-using JsonReply=std::function<void(Error,QJsonObject)>;
 class CredentialStore;
 class FalseAlarmReports;
 class UnavailableSource final:public SourceAdapter {
@@ -34,10 +33,25 @@ public:
  void cancelAcquisition() override {}
  void copy(const CopyPayload&,std::function<void(Error)>) override;
 };
+// Hold the state directory for logging even if resident.lock is damaged.
+// Only the journal lock authorizes recovery or cleanup of the data folder.
+class ResidentLock {
+public:
+ explicit ResidentLock(const QString& root,QString stateRoot={});
+ ~ResidentLock();
+ Error claim();
+ bool ownsJournal() const {return journal_.isLocked();}
+ bool ownsState() const {return stateOwned_;}
+private:
+ QString root_,stateRoot_;
+ QLockFile journal_;
+ int stateFd_=-1;
+ bool stateOwned_=false;
+};
 class OperationService final:public QObject {
  Q_OBJECT
 public:
- OperationService(QString dataRoot,SettingsService&,ProviderRegistry&,SourceAdapter&,QObject* parent=nullptr);
+ OperationService(QString dataRoot,SettingsService&,ProviderRegistry&,SourceAdapter&,QObject* parent=nullptr,std::unique_ptr<ResidentLock> owner={});
  ~OperationService() override;
  // `edit` accepts options {source: region|window|desktop|clipboard|file, path}.
  // region, window, monitor, desktop, repeat and edit (of a screen capture) accept {delaySeconds: 0|3|5|10}.
@@ -67,13 +81,39 @@ public:
  void setFalseAlarmReports(FalseAlarmReports* reports) {falseAlarms_=reports;}
  FalseAlarmReports* falseAlarmReports() const {return falseAlarms_;}
  QString editingOperation() const {return editingId_;}
+ // The file the open editor was given (Edit of a saved file); empty when none is open or it edits a capture.
+ QString editingFile() const {return editingId_.isEmpty()?QString():editingFile_;}
+ // Handover busy probes (#2976): every active work path on OperationService.
+ bool hasActiveEditor() const {return !editingId_.isEmpty()||bool(editor_);}
+ bool hasActiveCaptureOrSelection() const {return !selectingId_.isEmpty()||imageCopy_.has_value();}
+ bool hasActiveSensitiveCheck() const {return !checkSessions_.isEmpty()||!checkQueue_.isEmpty();}
+ bool hasActiveUploads() const {return !active_.isEmpty()||!queue_.isEmpty()||running_>0||storageRequests_>0;}
+ bool hasActiveClipboardWork() const {return shorteningClipboard_||!copies_.isEmpty()||bool(currentCopy_);}
+ // Why an AppImage update install or restart must wait (#4646), or empty.
+ struct UpdateBusyState {
+  bool scrolling=false;
+  bool recording=false;
+  bool recordingReview=false;
+  bool recordingExport=false;
+  bool editor=false;
+  bool sensitiveCheck=false;
+  bool sensitivePrompt=false;
+  bool textRecognition=false;
+  bool captureOrSelection=false;
+  bool uploading=false;
+  bool savingCapture=false;
+ };
+ static QString formatUpdateBusyReason(const UpdateBusyState& state,bool restarting=false);
+ QString updateBusyReason(bool restarting=false) const;
  // Relays one recording.* command to the shared recording service.
  void recordingCommand(const QString& command,const QJsonObject& params,JsonReply);
+ // Unfinished copies and unsaved recordings put.gd kept; drained by TrayController.
+ QJsonArray takeRecoveredRecordingCopies() {return std::exchange(recoveredRecordingCopies_,{});}
  // Tests inject a fake backend; production installs the helper supervisor.
  void setRecordingBackend(std::unique_ptr<RecordingBackend> backend) {recording_->setBackend(std::move(backend));}
  // The interface's resolved scheme ("dark" or "light"), passed to each editor
  // helper so Edit image matches the other windows (#198's rule for putgd-record).
- void setEditorAppearance(const QString& scheme) {editorAppearance_=scheme=="light"?QStringLiteral("light"):QStringLiteral("dark");if(editor_)editor_->setAppearance(editorAppearance_);}
+ void setEditorAppearance(const QString& scheme) {editorAppearance_=scheme=="light"?QStringLiteral("light"):QStringLiteral("dark");if(editor_)editor_->setAppearance(editorAppearance_);updatePinAppearance();}
  ScrollCaptureService& scroll() {return *scroll_;}
  void scrollCommand(const QString& command,const QJsonObject& params,JsonReply reply) {if(command=="prepare"){emit explicitRequest();if(!scroll_->active())scrollSensitiveMode_=QStringLiteral("report");}scroll_->command(command,params,std::move(reply));}
  void setScrollBackend(std::unique_ptr<ScrollBackend> backend) {scroll_->setBackend(std::move(backend));}
@@ -104,7 +144,9 @@ public:
  // listed in History, and no sensitive text check runs, because nothing is shared.
  // Answers {operationId, state: "accepted"}; operation.inspect and operation.cancel
  // follow it from memory (the last 32 are kept, nothing on disk).
- void copyRegionImage(const QJsonObject& options,JsonReply);
+ void copyRegionImage(const QJsonObject& options,JsonReply,const QString& action=Settings::imageCopyActionName());
+ void pinCommand(const QString& command,const QJsonObject& params,JsonReply);
+ void closePins();
  // The live or terminal record of a Copy image operation; false when the ID is not one.
  bool inspectImageCopy(const QString& id,QJsonObject& record) const;
  // The internal action of a diagnostics package upload (#123), outside the
@@ -125,8 +167,8 @@ public:
  static constexpr const char* fileManagerAction="files";
  // encrypt (#2079): {enabled, passphrase?} overrides the destination's Encrypted links setting; absent keeps it.
  void uploadFiles(const QStringList& paths,const QString& profileId,const QString& installation,JsonReply,const QString& sensitiveMode=QStringLiteral("report"),const QJsonObject& encrypt={});
- // Refuses upload.files with a retryable error (initializing) while it answers one,
- // e.g. while the startup read of saved credentials is still running.
+ // Answers a retryable error (initializing) while uploads can't start yet, e.g. while the startup read of saved
+ // credentials is still running. upload.files and page.share wait for it as a queued upload.
  void setUploadGate(std::function<Error()> gate) {uploadGate_=std::move(gate);}
  // Share as one page (#2179): a page is an operation of this action with exactly one item (OperationItem::page).
  static constexpr const char* pageAction="page";
@@ -163,6 +205,7 @@ public:
  void pinSources(const QStringList& operationIds);
  void unpinSources(const QStringList& operationIds);
  QStringList pinnedSources() const {std::lock_guard lock(pinsMutex_);return pins_.keys();}
+ int pinCount(const QString& operationId) const {std::lock_guard lock(pinsMutex_);return pins_.value(operationId);}
  // A draft is being saved and its pins looked up (#2179 Sol P6): from before its write until its pins are taken,
  // cleanup removes no operation folder at all, since it can't yet know which ones the draft will hold.
  void beginPinning() {std::lock_guard lock(pinsMutex_);++pinsPending_;}
@@ -236,7 +279,7 @@ public:
  // The recording review's upload check (RecordingService::Host::uploadCheck): the destination's own rules, Other uploads'
  // reasons, and the passphrase rule an encrypted clip carries when it follows the link.
  Error recordingUploadCheck(const Operation&,const QString& profileId,const QString& name,qint64 bytes,bool encrypt) const;
- static QString privateBecause() { return strings::resident::operation_service::because_no_private_uploads(); }
+ static QString privateBecause();
  // Image-only council 2026-12-08: the operation now goes to its own destination because `from` refused it; History's
  // note ("Destination changed to Files because Imgur …") and request.routedFrom/because for the notice.
  // `reason` is the stable key the notice decides by (type, encryptedLinks, albums, private); `because` is only words.
@@ -315,6 +358,14 @@ public:
  void announceEncryptCheckRequired(const QString& profileId) {if(!profileId.isEmpty())emit encryptCheckRequired(profileId);}
  // Tests may point encrypting at another putgd-cli.
  void setEncryptHelperForTesting(const QString& path) {encryptHelper_=path;}
+ // Tests may point history image decoding at another putgd-ui helper.
+ void setImageHelperForTesting(const QString& path) {imageHelper_=path;}
+ // Fast-path check for a SHA-256-verified history image: returns true when
+ // `bytes` is a sanitized put.gd PNG (`!originalFile && mime == "image/png"`)
+ // ready to pass straight through, or fails closed with `input_excessive`
+ // when its dimensions or byte size exceed `limits`. Returns false so the
+ // caller falls back to ImageJob::decodePng.
+ static bool tryFastPathHistoryPng(const QByteArray& bytes,const QString& mime,bool originalFile,const ResourceLimits& limits,Error& error);
  // Tests may lower the encrypting size limits (64 MiB for one page, 2 GiB in all).
  void setEncryptLimitsForTesting(qint64 inlineBytes,qint64 totalBytes) {encryptInlineLimit_=inlineBytes;encryptTotalLimit_=totalBytes;}
  // This resident's installation class ("system" or "appimage"); tests may set it.
@@ -343,14 +394,25 @@ public:
  QString settingsRevision() const {return settings_.revision();}
  // The tray's capture delay choice (#1363): saves preferences.captureDelaySeconds.
  void setCaptureDelayPreference(int seconds);
+ // #3331: a live region chosen from the tray menu may open its selector at once where the desktop's adapter can
+ // hold back the picture. True: it holds from now until releaseMenuCapture(), which the caller owes it.
+ bool holdMenuCapture(const QString& action);
+ void releaseMenuCapture(){source_.releasePixels();}
+ // #3763: fallback gate that closes put.gd's own recent routine notification banners before
+ // reading screen pixels when the desktop adapter does not hide them in-compositor.
+ using BannerGate = std::function<bool(const QString& source, std::function<void()> ready)>;
+ void setBannerGate(BannerGate gate) {bannerGate_=std::move(gate);}
+ bool hasBannerGate() const {return bool(bannerGate_);}
+ bool sourceHidesOwnBanners() const {return source_.hidesOwnBanners();}
  // With an item ID, cancels only that file's upload; the batch's other files continue.
- void cancel(const QString& id,JsonReply,const QString& itemId={});
+ void cancel(const QString& id,JsonReply,const QString& itemId={},const QString& activationToken={});
  // sharingOnly (#1496): finish the operation's wanted share links and nothing else.
  // Refused with retry_would_upload while any file still needs its upload; skips
  // local saves, which keep their own Retry local save.
  void retry(const QString& id,JsonReply,bool sharingOnly=false);
  void retryLocalSave(const QString& id,JsonReply);
  void copyResult(const QString& id,JsonReply);
+ void pinHistoryImage(const QString& id,JsonReply);
  void copyHistoryImage(const QString& id,JsonReply);
  void copyHistoryUrl(const QString& url,JsonReply,quint64 ticket=0);
  // History's QR code image (#1428): an explicit copy of a PNG the caller made,
@@ -396,19 +458,30 @@ public:
  // Shared services run SQL, encoding, and file/network work on workers. Each
  // finished worker arms the idle heap reclamation once the resident is ready.
  // Shutdown suppresses replies and discards new work once the final drain begins.
- void background(std::function<QJsonObject(Error&)>,JsonReply);
+ void background(std::function<QJsonObject(Error&)>,JsonReply,QThread::Priority priority=QThread::InheritPriority);
  // A timed mutex, so a deletion can stop waiting for it when put.gd quits (#1602).
  std::shared_ptr<std::timed_mutex> objectLock(const Destination&,const QJsonObject&,const QString& candidate);
  // A provider that takes one request at a time for a destination (its credential
  // reference) is leased to one operation's provider work at a time.
  std::shared_ptr<DestinationLease> destinationLease(const Destination&);
+ bool ownsState() const {return ownsState_;}
+ void whenStateOwned(std::function<void()> start) {
+  if(ownsState_)start();
+  else connect(this,&OperationService::stateAcquired,this,std::move(start),Qt::SingleShotConnection);
+ }
+ // Run session startup work only after resident.lock is held, including after a busy retry.
+ bool ownsJournal() const {return ownsJournal_;}
+ void whenJournalOwned(std::function<void()> start) {
+  if(ownsJournal_)start();
+  else connect(this,&OperationService::journalAcquired,this,std::move(start),Qt::SingleShotConnection);
+ }
  bool ready() const {return ready_;}
  // S3 and B2 destination tests may start: this resident holds the journal lock and has scrubbed
  // earlier tests' journals (#1680). Unlike ready(), it doesn't wait for History recovery.
  bool destinationTestsReady() const {return destinationTestsReady_.load();}
  // Why the journal is not ready: the error that stopped its recovery (kept while the recovery is retried), or "initializing" while the
  // first attempt is still running. Every reply to a call that needs the journal carries this, never a bare wait message (#1576).
- Error notReadyError() const {return ready_?Error{}:startupError_?startupError_:Error{"initializing",putgd::strings::resident::operation_service::wait_resident_journal_recovery(),{}};}
+ Error notReadyError() const;
  // Tests shorten the pause before a failed recovery is retried.
  void setRecoveryRetryForTesting(int ms) {recoveryRetryMs_=ms;}
  // Ask the idle gate to return freed heap once current work drains (#1149): a
@@ -422,6 +495,8 @@ signals:
  // browser installed): the image is on the clipboard, and this page should open in their default browser.
  void browserHandoff(const QUrl& page,bool copied);
  void initialized();
+ void journalAcquired();
+ void stateAcquired();
  void changed(const QString& id);
  // One notification for a live observation batch, independent of durable results.
  void observationsChanged();
@@ -449,6 +524,8 @@ signals:
  void incompleteUploadsKept(const QJsonObject& notice);
  // History could not save an operation's result (#1579); sent once per resident session.
  void historyResultsUnsaved();
+ // Unfinished copies and unsaved recordings (#4568), kept in recovered-recordings/ at startup or when a recording ends by itself.
+ void recordingCopiesRecovered(const QJsonArray& copies);
  void shortenedLinkSaved();
  // A text recognition ended (#1428). record is its terminal record, which holds
  // nothing recognized; notification is the Copy text message for an operation
@@ -504,7 +581,9 @@ private:
  QList<std::function<void()>> afterCleanup_;
  QJsonObject lastCleanup_;
  // localOnly (#1804): a capture whose sensitive text check was cancelled keeps only its local copy.
- struct Job {Operation op;ClipboardPayload payload;bool acquire=false;std::shared_ptr<std::atomic_bool> cancelled;std::shared_ptr<qint64> payloadLease;QStringList origins={};bool sharingOnly=false;bool localOnly=false;
+ struct Job {Operation op;ClipboardPayload payload;bool acquire=false;std::shared_ptr<std::atomic_bool> cancelled;std::shared_ptr<qint64> payloadLease;QStringList origins={};bool sharingOnly=false;bool localOnly=false;std::shared_ptr<std::atomic_bool> interrupted={};
+  // Set just before the lease goes when put.gd has its own copy of the payload; a recording's clip stays otherwise (#4568).
+  std::shared_ptr<std::atomic_bool> payloadStored={};
   // #1804: each checked file's identity (device, inode, size, mtime in ns) when it was checked; the upload refuses one that changed.
   QHash<QString,QString> checkedFiles={};
   // #1820: a covered upload. `original` is the capture before covering, saved locally with Keep a local copy on;
@@ -543,6 +622,7 @@ private:
  static void discardCovered(const QHash<QString,QString>& replaced);
  // #1804: an upload whose capture is checked for sensitive text first, one check at a time.
  void admitUpload(Job);
+ void admitWhenGateOpens(Job);
  bool needsSensitiveCheck(const Job&) const;
  void pumpChecks();
  void runCheck(Job);
@@ -561,8 +641,8 @@ private:
  void pump();
  bool heapReclamationIdle() const;
  void scheduleHeapReclamation();
- Operation run(Job);
- void finish(Operation,JsonReply={});
+ Operation run(Job,bool* persistedFinal=nullptr);
+ void finish(Operation,JsonReply={},bool alreadySaved=false);
  void handOff(const Operation&);
  // #112: video poster frames, made one item at a time after its operation
  // ends, so a slow or failing decode never delays its upload, link or copied
@@ -605,6 +685,9 @@ private:
  void pumpCopies();
  struct PendingCopy;struct UploadCopy;struct UploadCopyGroup;
  void beginUploadCopies(const Operation&,bool importing=false);
+ // #4598: take the clipboard state when Upload (or Keep) is clicked in the editor or recording review,
+ // so only copies made after that click keep the result off the clipboard.
+ void refreshCopyAtSubmission(Operation&,bool upload);
  // A split request's next part joins the copy of the part `with`: the same epoch, revision and list group.
  void joinUploadCopies(const Operation&,const QString& with);
  // Image-only council 2026-12-08: an imported payload (copied text or files) checked as one request against a
@@ -617,6 +700,13 @@ private:
  void copyEditedImage(const QString& id,QByteArray png,std::function<void(Error)> done);
  // The editor's Copy text (#1428): recognized text or a code's content, as an explicit copy.
  void copyEditedText(const QString& id,QString text,std::function<void(Error)> done);
+ // Copy path in the recording review, as the same kind of copy.
+ void copyWindowText(const QString& id,QString text,std::function<void(Error)> done);
+ std::function<void(Error)> ownWindowCopy(const QString& id,std::function<void(Error)> done);
+ // The clipboard as the last copy from the operation's own window left it, until the operation is released.
+ struct WindowCopy {quint64 invocation=0,revision=0;};
+ QHash<QString,WindowCopy> windowCopies_;
+ void joinUploadList(const std::shared_ptr<UploadCopy>&);
  void abandonUploadCopies(const QString&);
  void queueLinkCopy(const std::shared_ptr<UploadCopy>&,const QString& item,int index);
  bool detachCompletedUploadCopies(const QString&,JsonReply&);
@@ -639,7 +729,7 @@ private:
  quint64 uploadCopyEpoch_=0;
  QString root_;
  QJsonObject locations_;
- std::unique_ptr<QLockFile> journalOwner_;
+ std::unique_ptr<ResidentLock> journalOwner_;
  SettingsService& settings_;
  void shortenClipboard(JsonReply);
  bool shorteningClipboard_=false;
@@ -654,15 +744,22 @@ private:
  QQueue<Job> queue_;
  std::shared_ptr<std::atomic<qint64>> payloadBytes_=std::make_shared<std::atomic<qint64>>(0);
  QHash<QString,std::shared_ptr<std::atomic_bool>> active_;
+ QHash<QString,std::shared_ptr<std::atomic_bool>> activeInterrupted_;
  QHash<QString,std::function<void(const Operation&)>> finishWatchers_;
  QHash<QString,std::weak_ptr<std::timed_mutex>> locks_;
  QHash<QString,std::weak_ptr<DestinationLease>> leases_;
+ // #4426: when an upload was last sent to each object, counted in uploads; kept while any upload runs. Under locksMutex_.
+ QHash<QString,quint64> sentNames_;
+ quint64 sentCount_=0;
+ int uploadRuns_=0;
  std::mutex locksMutex_;
  // Upload slots shared by every operation, and each active item's own cancellation.
  UploadSlots uploadSlots_;
  std::shared_ptr<std::atomic_bool> itemCancellation(const QString& operation,const QString& item);
+ std::pair<std::shared_ptr<std::atomic_bool>,std::shared_ptr<std::atomic_bool>> itemControl(const QString& operation,const QString& item,const std::shared_ptr<std::atomic_bool>& jobInterrupted);
  void forgetItemCancellations(const QString& operation);
  mutable std::mutex itemCancelsMutex_;QHash<QString,QHash<QString,std::shared_ptr<std::atomic_bool>>> itemCancels_;
+ QHash<QString,QHash<QString,std::shared_ptr<std::atomic_bool>>> itemInterrupted_;
 
  QTimer heapReclamationTimer_,imagePageTimer_,observationTimer_;
  mutable std::mutex observationsMutex_;QHash<QString,QJsonObject> observations_;QSet<QString> observationsDirty_;bool observationScheduled_=false;
@@ -672,17 +769,18 @@ private:
  bool imagePagesPending_=false;
  quint64 imagePageReleaseCount_=0;
  qint64 lastImagePageReleaseUsec_=0,lastImagePageReleaseBytes_=0;
- int running_=0,storageRequests_=0;
+ int running_=0,runningHere_=0,storageRequests_=0; // runningHere_: those of running_ that upload nothing
  quint64 invocation_=0;
  QString selectingId_;
  // At most one editor session exists; it holds no pixels on the session thread.
- QString editingId_,editorAppearance_=QStringLiteral("dark");std::shared_ptr<EditorSession> editor_;
+ QString editingId_,editingFile_,editorAppearance_=QStringLiteral("dark");std::shared_ptr<EditorSession> editor_;
  Error acceptScroll(Operation&);
  Error acceptDestination(Destination&) const;
  QHash<QString,std::function<void()>> scrollEditorReleases_;
  std::unique_ptr<ScrollCaptureService> scroll_;
  Error acceptRecording(Operation&);
  std::unique_ptr<RecordingService> recording_;
+ QJsonArray recoveredRecordingCopies_;
  Error acceptText(Operation&,const TextService::Acceptance&);
  // The text operation's own completion branch: no items, uploads or copies of a link.
  void finishText(Operation);
@@ -694,19 +792,32 @@ private:
  // Copy image from region (#2178): one at a time, in memory only.
  struct ImageCopy {Operation op;std::shared_ptr<std::atomic_bool> cancel;bool delivered=false,nativeCopy=false;};
  std::optional<ImageCopy> imageCopy_;QHash<QString,QJsonObject> imageCopyRecords_;QStringList imageCopyOrder_;
- Error imageCopySourceError() const;
+ Error imageCopySourceError(const QString& action) const;
+ struct Pin;
+ QHash<QString,std::shared_ptr<Pin>> screenPins_;
+ void showPin(QByteArray png,QRect rect,JsonReply);
+ void closePin(const QString& id);
+ void setPasteHandler(const std::shared_ptr<EditorSession>&);
+ void setPinHandler(const std::shared_ptr<EditorSession>&);
+ void readPin(const QString& id);
+ void updatePinAppearance();
+ Error desktopLoginRefusal() const;
+ void copySelection(const QString& id,CopyPayload copy,const QJsonObject& facts);
  void imageCopyAcquired(const QString& id,PayloadResult result);
  void endImageCopy(const QString& id,const QString& state,Error error,const QString& copyStatus,QJsonObject facts={});
  QSet<QString> preparedOwners_,finishedPrepared_;
  std::mutex acquisitionMutex_;
- bool ready_=false,stopping_=false,cleanupInProgress_=false;
+ bool ownsState_=false,ownsJournal_=false,ready_=false,stopping_=false,cleanupInProgress_=false;
  std::atomic_bool destinationTestsReady_{false};
  QString installation_;
+ void afterOwnBanners(const QString& source,std::function<void()> run);
+ BannerGate bannerGate_;
  std::function<Error()> uploadGate_;
  mutable std::mutex encryptHooksMutex_;
  std::function<QJsonObject(const QString&,const QJsonObject&)> encryptCheck_;
  std::function<QString(const QString&,const QJsonObject&)> encryptPassphrase_;
  QString encryptHelper_;
+ QString imageHelper_;
  qint64 encryptInlineLimit_=67108864LL,encryptTotalLimit_=2147483648LL;
  QHash<QString,bool> encryptChoices_; // guarded by encryptHooksMutex_
  // The editor's destination choice by operation (recordDestination); session thread only.
@@ -751,20 +862,15 @@ private:
  // item only once it is encrypted.
  // #2179: a page sends only its built file; a page not built is never sent.
  static bool sendable(const OperationItem& item,bool encryptWanted) {if(item.isPage()&&item.page.value("file").toObject().isEmpty())return false;return !encryptWanted||item.encrypted();}
- bool encryptItems(Operation& op,const ProviderCapabilities&,const QString& publicationMode,const QString& requestPassphrase,const std::shared_ptr<std::atomic_bool>& cancelled,const std::function<bool(const OperationItem&)>& saveItem);
+ bool encryptItems(Operation& op,const ProviderCapabilities&,const QString& publicationMode,const QString& requestPassphrase,const std::shared_ptr<std::atomic_bool>& cancelled,const std::shared_ptr<std::atomic_bool>& interrupted,const std::function<bool(const OperationItem&)>& saveItem);
  Error startupError_;
  // Recovers the journal on a worker; a failure (a full disk, an I/O error, a database another tool holds, or a lock that cannot be taken: QLockFile
  // reports a stale lock it failed to remove the same way as a live owner) is retried with a growing pause until it succeeds, so a fault that
  // passes does not leave the resident dead until the next start.
  void recoverJournal();
+ void scheduleQueryIndexes(int attempt=0);
  int recoveryRetryMs_=2000,recoveryAttempts_=0;
 };
-// Callback adapters complete once, including ambiguous outcomes. Waiting occurs
-// exclusively on a worker, so the user session remains responsive.
-template<class T,class Start> T awaitProvider(Start start) {
- auto promise=std::make_shared<std::promise<T>>();auto future=promise->get_future();
- start([promise](T value) {promise->set_value(std::move(value));});return future.get();
-}
 template<class T,class Start> T OperationService::storageRequest(Start start) {
  StorageActivity activity(*this);
  return awaitProvider<T>(std::move(start));

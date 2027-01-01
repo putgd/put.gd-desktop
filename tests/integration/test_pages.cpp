@@ -839,6 +839,35 @@ private slots:
   }
   QCOMPARE(f.provider->count(),before);
  }
+ // An import writes the copy before publishing the draft. A second session
+ // must leave that interval alone, then read the draft saved while it waited.
+ void aSecondResidentWaitsForTheLatestDraft() {
+  Fixture f;PUTGD_TRY_VERIFY(f.operations->ready());
+  const auto root=f.dir.filePath("data"),copies=f.pages->copiesFolder();
+  QVERIFY(QDir().mkpath(copies));QVERIFY(QDir().mkpath(root+"/scroll/live"));
+  const auto pending=copies+"/"+QString(32,'a'),scroll=root+"/scroll/live/frame";
+  write(pending,png('p'));write(scroll,"frame");
+  Source source;OperationService next(root,*f.settings,f.registry,source);
+  next.setRecoveryRetryForTesting(20);
+  PageService pages(next);int starts=0;
+  next.whenJournalOwned([&]{++starts;});
+  PUTGD_TRY_COMPARE(next.notReadyError().code,QString("journal_busy"));
+  QCOMPARE(starts,0);QCOMPARE(read(pending),png('p'));QCOMPARE(read(scroll),QByteArray("frame"));
+  const auto image=f.dir.filePath("new.png");write(image,png('n'));
+  const auto added=f.call([&](JsonReply reply){f.pages->addImages({image},reply);});
+  QCOMPARE(added["added"].toInt(),1);
+  const auto draft=root+"/page-draft.json";const auto saved=read(draft);QVERIFY(!saved.isEmpty());
+  for(const auto action:{"set","discard"}){
+   const auto refused=f.call([&](JsonReply reply){pages.draft(action,{},reply);});
+   QCOMPARE(refused["error"].toString(),QString("journal_busy"));QCOMPARE(read(draft),saved);
+  }
+  f.pages.reset();f.operations.reset();
+  PUTGD_TRY_VERIFY(next.ready());QCOMPARE(starts,1);
+  const auto restored=f.call([&](JsonReply reply){pages.draft("get",{},reply);});
+  QCOMPARE(restored["draft"],added["draft"]);QCOMPARE(restored["revision"],added["revision"]);
+  QVERIFY(restored["rows"].toArray().first().toObject()["available"].toBool());
+  QVERIFY(!QFile::exists(scroll));
+ }
 };
 QTEST_GUILESS_MAIN(PagesTest)
 #include "test_pages.moc"

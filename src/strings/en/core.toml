@@ -16,16 +16,6 @@ text = "%{topic} — put.gd"
 params = {topic = "string"}
 context = "Every put.gd window and dialog title: the window's topic (an entry of its own), a dash and the product name. Window switchers, file choosers and agents read it; nothing cuts it apart again."
 
-[core.save.failed]
-text = "Couldn't save %{path}: %{reason}."
-params = {path = "path", reason = "string"}
-context = "Error line when put.gd can't write a file. reason is an already-built sentence fragment."
-
-[core.failure.coded]
-text = "`%{code}` %{message}"
-params = {code = "code", message = "string"}
-context = "An error shown with its failure code first, as docs/user/errors.md lists it."
-
 [core.list.and_pair]
 text = "%{first} and %{second}"
 params = {first = "string", second = "string"}
@@ -411,6 +401,14 @@ context = "User feedback and command results for credentials in the system keych
 text = "This destination's secret values can't be over 128 KB together, including names."
 context = "User feedback and command results for credentials in the system keychain."
 
+[core.credential_store.keychain_locked_not_deleted]
+text = "The system keychain is locked, so the saved credentials couldn't be deleted. Unlock it, then try again."
+context = "Signing out of a destination: the keychain was locked, so the credentials couldn't be deleted."
+
+[core.credential_store.keychain_save_cancelled]
+text = "Keychain save cancelled. Try again to store the credentials."
+context = "A system keychain password prompt was dismissed while saving credentials."
+
 [core.credential_store.named_values_are_stored_without]
 text = "Named values are stored without an access key"
 context = "User feedback and command results for credentials in the system keychain."
@@ -685,6 +683,10 @@ context = "User feedback and command results for the History database."
 text = "An earlier deletion of this file saved its progress. Select Retry deletion in History instead."
 context = "User feedback and command results for the History database."
 
+[core.history_store.couldnt_read_save_history]
+text = "Couldn't read or save History. Try again."
+context = "User feedback and command results for the History database."
+
 [core.history_store.couldnt_read_save_history_free]
 text = "Couldn't read or save History. Free up disk space and try again."
 context = "User feedback and command results for the History database."
@@ -756,6 +758,10 @@ context = "User feedback and command results for the History database."
 [core.history_store.text_recognition_was_interrupted_nothing]
 text = "Text recognition was interrupted. Nothing was copied."
 context = "User feedback and command results for the History database."
+
+[core.history_store.upload_interrupted_by_quit]
+text = "put.gd quit during this upload."
+context = "User-facing reason shown in History when put.gd quit while an upload was in progress."
 
 [core.history_store.that_error_log_entry_no]
 text = "That error log entry no longer exists"
@@ -895,14 +901,6 @@ context = "User feedback and command results for loading and installing PaddleOC
 
 [core.paddle_model.model_operation_cancelled]
 text = "Model operation cancelled."
-context = "User feedback and command results for loading and installing PaddleOCR models."
-
-[core.paddle_model.paddleocr_model_management_is_only]
-text = "PaddleOCR model management is only available on Linux."
-context = "User feedback and command results for loading and installing PaddleOCR models."
-
-[core.paddle_model.paddleocr_model_removal_is_only]
-text = "PaddleOCR model removal is only available on Linux."
 context = "User feedback and command results for loading and installing PaddleOCR models."
 
 [core.paddle_model.paddleocr_text_recognition_is_currently]
@@ -1074,6 +1072,10 @@ context = "User feedback and command results for recording and export settings."
 [core.recording_model.audio_takes_system_microphone_booleans]
 text = "audio takes system and microphone booleans and an optional microphoneDevice"
 context = "User feedback and command results for recording and export settings."
+
+[core.recording_model.discard_unavailable]
+text = "Discard is unavailable at this stage of the recording"
+context = "Discard was requested while a recording was starting, stopping or saving a copy."
 
 [core.recording_model.cannot_command_a_recording_that]
 text = "Can't %{command} a recording that is %{name}"
@@ -2164,6 +2166,20 @@ count = "count"
 params = {count = "int"}
 context = "One kind of sensitive text covered in a capture, always with its number, in a list joined with \"and\" (\"Covered 1 email address and 2 phone numbers.\")."
 
+[core.sensitive_text.qr_payment]
+one = "a payment QR code"
+other = "%{count} payment QR codes"
+count = "count"
+params = {count = "int"}
+context = "One kind of sensitive text found in a capture, in a list joined with \"and\" (\"Found an email address and 2 phone numbers\"). one has no number: it reads as a single item."
+
+[core.sensitive_text.qr_payment_counted]
+one = "%{count} payment QR code"
+other = "%{count} payment QR codes"
+count = "count"
+params = {count = "int"}
+context = "One kind of sensitive text covered in a capture, always with its number, in a list joined with \"and\" (\"Covered 1 email address and 2 phone numbers.\")."
+
 [core.sensitive_text.name]
 text = "your username or name"
 context = "Sensitive text found in a capture: the user's own username or real name, in a list joined with \"and\"."
@@ -2308,6 +2324,10 @@ context = "A file over the Largest file limit in Settings, with where to raise i
 [core.text_job_protocol.no_text_found]
 text = "No text found"
 context = "Copy text notification when the region held no readable text or codes."
+
+[core.text_job_protocol.out_of_time]
+text = "Couldn't read any text in time. Try a smaller area."
+context = "Copy text notification, and the status in History and the image editor, when reading reached its time limit before any text or code was read. The picture can be full of text."
 
 [core.text_job_protocol.not_copied_clipboard_changed]
 text = "Text not copied because your clipboard changed"
@@ -2486,3 +2506,184 @@ context = "Link shorteners. shorteners clipboard action."
 [core.shorteners.link_changed]
 text = "This link changed or was removed from History."
 context = "Link shorteners. shorteners link changed."
+
+[core.screen_tools.pick]
+text = "Pick screen color"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.ruler]
+text = "Pixel ruler"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.format]
+text = "Color picker format"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.hex]
+text = "#RRGGBB"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.rgb]
+text = "rgb(r, g, b)"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.hsl]
+text = "hsl(h, s%, l%)"
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.invalid_format]
+text = "Choose hex, rgb or hsl for the color picker."
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.no_options]
+text = "Pick screen color and Pixel ruler take no options."
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.failed]
+text = "Couldn’t read the screen selection."
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.suppressed]
+text = "The clipboard changed before the selection could be copied."
+context = "Screen tools in the Copy menu, Capture settings and session responses."
+
+[core.screen_tools.pick_hint]
+text = "Click or press Enter to copy · Arrows to move · Esc to cancel"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.window_hint]
+text = "Click a window to capture it · Esc to cancel"
+context = "Pill beside the pointer after Capture window in the tray on Hyprland, while the window under the pointer is outlined."
+
+[core.screen_tools.drag_hint]
+text = "Drag to measure · Esc to cancel"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.copy_hint]
+text = "Enter or Ctrl+C to copy · Esc to close"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.pixels]
+text = "px"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.logical]
+text = "logical px"
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.dimensions]
+text = "%{width} × %{height} %{unit}"
+params = {width = "int", height = "int", unit = "string"}
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.diagonal]
+text = "Diagonal %{length} %{unit}"
+params = {length = "string", unit = "string"}
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.position]
+text = "(%{x}, %{y}) %{unit}"
+params = {x = "int", y = "int", unit = "string"}
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.screen_tools.endpoints]
+text = "(%{x}, %{y}) → (%{endx}, %{endy}) %{unit}"
+params = {x = "int", y = "int", endx = "int", endy = "int", unit = "string"}
+used_by = ["cpp", "gnome"]
+context = "Frozen screen overlay and clipboard. Positions are output pixels or logical desktop coordinates as labeled."
+
+[core.pins.action]
+text = "Pin to screen"
+context = "Pin to screen. Action for a floating picture."
+
+[core.pins.close_all]
+text = "Close all pins"
+context = "Pin to screen. Close all for a floating picture."
+
+[core.pins.close]
+text = "Close pin (Esc)"
+context = "Pin to screen. Close for a floating picture."
+
+[core.pins.copy]
+text = "Copy image (Ctrl+C)"
+context = "Pin to screen. Copy for a floating picture."
+
+[core.pins.opacity]
+text = "Change opacity (Ctrl+scroll)"
+context = "Pin to screen. Opacity for a floating picture."
+
+[core.pins.hint]
+text = "Drag to move. Scroll to zoom. Ctrl+scroll changes opacity."
+context = "Pin to screen. Hint for a floating picture."
+
+[core.pins.select]
+text = "Select a region to keep above other windows"
+context = "Pin to screen. Select for a floating picture."
+
+[core.pins.outcome]
+text = "Pins the image to the screen"
+context = "Pin to screen. Outcome for a floating picture."
+
+[core.pins.failed]
+text = "Couldn't pin the image"
+context = "Pin to screen. Failed for a floating picture."
+
+[core.pins.unsupported]
+text = "This desktop can't keep a picture above other windows."
+context = "Pin to screen. Unsupported for a floating picture."
+
+[core.pins.logout]
+text = "Log out and back in to load the updated put.gd extension, then try again."
+context = "Pin to screen. Logout for a floating picture."
+
+[core.pins.missing]
+text = "This pin is closed."
+context = "Pin to screen. Missing for a floating picture."
+
+[core.pins.invalid]
+text = "Choose a pin and a valid position, zoom or opacity."
+context = "Pin to screen. Invalid for a floating picture."
+
+[core.pins.limit]
+text = "Close a pin before adding another."
+context = "Pin to screen. Limit for a floating picture."
+
+[core.pins.title]
+text = "Pinned image"
+context = "Pin to screen. Title for a floating picture."
+
+[core.pins.pinned]
+text = "Image pinned"
+context = "Pin to screen. Pinned for a floating picture."
+
+[core.pins.busy]
+text = "Finish selecting an image first."
+context = "Pin to screen. Busy for a floating picture."
+
+[core.pins.cancel]
+text = "The selection ends without opening a pin."
+context = "Result of cancelling a pending Pin to screen request."
+
+[core.pins.copy_failed]
+text = "Couldn't copy the pinned image"
+context = "Pin to screen. Copy failed for a floating picture."
+
+[core.pins.bad_options]
+text = "Pin to screen takes only delaySeconds."
+context = "Pin to screen. Bad options for a floating picture."
+
+[core.pins.updating]
+text = "The pin is still moving. Try again."
+context = "Pin to screen. A position or size change is in progress."
+
+[core.native_upgrade.restart]
+text = "Restart put.gd to use the new version. Your settings and History will stay in place."
+context = "A system package replaced the running app. Shown in the restart dialog and returned by the command line when asked to open a window."

@@ -67,7 +67,7 @@ GStreamer comes from the Ubuntu 24.04 builder: the core libraries, the plugins
 the live pipeline uses (`coreelements`, `videotestsrc` for the probe,
 `videoconvertscale`, `videorate`, `videocrop`, `audioconvert`, `audioresample`,
 `audiomixer` (the microphone's mix with system audio, #1364), `ximagesrc`, `pipewire`, `pulseaudio`, `matroska`, `audioparsers`,
-`videoparsersbad`, `va`, `vaapi`, `x264`, `voaacenc`) and `gst-plugin-scanner`
+`videoparsersbad`, `va` (which provides `vapostproc` alongside `vah264lpenc`/`vah264enc` when the host VA driver exposes video processing, reported in `gstreamer.elements`), `vaapi`, `x264`, `voaacenc`) and `gst-plugin-scanner`
 under `usr/libexec/gstreamer-1.0/`. VA-API (`libva*`), PipeWire's client
 library, the NVIDIA libraries (including `libnvcuvid.so.*` for NVDEC) and any OpenH264 stay the host's: libva must
 match the host's VA drivers and libpipewire its daemon and modules. On a host
@@ -86,7 +86,7 @@ The recorder sets `min-buffers=1` on the source, which newer plugins use by defa
 so the compositor picks the count (3 or 4 with KWin, 16 with Mutter). That also
 covers the distro packages whose own plugin still asks for 8: Debian 13's comes
 from PipeWire 1.4.2. Fedora 44's and Ubuntu 26.04's plugins already default to 1.
-`tests/desktop/pipewire/run_buffers.sh` reproduces the
+`tests/native/pipewire/run_buffers.sh` reproduces the
 negotiation with a private PipeWire daemon, a KWin- or Mutter-like source and
 any plugin directory, no desktop session needed.
 

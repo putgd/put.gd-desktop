@@ -17,6 +17,7 @@
 // against the frame tap and a desktop injector in the helper. It blocks: the
 // helper runs it on a worker thread.
 #pragma once
+#include "core/MovingScreen.h"
 #include "core/ScrollTracker.h"
 #include "ScrollPointerHistory.h"
 #include <atomic>
@@ -100,6 +101,7 @@ struct SessionProgress {
     SessionState state = SessionState::Waiting;
     Driver driver = Driver::User;
     HandBack pausedBy = HandBack::None;
+    bool lostToVideo = false;  // Lost, on a screen that a playing video fills (#3674)
     long long height = 0;      // rows of the image so far
     int placed = 0, skipped = 0;
     int steps = 0;             // wheel steps auto-scroll sent
@@ -132,6 +134,16 @@ struct SessionStats {
     // Cells under the excluded rectangle no frame showed clear, filled with
     // their column's plain colour, and the rows that hold them.
     long long hiddenCells = 0, hiddenRows = 0;
+    // The look under put.gd's bar at the end (SessionOptions::uncover) in ms,
+    // -1 where there was none, and whether the page showed.
+    int uncoverMs = -1;
+    bool uncovered = false;
+    // Frames that do not show what the image holds at their place or may be
+    // joined to the wrong one, and cells no frame gave (TrackTotals).
+    int mismatched = 0;
+    // Frames that may belong on the other side of the one before (TrackTotals).
+    int orderUnsure = 0;
+    long long filledCells = 0;
     // Placed frames that moved, by who drove at the time.
     int movedByUser = 0, movedByPutgd = 0;
     // Every frame the source delivered, and how long the session read them:
@@ -153,6 +165,7 @@ struct SessionStats {
     // own way back to its place is not counted.
     int foundAgain = 0;
     bool endedLost = false;    // the session ended while the tracker was lost
+    bool lostToVideo = false;  // and a playing video that fills the first screen is why
     bool capReached = false;
     bool topAsked = false, topReached = false;
     std::string toTopGaveUp;   // why the way to the top ended without proof
@@ -161,6 +174,10 @@ struct SessionStats {
     long long top = 0, bottom = 0;  // the image's extent in page rows
     std::string lastError;
 };
+
+// How far inside the side edge the wheel is turned first, in desktop pixels: in the page's margin, where no box
+// that scrolls by itself takes it, and with the whole of the watch's hole (8 px across) inside the area.
+inline constexpr int edgeInsetPx = 5;
 
 struct SessionOptions {
     scroll::TrackerOptions tracker;
@@ -173,6 +190,17 @@ struct SessionOptions {
     // has to sit inside the region (#1519). The tracker keeps it out of the
     // image (ScrollTracker::setExcluded) and the wheel is not turned over it.
     scroll::TrackerRect excluded;
+    // Takes put.gd's bar (`bar`, the part of `excluded` it covers whole) off
+    // the screen, and brings it back. Set where it can be: the end of the
+    // image waits up to uncoverMs for a frame that shows the page there, the
+    // bar gone and nothing changing for uncoverStillMs. A window that fades
+    // out changes with every frame. Must not block.
+    std::function<void(bool away)> uncover;
+    // Whether the desktop leaves the bar out of the frames: they show the
+    // page under it already, and nothing is hidden. Asked once, at the end.
+    std::function<bool()> barLeftOut;
+    scroll::TrackerRect bar;
+    int uncoverMs = 500, uncoverStillMs = 100;
     // A session that nobody touches (no frame placed with movement, no
     // command) for this long ends as Idle, the image kept.
     int idleLimitMs = 600000;
@@ -225,15 +253,19 @@ struct SessionOptions {
     // The frames show the pointer (Hyprland paints it whatever was asked):
     // frames from a wheel step's visit, and the next, do not go to the tracker.
     bool blindVisits = false;
-    int entryInset = 48, pointerSettleMs = 60, leaveDelayMs = 30;
+    int edgeInset = edgeInsetPx, entryInset = 48, pointerSettleMs = 60, leaveDelayMs = 30;
     // The user took the pointer, or auto-scroll is off on the helper's side:
     // nothing may be injected while it returns true (#1514).
     std::function<bool()> paused;
     // Each placement, wheel send and return needs its own observation on
-    // Hyprland. A late answer cannot authorize a subsequent action.
+    // Hyprland. A late answer cannot authorize a subsequent action. Without
+    // one within pointerAnswerMs auto-scroll hands the page back.
     std::function<void(std::shared_ptr<std::atomic<PointerCheck>>)> checkPointer;
+    int pointerAnswerMs = 2000;
     // Done during a painted-pointer visit needs a fresh, unobscured grab.
     std::function<bool()> pointerOffPage;
+    // The same for what the bar covered, once `uncover` has taken it away.
+    std::function<PointerAtBar()> pointerAtBar;
     // Asked once before auto-scroll's first injection of each run (the
     // helper puts up its rest and watch surfaces): where the pointer rests
     // between wheel steps. Must not block long.
@@ -255,6 +287,9 @@ struct SessionOptions {
     std::function<void(const scroll::TrackResult&, const scroll::TrackerHint&, int64_t t)> onFrame;
     // Every wheel step: notches, and where.
     std::function<void(int notches, RunPoint at)> onStep;
+    // The look at the page's end from a margin: whether the frame proved the page still, how many rows of the
+    // screen the last step changed, and whether the step before was cut short.
+    std::function<void(bool still, int changedRows, bool cutShort)> onMarginEnd;
 };
 
 class ScrollSession {
@@ -270,9 +305,12 @@ public:
     const SessionStats& stats() const { return stats_; }
     const scroll::ScrollTracker& tracker() const { return *tracker_; }
     // Where the wheel is turned: just inside the edge the pointer rests
-    // beyond, else the centre a third down, near the right edge, two thirds down.
+    // beyond, at a side edge in the page's margin, else the centre a third
+    // down, near the right edge, two thirds down.
     static RunPoint parkPoint(int position, int width, int height);
-    static RunPoint entryPoint(RunPoint away, int entryInset, int width, int height);
+    static RunPoint entryPoint(RunPoint away, int edgeInset, int entryInset, int width, int height);
+    // The margin across from an entry point in a margin, where the end of the page is proved.
+    static std::optional<RunPoint> otherMargin(RunPoint entry, int edgeInset, int width);
     // Where a visit first puts the pointer: this many pixels beside the wheel
     // point, inside the watch's hole around it (8 px across), so the move onto
     // the point is a motion the application sees (#2408).
@@ -282,14 +320,20 @@ public:
     std::vector<RunPoint> wheelPoints(int width, int height) const;
 
 private:
-    enum class Phase { Off, ToTop, Step, Settle, Recover };
+    enum class Phase { Off, ToTop, Step, Settle, Recover, Prove };
     void feed(const RunFrame&);
-    void expireSkips();
+    void expireSkips(int64_t now);
+    void accountWaited();
+    void placeWaiting();
     void feedTracker(const scroll::FrameView&, int64_t t);
     void account(const scroll::TrackResult&, int64_t t);
     scroll::TrackerHint hintFor(int64_t t);
     void observeToTop(const scroll::FrameView&, int64_t t);
     void keepScreen(const scroll::FrameView& view);
+    void beginImage();
+    void observeLanding(const scroll::FrameView&, int64_t t);
+    void landingTick();
+    scroll::FrameView keptScreen() const { return {lastPixels_.data(), lastPixelsW_, lastPixelsH_, std::ptrdiff_t(lastPixelsW_) * 4}; }
     // Waits up to ms, feeding whatever frames come.
     bool pump(int ms);
     void applyRequests();
@@ -306,18 +350,37 @@ private:
     bool injected(bool sent);
     RunPoint wheelPoint() const;
     int centreIndex() const;
+    int otherMarginIndex() const;  // -1 where there is none
+    bool inMargin() const;  // whether the wheel is turned in one of the two
+    bool endedOnTheWay() const;
+    void proveEndAt(int point, int64_t now);
     int planNotches() const;
-    int responseWaitMs() const;
+    int responseWaitMs(int currentResponseMs = 0) const;
     void settled(int64_t t);
     void startRecover();
+    bool probeBelowVideo(int64_t now);
     int frameRowsFull() const { return frameH_; }
     void stillStep(int64_t t);
+    bool onItsWay(int64_t now);
+    void lookAtEnd();
+    void observe(const scroll::FrameView&);
+    void stayUntilAnswered();
+    void startProof(const scroll::FrameView& end);
+    void proofTick();
     SessionState state() const;
+    bool lostToVideo() const;
     void progress(bool force = false);
+    bool interrupted() const { return stopping() || !auto_ || (opts_.request && opts_.request().first != seenSerial_); }
     bool pausedNow() const { return opts_.paused && opts_.paused(); }
     bool stopping() const { return (stop_ && stop_->load()) || (discard_ && discard_->load()); }
-    void finishTracker();
+    bool endsHere() const;
+    void sentOwn(int notches);
+    void followOwn(const scroll::TrackResult&);
+    void checkOwnWay();
+    void compareFromHere();
+    void finishTracker(bool mayEndHere);
     void takeScreenAtDone();
+    void takeBehindBar();
 
     RunInjector& injector_;
     RunFrames& source_;
@@ -325,6 +388,8 @@ private:
     SessionCanvas& canvas_;
     SessionOptions opts_;
     std::unique_ptr<scroll::ScrollTracker> tracker_;
+    scroll::MovingScreen opening_;  // the image's first screen, until the page moves
+    std::optional<scroll::FrameView> screen_;  // the frame given last, taken fresh; no other is asked for after it
     SessionStats stats_;
     const std::atomic<bool>* stop_ = nullptr;
     const std::atomic<bool>* discard_ = nullptr;
@@ -340,23 +405,52 @@ private:
     std::optional<RunPoint> away_;
     // Blind: frames until this time are a visit's (blindVisits).
     int64_t blindUntil_ = -1;
+    // When the last frame since the wheel was turned came, if it was left out
+    // as a visit's; -1: the page has been seen since, or no frame came.
+    int64_t leftOutAt_ = -1;
     HandBack pausedBy_ = HandBack::None;
     int64_t handBackAt_ = 0;
     Phase phase_ = Phase::Off;
     bool movedYet_ = false;      // a frame has been placed that moved
     bool movedDown_ = false;     // auto-scroll has moved the page in its direction
     int64_t nextStepAt_ = 0, stepSentAt_ = -1, stepFirstMoveAt_ = -1, lastMoveAt_ = -1;
+    int64_t answerLateMs_ = 0;   // how much later stepSentAt_ is than the wheel: a late pointer answer's
     int stepNotches_ = 0, stillSteps_ = 0, patience_ = 1, wheelAt_ = 0, triesHere_ = 0;
+    int unfitSteps_ = 0, fitsAfter_ = 0;  // steps since the page was last found that changed the picture to one that fits nowhere; the most before one did
     int recoverTries_ = 0, stepCap_ = 0, goodSteps_ = 0, backNotches_ = 1, framesSinceStep_ = 0;
+    int videoRowsBefore_ = 0;
     int recoversWithoutGrowth_ = 0;  // ways back begun since the image last grew
     int animationMs_ = 0;        // the longest recent step animation seen
     bool restedBefore_ = true, stepFromRest_ = true;
+    bool topUndrawn_ = false;    // the top is proved, and no step since has shown that the screen kept up with the page (#4473)
     long long stepMoved_ = 0;
     long long lastStepMove_ = 0;  // how far the last placed frame of this step moved
     double upSinceStep_ = 0;     // how far the page went up since auto-scroll's last step
     bool upPending_ = false;     // it went up far enough to be the user's, if the next frame agrees
+    // Auto-scroll itself took the page back up (a way back, or its look at the
+    // page's end). Where the page is then is nobody's choice of an end.
+    bool ownBack_ = false;
+    bool ownDown_ = false;       // its last turn of the wheel was down
+    // Whether the tracker, once it lost the page, found it again where auto-scroll's own wheel had taken it (#4624).
+    // Its steps of a whole distance are compared, and only those with every frame placed.
+    struct OwnWay {
+        long long position = 0, furthest = 0;  // where the tracker has the page, and the furthest it had it
+        long long turned = 0;                  // notches down less notches up, and the most and the least since `base`
+        long long most = 0, least = 0;
+        int step = 0;                          // the last turn of the wheel, and where the page was before it
+        long long from = 0;
+        bool unplaced = false, lost = false;   // a frame of this step, or of one since `base`, was not placed
+        bool still = false, fromRest = false;  // the last frame showed the page at rest, and the one before the step did
+        double notch = 0, sample = 0;          // the distance two such steps agreed on, and the last one's
+        double owed = 0;                       // what the last steps fell short of: a page that stalled may still bring it
+        bool anew = false;                     // the wheel turned unseen (Phase::Prove)
+        long long base = 0, baseTurned = 0;    // where the page was after the last step of a whole distance
+        std::optional<long long> end;          // where the page must end if the wheel only ran on there
+        bool wrong = false;                    // rows are missing or twice
+    } ownWay_;
     bool lostSincePlaced_ = false;  // the tracker was lost and has not found the page since (stats_.foundAgain)
     bool lastSkipped_ = false;   // the tracker's latest result was a skipped frame (dropOwed)
+    int64_t passingSince_ = -1;  // since when its results are `passing` (-1: the latest isn't)
     bool lastStill_ = false;
     bool lastShowedStill_ = false, lastProvedStill_ = false;
     bool lastFrameBlank_ = false;   // the last frame (under auto-scroll) showed nothing  // the last frame showed the page where the last placed one had it
@@ -376,14 +470,36 @@ private:
     int toTopRows_ = 0;
     std::vector<uint8_t> lastPixels_;
     int lastPixelsW_ = 0, lastPixelsH_ = 0;
-    int64_t toTopStart_ = 0, toTopRested_ = 0, toTopSent_ = -1, toTopChangedAt_ = -1;
+    int64_t toTopStart_ = 0, toTopRested_ = 0, toTopSent_ = -1, toTopFirstAt_ = -1, toTopChangedAt_ = -1;
     int64_t toTopAnimObserveFrom_ = -1, toTopAnimUntil_ = -1, toTopAnimMaxUntil_ = -1;
     int toTopNotchesNow_ = 0, toTopStill_ = 0, toTopAnimFrames_ = 0;
     // Wheel points the way has turned the wheel at, and whether a step of the
     // way really moved the page (at the point it is at).
     int toTopPointsTried_ = 0;
-    bool toTopChanged_ = false, toTopDone_ = false, toTopMoved_ = false;
+    bool toTopChanged_ = false, toTopDone_ = false, toTopMoved_ = false, toTopMovedBefore_ = false, toTopLostStep_ = false;
     bool toTopAnimFailed_ = false, toTopAnimProbed_ = false, toTopMaskScrolled_ = false;
+    // The way to the top was interrupted with a step still under way: the
+    // image begins once the page rests, and when the page was last seen moving.
+    bool landing_ = false, toTopTurned_ = false;  // toTopTurned_: the step's wheel was really sent
+    int landingResponseMs_ = 0;  // the slowest answer seen, with the step the landing waits for
+    int64_t landingChangedAt_ = -1;
+    // Lost wheel steps (#3229). The picture watched for an answer while the
+    // pointer stays on the page, and when it changed; and whether a still step
+    // was ever followed by movement, so that standing still does not prove the
+    // page's end.
+    std::vector<uint64_t> watched_;
+    int64_t changedAt_ = -1, visitedAt_ = -1;
+    bool staying_ = false, stillSince_ = false, missedStep_ = false;
+    bool provesEnd_ = false;  // the wheel went elsewhere to prove the end, and the page has not moved there yet
+    std::vector<uint64_t> seenDigest_, marginDigest_;  // the screen in a step that has moved nothing yet, and after the last still one in a margin
+    double owed_ = 0, asked_ = 0;  // how far the steps since the page last rested have still to move it, and how far in all
+    bool cutShort_ = false;   // the last step that moved the page ended on the way: the page's end
+    // The proof of the end then: rounds since the image last grew, whether the
+    // page answered a step up in one, and the round under way.
+    int proofs_ = 0, proofNotches_ = 0;
+    bool answered_ = false, proofBack_ = false, afterProof_ = false;
+    int64_t proofSentAt_ = -1;
+    std::vector<uint64_t> endDigest_;
     // Progress.
     SessionProgress shown_;
     int64_t shownAt_ = -1;

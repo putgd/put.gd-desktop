@@ -123,13 +123,13 @@ public:
     QRect coversRect() const;
     int xFor(qint64 sourceUs) const;
     qint64 timeAt(qreal x) const;
-    QRect trimHandleRect(bool start) const;
     QRect cutRect(const QString& id) const;
     QRect coverBarRect(const QString& id) const;  // empty when the bar is outside the visible lanes
     int coverLane(const QString& id) const;       // logical lane 0..N-1, or -1 if unknown
     QRect overviewRect() const;  // the overview track; empty at Fit
     // Dynamic vertical height & N-lane cover track (#2538).
     int defaultHeight() const;
+    int smallestHeight() const;  // the ruler, a low filmstrip and one lane, on a small window (#3336)
     int laneHeight() const;
     int heightForLanes(int lanes) const;
     void setTimelineHeight(int px);
@@ -217,7 +217,6 @@ signals:
     void zoomChanged(int level);
     // The visible span changed (zoom, scroll, resize): request tileTimes().
     void visibleSpanChanged();
-    void laneScrollChanged();
 protected:
     void paintEvent(QPaintEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
@@ -272,6 +271,9 @@ private:
     bool laneVisible(int lane) const;
     void ensureLaneVisible(int lane);
     int lanesHeight() const;
+    // What the height leaves for the filmstrip and the covers track.
+    struct Bands { int strip = 0, lanesTop = 0, lanes = 0; bool isShort = false; };
+    Bands bands() const;
     QRect footerRect() const;
     QRect laneScrollTrackRect() const;
     QRect laneScrollThumbRect() const;
@@ -356,7 +358,7 @@ private:
     QElapsedTimer autoscrollClock_, autoscrollEntered_;
     bool followSuspended_ = false;          // T18: a manual scroll while playing
     // T4: a released edge or slide, painted where it was dropped until answered.
-    struct Pending { Drag drag = Drag::None; QString id; qint64 start = 0, end = 0, fromStart = 0, fromEnd = 0; quint64 revision = 0; bool easing = false; };
+    struct Pending { Drag drag = Drag::None; QString id; qint64 start = 0, end = 0, fromStart = 0, fromEnd = 0; bool easing = false; };
     Pending pending_;
     QTimer pendingTimer_, easeTimer_;
     QElapsedTimer easeClock_;

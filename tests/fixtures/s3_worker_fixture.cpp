@@ -90,7 +90,6 @@ int main(int argc, char** argv) {
     };
     if (!saveState()) return 2;
     QJsonObject identity;
-    QString progressSequence;
     auto envelope = [&] {
         return QJsonObject{{"role", identity["role"]}, {"nonce", identity["nonce"]}, {"generation", identity["generation"]}};
     };
@@ -150,41 +149,32 @@ int main(int argc, char** argv) {
                 app.exit(0);
                 return;
             }
+            // A helper kept for many requests. It says a lot in each, but too much only in the one that floods.
+            if (mode == "many_requests" || mode == "flooded_request") {
+                if (type == "checkpointAccepted") { control.send("idle", envelope()); return; }
+                state["requests"] = state["requests"].toInt() + 1;
+                if (!saveState()) { app.exit(3); return; }
+                const auto send = [&](const QString& kind, const QJsonObject& data) {
+                    auto value = envelope(); value["kind"] = kind; value["data"] = data;
+                    return !control.send(kind == "result" ? "checkpoint" : "observed", value).isEmpty();
+                };
+                send("activated", {{"method", "checkName"}});
+                const int alive = mode == "flooded_request" && state["requests"] == 2 ? 300 : 40;
+                for (int i = 0; i < alive; ++i) if (!send("alive", {})) return;
+                send("result", s3wire::encode(NameCheck{"absent", {{"schemaVersion", 1}, {"key", object["request"].toObject()["candidate"]}}, {}, {}}));
+                return;
+            }
             if (type == "activate" && !state["activated"].toBool()) {
                 const auto method = object["method"].toString();
-                if ((method != "checkName" && !((mode == "cancel_ignores_alive" || mode.startsWith("progress_")) && method == "upload")) || !object["request"].isObject() ||
+                if ((method != "checkName" && !(mode == "cancel_ignores_alive" && method == "upload")) || !object["request"].isObject() ||
                     !s3wire::validateRequest(method, object["request"].toObject())) { app.exit(3); return; }
                 state["activated"] = true;
                 if (!saveState()) { app.exit(3); return; }
                 if (mode == "ready_ignores_activate") return;
-                auto sendProgress = [&](QJsonObject value) {
-                    auto observed = envelope(); observed["kind"] = "uploadProgress"; observed["data"] = value;
-                    if (mode == "progress_bad_sequence") { raw = frame("observed", "03", observed); flushRaw(); }
-                    else progressSequence = control.send("observed", observed);
-                };
-                if (mode == "progress_before_activation") sendProgress({{"phase", "uploading"}, {"bytesTransferred", 1}, {"bytesTotal", 17}});
                 auto activated = envelope();
                 activated["kind"] = "activated";
                 activated["data"] = QJsonObject{{"method", object["method"].toString()}};
                 control.send("observed", activated);
-                if (mode.startsWith("progress_")) {
-                    QJsonObject value{{"phase", "uploading"}, {"bytesTransferred", 8}, {"bytesTotal", 17}};
-                    if (mode == "progress_wrong_phase") value["phase"] = "unknown";
-                    if (mode == "progress_negative") value["bytesTransferred"] = -1;
-                    if (mode == "progress_fractional") value["bytesTransferred"] = 8.5;
-                    if (mode == "progress_missing_total") value.remove("bytesTotal");
-                    if (mode == "progress_missing_counter") value.remove("bytesTransferred");
-                    if (mode == "progress_over_total") value["bytesTransferred"] = 18;
-                    if (mode == "progress_wrong_total") value["bytesTotal"] = 18;
-                    if (mode == "progress_unknown_field") value["private"] = "unexpected";
-                    if (mode != "progress_after_terminal") sendProgress(value);
-                    auto terminal = envelope(); terminal["kind"] = "result";
-                    if (method == "upload") terminal["data"] = s3wire::encode(UploadResult{"failed", {}, {"s3_request_failed", "Synthetic upload failed", {}}});
-                    else terminal["data"] = s3wire::encode(NameCheck{"inconclusive", {}, {}, {"s3_request_failed", "Synthetic name check failed", {}}});
-                    control.send("checkpoint", terminal);
-                    if (mode == "progress_after_terminal") sendProgress(value);
-                    return;
-                }
                 if (mode == "cancel_ignores_alive") { heartbeat.start(); return; }
                 if (mode == "activated_silent") return;
                 if (mode == "ready_then_crash") { app.exit(77); return; }
@@ -213,7 +203,6 @@ int main(int argc, char** argv) {
                 control.send("checkpoint", terminal);
                 return;
             }
-            if (type == "checkpointAccepted" && state["activated"].toBool() && object["kind"] == "uploadProgress" && object["replyTo"] == progressSequence && object["data"].isObject() && object["data"].toObject().isEmpty()) return;
             if (type == "checkpointAccepted" && state["activated"].toBool() && object["kind"] == "result" &&
                 object["replyTo"] == "terminal" && object["data"].isObject() && object["data"].toObject().isEmpty()) {
                 state["resultAck"] = true;

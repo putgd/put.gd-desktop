@@ -31,7 +31,7 @@ public:
         quint32 pipewireNode = 0;
         int pipewireFd = -1;
         ImageCopySource* imageCopy = nullptr;
-        // A whole-output source: the region inside its frames, in stream pixels.
+        // A wider source (whole output or aligned region): the region inside its frames, in stream pixels.
         QSize streamSize;
         QRect crop;
         // ximagesrc's grab rate; the other sources send on damage. 60 a
@@ -75,7 +75,6 @@ public:
     static QString describe(const Source&);
     Error start(const Source&);
     void stop();
-    bool running() const { return pipeline_ != nullptr; }
     // RunFrames, on the loop's thread.
     std::optional<RunFrame> nextFrame(int timeoutMs) override;
     // A frame grabbed after the call began. ximagesrc grabs the screen for
@@ -90,8 +89,6 @@ public:
     void watchPace(bool on);
     Rate rate() const;
     QString lostReason() const;
-    QSize frameSize() const { return QSize(width_.load(), height_.load()); }
-    qint64 frames() const { return frames_.load(); }
     // The loop clock: monotonic milliseconds.
     static int64_t nowMs();
 private:
@@ -132,6 +129,10 @@ private:
     void markWindows(bool closed, bool begun, bool taking);
     // ximagesrc's streaming thread, after each grab.
     static GstPadProbeReturn grabbed(GstPad*, GstPadProbeInfo*, gpointer self);
+    // pipewiresrc's: drops a buffer the compositor marked as having no picture
+    // (SPA_CHUNK_FLAG_CORRUPTED). KWin sends them between good frames while
+    // windows fade; they are black or still hold an older frame (#2922).
+    static GstPadProbeReturn skipEmpty(GstPad*, GstPadProbeInfo*, gpointer);
     GstElement* pipeline_ = nullptr;
     GstElement* sink_ = nullptr;
     ImageCopySource* imageCopy_ = nullptr;
@@ -172,7 +173,6 @@ private:
     bool fallingBack_ = false;
     Load trigger_;
     std::atomic<bool> lost_{false};
-    std::atomic<int> width_{0}, height_{0};
     std::atomic<qint64> frames_{0};
     mutable std::mutex mutex_;
     QString reason_;

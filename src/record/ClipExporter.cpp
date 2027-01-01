@@ -4,12 +4,14 @@
 #include "AdaptiveRate.h"
 #include "ClipExporter.h"
 #include "DebugLog.h"
+#include "FrameScaler.h"
 #include "core/KeptSpans.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QPainter>
 #include <QStringList>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <optional>
@@ -30,7 +32,6 @@ extern "C" {
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/samplefmt.h>
-#include <libswscale/swscale.h>
 }
 #include "putgd/strings/record.h"
 
@@ -129,15 +130,28 @@ struct Input {
         return {};
     }
 };
+// #4290: MP4 and WebM are limited-range YUV with the BT.601 matrix and BT.709
+// primaries and transfer at every size, and say so. Without tags browsers guess,
+// and most take HD for BT.709. The BT.709 matrix is no better: Chrome with
+// hardware decoding on Linux ignores the tag and takes it for BT.601. It gets the
+// primaries right only when they are tagged. An animated WebP has no tags and is
+// BT.601 by its format; a GIF is RGB.
+bool tagsColor(const RecordingConfig& config) { return config.format == "mp4" || config.format == "webm"; }
+// Options for every scale filter of a tagged export's graph, those libavfilter
+// inserts on its own included, so its YUV is what the tags say. FFmpeg 6.1 leaves
+// that YUV untagged between filters and takes it for BT.601, which it is.
+constexpr const char* taggedScalers = "out_color_matrix=bt601:out_range=tv";
 struct Graph {
     AVFilterGraph* graph = nullptr;
     AVFilterContext* source = nullptr;
     AVFilterContext* palette = nullptr;
     AVFilterContext* sink = nullptr;
-    ~Graph() { if (graph) avfilter_graph_free(&graph); }
-    Error build(const QString& description, const AVCodecContext* decoder, AVRational timeBase, bool withPalette, const AVFrame* paletteFrame = nullptr) {
+    ~Graph() { reset(); }
+    void reset() { if (graph) avfilter_graph_free(&graph); source = palette = sink = nullptr; }
+    Error build(const QString& description, const AVCodecContext* decoder, AVRational timeBase, bool withPalette, const AVFrame* paletteFrame = nullptr, const char* scalers = nullptr) {
+        reset();
         graph = avfilter_graph_alloc();
-        if (!graph) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_a_filter_graph());
+        if (!graph || (scalers && !(graph->scale_sws_opts = av_strdup(scalers)))) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_a_filter_graph());
         const auto args = QStringLiteral("video_size=%1x%2:pix_fmt=%3:time_base=%4/%5:pixel_aspect=1/1").arg(decoder->width).arg(decoder->height).arg(int(decoder->pix_fmt)).arg(timeBase.num).arg(timeBase.den);
         int rc = avfilter_graph_create_filter(&source, avfilter_get_by_name("buffer"), "in", args.toUtf8().constData(), nullptr, graph);
         if (rc < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_create_the_video_source(), rc);
@@ -392,14 +406,31 @@ constexpr qint64 floorIntervalUs = 1000000 / AdaptiveRate::floorFps;
 // every edit uses), read from the packets: a demux-only pass, nothing decoded.
 // Also collects every frame time over each mask's kept parts (FrameGrid::frames).
 Error snapToFrames(const QString& path, const recording::KeptSpans& kept, const QList<RecordingMask>& masks, const std::atomic_bool& cancelled, FrameGrid& grid);
-// RGB → rate → masks → scale. Frames reach the graph already selected and
-// stamped in output ticks (driveVideo), so the same chain feeds every format
-// and both GIF passes. The rate filter comes first so that every output frame,
-// a repeat in a frame gap included, is masked on its own (FrameGrid::maskTicks).
-QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs) {
-    // fps holds each frame until the next one's tick and the last one until the
-    // source closes at the last tick (driveVideo); trim ends on it exactly.
-    QString graph = QStringLiteral("[in]format=rgb24,fps=%1:start_time=0,trim=end_frame=%2").arg(grid.fps).arg(grid.totalTicks);
+bool isRgbFormat(AVPixelFormat fmt) {
+    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(fmt);
+    return d && (d->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+}
+bool isFullRangeInput(const AVCodecContext& video) {
+    return video.color_range == AVCOL_RANGE_JPEG
+        || video.pix_fmt == AV_PIX_FMT_YUVJ420P
+        || video.pix_fmt == AV_PIX_FMT_YUVJ422P
+        || video.pix_fmt == AV_PIX_FMT_YUVJ444P;
+}
+void appendInputColorArgs(QStringList& args, const AVCodecContext& video, AVColorSpace untagged) {
+    if (isRgbFormat(video.pix_fmt)) return;
+    const AVColorSpace inSpace = video.colorspace != AVCOL_SPC_UNSPECIFIED ? video.colorspace : untagged;
+    if (inSpace == AVCOL_SPC_BT709) args << QStringLiteral("in_color_matrix=bt709");
+    else if (inSpace == AVCOL_SPC_SMPTE170M || inSpace == AVCOL_SPC_BT470BG) args << QStringLiteral("in_color_matrix=bt601");
+    if (isFullRangeInput(video)) args << QStringLiteral("in_range=pc");
+    else if (video.color_range == AVCOL_RANGE_MPEG) args << QStringLiteral("in_range=tv");
+}
+// Rate → optional RGB privacy masks → scale. Frames reach the graph already
+// selected and stamped in output ticks (driveVideo), so the same chain feeds
+// every format and both GIF passes. The rate filter comes first so that every
+// output frame, a repeat in a frame gap included, is masked on its own
+// (FrameGrid::maskTicks).
+QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint64 presentUnitUs, bool& hasCovers) {
+    QString covers;
     int label = 0;
     // Remove private pixels before any neighbouring pixels can sample them.
     for (const auto& kind : {QStringLiteral("solid"), QStringLiteral("blur")})
@@ -411,16 +442,24 @@ QString baseVideoGraph(const ExportRequest& request, const FrameGrid& grid, qint
         const auto r = mask.rect.intersected(QRect(QPoint(0, 0), request.canvas));
         if (r.width() < 2 || r.height() < 2) continue;
         const auto when = enable(parts, grid.fps);
-        if (mask.kind == "solid") graph += QStringLiteral(",drawbox=x=%1:y=%2:w=%3:h=%4:color=black@1:t=fill:%5").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height()).arg(when);
+        if (mask.kind == "solid") covers += QStringLiteral(",drawbox=x=%1:y=%2:w=%3:h=%4:color=black@1:t=fill:%5").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height()).arg(when);
         else {
             const int radius = std::clamp(mask.strength, 2, std::max(2, std::min(r.width(), r.height()) / 2 - 1));
             // Two box passes, as the preview draws them. FFmpeg's boxblur is GPL
             // only; avgblur is LGPL, so the AppImage's own FFmpeg has it too.
-            graph +=QStringLiteral("[v%1];[v%1]split[v%1a][v%1b];[v%1b]crop=w=%2:h=%3:x=%4:y=%5,avgblur=sizeX=%6,avgblur=sizeX=%6[m%1];[v%1a][m%1]overlay=x=%4:y=%5:%7").arg(label).arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y()).arg(radius).arg(when);
+            covers += QStringLiteral("[v%1];[v%1]split[v%1a][v%1b];[v%1b]crop=w=%2:h=%3:x=%4:y=%5,avgblur=sizeX=%6,avgblur=sizeX=%6[m%1];[v%1a][m%1]overlay=x=%4:y=%5:%7").arg(label).arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y()).arg(radius).arg(when);
             ++label;
         }
     }
-    return graph;
+    hasCovers = !covers.isEmpty();
+    // fps holds each frame until the next one's tick and the last one until the
+    // source closes at the last tick (driveVideo); trim ends on it exactly.
+    // Only round-trip through RGB24 when active privacy covers need RGB-exact
+    // drawbox/avgblur/overlay; otherwise stay in native YUV to avoid a full-frame
+    // CPU swscale round-trip.
+    if (!hasCovers)
+        return QStringLiteral("[in]fps=%1:start_time=0,trim=end_frame=%2").arg(grid.fps).arg(grid.totalTicks);
+    return QStringLiteral("[in]format=rgb24,fps=%1:start_time=0,trim=end_frame=%2").arg(grid.fps).arg(grid.totalTicks) + covers;
 }
 struct Encoder {
     AVCodecContext* context = nullptr;
@@ -429,6 +468,9 @@ struct Encoder {
     // Set for VA-API: frames are uploaded into this pool before encoding.
     AVBufferRef* device = nullptr;
     AVBufferRef* frames = nullptr;
+    bool card = false;    // encodes on the graphics card
+    int packets = 0;      // encoded so far
+    int refuseIn = -1;    // ExportRequest::simulatedCardRefusesAt, counted down
     bool hardware() const { return frames != nullptr; }
     ~Encoder() { if (context) avcodec_free_context(&context); if (frames) av_buffer_unref(&frames); if (device) av_buffer_unref(&device); }
 };
@@ -445,9 +487,11 @@ QStringList videoEncoderCandidates(const RecordingConfig& config) {
     if (config.format == "gif") return {"gif"};
     return {"libwebp_anim"};
 }
-Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, const QSize& size, int fps, AVPixelFormat format, AVRational timeBase, Encoder& out) {
+bool encodesOnCard(const QString& name) { return name.endsWith("_vaapi") || name.endsWith("_nvenc"); }
+Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, const QSize& size, int fps, AVPixelFormat format, AVRational timeBase, bool softwareOnly, Encoder& out) {
     Error lastError{"recording_unsupported", putgd::strings::record::clip_exporter::no_encoder_is_available_format(), {{"format", config.format}, {"codec", config.codec}}};
     for (const auto& name : videoEncoderCandidates(config)) {
+        if (softwareOnly && encodesOnCard(name)) continue;
         const AVCodec* codec = avcodec_find_encoder_by_name(name.toUtf8().constData());
         if (!codec) continue;
         if (out.context) avcodec_free_context(&out.context);
@@ -456,9 +500,12 @@ Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, c
         const bool vaapi = name.endsWith("_vaapi");
         if (vaapi && !openVaapiFrames(size, 16, out.device, out.frames)) { lastError = {"recording_export_failed", putgd::strings::record::clip_exporter::no_va_api_device_accepts_encoder(name), {}}; continue; }
         out.name = name;
+        out.card = encodesOnCard(name);
         out.context = avcodec_alloc_context3(codec);
         auto* c = out.context;
         c->width = size.width(); c->height = size.height(); c->pix_fmt = format; c->time_base = timeBase; c->framerate = {fps, 1};
+        // The encoder writes these into its stream, and the muxer into the file.
+        if (tagsColor(config)) { c->colorspace = AVCOL_SPC_SMPTE170M; c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_BT709; c->color_range = AVCOL_RANGE_MPEG; }
         if (vaapi) { c->pix_fmt = AV_PIX_FMT_VAAPI; c->hw_device_ctx = av_buffer_ref(out.device); c->hw_frames_ctx = av_buffer_ref(out.frames); }
         c->gop_size = std::max(1, fps * 2); c->max_b_frames = 0;
         // VA-API encoders get no global header. Their extradata is libavcodec's
@@ -480,7 +527,10 @@ Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, c
         else if (vaapi) { c->bit_rate = 0; av_opt_set(c->priv_data, "rc_mode", "CQP", 0); c->global_quality = name == "h264_vaapi" ? 24 : 26; }
         else if (name == "h264_nvenc" || name == "hevc_nvenc") { c->bit_rate = 0; av_opt_set(c->priv_data, "preset", "p4", 0); av_opt_set(c->priv_data, "tune", "hq", 0); av_opt_set(c->priv_data, "rc", "vbr", 0); av_opt_set(c->priv_data, "cq", name == "h264_nvenc" ? "26" : "28", 0); av_opt_set(c->priv_data, "b_ref_mode", "disabled", 0); }
         else if (name == "libvpx-vp9") { c->bit_rate = 0; av_opt_set(c->priv_data, "crf", "32", 0); av_opt_set(c->priv_data, "row-mt", "1", 0); av_opt_set(c->priv_data, "cpu-used", "5", 0); av_opt_set(c->priv_data, "deadline", "realtime", 0); c->thread_count = 0; }
-        else if (name == "libwebp_anim") { av_opt_set(c->priv_data, "quality", "70", 0); av_opt_set(c->priv_data, "lossless", "0", 0); }
+        // libwebp_anim reads AVCodecContext::compression_level (not priv_data).
+        // Default 4 takes ~218 s for 30 s 1080p15 on 4-core Intel; level 1 cuts
+        // encode time ~1.8x for ~7% larger files, equal/better PSNR and no color-bar drift.
+        else if (name == "libwebp_anim") { c->compression_level = 1; av_opt_set(c->priv_data, "quality", "70", 0); av_opt_set(c->priv_data, "lossless", "0", 0); }
         const int rc = avcodec_open2(c, codec, nullptr);
         if (rc == 0) break;
         lastError = fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_open_the_video_encoder_name(name), rc);
@@ -518,6 +568,7 @@ Error openAudioEncoder(AVFormatContext* output, const RecordingConfig& config, E
     return {};
 }
 Error encodeFrame(AVFormatContext* output, Encoder& encoder, AVFrame* frame, AVPacket* packet) {
+    if (frame && encoder.refuseIn >= 0 && encoder.refuseIn-- == 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::couldnt_send_a_video_frame());
     // VA-API encodes from its own surfaces: upload the NV12 frame first.
     AVFrame* uploaded = nullptr;
     if (frame && encoder.hardware()) {
@@ -534,6 +585,7 @@ Error encodeFrame(AVFormatContext* output, Encoder& encoder, AVFrame* frame, AVP
         rc = avcodec_receive_packet(encoder.context, packet);
         if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF) return {};
         if (rc < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::encoding_failed(), rc);
+        ++encoder.packets;
         av_packet_rescale_ts(packet, encoder.context->time_base, encoder.stream->time_base);
         packet->stream_index = encoder.stream->index;
         rc = av_interleaved_write_frame(output, packet);
@@ -741,7 +793,8 @@ Error snapToFrames(const QString& path, const recording::KeptSpans& kept, const 
 // there, the last one decoded before it, stamped at the span's output start.
 // #1635: a span's last picture that rounds past its last tick takes that tick
 // when the picture there is only a repeat (it would never be shown otherwise).
-Error driveVideo(const QString& path, Graph& graph, const FrameGrid& grid, const std::atomic_bool& cancelled, const std::function<Error(AVFrame*)>& consume) {
+// Frames without a color matrix get `untagged`.
+Error driveVideo(const QString& path, Graph& graph, const FrameGrid& grid, AVColorSpace untagged, const std::atomic_bool& cancelled, const std::function<Error(AVFrame*)>& consume) {
     const auto& spans = grid.map.spans();
     if (spans.isEmpty()) return {"recording_export_failed", putgd::strings::record::clip_exporter::the_trimmed_clip_produced_no(), {}};
     // A fresh demuxer per pass: seeking a Matroska file back after EOF lands on a later keyframe.
@@ -784,6 +837,7 @@ Error driveVideo(const QString& path, Graph& graph, const FrameGrid& grid, const
     // reports EOF upstream and sourceEnded is set: nothing more is wanted.
     bool sourceEnded = false;
     auto push = [&](AVFrame* f) -> Error {
+        if (f->colorspace == AVCOL_SPC_UNSPECIFIED) f->colorspace = untagged;
         const int rc = av_buffersrc_add_frame_flags(graph.source, f, AV_BUFFERSRC_FLAG_KEEP_REF);
         ++pushed;
         if (rc == AVERROR_EOF) { sourceEnded = true; auto e = drain(); debugLog(QStringLiteral("drive: source EOF after pushed=%1 pulled=%2 seeks=%3 lastRc=%4").arg(pushed).arg(pulled).arg(seeks).arg(lastRc)); return e; }
@@ -994,9 +1048,14 @@ struct KeptAudio {
         return {};
     }
 };
-}
-
-Error exportClip(const ExportRequest& request, ExportResult& result, const std::atomic_bool& cancelled, const std::function<void(double)>& progress) {
+// One run through the clip with the first encoder that opens.
+struct ExportRun {
+    bool softwareOnly = false;
+    bool created = false;  // the output file is this run's
+    bool refused = false;  // failed on the graphics card before it encoded a picture
+    double reported = -1.0;  // the last progress; a second run goes on from it
+};
+Error runExport(const ExportRequest& request, ExportResult& result, const std::atomic_bool& cancelled, const std::function<void(double)>& progress, ExportRun& run) {
     const bool wantAudio = request.config.audio.any() && !request.config.silent();
     Input input;
     if (auto e = input.open(request.input, wantAudio)) return e;
@@ -1020,9 +1079,41 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     const char* muxer = request.config.format == "webp" ? "webp" : request.config.format == "gif" ? "gif" : request.config.format == "webm" ? "webm" : "mp4";
     int rc = avformat_alloc_output_context2(&output, nullptr, muxer, QFile::encodeName(request.output).constData());
     if (rc < 0 || !output) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_create_the_output_container(), rc);
+    auto report = [&](double fraction) {
+        if (!progress || !std::isfinite(fraction)) return;
+        const double clamped = std::clamp(fraction, 0.0, 1.0);
+        if (clamped <= run.reported) return;
+        run.reported = clamped;
+        progress(clamped);
+    };
+    // Declared before outputGuard so it outlives avio_closep. Aborts blocking I/O
+    // on cancel and reports MP4 +faststart trailer rewrites as bytes_written grows.
+    struct IoProgress {
+        const std::atomic_bool& cancelled;
+        AVFormatContext* output = nullptr;
+        bool finalizing = false;
+        qint64 preTrailerBytes = 0, lastWritten = 0;
+        std::function<void(double)> report;
+        static int callback(void* opaque) {
+            auto* self = static_cast<IoProgress*>(opaque);
+            if (self->cancelled.load()) return 1;
+            if (self->finalizing && self->output && self->output->pb) {
+                const qint64 written = self->output->pb->bytes_written;
+                if (written > self->lastWritten) {
+                    self->lastWritten = written;
+                    const double share = self->preTrailerBytes > 0 ? std::min(1.0, double(written - self->preTrailerBytes) / double(self->preTrailerBytes)) : 0.5;
+                    self->report(0.98 + 0.019 * share);
+                }
+            }
+            return 0;
+        }
+    } ioProgress{cancelled, output, false, 0, 0, report};
+    output->interrupt_callback = {&IoProgress::callback, &ioProgress};
     std::unique_ptr<AVFormatContext, void (*)(AVFormatContext*)> outputGuard(output, [](AVFormatContext* f) { if (f && !(f->oformat->flags & AVFMT_NOFILE) && f->pb) avio_closep(&f->pb); avformat_free_context(f); });
+    auto cancelOr = [&](const Error& e) -> Error { return cancelled.load() ? Error{"cancelled", putgd::strings::record::failure::export_cancelled(), {}} : e; };
     Encoder video, audio;
-    if (auto e = openVideoEncoder(output, request.config, outputSize, fps, encodeFormat, {1, fps}, video)) return e;
+    if (auto e = openVideoEncoder(output, request.config, outputSize, fps, encodeFormat, {1, fps}, run.softwareOnly, video)) return e;
+    if (!run.softwareOnly && request.simulatedCardRefusesAt >= 0) { video.card = true; video.refuseIn = request.simulatedCardRefusesAt; }
     // VA-API uploads NV12; the software encoders take planar 4:2:0.
     const QString tail = request.config.format == "gif" ? QString() : video.hardware() ? QStringLiteral(",format=nv12") : QStringLiteral(",format=yuv420p");
     if (wantAudio && input.audioIndex >= 0) { if (auto e = openAudioEncoder(output, request.config, audio)) return e; }
@@ -1032,10 +1123,18 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     // #1635: the GIF muxer gives its last frame the delay before it unless told;
     // the delay that ends the file on the last tick's rounded time.
     if (request.config.format == "gif") av_dict_set_int(&muxOptions, "final_delay", av_rescale(grid.totalTicks, 100, fps) - av_rescale(grid.totalTicks - 1, 100, fps), 0);
-    if (!(output->oformat->flags & AVFMT_NOFILE) && (rc = avio_open(&output->pb, QFile::encodeName(request.output).constData(), AVIO_FLAG_WRITE)) < 0) { av_dict_free(&muxOptions); return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_file(), rc); }
+    if (!(output->oformat->flags & AVFMT_NOFILE) && (rc = avio_open2(&output->pb, QFile::encodeName(request.output).constData(), AVIO_FLAG_WRITE, &output->interrupt_callback, nullptr)) < 0) { av_dict_free(&muxOptions); return cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_file(), rc)); }
+    run.created = true;
     rc = avformat_write_header(output, &muxOptions);
     av_dict_free(&muxOptions);
-    if (rc < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_header(), rc);
+    if (rc < 0) return cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_header(), rc));
+    // FFmpeg's GIF muxer holds its last packet and frees it only in the trailer, so a GIF that
+    // fails or is cancelled needs one too. The other muxers free theirs with the context, and
+    // MP4's trailer would first rewrite a file that is about to be removed.
+    struct GifTrailer {
+        AVFormatContext* owed;
+        ~GifTrailer() { if (owed) av_write_trailer(owed); }
+    } gifTrailer{request.config.format == "gif" ? output : nullptr};
 
     PacketPtr packet(av_packet_alloc());
     // The container's clock: GIF counts centiseconds, the others milliseconds or finer.
@@ -1043,19 +1142,92 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     const bool drawing = std::any_of(request.edit.masks.cbegin(), request.edit.masks.cend(),
                                      [](const RecordingMask& m) { return m.annotation(); });
     const auto labels = drawing && request.labels.isEmpty() ? freezeLabels(request.edit.masks) : request.labels;
-    const auto scrubbed = baseVideoGraph(request, grid, presentUnitUs);
+    const bool tagged = tagsColor(request.config);
+    const bool isGif = request.config.format == "gif";
+    const char* scalers = tagged ? taggedScalers : nullptr;
+    // An untagged HD clip used to reach the file with its YUV values unchanged,
+    // and browsers read them as BT.709. Read it the same way, so it looks as it did.
+    const auto untagged = tagged && input.video->height >= 720 ? AVCOL_SPC_BT709 : AVCOL_SPC_UNSPECIFIED;
+    bool hasCovers = false;
+    const auto scrubbed = baseVideoGraph(request, grid, presentUnitUs, hasCovers);
+    const bool resize = outputSize != request.canvas;
     // With drawings the first graph delivers one sanitized, writable RGB
     // picture per output tick. The second graph only scales and converts it.
     // Both GIF passes take this path, including repeats across capture gaps.
     QString base = drawing ? QStringLiteral("[in]null") : scrubbed;
-    if (outputSize != request.canvas) base += QStringLiteral(",scale=w=%1:h=%2:flags=lanczos").arg(outputSize.width()).arg(outputSize.height());
+    QString colorspaceFallbackBase;
+    if (drawing || hasCovers) {
+        if (resize) base += QStringLiteral(",scale=w=%1:h=%2:flags=lanczos").arg(outputSize.width()).arg(outputSize.height());
+    } else if (isGif) {
+        if (resize) {
+            QStringList args{QStringLiteral("w=%1").arg(outputSize.width()),
+                             QStringLiteral("h=%1").arg(outputSize.height()),
+                             QStringLiteral("flags=lanczos")};
+            appendInputColorArgs(args, *input.video, untagged);
+            base += QStringLiteral(",scale=") + args.join(QLatin1Char(':'));
+        }
+    } else {
+        // Without active privacy covers, stay in native YUV instead of round-tripping
+        // through rgb24. Keep #4291's limited-range BT.601 output contract (for MP4,
+        // WebM and WebP): skip scale altogether only when the input is already
+        // limited-range BT.601 in the encoder's pixel format at the output size;
+        // for unresized, even-sized, tagged BT.709 limited-range yuv420p clips,
+        // prefer FFmpeg's slice-threaded colorspace filter (falling back to scale);
+        // otherwise run one explicit scale carrying the input matrix/range and
+        // out_color_matrix=bt601:out_range=tv so FFmpeg 6.1 and 8.0 agree on
+        // direct YUV->YUV matrix conversions and VA-API yuv420p->nv12 repacks.
+        const AVPixelFormat targetPixFmt = video.hardware() ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+        const bool pixFmtChange = input.video->pix_fmt != targetPixFmt;
+        const bool inIsRgb = isRgbFormat(input.video->pix_fmt);
+        const bool inTaggedBt601 = input.video->colorspace == AVCOL_SPC_SMPTE170M
+                                || input.video->colorspace == AVCOL_SPC_BT470BG;
+        const bool inLimited = input.video->color_range == AVCOL_RANGE_MPEG && !isFullRangeInput(*input.video);
+        const bool needColorConvert = inIsRgb || !inTaggedBt601 || !inLimited;
+        // Primaries and transfer stay ungated: identical on both sides of colorspace ->
+        // matrix-only conversion matching scale (Intel VA-API tags bt470m, AMD iec61966-2-1).
+        const bool inMeasuredBt709 = !resize
+            && input.video->pix_fmt == AV_PIX_FMT_YUV420P
+            && input.video->width > 0 && input.video->height > 0
+            && (input.video->width % 2 == 0) && (input.video->height % 2 == 0)
+            && inLimited && input.video->colorspace == AVCOL_SPC_BT709;
+        auto scaleSuffix = [&] {
+            QStringList args;
+            if (resize) {
+                args << QStringLiteral("w=%1").arg(outputSize.width())
+                     << QStringLiteral("h=%1").arg(outputSize.height())
+                     << QStringLiteral("flags=lanczos");
+            }
+            appendInputColorArgs(args, *input.video, untagged);
+            args << QStringLiteral("out_color_matrix=bt601") << QStringLiteral("out_range=tv");
+            return QStringLiteral(",scale=") + args.join(QLatin1Char(':'));
+        };
+        if (inMeasuredBt709) {
+            const bool haveColorspace = avfilter_get_by_name("colorspace") != nullptr
+#ifdef PUTGD_TESTING_HOOKS
+                && !request.simulateColorspaceMissing
+#endif
+                ;
+            if (haveColorspace) {
+                colorspaceFallbackBase = base + scaleSuffix();
+                base += QStringLiteral(",colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=bt709:trc=bt709");
+#ifdef PUTGD_TESTING_HOOKS
+                if (request.simulateColorspaceGraphFailure) base += QStringLiteral(":invalid_test_option=1");
+#endif
+            } else {
+                debugLog(QStringLiteral("export colorspace fallback to scale: filter unavailable"));
+                base += scaleSuffix();
+            }
+        } else if (needColorConvert || resize || pixFmtChange) {
+            base += scaleSuffix();
+        }
+    }
     AVCodecContext rgb{};
     rgb.width = input.video->width;
     rgb.height = input.video->height;
     rgb.pix_fmt = AV_PIX_FMT_BGRA;
     const auto* source = drawing ? &rgb : input.video;
     auto runPass = [&](Graph& graph, const std::function<Error(AVFrame*)>& consume) -> Error {
-        if (!drawing) return driveVideo(request.input, graph, grid, cancelled, consume);
+        if (!drawing) return driveVideo(request.input, graph, grid, untagged, cancelled, consume);
         Graph privacy;
         if (auto e = privacy.build(scrubbed + ",format=bgra[out]", input.video, {1, fps}, false)) return e;
         const auto clock = av_buffersink_get_time_base(privacy.sink);
@@ -1086,23 +1258,38 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
             status = av_buffersrc_add_frame_flags(graph.source, frame, AV_BUFFERSRC_FLAG_KEEP_REF);
             return status < 0 ? failure(status) : drain();
         };
-        if (auto e = driveVideo(request.input, privacy, grid, cancelled, paint)) return e;
+        if (auto e = driveVideo(request.input, privacy, grid, untagged, cancelled, paint)) return e;
         const int status = flushSource(graph.source);
         return status < 0 && status != AVERROR_EOF ? failure(status) : drain();
     };
     FramePtr paletteFrame;
-    if (request.config.format == "gif") {
-        // Pass one builds the palette from the exact frames pass two encodes.
+    if (isGif) {
+        // Pass one builds the palette from the same trimmed/scaled frames pass two
+        // encodes (without covers or drawings, each pass converts YUV->RGB on its
+        // own, so ±1 rounding is possible).
         Graph paletteGraph;
         if (auto e = paletteGraph.build(base + ",format=rgb24[out]", source, {1, fps}, false)) return e;
         PaletteStats stats;
         const auto statsTimeBase = av_buffersink_get_time_base(paletteGraph.sink);
-        if (auto e = runPass(paletteGraph, [&](AVFrame* frame) { return stats.add(frame, statsTimeBase); })) return e;
-        if (auto e = stats.finish(paletteFrame)) return e;
+        if (auto e = runPass(paletteGraph, [&](AVFrame* frame) {
+            if (outputUs > 0) report(0.48 * std::clamp(double(av_rescale_q(frame->pts, statsTimeBase, microseconds)) / double(outputUs), 0.0, 1.0));
+            return stats.add(frame, statsTimeBase);
+        })) return cancelOr(e);
+        if (auto e = stats.finish(paletteFrame)) return cancelOr(e);
     }
     Graph graph;
-    const auto description = request.config.format == "gif" ? base + "[pv];[pv][pal]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle[out]" : base + tail + "[out]";
-    if (auto e = graph.build(description, source, {1, fps}, request.config.format == "gif", paletteFrame.get())) return e;
+    const auto description = isGif ? base + "[pv];[pv][pal]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle[out]" : base + tail + "[out]";
+#ifdef PUTGD_TESTING_HOOKS
+    bool usedColorspace = !colorspaceFallbackBase.isEmpty();
+#endif
+    if (auto e = graph.build(description, source, {1, fps}, isGif, paletteFrame.get(), scalers)) {
+        if (colorspaceFallbackBase.isEmpty()) return e;
+        debugLog(QStringLiteral("export colorspace fallback to scale: %1").arg(e.message));
+#ifdef PUTGD_TESTING_HOOKS
+        usedColorspace = false;
+#endif
+        if (auto fallback = graph.build(colorspaceFallbackBase + tail + "[out]", source, {1, fps}, false, nullptr, scalers)) return fallback;
+    }
     if (graph.palette) {
         rc = av_buffersrc_add_frame_flags(graph.palette, paletteFrame.get(), AV_BUFFERSRC_FLAG_KEEP_REF);
         if (rc >= 0) rc = flushSource(graph.palette);
@@ -1111,16 +1298,23 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
     int frames = 0;
     qint64 lastPts = 0;
     const auto sinkTimeBase = av_buffersink_get_time_base(graph.sink);
+    const double videoBase = isGif ? 0.48 : 0.0;
+    const double videoSpan = isGif ? 0.50 : audio.context ? 0.90 : 0.98;
+    auto encode = [&](AVFrame* frame) -> Error {
+        auto e = encodeFrame(output, video, frame, packet.get());
+        run.refused = e && video.card && video.packets == 0;
+        return e;
+    };
     auto consume = [&](AVFrame* frame) -> Error {
         frame->pts = av_rescale_q(frame->pts, sinkTimeBase, video.context->time_base);
         frame->pict_type = AV_PICTURE_TYPE_NONE;
         lastPts = frame->pts;
         ++frames;
-        if (progress) progress(std::clamp(double(av_rescale_q(frame->pts, video.context->time_base, microseconds)) / double(outputUs), 0.0, 1.0));
-        return encodeFrame(output, video, frame, packet.get());
+        if (outputUs > 0) report(videoBase + videoSpan * std::clamp(double(av_rescale_q(frame->pts, video.context->time_base, microseconds)) / double(outputUs), 0.0, 1.0));
+        return encode(frame);
     };
-    if (auto e = runPass(graph, consume)) return e;
-    if (auto e = encodeFrame(output, video, nullptr, packet.get())) return e;
+    if (auto e = runPass(graph, consume)) return cancelOr(e);
+    if (auto e = encode(nullptr)) return cancelOr(e);
     if (frames < 1) return {"recording_export_failed", putgd::strings::record::clip_exporter::the_trimmed_clip_produced_no(), {}};
 
     if (audio.context) {
@@ -1157,6 +1351,7 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
         avcodec_flush_buffers(input.audio);
         FramePtr frame(av_frame_alloc()), filtered(av_frame_alloc());
         qint64 samples = 0;
+        const qint64 totalAudioSamples = std::max<qint64>(1, av_rescale(outputUs, 48000, 1000000));
         KeptAudio keptAudio(grid, kept, audio.context->sample_fmt, audio.context->ch_layout.nb_channels, std::clamp<qint64>(av_rescale_q(1, audioTimeBase, {1, 48000}) / 2, 0, 24));
         if (!keptAudio.fifo) return {"recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_the_audio_queue(), {}};
         const int frameSize = (audio.context->codec->capabilities & AV_CODEC_CAP_VARIABLE_FRAME_SIZE) || audio.context->frame_size <= 0 ? 1024 : audio.context->frame_size;
@@ -1171,7 +1366,8 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
                 if (av_audio_fifo_read(keptAudio.fifo, reinterpret_cast<void**>(out->extended_data), out->nb_samples) < out->nb_samples) return {"recording_export_failed", putgd::strings::record::clip_exporter::cannot_read_the_audio_queue(), {}};
                 out->pts = samples;
                 samples += out->nb_samples;
-                if (auto e = encodeFrame(output, audio, out.get(), packet.get())) return e;
+                report(0.90 + 0.08 * std::clamp(double(samples) / double(totalAudioSamples), 0.0, 1.0));
+                if (auto e = encodeFrame(output, audio, out.get(), packet.get())) return cancelOr(e);
             }
             return {};
         };
@@ -1188,12 +1384,20 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
         };
         bool done = false;
         const auto untilPts = end + av_rescale_q(2000000, microseconds, audioTimeBase);
+        const qint64 audioSpanUs = std::max<qint64>(1, endUs - originUs);
         while (!done) {
             if (cancelled.load()) return {"cancelled", putgd::strings::record::failure::export_cancelled(), {}};
             int r = input.read(packet.get());
             if (r == AVERROR_EOF) { avcodec_send_packet(input.audio, nullptr); done = true; }
             else if (r < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::reading_the_clip_audio_failed(), r);
-            else if (packet->stream_index != input.audioIndex) { av_packet_unref(packet.get()); continue; }
+            else if (packet->stream_index != input.audioIndex) {
+                if (packet->stream_index == input.videoIndex && packet->pts != AV_NOPTS_VALUE) {
+                    const qint64 pktUs = av_rescale_q(packet->pts - streamOrigin(videoStream), videoStream->time_base, microseconds);
+                    report(0.90 + 0.04 * std::clamp(double(pktUs) / double(audioSpanUs), 0.0, 1.0));
+                }
+                av_packet_unref(packet.get());
+                continue;
+            }
             else { const bool past = packet->pts != AV_NOPTS_VALUE && packet->pts > untilPts; r = avcodec_send_packet(input.audio, packet.get()); av_packet_unref(packet.get()); if (r < 0 && r != AVERROR(EAGAIN)) return fail("recording_export_failed", putgd::strings::record::clip_exporter::audio_decoding_failed(), r); if (past) { avcodec_send_packet(input.audio, nullptr); done = true; } }
             for (;;) {
                 r = avcodec_receive_frame(input.audio, frame.get());
@@ -1214,39 +1418,66 @@ Error exportClip(const ExportRequest& request, ExportResult& result, const std::
             if (auto e = encodeQueued(false)) return e;
         }
         if (auto e = encodeQueued(true)) return e;
-        if (auto e = encodeFrame(output, audio, nullptr, packet.get())) return e;
+        if (auto e = encodeFrame(output, audio, nullptr, packet.get())) return cancelOr(e);
         debugLog(QStringLiteral("export audio samples=%1 of %2 trimmed in %3 spans").arg(samples).arg(keptAudio.position).arg(keptAudio.pieces.size()));
         result.audioEncoder = audio.name;
     }
-    if ((rc = av_write_trailer(output)) < 0) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_finish_the_output_file(), rc);
+    if (output->pb) {
+        ioProgress.preTrailerBytes = std::max<qint64>(1, output->pb->bytes_written);
+        ioProgress.lastWritten = output->pb->bytes_written;
+        ioProgress.finalizing = true;
+    }
+    gifTrailer.owed = nullptr;
+    rc = av_write_trailer(output);
+    ioProgress.finalizing = false;
+    if (rc < 0) return cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_finish_the_output_file(), rc));
     outputGuard.reset();
     result.bytes = QFileInfo(request.output).size();
     result.frames = frames;
     result.durationUs = av_rescale_q(lastPts + 1, video.context->time_base, microseconds);
     result.videoEncoder = video.name;
     result.size = outputSize;
+#ifdef PUTGD_TESTING_HOOKS
+    result.usedColorspaceFilter = usedColorspace;
+#endif
     // namesStep: the message already says the export failed, so the review shows it as it is (ReviewWindow::refreshStatus).
     if (result.bytes < 1) return {"recording_export_failed", putgd::strings::record::clip_exporter::the_produced_no_file(), {{"namesStep", true}}};
+    report(1.0);
     return {};
+}
+}
+
+Error exportClip(const ExportRequest& request, ExportResult& result, const std::atomic_bool& cancelled, const std::function<void(double)>& progress) {
+    ExportRun run;
+    run.softwareOnly = request.softwareOnly;
+    auto error = runExport(request, result, cancelled, progress, run);
+    // A card's encoder can open for a size it then refuses to encode: FFmpeg
+    // checks the size rounded up to whole blocks, so on an AMD card 120 lines
+    // pass for the 128 it needs (#4575). Nothing is encoded yet, so the export
+    // starts over without the card.
+    if (error && run.refused && !run.softwareOnly && !cancelled.load()) {
+        debugLog(QStringLiteral("export starts over in software: %1").arg(error.message));
+        ExportRun software;
+        software.softwareOnly = true;
+        software.reported = run.reported;
+        const auto second = runExport(request, result, cancelled, progress, software);
+        // Without a software encoder for the format, the card's error is the reason.
+        if (second.code != "recording_unsupported") error = second;
+    }
+    if (!error) return {};
+    if (run.created) QFile::remove(request.output);
+    // Also when the cancel came between the two runs.
+    if (cancelled.load()) return {"cancelled", putgd::strings::record::failure::export_cancelled(), {}};
+    return error;
 }
 
 namespace {
-// Convert into a frame FFmpeg allocates with its own alignment and padding:
-// libswscale's SIMD paths write whole vectors, so a row that is not a
-// multiple of 16 pixels overruns a tightly sized buffer on its last row.
 Error frameToImage(const AVFrame* chosen, QImage& image) {
-    const int width = chosen->width, height = chosen->height;
-    FramePtr rgb(av_frame_alloc());
-    rgb->format = AV_PIX_FMT_BGRA;
-    rgb->width = width;
-    rgb->height = height;
-    if (av_frame_get_buffer(rgb.get(), 64) < 0) return {"recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_the_frame(), {}};
-    SwsContext* scaler = sws_getContext(width, height, AVPixelFormat(chosen->format), width, height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
-    if (!scaler) return {"recording_export_failed", putgd::strings::record::failure::frame_conversion(), {}};
-    sws_scale(scaler, chosen->data, chosen->linesize, 0, height, rgb->data, rgb->linesize);
-    sws_freeContext(scaler);
-    image = QImage(width, height, QImage::Format_RGB32);
-    for (int y = 0; y < height; ++y) std::memcpy(image.scanLine(y), rgb->data[0] + qint64(y) * rgb->linesize[0], size_t(width) * 4);
+    if (!chosen || chosen->width < 1 || chosen->height < 1)
+        return {"recording_export_failed", putgd::strings::record::failure::frame_conversion(), {}};
+    FrameScaler scaler;
+    if (!scaler.scale(chosen, QSize(chosen->width, chosen->height), ScaleFilter::Bilinear, image))
+        return {"recording_export_failed", putgd::strings::record::failure::frame_conversion(), {}};
     return {};
 }
 // The masks active at frameUs, or at shownAtUs (the time the frame is shown
@@ -1351,8 +1582,7 @@ struct FrameSequence::Private {
     QString path;
     PacketPtr packet{av_packet_alloc()};
     FramePtr frame{av_frame_alloc()};
-    SwsContext* scaler = nullptr;
-    FramePtr scaled;
+    FrameScaler scaler;
     AVRational timeBase{1, 1};
     qint64 origin = 0, startTarget = 0;
     std::optional<qint64> lastDeliveredPts;
@@ -1363,8 +1593,7 @@ struct FrameSequence::Private {
     ~Private() { close(); }
     void close() {
         if (pending) av_packet_free(&pending);
-        if (scaler) { sws_freeContext(scaler); scaler = nullptr; }
-        scaled.reset();
+        scaler.reset();
         decoder.close();
         if (format) avformat_close_input(&format);
         videoIndex = -1;
@@ -1557,31 +1786,11 @@ bool FrameSequence::next(const FrameOverlays& edit, int maxEdge, const QSize& ca
             return report(fail("recording_export_failed", putgd::strings::record::clip_exporter::decoding_failed(), rc));
         }
         const bool sameSize = target.width() == d.frame->width && target.height() == d.frame->height;
-        d.scaler = sws_getCachedContext(d.scaler, d.frame->width, d.frame->height, AVPixelFormat(d.frame->format), target.width(), target.height(), AV_PIX_FMT_BGRA, sameSize ? SWS_POINT : SWS_AREA, nullptr, nullptr, nullptr);
-        if (!d.scaler) {
-            av_frame_unref(d.frame.get());
-            return report(fail("recording_export_failed", putgd::strings::record::failure::frame_conversion()));
-        }
-        if (!d.scaled || d.scaled->width != target.width() || d.scaled->height != target.height()) {
-            d.scaled.reset(av_frame_alloc());
-            if (!d.scaled) {
-                av_frame_unref(d.frame.get());
-                return report(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_the_frame()));
-            }
-            d.scaled->format = AV_PIX_FMT_BGRA;
-            d.scaled->width = target.width();
-            d.scaled->height = target.height();
-            if (av_frame_get_buffer(d.scaled.get(), 64) < 0) {
-                d.scaled.reset();
-                av_frame_unref(d.frame.get());
-                return report(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_the_frame()));
-            }
-        }
-        sws_scale(d.scaler, d.frame->data, d.frame->linesize, 0, d.frame->height, d.scaled->data, d.scaled->linesize);
+        QImage image;
+        const bool scaledOk = d.scaler.scale(d.frame.get(), target, sameSize ? ScaleFilter::Point : ScaleFilter::Area, image);
         av_frame_unref(d.frame.get());
-        QImage image(target, QImage::Format_RGB32);
-        for (int y = 0; y < target.height(); ++y)
-            std::memcpy(image.scanLine(y), d.scaled->data[0] + qint64(y) * d.scaled->linesize[0], size_t(target.width()) * 4);
+        if (!scaledOk)
+            return report(fail("recording_export_failed", putgd::strings::record::failure::frame_conversion()));
         d.lastDeliveredPts = pts;
         d.resumeAfterPts.reset();
         frameUs = av_rescale_q(pts - d.origin, d.timeBase, microseconds);

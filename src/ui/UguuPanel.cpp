@@ -79,16 +79,6 @@ void UguuPanel::setSettings(const QJsonObject& settings) {
 }
 QJsonObject UguuPanel::settings() const { return settings_; }
 
-bool UguuPanel::setServer(const QString& typed) {
-    if (!built_) return false;
-    {
-        const QSignalBlocker block(server_);
-        server_->setText(typed);
-    }
-    commitServer();
-    return problem_.isEmpty();
-}
-
 void UguuPanel::setAllowInsecureHttp(bool allow) {
     if (!built_) return;
     {

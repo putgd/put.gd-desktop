@@ -1,5 +1,6 @@
 #include "Annotation.h"
 #include "core/AnnotationDefaults.h"
+#include "core/ByteSize.h"
 #include "ReviewWindow.h"
 #include "core/StringsList.h"
 #include "ClipExporter.h"
@@ -16,7 +17,9 @@
 #include "ui/FileDialog.h"
 #include "ui/Fonts.h"
 #include "ui/Theme.h"
+#include "ui/ScreenFit.h"
 #include "ui/Ui.h"
+#include "ui/WindowActivation.h"
 #include <QAbstractSpinBox>
 #include <QAccessible>
 #include <QAction>
@@ -26,6 +29,8 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QStandardItemModel>
 #include <QDialog>
 #include <QDir>
@@ -48,7 +53,9 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScopedValueRollback>
 #include <QScreen>
+#include <QWindow>
 #include <QScrollArea>
 #include <QSet>
 #include <QShortcut>
@@ -379,7 +386,8 @@ private:
 // ---- FrameView ----
 
 FrameView::FrameView(QWidget* parent, std::shared_ptr<MaskNames> names) : QWidget(parent), maskNames_(names ? std::move(names) : std::make_shared<MaskNames>()), nudge_(this) {
-    setMinimumSize(320, 180);
+    // No least height: on a small screen the view ends where the playback bar starts, and Fit shows the whole picture (#3045).
+    setMinimumSize(320, 0);
     setMouseTracking(true);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     // Keyboard cover editing (#283 accessibility): the frame takes focus by Tab or click.
@@ -388,6 +396,7 @@ FrameView::FrameView(QWidget* parent, std::shared_ptr<MaskNames> names) : QWidge
     nudge_.setInterval(350);
     connect(&nudge_, &QTimer::timeout, this, &FrameView::commitNudge);
     connect(&Theme::Notifier::instance(), &Theme::Notifier::changed, this, qOverload<>(&QWidget::update));
+    observedDpr_ = devicePixelRatioF();
 }
 void FrameView::setFrame(const QImage& image, qint64 timeUs) { frame_ = image; timeUs_ = timeUs; setPreviewError({}); announce(); update(); }
 void FrameView::setSkim(const QImage& image, qint64 timeUs) { skim_ = image; skimUs_ = timeUs; update(); }
@@ -427,7 +436,7 @@ void FrameView::setLinkedHover(const QString& id) {
 }
 void FrameView::armCreate(const QString& kind) { armed_ = kind; setCursor(Qt::CrossCursor); announce(); update(); }
 void FrameView::disarm() {
-    if (drag_ == Drag::Create) drag_ = Drag::None;
+    if (drag_ == Drag::Create) endDrag();
     armed_.clear();
     unsetCursor();
     announce();
@@ -443,10 +452,16 @@ void FrameView::setPreviewError(const QString& message) {
 }
 QString FrameView::previewErrorText() const {
     if (error_.isEmpty()) return {};
-    // A frame still on screen is an earlier one: say which, as well as dimming it.
+    // A frame still on screen is from another time, before or after (#3103): say which, as well as dimming it.
     return frame_.isNull() ? error_ : putgd::strings::record::review_window::error_showing_an_earlier_frame(error_, durationText(timeUs_));
 }
-void FrameView::resizeEvent(QResizeEvent* e) { QWidget::resizeEvent(e); clampPan(); emit zoomChanged(); }
+void FrameView::resizeEvent(QResizeEvent* e) { QWidget::resizeEvent(e); observedDpr_ = devicePixelRatioF(); clampPan(); emit zoomChanged(); }
+void FrameView::handleDevicePixelRatioChange() {
+    observedDpr_ = devicePixelRatioF();
+    clampPan();
+    update();
+    emit zoomChanged();
+}
 void FrameView::setMasks(const QList<RecordingMask>& masks, const QString& selected) {
     // An annotation nudge submits the entire mark. Keep it only over an
     // unrelated answer, just like a pointer move or resize.
@@ -460,7 +475,7 @@ void FrameView::setMasks(const QList<RecordingMask>& masks, const QString& selec
         const auto incoming = std::find_if(masks.cbegin(), masks.cend(), [&](const RecordingMask& m) { return m.id == dragId_; });
         const auto current = std::find_if(masks_.cbegin(), masks_.cend(), [&](const RecordingMask& m) { return m.id == dragId_; });
         if (incoming != masks.cend() && *incoming == originalMask_ && current != masks_.cend()) dragged = *current;
-        else { drag_ = Drag::None; moved_ = false; unsetCursor(); endLive(); }
+        else { endDrag(); moved_ = false; unsetCursor(); endLive(); }
     }
     if (selected != selected_) commitNudge();
     maskNames_->observe(masks);
@@ -501,13 +516,14 @@ void FrameView::setActualSize(bool actual) {
     if (actual_ == actual) return;
     actual_ = actual;
     pan_ = {};
-    if (drag_ == Drag::Pan) drag_ = Drag::None;
+    if (drag_ == Drag::Pan) endDrag();
     update();
     emit zoomChanged();
 }
 int FrameView::fitZoomPercent() const {
     const QSize src = source();
     if (src.isEmpty()) return 100;
+    if (area().isEmpty()) return 1;
     const QSize scaled = src.scaled(area().size(), Qt::KeepAspectRatio);
     return std::max(1, int(std::lround(scaled.width() * devicePixelRatioF() * 100.0 / src.width())));
 }
@@ -531,7 +547,7 @@ void FrameView::clampPan() {
 QRect FrameView::imageRect() const {
     const QSize src = source();
     const QRect a = area();
-    if (src.isEmpty()) return a;
+    if (src.isEmpty() || a.isEmpty()) return a.isEmpty() ? QRect() : a;
     if (actual_) {
         // One source pixel per device pixel; pan_ is the source offset at the area's centre.
         const qreal dpr = devicePixelRatioF();
@@ -580,6 +596,9 @@ bool FrameView::event(QEvent* e) {
     }
     // A lost window (W5): a gesture in progress goes back to where it started.
     if (e->type() == QEvent::WindowDeactivate && drag_ != Drag::None) cancelGesture();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    if (e->type() == QEvent::DevicePixelRatioChange) handleDevicePixelRatioChange();
+#endif
     return QWidget::event(e);
 }
 namespace {
@@ -778,6 +797,11 @@ const QImage& FrameView::livePicture() {
     return composite_;
 }
 void FrameView::paintEvent(QPaintEvent*) {
+    if (const qreal dpr = devicePixelRatioF(); std::abs(dpr - observedDpr_) >= 1e-6) {
+        observedDpr_ = dpr;
+        clampPan();
+        QTimer::singleShot(0, this, [this] { emit zoomChanged(); });
+    }
     QPainter painter(this);
     painter.fillRect(rect(), Theme::current().well);
     painter.setClipRect(area());
@@ -794,7 +818,7 @@ void FrameView::paintEvent(QPaintEvent*) {
         painter.drawImage(target, fading_);
         painter.setOpacity(1.0);
     }
-    // An earlier frame under a preview error is dimmed so it never reads as current.
+    // A frame left on screen under a preview error is dimmed so it never reads as current.
     if (stale() && !skimming) painter.fillRect(target, QColor(0, 0, 0, 140));
     const qint64 at = skimming ? skimUs_ : timeUs_;
     if (!playing_) for (const auto& mask : std::as_const(masks_)) {
@@ -920,6 +944,11 @@ QRect FrameView::defaultMaskRectAt(const QPointF& canvasPoint) const {
     const int y = std::clamp(int(std::lround(canvasPoint.y() - size.height() / 2.0)), 0, all.height() - size.height());
     return QRect(QPoint(x, y), size);
 }
+void FrameView::endDrag() {
+    if (drag_ == Drag::None) return;
+    drag_ = Drag::None;
+    emit dragEnded();
+}
 // Esc, a right press, Ctrl+Z or a lost window during a gesture (D7, W5, W20):
 // a move or resize goes back to where it started (the cover stays selected),
 // a pan to where it was, a box being drawn is dropped (placing stays armed).
@@ -927,7 +956,7 @@ bool FrameView::cancelGesture() {
     if (drag_ == Drag::None) return false;
     for (auto& mask : masks_) if ((drag_ == Drag::Move || drag_ == Drag::Resize) && mask.id == dragId_) mask = originalMask_;
     if (drag_ == Drag::Pan) { pan_ = panFrom_; clampPan(); }
-    drag_ = Drag::None;
+    endDrag();
     moved_ = false;
     unsetCursor();
     if (!armed_.isEmpty()) setCursor(placeWaiting_ ? Qt::BusyCursor : Qt::CrossCursor);
@@ -1156,7 +1185,7 @@ void FrameView::mouseReleaseEvent(QMouseEvent* e) {
     moved_ = false;
     if (moved) applyDrag(p);
     if (drag_ == Drag::Pan) {
-        drag_ = Drag::None;
+        endDrag();
         unsetCursor();
         // A click (no pan) deselects and gives the arrows back to the frames.
         if (!moved) claimArrows(false);
@@ -1166,7 +1195,7 @@ void FrameView::mouseReleaseEvent(QMouseEvent* e) {
     }
     if (drag_ == Drag::Create) {
         const auto kind = armed_;
-        drag_ = Drag::None;
+        endDrag();
         // Exactly what the preview showed (F5, #2536); a click or micro-drag
         // creates nothing and a plain click on open frame clears selection.
         Q_UNUSED(previewed);
@@ -1193,7 +1222,7 @@ void FrameView::mouseReleaseEvent(QMouseEvent* e) {
         // A click: nothing changed.
         for (auto& mask : masks_) if (mask.id == dragId_) mask = originalMask_;
     }
-    drag_ = Drag::None;
+    endDrag();
     const QString id = dragId_;
     QRect rect;
     bool changed = false;
@@ -1236,6 +1265,12 @@ QString ReviewWindow::audioSummary() const {
 }
 
 ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config, QWidget* parent) : QWidget(parent, Qt::Window), options_(options), config_(config), frameTimer_(this) {
+    logoutEnds_.setInterval(1000);
+    connect(&logoutEnds_, &QTimer::timeout, this, [this] {
+        if (!isVisible() && !closing_ && plasmaLogsOut()) return;
+        logoutEnds_.stop();
+        if (!isVisible() && !closing_) show();
+    });
     audioIntent_ = config_.audio.any();
     applyAudio();
     setObjectName("putgd-review");
@@ -1513,7 +1548,6 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     time_->setObjectName("time");
     Ui::role(time_, "secondary");
     Ui::setMono(time_, Ui::Type::technical);
-    time_->setAccessibleName(putgd::strings::record::review_window::clip_time());
     clipTime_ = new QLabel(putgd::strings::record::review_window::clip_time_label(), transport_);
     clipTime_->setObjectName("clipTimeCaption");
     Ui::role(clipTime_, "meta");
@@ -1575,7 +1609,7 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     exportLabel_->setObjectName("reviewExportLabel");
     exportProgress_ = new QProgressBar(exportBar_);
     exportProgress_->setObjectName("reviewExportProgress");
-    exportProgress_->setRange(0, 100);
+    exportProgress_->setRange(0, 1000);
     exportProgress_->setValue(0);
     exportProgress_->setTextVisible(false);
     exportProgress_->setFixedHeight(Ui::scaled(8));
@@ -1591,6 +1625,14 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     exportRow->addWidget(exportCancelBtn_, 0, Qt::AlignVCenter);
     exportRow->addStretch(1);
     inspectorStack_->addWidget(exportBar_);
+    // On a small window a message shows here instead of in a row of its own (#3336).
+    messageRow_ = new QWidget(inspectorStack_);
+    messageRow_->setObjectName("reviewMessageRow");
+    auto* messageLayout = new QHBoxLayout(messageRow_);
+    messageLayout->setContentsMargins(reviewSpace(Ui::Space::m), 0, reviewSpace(Ui::Space::m), 0);
+    messageLayout->addStretch(1);
+    messageLayout->addStretch(1);
+    inspectorStack_->addWidget(messageRow_);
     inspectorStack_->setCurrentWidget(inspector);
     wbCol->addWidget(inspectorStack_);
     frame->addWidget(workbench_);
@@ -1678,7 +1720,7 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
             formats_->addAction(action);
             formatBox_->addItem(formatLabel(format, c), QStringList{format, c});
             const int idx = formatBox_->count() - 1;
-            formatBox_->setItemData(idx, formatLabel(format, c) + "\n" + formatHint(format, c), Qt::ToolTipRole);
+            formatBox_->setItemData(idx, formatTitle(format, c) + "\n" + formatHint(format, c), Qt::ToolTipRole);
             formatBox_->setItemData(idx, formatTitle(format, c), FormatBox::TitleRole);
             formatBox_->setItemData(idx, formatClosedLabel(format, c), FormatBox::PurposeRole);
         }
@@ -1700,6 +1742,11 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
         applyAudio();
         emitConfig();
     });
+    // While a copy is saved, only a move from one control of this window to another is the person's own. Qt moves the keyboard
+    // too: when controls are switched off, and, to the first one that is still on, when the window becomes active again.
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget* from, QWidget* to) {
+        if (exporting_ && !switchingControls_ && from && to && from->window() == this && to->window() == this) keyboardChosen_ = to;
+    });
     connect(formatBox_, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
         if (exporting_ || idx < 0) return;
         const auto value = formatBox_->itemData(idx).toStringList();
@@ -1716,7 +1763,7 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     Ui::role(cancel_, "quiet");
     footerSep_ = Ui::rule(actionsHost_, Qt::Vertical);
     footerSep_->setFixedHeight(Ui::scaled(18));
-    draftState_ = Ui::label(putgd::strings::record::review_window::not_uploaded(), "meta", actionsHost_);
+    draftState_ = Ui::label({}, "meta", actionsHost_);
     draftState_->setObjectName("draftState");
     save_ = new QPushButton(putgd::strings::record::review_window::save_a_copy(), actionsHost_);
     save_->setObjectName("saveCopy");
@@ -1742,12 +1789,13 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     detailsAction->setDefaultWidget(destinationFull_);
     details->addAction(detailsAction);
     destinationMenu_->setMenu(details);
-    upload_ = new QPushButton(putgd::strings::record::review_window::upload_button(), actionsHost_);
+    const auto submitLabel = keepsInArchive() ? putgd::strings::editor::editor_window::keep_in_archive() : putgd::strings::record::review_window::upload_button();
+    upload_ = new QPushButton(submitLabel, actionsHost_);
     upload_->setObjectName("upload");
-    upload_->setIcon(Ui::icon("upload"));
+    if (keepsInArchive()) upload_->setAccessibleName(submitLabel);
+    upload_->setIcon(Ui::icon(keepsInArchive() ? "history" : "upload"));
     upload_->setDefault(true);
     Ui::role(upload_, "primary");
-    upload_->setToolTip(putgd::strings::record::review_window::upload_edited_clip_ctrl_enter());
     destinationChoice_ = Ui::choiceBox(actionsHost_);
     destinationChoice_->setObjectName("uploadDestinationChoice");
     destinationChoice_->setAccessibleName(putgd::strings::record::review_window::upload_to());
@@ -2163,6 +2211,8 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     });
     // W8: the tool row says when the arrows move the box; Esc gives them back to the frames.
     connect(view_, &FrameView::arrowsClaimedChanged, this, &ReviewWindow::refreshNote);
+    // Queued: the release is dealt with before the picture may move.
+    connect(view_, &FrameView::dragEnded, this, &ReviewWindow::refreshNote, Qt::QueuedConnection);
     connect(view_, &FrameView::arrowsReleased, this, [this] { timeline_->setFocus(Qt::OtherFocusReason); refreshNote(); });
     connect(view_, &FrameView::zoomChanged, this, &ReviewWindow::refreshTools);
     // A nudge is a new edit: an upload waiting for an answer is called off.
@@ -2298,61 +2348,84 @@ ReviewWindow::ReviewWindow(const Options& options, const RecordingConfig& config
     setConfig(config);
     setEdit({});
     timeline_->setFocus();
-    resize(defaultSize().boundedTo(availableReviewSize()));
+    // Whole here, whatever the screen: it can open on a larger one.
+    resize(defaultSize());
+    if (options_.availableSize.isEmpty()) Ui::fitToScreen(this);
     refreshFold();
 }
 ReviewWindow::~ReviewWindow() {
     // Children torn down after this body (focus leaving the viewer, a row) must
     // not reach the window's handlers once its members are gone.
     for (auto* child : findChildren<QObject*>()) child->disconnect(this);
+    qApp->disconnect(this);
     if (playStop_) playStop_->store(true);
     if (playThread_) playThread_->wait();
 }
 QSize ReviewWindow::defaultSize() { return {1440, 900}; }
 QSize ReviewWindow::availableReviewSize() const {
     if (!options_.availableSize.isEmpty()) return options_.availableSize;
-    const auto* display = screen() ? screen() : QGuiApplication::primaryScreen();
-    return display ? display->availableGeometry().size() - QSize(24, 48) : QSize(1342, 720);
+    return Ui::screenRoom(this);
 }
+// The picture comes first (#3336): it keeps 180 px, or a third of a window too low for that.
+constexpr int kStageHeight = 180;
 QSize ReviewWindow::minimumSizeHint() const {
     if (!footer_ || !layout()) return QWidget::minimumSizeHint();
     // Folded, the panel is the overlay: the viewer column and the footer set the width.
     const int width = std::max({640, footer_->minimumSizeHint().width(), toolRow_->minimumSizeHint().width(), transport_->minimumSizeHint().width()});
-    int height = toolRow_->height() + transport_->height() + (timelineDivider_ ? timelineDivider_->height() : 0) + timeline_->minimumSizeHint().height() + footer_->height() + 180;
+    int height = toolRow_->height() + transport_->height() + (timelineDivider_ ? timelineDivider_->height() : 0) + timeline_->minimumSizeHint().height() + footerRoom_ + kStageHeight;
     if (header_->isVisibleTo(this)) height += header_->sizeHint().height();
     return {width, std::max(480, height)};
 }
 int ReviewWindow::minTimelineHeight() const {
     return timeline_ ? timeline_->defaultHeight() : 168;
 }
+// A row that has just been shown still has the size of a new widget until the layout places it.
+static int rowHeight(const QWidget* row, int width) { return row->hasHeightForWidth() ? row->heightForWidth(width) : row->sizeHint().height(); }
+int ReviewWindow::toolsHeight() const {
+    int tools = 0;
+    if (header_ && header_->isVisibleTo(this)) tools += header_->height();
+    if (toolRow_ && toolRow_->isVisibleTo(this) && (!header_ || !header_->isAncestorOf(toolRow_))) tools += toolRow_->height();
+    if (workbench_ && workbench_->isVisibleTo(this)) tools += workbench_->height();
+    if (uploadWarningStrip_ && uploadWarningStrip_->isVisibleTo(this)) tools += rowHeight(uploadWarningStrip_, width());
+    return tools;
+}
+// Counts the message's row and the footer at its full height, so neither a message nor the small layout itself changes the answer.
+bool ReviewWindow::smallWindow() const {
+    if (!timeline_ || !timelineDivider_ || !viewerToolBand_ || !placeBanner_) return false;
+    const auto inset = viewerToolBand_->layout()->contentsMargins();
+    const int message = placeBanner_->sizeHint().height() + inset.top() + inset.bottom();
+    return height() < toolsHeight() + message + kStageHeight + timelineDivider_->height() + minTimelineHeight() + footerRoom_;
+}
 int ReviewWindow::maxTimelineHeight() const {
     const int minH = minTimelineHeight();
     if (!timeline_ || !view_) return minH;
-    int chrome = 0;
-    if (header_ && header_->isVisibleTo(this)) chrome += header_->height();
-    if (toolRow_ && toolRow_->isVisibleTo(this) && (!header_ || !header_->isAncestorOf(toolRow_))) chrome += toolRow_->height();
-    if (viewerToolBand_ && viewerToolBand_->isVisibleTo(this)) chrome += viewerToolBand_->height();
-    if (workbench_ && workbench_->isVisibleTo(this)) chrome += workbench_->height();
+    int chrome = toolsHeight();
+    if (viewerToolBand_ && viewerToolBand_->isVisibleTo(this)) chrome += rowHeight(viewerToolBand_, width());
     if (timelineDivider_ && timelineDivider_->isVisibleTo(this)) chrome += timelineDivider_->height();
-    if (uploadWarningStrip_ && uploadWarningStrip_->isVisibleTo(this)) chrome += uploadWarningStrip_->height();
     if (footer_ && footer_->isVisibleTo(this)) chrome += footer_->height();
-    const int minStage = std::max(180, view_->minimumSizeHint().height());
+    const auto inset = view_->contentsMargins();
+    const bool small = smallWindow();
+    const int minStage = std::max(small ? std::min(kStageHeight, height() / 3 + inset.top() + inset.bottom()) : kStageHeight, view_->minimumSizeHint().height());
     const int avail = height() - chrome - minStage;
-    return std::max(minH, avail);
+    // A small window hides the divider, the only way to make a wide timeline low again.
+    return std::max(timeline_->smallestHeight(), small ? std::min(minH, avail) : avail);
 }
 void ReviewWindow::setTimelineHeight(int px) {
     if (!timeline_) return;
     const int minH = minTimelineHeight();
     const int maxH = maxTimelineHeight();
     wantedTimelineHeight_ = std::max(minH, px);
-    const int clamped = std::clamp(wantedTimelineHeight_, minH, maxH);
-    timeline_->setTimelineHeight(clamped);
+    timeline_->setTimelineHeight(std::min(wantedTimelineHeight_, maxH));
     if (layout()) layout()->activate();
     placeBanners();
 }
 void ReviewWindow::clampTimelineHeight() {
-    if (!timeline_ || wantedTimelineHeight_ <= 0) return;
-    const int clamped = std::clamp(wantedTimelineHeight_, minTimelineHeight(), maxTimelineHeight());
+    if (!timeline_) return;
+    // Resizing it can't give the picture less than its share there, so there is nothing to drag.
+    const bool small = smallWindow();
+    if (timelineDivider_ && small) timelineDivider_->cancelDrag();
+    if (timelineDivider_) timelineDivider_->setVisible(!small);
+    const int clamped = std::min(std::max(wantedTimelineHeight_, minTimelineHeight()), maxTimelineHeight());
     if (timeline_->height() != clamped) {
         timeline_->setTimelineHeight(clamped);
         if (layout()) layout()->activate();
@@ -2452,10 +2525,24 @@ bool ReviewWindow::adoptSkim() {
     seek(std::min(frameAt(frameIndex(*skimUs_)), std::max<qint64>(0, options_.durationUs - 1)));
     return true;
 }
-void ReviewWindow::stepFrames(int frames) {
-    const int fps = std::max(1, config_.fps);
-    const qint64 index = std::llround(double(playhead_) * fps / 1e6) + frames;
-    seek(std::max<qint64>(0, frameAt(std::max<qint64>(0, index))));
+// To the picture beside the one on screen, which is the first one stored at or
+// after the playhead: at 30 fps a click at 5.18 s (frame 155.4) shows frame 156,
+// so the next is 157 (#3502). A clip lacks frames where the adaptive rate went
+// down, so its own frame times say which is beside it. The playhead goes to the
+// frame's grid time, unless the clip stores the frame at another one.
+void ReviewWindow::stepFrames(int direction) {
+    const bool next = direction > 0;
+    std::optional<qint64> to;
+    if (frameTimes_.beside(options_.workingClip, playhead_, next, to)) {
+        if (!to) { seek(next ? options_.durationUs : 0); return; }
+        const qint64 grid = frameAt(frameIndex(*to));
+        seek(frameTimes_.same(grid, *to) ? grid : *to);
+        return;
+    }
+    // No clip to read: the grid is all there is.
+    qint64 shown = frameIndex(playhead_);
+    if (frameAt(shown) < playhead_) ++shown;
+    seek(frameAt(std::max<qint64>(0, shown + direction)));
 }
 void ReviewWindow::stepTime(qint64 us) { seek(std::clamp<qint64>(playhead_ + us, 0, std::max<qint64>(0, options_.durationUs - 1))); }
 
@@ -3069,6 +3156,11 @@ bool ReviewWindow::setConfig(const RecordingConfig& config, quint64 seq) {
     return true;
 }
 void ReviewWindow::setExporting(bool exporting, const QString& label) {
+    // Qt moves the keyboard on when its control is switched off, and Minimize in the header was next: the first Enter after
+    // a saved copy hid the window (#3499). The control that had it gets it back, unless the person moved it meanwhile.
+    const bool ends = exporting_ && !exporting;
+    if (exporting && !exporting_) { keyboardBefore_ = focusWidget(); keyboardChosen_.clear(); }
+    const QScopedValueRollback switching(switchingControls_, true);
     if (exporting) finishText(true);
     stopPlayback();
     // #2079: the resident ignores the Encrypt toggle while an export runs, so it can't change then.
@@ -3092,7 +3184,7 @@ void ReviewWindow::setExporting(bool exporting, const QString& label) {
             exportProgress_->setRange(0, 0);
             inspectorStack_->setCurrentWidget(exportBar_);
         } else {
-            exportProgress_->setRange(0, 100);
+            exportProgress_->setRange(0, 1000);
             exportProgress_->setValue(0);
             inspectorStack_->setCurrentWidget(panel_->inspectorWidget());
         }
@@ -3100,16 +3192,23 @@ void ReviewWindow::setExporting(bool exporting, const QString& label) {
     // Progress lives in Band 3 Row 2 while exporting; a finished label still surfaces in statusRow_.
     message_ = (!exporting && !label.isEmpty()) ? StatusEntry{label, QStringLiteral("success"), {{putgd::strings::record::review_window::dismiss(), QJsonObject{{"action", "dismissStatus"}}}}} : StatusEntry{};
     refreshAll();
+    if (ends && (!keyboardChosen_ || focusWidget() != keyboardChosen_)) {
+        auto* back = keyboardBefore_ && keyboardBefore_->isEnabled() && keyboardBefore_->isVisibleTo(this) ? keyboardBefore_.data() : timeline_;
+        back->setFocus(Qt::OtherFocusReason);
+    }
 }
 void ReviewWindow::setExportProgress(double fraction) {
     if (!exportProgress_ || !exporting_) return;
-    if (exportProgress_->maximum() == 0) exportProgress_->setRange(0, 100);
-    exportProgress_->setValue(std::clamp(int(std::lround(fraction * 100.0)), 0, 100));
+    if (exportProgress_->maximum() == 0) exportProgress_->setRange(0, 1000);
+    exportProgress_->setValue(std::clamp(int(std::lround(fraction * 1000.0)), 0, 1000));
 }
 bool ReviewWindow::savedCurrent() const {
     auto saved = savedConfig_.toJson(), current = config_.toJson();
     saved.remove("budgetBytes"); current.remove("budgetBytes");
     return savedRevision_ == edit_.revision && saved == current;
+}
+void ReviewWindow::copySavedPath() const {
+    if (!savedPath_.isEmpty()) QGuiApplication::clipboard()->setText(savedPath_);
 }
 void ReviewWindow::setSavedCopy(const QString& path, quint64 revision, const RecordingConfig& config) {
     savedPath_ = path;
@@ -3136,11 +3235,16 @@ void ReviewWindow::setNotice(const QString& text) {
     noticeBand_->setVisible(!text.isEmpty());
     refreshBanners();
 }
-void ReviewWindow::reopen(const QString& error, bool retry, const QJsonObject& exported, const QString& code, bool namesStep) {
+void ReviewWindow::reopen(const QString& error, bool retry, const QJsonObject& exported, const QString& code, bool namesStep, const QString& activationToken) {
     closing_ = false;
-    show();
-    raise();
-    activateWindow();
+    if (!activationToken.isEmpty()) putgd::activateWindow(this, activationToken);
+    else {
+        show();
+        raise();
+        activateWindow();
+        // Asked for by a person or an agent. An error leaves a window that was minimised on purpose where it is.
+        if (error.isEmpty()) putgd::restoreIfMinimized(this);
+    }
     // An export its destination refused: the warning above Upload says it with the exact size, and
     // offers the destination that would take it, instead of an error line.
     if (!exported.isEmpty()) {
@@ -3158,7 +3262,7 @@ void ReviewWindow::reopen(const QString& error, bool retry, const QJsonObject& e
             return;
         }
         refreshAll();
-        if (const auto* active = activeChoice(); active && uploadProblem(*active)) { uploadWarning_->announce(); return; }
+        if (const auto* active = activeChoice(); active && uploadProblem(*active)) { Ui::announceShown(uploadWarning_, {}); uploadWarning_->announce(); return; }
     }
     if (!error.isEmpty()) showError(error, retry, code, namesStep);
 }
@@ -3191,9 +3295,10 @@ void ReviewWindow::upload(std::optional<quint64> refusalsAtPress) {
     // Mid-gesture there is a change not yet made: nothing to upload.
     if (exporting_ || closing_ || view_->dragging() || timeline_->dragging() || (timelineDivider_ && timelineDivider_->dragging())) return;
     // Where Upload goes can't take this clip (Ctrl+Enter with the button off): the warning says why.
-    if (uploadBlocked()) { uploadWarning_->announce(); return; }
+    if (uploadBlocked()) { Ui::announceShown(uploadWarning_, {}); uploadWarning_->announce(); return; }
     if (uploadWaiting_) {
-        uploadNotice_ = {putgd::strings::record::review_window::upload_already_waiting_your_last(), QStringLiteral("info"), {}};
+        const auto text = keepsInArchive() ? putgd::strings::record::review_window::archive_waiting_for_change() : putgd::strings::record::review_window::upload_already_waiting_your_last();
+        uploadNotice_ = {text, QStringLiteral("info"), {}};
         refreshStatus();
         return;
     }
@@ -3202,7 +3307,10 @@ void ReviewWindow::upload(std::optional<quint64> refusalsAtPress) {
     view_->commitNudge();
     panel_->flushStrength();
     if (refusals_ != mark) {
-        uploadNotice_ = {putgd::strings::record::review_window::couldnt_apply_an_edit_so(), QStringLiteral("warning"), {}};
+        const auto text = keepsInArchive()
+            ? putgd::strings::record::review_window::archive_save_didnt_start_because(putgd::strings::record::review_window::a_change_wasnt_applied())
+            : putgd::strings::record::review_window::couldnt_apply_an_edit_so();
+        uploadNotice_ = {text, QStringLiteral("warning"), {}};
         refreshAll();
         return;
     }
@@ -3228,7 +3336,10 @@ void ReviewWindow::cancelUpload(const QString& why) {
     uploadWaiting_ = false;
     uploadWait_.stop();
     // Its own status line, kept when the awaited answer arrives.
-    uploadNotice_ = {putgd::strings::record::review_window::upload_didnt_start_because(why.isEmpty() ? putgd::strings::record::review_window::the_clip_changed() : why), QStringLiteral("warning"), {}};
+    const auto reason = why.isEmpty() ? putgd::strings::record::review_window::the_clip_changed() : why;
+    const auto text = keepsInArchive() ? putgd::strings::record::review_window::archive_save_didnt_start_because(reason)
+                                       : putgd::strings::record::review_window::upload_didnt_start_because(reason);
+    uploadNotice_ = {text, QStringLiteral("warning"), {}};
     refreshAll();
 }
 void ReviewWindow::emitConfig() {
@@ -3339,7 +3450,6 @@ void ReviewWindow::refreshTransport() {
         clipTime_->setText(differs ? putgd::strings::record::review_window::clip_rec_playhead(durationText(playhead_)) : putgd::strings::record::review_window::clip_time_label());
     }
     time_->setToolTip(putgd::strings::record::review_window::edited_clip_time_length_original(durationText(playhead_), durationText(options_.durationUs)));
-    time_->setAccessibleDescription(time_->text() + (excluded ? putgd::strings::record::review_window::excluded_from_output() : QString()));
     play_->setIcon(Ui::icon(playing_ ? "pause" : "play"));
     play_->setAccessibleName(playing_ ? putgd::strings::record::review_window::pause() : putgd::strings::record::review_window::play());
     play_->setToolTip(playing_ ? putgd::strings::record::review_window::pause_preview_space() : putgd::strings::record::review_window::play_silent_preview_space());
@@ -3349,7 +3459,7 @@ void ReviewWindow::refreshTransport() {
 void ReviewWindow::refreshFooter() {
     if (!format_ || !formatBox_) return;
     format_->setText(QStringLiteral("%1 · %2").arg(formatShort(config_.format), audioSummary()));
-    format_->setToolTip(formatLabel(config_.format, config_.codec) + "\n" + formatHint(config_.format, config_.codec));
+    format_->setToolTip(formatTitle(config_.format, config_.codec) + "\n" + formatHint(config_.format, config_.codec));
     format_->setAccessibleDescription(format_->text() + "\n" + format_->toolTip());
     for (auto* action : formats_->actions()) {
         const auto value = action->data().toStringList();
@@ -3385,26 +3495,37 @@ void ReviewWindow::refreshFooter() {
             audioCheck_->setToolTip(config_.silent() ? putgd::strings::record::review_window::audio_unavailable_for_silent_format(formatShort(config_.format)) : audioName());
         }
     }
-    if (draftState_) {
-        if (const auto size = uploadSize()) {
-            const QString summary = ByteSize::fileSummary(size->bytes);
-            draftState_->setText(size->estimated ? putgd::strings::record::review_window::not_uploaded_estimated_size(summary) : putgd::strings::record::review_window::not_uploaded_size(summary));
-        } else {
-            draftState_->setText(putgd::strings::record::review_window::not_uploaded());
-        }
+    const bool local = keepsInArchive();
+    QString draft;
+    if (const auto size = uploadSize()) {
+        const QString summary = ByteSize::fileSummary(size->bytes);
+        if (local)
+            draft = size->estimated ? putgd::strings::record::review_window::estimated_clip_size(summary) : summary;
+        else
+            draft = size->estimated ? putgd::strings::record::review_window::not_uploaded_estimated_size(summary) : putgd::strings::record::review_window::not_uploaded_size(summary);
+    } else if (!local) {
+        draft = putgd::strings::record::review_window::not_uploaded();
     }
+    draftState_->setText(draft);
+    draftState_->setVisible(!draft.isEmpty());
     // A format the recording's own destination refuses goes where it sends other uploads, said here as it changes.
     const auto* followed = followedChoice();
-    const auto destinationName = followed ? followed->label : options_.destination;
+    // Without an upload destination the summary says what happens: kept on this computer, or no output at all.
+    const bool nowhere = local || (!followed && options_.sharingMode == QLatin1String("none"));
+    const auto destinationName = nowhere ? QString() : followed ? followed->label : options_.destination;
     const auto mode = followed ? sharingName(followed->sharingMode, followed->links) : sharingName(options_.sharingMode, options_.links);
     const auto summary = followed ? (followed->summary.isEmpty() ? followed->label : followed->summary) : options_.uploadSummary;
     const auto shown = destinationName.isEmpty() ? summary : destinationName + QStringLiteral(" · ") + mode;
     destinationMenu_->setText(shown);
     destinationMenu_->setProperty("destinationName", destinationName.isEmpty() ? summary : destinationName);
     destinationMenu_->setProperty("sharingSuffix", destinationName.isEmpty() ? QString() : QStringLiteral(" · ") + mode);
-    QStringList lines{putgd::strings::record::review_window::destination_line(destinationName), putgd::strings::record::review_window::sharing_line(mode), QString()};
+    // Each fact once (#4508): the summary only repeats the first two lines, and the hint says what is recommended.
+    QStringList lines;
+    if (destinationName.isEmpty()) lines << summary;
+    else lines << putgd::strings::record::review_window::destination_line(destinationName)
+                      << putgd::strings::record::review_window::sharing_line(mode) << QString();
     if (followed) lines << putgd::strings::record::review_window::destination_doesnt_accept_format(options_.destination, formatShort(config_.format), followed->label);
-    lines << summary << formatLabel(config_.format, config_.codec) << formatHint(config_.format, config_.codec) << putgd::strings::record::review_window::audio_line(audioSummary());
+    lines << formatTitle(config_.format, config_.codec) << formatHint(config_.format, config_.codec) << putgd::strings::record::review_window::audio_line(audioSummary());
     const auto details = lines.join(QLatin1Char('\n'));
     destinationFull_->setText(details);
     destinationMenu_->setToolTip(details);
@@ -3416,7 +3537,8 @@ void ReviewWindow::refreshFooter() {
     // Save and Upload stay enabled while sticky Redact/Blur is armed (#2536).
     upload_->setEnabled(!exporting_);
     save_->setEnabled(!exporting_);
-    upload_->setToolTip(putgd::strings::record::review_window::upload_edited_clip_ctrl_enter());
+    upload_->setToolTip(local ? putgd::strings::editor::editor_window::upload_summary_key(summary)
+                              : putgd::strings::record::review_window::upload_edited_clip_ctrl_enter());
     refreshUploadCheck();
     if (encrypt_) {
         const auto* active = activeChoice();
@@ -3425,6 +3547,8 @@ void ReviewWindow::refreshFooter() {
         encrypt_->setIcon(Ui::icon(encrypt_->isChecked() ? QStringLiteral("lock") : QStringLiteral("lock-open")));
     }
     layoutFooter();
+    // The footer's height can make the window small, or not: a message then changes its row.
+    refreshNote();
 }
 void ReviewWindow::layoutFooter() {
     if (!footerGrid_ || !footer_ || !actionsHost_) return;
@@ -3441,8 +3565,10 @@ void ReviewWindow::layoutFooter() {
     const bool showChoice = destinationChoice_ && !destinationChoice_->isHidden();
     const bool showDestMenu = destinationMenu_ && !destinationMenu_->isHidden();
     const bool showEncrypt = encrypt_ && !encrypt_->isHidden();
+    const bool showDraft = !draftState_->isHidden();
 
-    QList<QWidget*> singleLeft{cancel_, footerSep_, draftState_};
+    QList<QWidget*> singleLeft{cancel_};
+    if (showDraft) singleLeft << footerSep_ << draftState_;
     QList<QWidget*> singleRight;
     if (showAudio) singleRight << audioCheck_;
     singleRight << formatBox_ << save_;
@@ -3461,22 +3587,19 @@ void ReviewWindow::layoutFooter() {
     cancel_->setProperty("uiFlush", twoRows);
     cancel_->style()->unpolish(cancel_);
     cancel_->style()->polish(cancel_);
-    footerSep_->setVisible(!twoRows);
+    footerSep_->setVisible(showDraft && !twoRows);
 
     if (!twoRows) {
         auto* row = new QHBoxLayout;
         row->setContentsMargins(0, 0, 0, 0);
         row->setSpacing(gap);
-        row->addWidget(cancel_, 0, Qt::AlignVCenter);
-        row->addWidget(footerSep_, 0, Qt::AlignVCenter);
-        row->addWidget(draftState_, 0, Qt::AlignVCenter);
+        for (auto* w : singleLeft) row->addWidget(w, 0, Qt::AlignVCenter);
         row->addStretch(1);
         for (auto* w : singleRight) {
             if (w == upload_) row->addSpacing(reviewSpace(Ui::Space::xs));
             row->addWidget(w, 0, Qt::AlignVCenter);
         }
         footerGrid_->addLayout(row, 0, 0);
-        footer_->setFixedHeight(footerHeight(this));
     } else {
         // 2-row responsive footer (150% text or narrow widths):
         // Two flush-aligned QHBoxLayouts keep every widget a direct child of reviewActions with symmetric inset.
@@ -3502,10 +3625,16 @@ void ReviewWindow::layoutFooter() {
 
         footerGrid_->addLayout(row0, 0, 0);
         footerGrid_->addLayout(row1, 1, 0);
-
-        const int rowH = textControlHeight(upload_) + 4;
-        footer_->setFixedHeight(2 * rowH + footerGrid_->verticalSpacing() + 2 * (reviewSpace(Ui::Space::s) + 2));
     }
+    const int rows = 2 * (textControlHeight(upload_) + 4), between = reviewSpace(Ui::Space::s);
+    footerRoom_ = twoRows ? rows + between + 2 * (between + 2) : footerHeight(this);
+    // The second row takes less room on a small window, for the picture. The room below the buttons stays:
+    // on Wayland the desktop's panel, which the window can't see, may lie over its last pixels.
+    const bool tight = twoRows && smallWindow();
+    const int bottom = between + 2, top = tight ? reviewSpace(Ui::Space::xs) : bottom;
+    footerGrid_->setVerticalSpacing(tight ? top : between);
+    footer_->layout()->setContentsMargins(reviewSpace(Ui::Space::l), top, reviewSpace(Ui::Space::l), bottom);
+    footer_->setFixedHeight(tight ? rows + 2 * top + bottom : footerRoom_);
     clampTimelineHeight();
     placeBanners();
 }
@@ -3552,6 +3681,7 @@ Error ReviewWindow::uploadProblem(const UploadChoice& choice) const {
         const auto forms = destinationrules::formsFromJson(options_.upload.value("encryptedForms").toObject());
         if (!forms.known()) return {};
         auto problem = destinationrules::encryptedProblem(choice.rules, size ? size->bytes : -1, forms, choice.label);
+        if (!problem && splitRefused(choice)) problem = {"encrypt_split_unavailable", putgd::strings::record::review_window::encrypted_recording_uploads_as_a(choice.label), {{"profileId", choice.profileId}}};
         if (problem && size && size->estimated) problem.details.insert("estimated", true);
         return problem;
     }
@@ -3687,10 +3817,16 @@ QList<ReviewWindow::StatusEntry> ReviewWindow::statusEntries() const {
     QList<StatusEntry> entries;
     if (!uploadNotice_.text.isEmpty()) entries.append(uploadNotice_);
     if (!message_.text.isEmpty()) entries.append(message_);
-    if (!savedPath_.isEmpty() && !savedDismissed_ && !exporting_)
-        entries.append({savedCurrent() ? putgd::strings::record::review_window::saved_name(QFileInfo(savedPath_).fileName()) : putgd::strings::record::review_window::earlier_copy_saved_name(QFileInfo(savedPath_).fileName()),
-            savedCurrent() ? QStringLiteral("success") : QStringLiteral("info"),
-            {{putgd::strings::record::review_window::copy_path(), {{"action", "copyPath"}}}, {putgd::strings::record::review_window::show_in_folder(), {{"action", "showInFolder"}}}, {putgd::strings::record::review_window::dismiss(), {{"action", "dismissSavedCopy"}}}}});
+    // The copy just saved comes first. Once the clip or its format has changed since, what stands in the way of the
+    // next export matters more, so an earlier copy's line comes after the warnings below (#3086).
+    const auto savedCopy = [this](bool current) {
+        const QString name = QFileInfo(savedPath_).fileName();
+        return StatusEntry{current ? putgd::strings::record::review_window::saved_name(name) : putgd::strings::record::review_window::earlier_copy_saved_name(name),
+            current ? QStringLiteral("success") : QStringLiteral("info"),
+            {{putgd::strings::record::review_window::copy_path(), {{"action", "copyPath"}}}, {putgd::strings::record::review_window::show_in_folder(), {{"action", "showInFolder"}}}, {putgd::strings::record::review_window::dismiss(), {{"action", "dismissSavedCopy"}}}}};
+    };
+    const bool saved = !savedPath_.isEmpty() && !savedDismissed_ && !exporting_, current = saved && savedCurrent();
+    if (current) entries.append(savedCopy(true));
     if (exporting_) return entries;
     // A switch to a format this recording offers, when one would resolve the problem.
     const auto offerCompatibleVideo = [this]() -> std::optional<QPair<QString, QJsonObject>> {
@@ -3720,6 +3856,7 @@ QList<ReviewWindow::StatusEntry> ReviewWindow::statusEntries() const {
             entries.append(edge);
         }
     }
+    if (saved && !current) entries.append(savedCopy(false));
     return entries;
 }
 void ReviewWindow::showEncryptReason() {
@@ -3768,6 +3905,12 @@ void ReviewWindow::refreshStatus() {
     };
     if (entries == shownStatus_) { guardRetry(); return; }
     shownStatus_ = entries;
+    // The line takes its buttons away with it, and Qt would move the keyboard on from the one that was just used: round the
+    // end of the window to Minimize (#3499). While a copy is saved, setExporting() says where it goes afterwards.
+    if (auto* had = focusWidget(); had && statusRow_->isAncestorOf(had)) {
+        if (exporting_) had->clearFocus();
+        else timeline_->setFocus(Qt::OtherFocusReason);
+    }
     errorDetails_->hide();
     errorDetails_->setParent(this);
     // Later: a status action's own click may be what changed the row.
@@ -3869,6 +4012,12 @@ void ReviewWindow::resizeEvent(QResizeEvent* event) {
 }
 void ReviewWindow::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
+    if (auto* handle = windowHandle(); handle && handle != screenHandle_) {
+        screenHandle_ = handle;
+        connect(handle, &QWindow::screenChanged, this, [this] {
+            if (view_) view_->handleDevicePixelRatioChange();
+        });
+    }
     if (!initialFitDone_) {
         // Opens at 1440×900 within the work area.
         initialFitDone_ = true;
@@ -3996,7 +4145,7 @@ QJsonObject ReviewWindow::inspect() const {
     timeline["strip"] = rect(timeline_->stripRect().translated(timelineAt));
     timeline["ruler"] = rect(timeline_->rulerRect().translated(timelineAt));
     timeline["maxHeight"] = maxTimelineHeight();
-    timeline["divider"] = timelineDivider_ ? rect(timelineDivider_->geometry()) : QJsonArray{0, 0, 0, 0};
+    timeline["divider"] = timelineDivider_ && timelineDivider_->isVisibleTo(this) ? rect(timelineDivider_->geometry()) : QJsonArray{0, 0, 0, 0};
     auto panel = panel_->inspect();
     panel["folded"] = folded_;
     panel["overlayOpen"] = railOpen_;
@@ -4163,7 +4312,7 @@ ReviewWindow::DriveResult ReviewWindow::driveAction(const QJsonObject& params) {
     if (action == "dismissSavedCopy") { savedDismissed_ = true; refreshAll(); return done(); }
     if (action == "copyPath" || action == "showInFolder") {
         if (savedPath_.isEmpty()) return invalid(putgd::strings::record::review_window::save_a_copy_first());
-        if (action == "copyPath") QGuiApplication::clipboard()->setText(savedPath_);
+        if (action == "copyPath") emit copyPathRequested();
         else {
             QPointer<ReviewWindow> guard(this);
             host::showInFolder(savedPath_, [guard](const QJsonObject& result) {
@@ -4643,12 +4792,11 @@ void ReviewWindow::showNote(const QString& text, int ms) {
 // else the blur warning, else a note (what just happened, the arrows' owner).
 // A frame error comes first while placement waits for that frame (R18); a
 // lower message waits for the row instead of being squeezed in.
-void ReviewWindow::dockToolBanners(bool toViewer) {
-    if (toolBannersInViewer_ == toViewer || !toolMessages_ || !viewerToolBand_) return;
-    toolBannersInViewer_ = toViewer;
-    auto* from = static_cast<QHBoxLayout*>(toViewer ? toolMessages_->layout() : viewerToolBand_->layout());
-    auto* to = static_cast<QHBoxLayout*>(toViewer ? viewerToolBand_->layout() : toolMessages_->layout());
-    auto* destParent = toViewer ? viewerToolBand_ : toolMessages_;
+void ReviewWindow::dockToolBanners(QWidget* destParent) {
+    auto* place = toolNote_->parentWidget();
+    if (place == destParent || !destParent) return;
+    auto* from = static_cast<QHBoxLayout*>(place->layout());
+    auto* to = static_cast<QHBoxLayout*>(destParent->layout());
     for (ViewerBanner* b : {toolNote_, placeBanner_, blurBanner_, frameError_}) {
         if (!b) continue;
         from->removeWidget(b);
@@ -4657,7 +4805,9 @@ void ReviewWindow::dockToolBanners(bool toViewer) {
     }
 }
 void ReviewWindow::refreshNote() {
-    if (!toolNote_) return;
+    // A message can take a row of its own above the picture. The picture mustn't move under a held button:
+    // a click would drag the cover it selects (#3117). dragEnded shows the message.
+    if (!toolNote_ || view_->dragging()) return;
     QString note = transientNote_;
     if (note.isEmpty() && view_->arrowsClaimed() && view_->hasFocus() && selectedMask()) note = putgd::strings::record::review_window::arrows_move_the_box_esc();
     const bool waiting = placing_ && view_->placeWaiting();
@@ -4673,23 +4823,39 @@ void ReviewWindow::refreshNote() {
     }
     const bool error = !frameError_->text().isEmpty();
     const bool showError = error && (!placing_ || waiting);
-    const bool showPlace = placing_ && !showError;
-    const bool showNote = !note.isEmpty() && !showPlace && !showError;
-    const bool showBlur = blurApplies() && !showPlace && !showError && !showNote;
-    ViewerBanner* active = showError ? frameError_ : showPlace ? placeBanner_ : showNote ? toolNote_ : showBlur ? blurBanner_ : nullptr;
+    bool showPlace = placing_ && !showError;
+    bool showNote = !note.isEmpty() && !showPlace && !showError;
     toolNote_->setText(note);
     const int avail = toolMessages_ ? toolMessages_->width() - 2 * reviewSpace(Ui::Space::s) : 0;
-    const bool toViewer = active && active->sizeHint().width() > avail;
-    dockToolBanners(toViewer);
+    const auto tooWide = [&](const ViewerBanner* banner) { return banner->sizeHint().width() > avail; };
+    // On a small window such a message takes the row under the playback controls, so the picture keeps its size (#3336).
+    // A selected edit keeps its controls there: the armed tool shows in the tool row and in the pointer, and Esc still leaves it.
+    // Only what just happened gets a row of its own then.
+    const bool small = smallWindow() && !exporting_;
+    if (small && !selectedKind_.isEmpty()) {
+        if (showPlace && placeHint_.isEmpty() && tooWide(placeBanner_)) showPlace = false;
+        if (showNote && transientNote_.isEmpty() && tooWide(toolNote_)) showNote = false;
+    }
+    const bool showBlur = blurApplies() && !placing_ && !showError && !showNote;
+    ViewerBanner* active = showError ? frameError_ : showPlace ? placeBanner_ : showNote ? toolNote_ : showBlur ? blurBanner_ : nullptr;
+    const bool outside = active && tooWide(active);
+    const bool toRow = outside && small && selectedKind_.isEmpty();
+    const bool toViewer = outside && !toRow;
+    dockToolBanners(toRow ? messageRow_ : toViewer ? viewerToolBand_ : toolMessages_);
+    if (!exporting_ && inspectorStack_) inspectorStack_->setCurrentWidget(toRow ? messageRow_ : panel_->inspectorWidget());
     if (toolMessages_) {
-        const bool inBar = active && !toViewer;
+        const bool inBar = active && !outside;
         toolMessages_->layout()->setContentsMargins(inBar ? reviewSpace(Ui::Space::m) : 0, 0, inBar ? reviewSpace(Ui::Space::m) : 0, 0);
     }
     placeBanner_->setVisible(showPlace);
     frameError_->setVisible(showError);
     blurBanner_->setVisible(showBlur);
     toolNote_->setVisible(showNote);
-    if (viewerToolBand_) viewerToolBand_->setVisible(toViewer);
+    if (viewerToolBand_ && viewerToolBand_->isVisibleTo(this) != toViewer) {
+        viewerToolBand_->setVisible(toViewer);
+        // The row takes its room from the open timeline: a message can come long after the last resize (#3369).
+        clampTimelineHeight();
+    }
 }
 bool ReviewWindow::blurApplies() const {
     const auto* mask = selectedMask();
@@ -5172,9 +5338,37 @@ void ReviewWindow::revealHiddenCovers() {
     row->setFocus(Qt::OtherFocusReason);
 }
 void ReviewWindow::closeEvent(QCloseEvent* e) {
+    // At a logout Plasma closes every window and waits two minutes for one that asks back (#4609). The recording
+    // needs no answer then: put.gd keeps what nobody saved, and the next start says where it is. Another window can
+    // still refuse the logout, and then the review comes back.
+    logoutEnds_.stop();
+    if (!closing_ && plasmaLogsOut()) {
+        stopPlayback();
+        logoutEnds_.start();
+        e->accept();
+        return;
+    }
     // Closing the window would discard the recording: ask first, as Discard… does.
     if (!closing_ && !exporting_) { e->ignore(); askDiscard(); return; }
     e->accept();
+}
+bool ReviewWindow::plasmaLogsOut() const {
+    // On Wayland a logout's request to close looks like a click on the close button. Plasma runs this service only
+    // while it logs out, restarts or shuts down.
+    const auto bus = QDBusConnection::sessionBus();
+    auto* daemon = bus.interface();
+    return bus.isConnected() && daemon && daemon->isServiceRegistered(QStringLiteral("org.kde.Shutdown"));
+}
+Error ReviewWindow::requestDiscard(const QString& activationToken) {
+    if (exporting_ || closing_ || !isVisible())
+        return {"recording_state", putgd::strings::record::review_window::the_review_controls_are_disabled(), {}};
+    if (chooser_->isOpen())
+        return {"recording_state", putgd::strings::record::review_window::the_save_copy_dialog_is(), {}};
+    if (isMinimized()) showNormal();
+    putgd::restoreIfMinimized(this);
+    if (!discard_) askDiscard();
+    if (discard_) putgd::activateWindow(discard_, activationToken);
+    return {};
 }
 void ReviewWindow::askDiscard() {
     if (exporting_ || closing_) return;
@@ -5191,7 +5385,12 @@ void ReviewWindow::askDiscard() {
     connect(box, &QMessageBox::finished, this, [this, box] {
         const bool discard = box->clickedButton() == box->findChild<QPushButton*>("confirmDiscard");
         if (discard_ == box) discard_ = nullptr;
-        if (!discard || closing_) return;
+        if (closing_) return;
+        if (!discard) {
+            // A logout closes the question too, but Qt drops its request to close the review behind it (#4640).
+            if (plasmaLogsOut()) QTimer::singleShot(0, this, [this] { if (isVisible() && !closing_ && plasmaLogsOut()) close(); });
+            return;
+        }
         closing_ = true;
         emit cancelRequested();
     });

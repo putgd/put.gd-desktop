@@ -1,5 +1,5 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
 #include "core/SettingsService.h"
 #include "core/Update.h"
 #include <QDateTime>
@@ -58,7 +58,7 @@ public:
  // the system's software updater when the package's repository file is in
  // use, else a download. Available versions still require a feed check.
  QJsonObject action() const;
- // Starts that updater (Update Manager, Discover or GNOME Software) through
+ // Starts that updater (Update Manager, Discover, GNOME Software or Software Updater) through
  // `putgd-cli --open-software-updates`, which reads the file again.
  void openSoftwareUpdates(JsonReply);
  // update.install {confirm: true, method?: auto|zsync|download, channel?,
@@ -69,13 +69,15 @@ public:
  // update.restart {confirm: true}: once an installed update waits for a
  // restart, starts the image again from the host and quits this resident.
  void restart(const QJsonObject& params,JsonReply);
- // Why nothing may be installed or restarted now (a recording or an upload is
- // running), or empty.
- void setBusy(std::function<QString()> busy) {busy_=std::move(busy);}
+ // Why nothing may be installed or restarted now (an open editor, recording,
+ // upload, etc.), or empty.
+ enum class BusyAction { Install, Restart };
+ void setBusy(std::function<QString(BusyAction)> busy) {busy_=std::move(busy);}
  void setQuit(std::function<void()> quit) {quit_=std::move(quit);}
  // status()["versionCount"]: the anonymous version count's state, for Settings and update.status.
  void setVersionCountStatus(std::function<QJsonObject()> status) {versionCountStatus_=std::move(status);}
  // Test seams.
+ void setOpenTimeoutForTesting(int ms) {openTimeoutMs_=ms;}
  void setClock(std::function<QDateTime()> clock) {clock_=std::move(clock);}
  void setRandom(std::function<qint64(qint64,qint64)> random) {random_=std::move(random);}
  void setBuild(update::Build build) {build_=std::move(build);}
@@ -85,6 +87,8 @@ public:
  // Starts the image once this process has exited; true when it started.
  void setRestarter(std::function<bool(qint64 pid,const QString& image)> restarter) {restarter_=std::move(restarter);}
  qint64 nextCheckInMs() const {return timer_.isActive()?timer_.remainingTime():-1;}
+ // Whether an in-app AppImage update download/swap is running (#2976).
+ bool installing() const {return bool(installer_);}
 signals:
  void changed();
  // A newer stable version that has not been announced before.
@@ -116,6 +120,7 @@ private:
  QString stateRoot_,statePath_,program_,image_;
  QStringList prefix_;
  update::Build build_;
+ int openTimeoutMs_=10000;
  QTimer timer_,deadline_;
  QPointer<QProcess> process_;
  QList<JsonReply> waiting_;
@@ -132,7 +137,7 @@ private:
  QPointer<QProcess> installer_;
  QTimer installDeadline_;
  QJsonObject install_,installState_;
- std::function<QString()> busy_;
+ std::function<QString(BusyAction)> busy_;
  std::function<void()> quit_;
  std::function<bool(qint64,const QString&)> restarter_;
  std::function<QJsonObject()> versionCountStatus_;

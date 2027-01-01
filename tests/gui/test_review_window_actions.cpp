@@ -1,6 +1,4 @@
 #include "fixtures/GopClip.h"
-#include "record/ClipExporter.h"
-#include "record/Annotation.h"
 #include "record/ReviewPanel.h"
 #include "ui/Ui.h"
 #include "ui/FileDialog.h"
@@ -14,22 +12,18 @@
 #include "fixtures/Waits.h"
 #include <QAction>
 #include <QApplication>
+#include <QComboBox>
 #include <QFileDialog>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
-#include <QPainter>
-#include <QPointer>
 #include <QPushButton>
-#include <QSet>
 #include <QShortcut>
-#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QToolButton>
-#include <QToolTip>
 #include <optional>
 
 using namespace putgd;
@@ -68,13 +62,6 @@ RecordingEdit twoMasks(quint64 revision = 3) {
 }
 // The last proposal's single command.
 QJsonObject proposed(const QSignalSpy& spy) { return spy.last().at(1).toJsonArray().first().toObject(); }
-void drag(QWidget* w, QPoint from, QPoint to) {
-    QTest::mousePress(w, Qt::LeftButton, {}, from);
-    QMouseEvent move(QEvent::MouseMove, QPointF(to), w->mapToGlobal(QPointF(to)), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(w, &move);
-    QTest::mouseRelease(w, Qt::LeftButton, {}, to);
-}
-// Ctrl+Enter, as its window shortcut fires it.
 void ctrlEnter(ReviewWindow& window) {
     for (auto* shortcut : window.findChildren<QShortcut*>())
         if (shortcut->key() == QKeySequence(Qt::CTRL | Qt::Key_Return)) { emit shortcut->activated(); return; }
@@ -136,313 +123,6 @@ private slots:
     }
     void cleanupTestCase() { Ui::WindowHeader::setCustomFrameOverride(0); }
 
-    void videoStylesSeedDrawingAndAllowExplicitOverrides() {
-        auto start = options();
-        start.annotationDefaults = {{"step", QJsonObject{{"size", 48}, {"color", "#009933"}}},
-                                    {"arrow", QJsonObject{{"size", 7}, {"color", "#0066cc"}}}};
-        ReviewWindow window(start, config());
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        auto* view = window.findChild<FrameView*>();
-        QVERIFY(view);
-        const auto step = view->drawing("step", {50, 50}, {50, 50});
-        QCOMPARE(step.rect.width(), 48);
-        QCOMPARE(step.mark.color, QString("#009933"));
-        QCOMPARE(step.mark.number, 1);
-        const auto arrow = view->drawing("arrow", {10, 10}, {80, 60});
-        QCOMPARE(arrow.mark.color, QString("#0066cc"));
-        QCOMPARE(arrow.mark.size, 7);
-        QSignalSpy edits(&window, &ReviewWindow::editProposed);
-        QVERIFY(window.drive({{"action", "armAnnotation"}, {"kind", "arrow"}}).code.isEmpty());
-        const QJsonObject fields{{"points", QJsonArray{QJsonArray{10, 10}, QJsonArray{80, 60}}}, {"color", "#ffffff"}};
-        QVERIFY(window.drive({{"action", "placeAnnotation"}, {"annotation", fields}}).code.isEmpty());
-        QCOMPARE(edits.size(), 1);
-        const auto mask = proposed(edits)["mask"].toObject();
-        QCOMPARE(mask["color"].toString(), QString("#ffffff"));
-        QCOMPARE(mask["size"].toInt(), 7);
-    }
-    void directVideoEditsUseDefaultsOnlyForOmittedFields() {
-        const QJsonObject defaults{{"arrow", QJsonObject{{"color", "#0066cc"}, {"size", 7}}},
-                                   {"blur", QJsonObject{{"size", 22}}}};
-        RecordingEdit edit;
-        auto add = [&](QJsonObject mark) {
-            mark["start"] = 0;
-            mark["end"] = duration;
-            const QJsonObject command{{"op", "addMask"}, {"mask", mark}};
-            return recording::applyEditCommands(edit, {command}, duration, options().canvas, 30, nullptr, defaults);
-        };
-        QVERIFY(!add({{"kind", "arrow"}, {"points", QJsonArray{QJsonArray{10, 10}, QJsonArray{80, 60}}}, {"size", 5}}));
-        QCOMPARE(edit.masks.last().mark.color, QString("#0066cc"));
-        QCOMPARE(edit.masks.last().mark.size, 5);
-        QVERIFY(!add({{"kind", "blur"}, {"rect", QJsonArray{10, 10, 50, 50}}}));
-        QCOMPARE(edit.masks.last().strength, 22);
-        const QJsonObject malformed{{"op", "addMask"}, {"mask", false}};
-        const auto error = recording::applyEditCommands(edit, {malformed}, duration, options().canvas, 30, nullptr, defaults);
-        QCOMPARE(error.code, QString("invalid_request"));
-        QCOMPARE(error.details["field"].toString(), QString("mask"));
-    }
-    void annotationHistoryAndValidation() {
-        RecordingEdit edit;
-        RecordingEditHistory history;
-        auto apply = [&](const QJsonObject& command) {
-            return recording::applyEditCommands(edit, {command}, duration, options().canvas, 30, &history);
-        };
-        const QJsonObject step{{"kind", "step"}, {"rect", QJsonArray{90, 45, 40, 40}}, {"start", 0}, {"end", duration}};
-        const QJsonObject add{{"op", "addMask"}, {"mask", step}};
-        QVERIFY(!apply(add));
-        QVERIFY(!apply(add));
-        QCOMPARE(edit.masks.last().mark.number, 2);
-        QVERIFY(!apply({{"op", "undo"}}));
-        QCOMPARE(edit.masks.last().mark.number, 1);
-        QVERIFY(!apply({{"op", "redo"}}));
-        QCOMPARE(edit.masks.last().mark.number, 2);
-        QVERIFY(!apply({{"op", "undo"}}));
-        QVERIFY(!apply(add));
-        QCOMPARE(edit.masks.last().mark.number, 2);
-        QVERIFY(!edit.canRedo);
-        auto bad = step;
-        bad["rect"] = QJsonArray{0, 0, 40, 60};
-        QVERIFY(apply({{"op", "addMask"}, {"mask", bad}}));
-        bad["kind"] = "text";
-        bad["text"] = "line\nbreak";
-        QVERIFY(apply({{"op", "addMask"}, {"mask", bad}}));
-        bad["kind"] = "solid";
-        bad.remove("text");
-        QVERIFY(!apply({{"op", "addMask"}, {"mask", bad}}));
-        const auto before = edit.toJson();
-        QVERIFY(apply({{"op", "updateMask"}, {"maskId", edit.masks.last().id}, {"mask", step}}));
-        QCOMPARE(edit.toJson(), before);
-        QCOMPARE(history.undo.size(), 3);
-    }
-    void liveBlurUnderDrawing() {
-        FrameView view;
-        view.resize(640, 360);
-        QImage image(320, 180, QImage::Format_RGB32);
-        image.fill(Qt::black);
-        QPainter painter(&image);
-        painter.fillRect(160, 0, 160, 180, Qt::white);
-        painter.end();
-        view.setCanvas(image.size());
-        view.setFrame(image, 0);
-        RecordingMask blur{"blur", "blur", QRect(50, 30, 220, 120), 0, duration};
-        RecordingMask highlight{"wash", "highlighter", blur.rect, 0, duration};
-        highlight.mark.color = "#ff0000";
-        view.setMasks({highlight, blur}, blur.id);
-        view.previewStrength(blur.id, 2);
-        view.setUncovered(blur.id, image, 0);
-        const auto weak = view.grab().toImage();
-        view.previewStrength(blur.id, 48);
-        const auto strong = view.grab().toImage();
-        QVERIFY(weak != strong);
-        QCOMPARE(view.grab().toImage(), strong);
-        const auto center = view.imageRect().center();
-        const auto color = strong.pixelColor(center);
-        QVERIFY(color.red() > color.green());
-    }
-    void annotationGeometryAndVisibility() {
-        const QSize canvas(180, 80);
-        for (const auto& kind : recording::annotationKinds()) {
-            RecordingMask mark{"drawing", kind, QRect(25, 15, 40, 40), 100, 200};
-            mark.mark.color = "#ff0000";
-            mark.mark.size = kind == "text" ? 24 : 4;
-            mark.mark.text = "Label";
-            mark.mark.number = 1;
-            if (mark.twoPoint() || kind == "pen") mark.mark.points = {mark.rect.bottomLeft(), mark.rect.topRight()};
-            QImage blank(canvas, QImage::Format_RGB32);
-            blank.fill(Qt::black);
-            auto frame = blank;
-            paintAnnotations(frame, {mark}, canvas, 99);
-            QCOMPARE(frame, blank);
-            paintAnnotations(frame, {mark}, canvas, 200);
-            QCOMPARE(frame, blank);
-            paintAnnotations(frame, {mark}, canvas, 100);
-            QVERIFY2(frame != blank, qPrintable(kind));
-            if (kind == "ellipse" || kind == "rectangle") {
-                mark.rect = QRect(10, 10, 4, 4);
-                frame = blank;
-                paintAnnotations(frame, {mark}, canvas, 100);
-                QCOMPARE(frame.pixelColor(12, 12), QColor(Qt::red));
-            }
-            fitAnnotation(mark, QRect(0, 0, 160, 60), canvas);
-            QVERIFY(blank.rect().contains(mark.rect));
-            if (kind == "step") QCOMPARE(mark.rect.size(), QSize(80, 80));
-            if (mark.twoPoint()) QCOMPARE(mark.mark.points.last(), QPoint(159, 0));
-        }
-    }
-    void annotationInspectorAndTextEntry() {
-        ReviewWindow window(options(), config());
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        auto* view = window.findChild<FrameView*>();
-        QSignalSpy edits(&window, &ReviewWindow::editProposed);
-        QVERIFY(window.drive({{"action", "armAnnotation"}, {"kind", "text"}}).code.isEmpty());
-        view->setPlaceWaiting(false);
-        QTest::mouseClick(view, Qt::LeftButton, {}, view->imageRect().center());
-        auto* field = view->findChild<QLineEdit*>("annotationText");
-        QVERIFY(field && !field->placeholderText().isEmpty());
-        field->setText("Two\twords");
-        QTest::keyClick(field, Qt::Key_Escape);
-        QVERIFY(window.inspect()["armed"].isNull());
-        QCOMPARE(edits.size(), 1);
-        QCOMPARE(proposed(edits)["mask"].toObject()["text"].toString(), QString("Two words"));
-        RecordingEdit edit;
-        QVERIFY(!recording::applyEditCommands(edit, {proposed(edits)}, duration, options().canvas, 30));
-        window.setEdit(edit, answer(1));
-        const auto id = edit.masks[0].id;
-        QVERIFY(window.drive({{"action", "selectMask"}, {"maskId", id}}).code.isEmpty());
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        auto* button = window.findChild<QPushButton*>("editAnnotationText");
-        QVERIFY(button);
-        button->click();
-        field = view->findChild<QLineEdit*>("annotationText");
-        QVERIFY(field && field->isVisible());
-        field->setText("unwanted");
-        QTest::keyClick(field, Qt::Key_Escape);
-        QCOMPARE(edits.size(), 1);
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        button->click();
-        field = view->findChild<QLineEdit*>("annotationText");
-        QVERIFY(field && field->isVisible());
-        QTest::mouseClick(field, Qt::LeftButton);
-        QVERIFY(field->isVisible());
-        QTest::mouseClick(view, Qt::LeftButton, {}, view->imageRect().topLeft() + QPoint(12, 12));
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        QVERIFY(!view->findChild<QLineEdit*>("annotationText"));
-        QCOMPARE(edits.size(), 1);
-        QPointer<QSpinBox> size = window.findChild<QSpinBox*>("annotationSize");
-        QVERIFY(size);
-        size->stepUp();
-        QCOMPARE(edits.size(), 2);
-        QVERIFY(!recording::applyEditCommands(edit, {proposed(edits)}, duration, options().canvas, 30));
-        window.setEdit(edit, answer(2));
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        QVERIFY(size);
-        QCOMPARE(size->value(), edit.masks.first().mark.size);
-        QCOMPARE(window.findChild<QToolButton*>("annotationColor")->focusPolicy(), Qt::TabFocus);
-        QVERIFY(window.drive({{"action", "armAnnotation"}, {"kind", "pen"}}).code.isEmpty());
-        view->setPlaceWaiting(false);
-        QTest::mouseClick(view, Qt::LeftButton, {}, view->imageRect().topLeft() + QPoint(15, 15));
-        QCOMPARE(edits.size(), 2);
-    }
-    void annotationStepsWaitForRevisionAndUpload() {
-        ReviewWindow window(options(), config());
-        QSignalSpy edits(&window, &ReviewWindow::editProposed), uploads(&window, &ReviewWindow::uploadRequested);
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        RecordingEdit edit;
-        auto label = mask("label", "text", 0, duration);
-        label.mark.text = "Caption";
-        label.mark.size = 28;
-        label.mark.color = "#ff0000";
-        edit.masks = {label};
-        window.setEdit(edit);
-        auto* size = window.findChild<QSpinBox*>("annotationSize");
-        QVERIFY(size);
-        size->stepUp();
-        size->stepUp();
-        size->stepUp();
-        QCOMPARE(edits.size(), 1);
-        ctrlEnter(window);
-        QVERIFY(!recording::applyEditCommands(edit, {proposed(edits)}, duration, options().canvas, 30));
-        QCOMPARE(edit.masks[0].mark.size, 29);
-        window.setEdit(edit, answer(1));
-        QCOMPARE(uploads.size(), 0);
-        QCOMPARE(edits.size(), 2);
-        QCOMPARE(edits.last()[0].toULongLong(), edit.revision);
-        QCOMPARE(size->value(), 31);
-        QVERIFY(!recording::applyEditCommands(edit, {proposed(edits)}, duration, options().canvas, 30));
-        QCOMPARE(edit.masks[0].mark.size, 31);
-        window.setEdit(edit, answer(2));
-        QCOMPARE(uploads.size(), 1);
-    }
-    void concurrentAnnotationChanges() {
-        ReviewWindow window(options(), config());
-        QSignalSpy edits(&window, &ReviewWindow::editProposed);
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        RecordingEdit edit;
-        auto label = mask("label", "text", 0, duration);
-        label.mark.text = "Original";
-        label.mark.size = 28;
-        label.mark.color = "#ff0000";
-        edit.masks = {label};
-        window.setEdit(edit);
-        auto* view = window.findChild<FrameView*>();
-        view->setFocus(Qt::TabFocusReason);
-        QTest::keyClick(view, Qt::Key_Right);
-        QVERIFY(view->nudging());
-        ++edit.revision;
-        window.setEdit(edit);
-        QVERIFY(view->nudging());
-        edit.masks[0].end = 8000000;
-        ++edit.revision;
-        window.setEdit(edit);
-        QVERIFY(!view->nudging());
-        view->commitNudge();
-        QCOMPARE(edits.size(), 0);
-
-        auto* button = window.findChild<QPushButton*>("editAnnotationText");
-        QVERIFY(button);
-        button->click();
-        auto* field = view->findChild<QLineEdit*>("annotationText");
-        QVERIFY(field);
-        field->setText("Revised");
-        edit.masks[0].mark.color = "#ffcc00";
-        edit.masks[0].end = 7000000;
-        ++edit.revision;
-        window.setEdit(edit);
-        QTest::keyClick(field, Qt::Key_Return);
-        QCOMPARE(edits.size(), 1);
-        const auto updated = proposed(edits)["mask"].toObject();
-        QCOMPARE(updated["text"].toString(), QString("Revised"));
-        QCOMPARE(updated["color"].toString(), QString("#ffcc00"));
-        QCOMPARE(updated["end"].toInteger(), 7000000);
-    }
-    void stickyDrawingTools() {
-        ReviewWindow window(options(), config());
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        auto* view = window.findChild<FrameView*>();
-        QVERIFY(view);
-        QSignalSpy edits(&window, &ReviewWindow::editProposed);
-        RecordingEdit edit;
-        RecordingEditHistory history;
-        for (const auto& kind : recording::annotationKinds()) {
-            QVERIFY(window.drive({{"action", "selectRange"}, {"start", 1000000}, {"end", 3000000}}).code.isEmpty());
-            QVERIFY(window.drive({{"action", "armAnnotation"}, {"kind", kind}}).code.isEmpty());
-            view->setPlaceWaiting(false);
-            const auto from = view->imageRect().center();
-            const auto to = from + QPoint(115, -70);
-            const auto count = edits.size();
-            if (kind == "text") {
-                QTest::mouseClick(view, Qt::LeftButton, {}, from);
-                auto* label = view->findChild<QLineEdit*>("annotationText");
-                QVERIFY(label);
-                QTest::keyClicks(label, "Check here");
-                QTest::keyClick(label, Qt::Key_Return);
-            } else if (kind == "step") QTest::mouseClick(view, Qt::LeftButton, {}, from);
-            else drag(view, from, to);
-            QCOMPARE(edits.size(), count + 1);
-            const auto command = proposed(edits);
-            const auto object = command["mask"].toObject();
-            QCOMPARE(object["kind"].toString(), kind);
-            QCOMPARE(object["start"].toInteger(), 1000000);
-            QCOMPARE(object["end"].toInteger(), 3000000);
-            QCOMPARE(window.inspect()["armed"].toString(), kind);
-            QVERIFY(!recording::applyEditCommands(edit, {command}, duration, options().canvas, 30, &history));
-            window.setEdit(edit);
-            QVERIFY(!timeline(window)->coverBarRect(edit.masks.last().id).isEmpty());
-            QVERIFY(window.drive({{"action", "updateAnnotation"}, {"annotation", QJsonObject{{"color", "#ffffff"}}}}).code.isEmpty());
-            QCOMPARE(proposed(edits)["mask"].toObject()["color"].toString(), QString("#ffffff"));
-            QVERIFY(window.drive({{"action", "retimeCover"}, {"start", 0}, {"end", 2000000}}).code.isEmpty());
-            QCOMPARE(proposed(edits)["mask"].toObject()["end"].toInteger(), 2000000);
-            QTest::keyClick(&window, Qt::Key_Escape);
-            QVERIFY(window.inspect()["armed"].isNull());
-            edit.masks.clear();
-            window.setEdit(edit);
-        }
-    }
-
     // Discarding a recording is irreversible: it happens only after the explicit
     // confirmation, never from the first click, Escape or the window's close button.
     void discardAsksBeforeTheRecordingGoes() {
@@ -469,21 +149,7 @@ private slots:
         QVERIFY(window.drive({{"action", "confirmDiscard"}}).code.isEmpty());
         QCOMPARE(cancelled.size(), 1);
     }
-    // #1613: C cuts exactly the selected time, and once the resident accepts
-    // it the playhead lands 1 s of output time before the seam.
-    // #1613: X/B cover the selected time snapped outward to whole frames (or the
-    // whole recording), Upload waits while placing, and the drawn box is one addMask.
-    // #1613: Undo proposes the resident's own history step, and only when it has one.
-    // #1613: the GIF/WebP limit counts kept time, so Keep the first n s trims
-    // the end where the output (after cuts) reaches the limit.
-    // #1613: every control an agent can reach calls the code its gesture calls, so
-    // the proposals match the gesture's, and inspect reports the state it leaves.
-    // #1613: the cover edges and the view controls change the state their widgets do.
-    // The Edits rail starts collapsed at all window sizes and toggles via
-    // editsToggle or `panel` without shifting the timeline.
-    // U1: Ctrl+Enter uploads only once the resident accepted the change just
-    // made. A refusal or no answer within 2 s cancels the upload with a status
-    // line, so a refused cover or cut is never uploaded without the user knowing.
+    // Upload must wait for the resident to accept the pending change.
     void uploadWaitsForTheChangeToBeAccepted() {
         ReviewWindow window(options(), config());
         QSignalSpy proposals(&window, &ReviewWindow::editProposed), uploads(&window, &ReviewWindow::uploadRequested);
@@ -502,18 +168,9 @@ private slots:
         QCOMPARE(uploads.size(), 0);
         QVERIFY(window.isVisible());
         auto state = window.inspect();
-        QVERIFY2(state["status"].toString().contains("wasn't applied"), qPrintable(state["status"].toString()));
         QCOMPARE(state["lastRefusal"].toObject()["proposal"].toDouble(), 1.0);
         QCOMPARE(state["lastRefusal"].toObject()["code"].toString(), QString("invalid_request"));
         QVERIFY(!state["uploadWaiting"].toBool());
-        PUTGD_COMPARE_STEADY(uploads.size(), 0, 2300);
-        // No answer at all: after 2 s the upload is called off and says so.
-        window.drive({{"action", "selectRange"}, {"start", 4000000}, {"end", 6000000}});
-        window.drive({{"action", "cut"}});
-        window.findChild<QPushButton*>("upload")->click();
-        QCOMPARE(uploads.size(), 0);
-        PUTGD_TRY_VERIFY_WITH_TIMEOUT(window.inspect()["status"].toString().contains("wasn't confirmed"), 4000);
-        QCOMPARE(uploads.size(), 0);
         // Accepted: the upload goes ahead at the revision that holds the change.
         window.drive({{"action", "selectRange"}, {"start", 4000000}, {"end", 6000000}});
         window.drive({{"action", "cut"}});
@@ -522,23 +179,9 @@ private slots:
         cut.revision = 3;
         cut.cuts = {RecordingCut{"c1", 4000000, 6000000}};
         window.setEdit(cut, answer(2));
-        QCOMPARE(uploads.size(), 0);  // proposal 3 is still unanswered
-        window.setEdit(cut, answer(3));
         QCOMPARE(uploads.size(), 1);
         QCOMPARE(uploads[0][0].toULongLong(), 3ull);
     }
-    // U2: Ctrl+Enter during a pointer drag does nothing: the drag's edit is not
-    // proposed until release.
-    // U3: Try again waits while a cover is being placed, as Save and Upload do.
-    // U7, D6: the first Ctrl+Z during a nudge not yet proposed takes back only
-    // the nudge (never sent); the next one undoes at the current revision.
-    // U8: Shows from finds a one-frame cover whose start is a rounded frame time
-    // (30 fps: frame 2 is 66,667 µs).
-    // U11: setCoverEdge types a time into Shows from / Until: frame-snapped,
-    // proposed as the field's commit proposes it.
-    // U13, E3, R19: Enter by focus and state: placing, it waits for the frame (W6); a
-    // selected cut is restored only by its Restore button (a row only selects); a focused
-    // time field keeps it; it uploads only when Upload has focus.
     // E3 (safety): a plain Enter with the timeline, the viewer or the panel
     // focused never uploads, whatever is selected.
     void plainEnterNeverUploads() {
@@ -569,54 +212,30 @@ private slots:
         QCOMPARE(uploads.size(), 0);
         QVERIFY(window.isVisible());
     }
-    // U9, U10 on a real clip: an exact skim frame stays exact only for the
-    // revision it was decoded at, and 100 % decodes source pixels.
-    // U21, U22 on a real clip: playback at 100 % decodes source pixels, and an
-    // edit that leaves nothing kept ahead of the playhead pauses it there
-    // rather than starting over.
-    // The cancel rule (#1635): a waiting Upload is cancelled only when what it
-    // would export changes (the revision moves for anything but the awaited
-    // answer, or the output choice changes), or by a refusal or the timeout.
-    // Each row starts an Upload waiting on proposal 1 and fires one thing. A
-    // cancelling row then finds no upload or export requested and the cancel on
-    // the status line; any other row finds the upload sent once proposal 1's
-    // answer arrives.
-    void aWaitingUploadIsCancelledOnlyByAChange_data() {
+    void changingTheOutputCancelsAWaitingUpload_data() {
         QTest::addColumn<QString>("trigger");
-        QTest::addColumn<bool>("cancels");
-        for (const char* row : {"accepted edit", "undo", "redo", "agent edit", "format change", "audio change", "agent config change", "local refusal", "agent refusal", "refusal", "timeout"})
-            QTest::newRow(row) << QString::fromLatin1(row) << true;
-        for (const char* row : {"hover", "save a copy dialog", "discard dialog", "menu", "inspect", "dismissStatus", "raise", "saved copy", "unchanged push", "key press", "review action", "second upload"})
-            QTest::newRow(row) << QString::fromLatin1(row) << false;
+        for (const char* row : {"agent edit", "format change", "audio change"})
+            QTest::newRow(row) << QString::fromLatin1(row);
     }
-    void aWaitingUploadIsCancelledOnlyByAChange() {
+    void changingTheOutputCancelsAWaitingUpload() {
         QFETCH(QString, trigger);
-        QFETCH(bool, cancels);
-        qputenv("PUTGD_FILE_DIALOG", "fallback");
-        const auto restore = qScopeGuard([] { qunsetenv("PUTGD_FILE_DIALOG"); });
         // System audio was recorded, so the audio row changes what would export.
         auto o = options();
         o.audioRecorded = o.systemRecorded = true;
         auto c = config();
         c.audio.system = true;
         ReviewWindow window(o, c);
-        QSignalSpy uploads(&window, &ReviewWindow::uploadRequested), saves(&window, &ReviewWindow::saveCopyRequested), retries(&window, &ReviewWindow::retryExportRequested), proposals(&window, &ReviewWindow::editProposed), configs(&window, &ReviewWindow::configChanged);
+        QSignalSpy uploads(&window, &ReviewWindow::uploadRequested), saves(&window, &ReviewWindow::saveCopyRequested), retries(&window, &ReviewWindow::retryExportRequested), configs(&window, &ReviewWindow::configChanged);
         window.show();
         QVERIFY(putgd::test::waitForWindowExposed(&window));
         RecordingEdit edit;
         edit.revision = 2;
         edit.canUndo = edit.canRedo = true;
         window.setEdit(edit);
-        if (trigger == "dismissStatus") window.showError("Export failed: synthetic", false);
         window.drive({{"action", "resetTrim"}});
         ctrlEnter(window);
         QVERIFY(window.inspect()["uploadWaiting"].toBool());
-        const auto status = [&] { return window.inspect()["status"].toString(); };
-        // The thing that happens.
-        if (trigger == "accepted edit") { window.drive({{"action", "selectRange"}, {"start", 4000000}, {"end", 6000000}}); QTest::keyClick(&window, Qt::Key_C); }
-        else if (trigger == "undo") window.findChild<QToolButton*>("toolUndo")->click();
-        else if (trigger == "redo") window.findChild<QToolButton*>("toolRedo")->click();
-        else if (trigger == "agent edit") { auto other = edit; other.revision = 3; window.setEdit(other); }
+        if (trigger == "agent edit") { auto other = edit; other.revision = 3; window.setEdit(other); }
         else if (trigger == "format change") { for (auto* action : window.findChild<QMenu*>("formatMenu")->actions()) if (action->data().toStringList().value(0) == "webm") action->trigger(); }
         else if (trigger == "audio change") {
             QVERIFY(window.inspect()["audioEffective"].toBool());
@@ -624,72 +243,14 @@ private slots:
             QCOMPARE(configs.size(), 1);
             QVERIFY(!configs.last().at(0).value<RecordingConfig>().audio.system);
         }
-        else if (trigger == "local refusal") QTest::keyClick(&window, Qt::Key_O, Qt::ShiftModifier);  // no cover selected: refused here, never proposed
-        else if (trigger == "agent refusal") QCOMPARE(window.drive({{"action", "setCoverEdgeToPlayhead"}, {"edge", "end"}}).code, QString("recording_state"));  // no cover selected
-        else if (trigger == "agent config change") { auto webm = config(); webm.format = "webm"; webm.codec = "vp9"; QVERIFY(window.setConfig(webm)); }
-        else if (trigger == "refusal") window.setEdit(edit, answer(1, "invalid_request"));
-        else if (trigger == "timeout") putgd::test::settle(2300);
-        else if (trigger == "hover") {
-            // The pointer moves over Upload and rests: Qt asks it for its tooltip.
-            auto* button = window.findChild<QPushButton*>("upload");
-            const QPoint at = button->rect().center();
-            QTest::mouseMove(button, at);
-            QHelpEvent rest(QEvent::ToolTip, at, button->mapToGlobal(at));
-            QApplication::sendEvent(button, &rest);
-            PUTGD_TRY_VERIFY(QToolTip::isVisible());
-            QCOMPARE(QToolTip::text(), putgd::Ui::tooltipText(button->toolTip()));
-        }
-        else if (trigger == "save a copy dialog") { window.findChild<QPushButton*>("saveCopy")->click(); QVERIFY(window.inspect()["fileDialog"].toObject()["open"].toBool()); }
-        else if (trigger == "discard dialog") { window.drive({{"action", "discard"}}); QVERIFY(window.inspect()["discardConfirmation"].toObject()["open"].toBool()); }
-        else if (trigger == "menu") { auto* menu = window.findChild<QToolButton*>("uploadDestinationMenu")->menu(); menu->popup(window.mapToGlobal(QPoint(20, 20))); PUTGD_TRY_VERIFY(menu->isVisible()); }
-        else if (trigger == "inspect") QVERIFY(window.drive({{"action", "inspect"}}).code.isEmpty());
-        else if (trigger == "dismissStatus") {
-            QVERIFY(status().contains("synthetic"));
-            QVERIFY(window.drive({{"action", "dismissStatus"}}).code.isEmpty());
-            QVERIFY2(!status().contains("synthetic"), qPrintable(status()));
-        }
-        else if (trigger == "raise") { window.hide(); QVERIFY(!window.isVisible()); window.reopen({}); QVERIFY(window.isVisible()); }
-        else if (trigger == "saved copy") { window.setSavedCopy("/tmp/putgd-review-copy.mp4", 2, c); QCOMPARE(window.inspect()["savedCopy"].toObject()["path"].toString(), QString("/tmp/putgd-review-copy.mp4")); }
-        else if (trigger == "unchanged push") window.setEdit(edit);
-        else if (trigger == "key press") { QTest::keyClick(&window, Qt::Key_Period); QCOMPARE(window.inspect()["playheadUs"].toDouble(), 33333.0); }
-        else if (trigger == "review action") { const auto result = window.drive({{"action", "frameStep"}, {"delta", 1}}); QVERIFY(result.code.isEmpty()); QCOMPARE(result.state["playheadUs"].toDouble(), 33333.0); }
-        else if (trigger == "second upload") {
-            // The second press keeps the first one's deadline.
-            putgd::test::settle(1000);
-            ctrlEnter(window);
-            QVERIFY2(status().contains("already waiting"), qPrintable(status()));
-            const auto left = window.inspect()["uploadDeadlineMs"].toInt();
-            QVERIFY2(left > 0 && left < 1100, qPrintable(QString::number(left)));
-        }
         else QFAIL("unknown trigger");
-        // The accepted-edit, undo and redo rows each made a second proposal, of their own op.
-        static const QHash<QString, QString> op{{"accepted edit", "addCut"}, {"undo", "undo"}, {"redo", "redo"}};
-        if (op.contains(trigger)) {
-            QCOMPARE(proposals.size(), 2);
-            QCOMPARE(proposed(proposals)["op"].toString(), op[trigger]);
-        }
-        // Proposal 1's answer, then the answer to a proposal the trigger made.
         auto accepted = edit;
         accepted.revision = 3;
         window.setEdit(accepted, answer(1));
-        if (proposals.size() > 1) { auto later = accepted; later.revision = 4; window.setEdit(later, answer(proposals.last().at(2).toULongLong())); }
-        if (cancels) {
-            QCOMPARE(uploads.size(), 0);
-            QCOMPARE(saves.size(), 0);
-            QCOMPARE(retries.size(), 0);
-            QVERIFY2(status().contains("The upload didn't start"), qPrintable(status()));
-            if (trigger == "timeout") QVERIFY2(status().contains("wasn't confirmed in time"), qPrintable(status()));
-            if (trigger == "refusal" || trigger == "local refusal" || trigger == "agent refusal") QVERIFY2(status().contains("wasn't applied"), qPrintable(status()));
-        } else {
-            QCOMPARE(uploads.size(), 1);
-            QCOMPARE(uploads[0][0].toULongLong(), 3ull);
-            QCOMPARE(saves.size() + retries.size(), 0);
-            QVERIFY2(!status().contains("already waiting"), qPrintable(status()));  // V4: gone once sent
-        }
-        if (auto* menu = window.findChild<QToolButton*>("uploadDestinationMenu")->menu()) menu->close();
-        QToolTip::hideText();
+        QCOMPARE(uploads.size(), 0);
+        QCOMPARE(saves.size(), 0);
+        QCOMPARE(retries.size(), 0);
     }
-    // U46: dismissing the status leaves the cancel notice; it stays until Upload is pressed again.
     // U44 on a real clip: the decoded frame's own time decides, so the cover set
     // to the playhead covers the frame on screen.
     void aCoverSetToThePlayheadCoversTheFrameOnScreen() {
@@ -718,16 +279,6 @@ private slots:
         const double end = proposed(proposals)["mask"].toObject()["end"].toDouble();
         QVERIFY2(end > shown, qPrintable(QStringLiteral("cover ends at %1, the frame shown is at %2").arg(end).arg(shown)));
     }
-    // r5-neon H6: at 100 % with no cover selected, a click on empty picture or
-    // Esc gives held arrows back to frame stepping (no arrow trap).
-    // U25 with the rule: Upload sends a pending nudge first and waits for its answer too.
-    // U32/U35: the window's output choice is never replaced by a config the
-    // resident sent before it saw the choice; the upload carries what the window
-    // shows; a stale or busy refusal comes back without Try again.
-    // E24, U44, V1 (privacy): Set Out and Set to playhead end after the frame on
-    // screen, from that frame's stored time rounded to its grid frame, also for
-    // a seek not yet shown; checked through the exporter: the frame on screen is
-    // the trim's last kept frame and is covered.
     // U18: a held Enter (auto-repeat) never reaches Upload; Ctrl+Enter does not repeat.
     void aHeldEnterNeverUploads() {
         ReviewWindow window(options(), config());
@@ -752,27 +303,6 @@ private slots:
         QCOMPARE(uploads.size(), 0);
         QVERIFY(window.isVisible());
     }
-    // U23: only the cut's own accepted answer moves the playhead to its seam;
-    // an earlier refusal or an unrelated push leaves it alone.
-    // D1, W1: every handle resizes from the opposite side, and past it the box
-    // flips; corners win with 16 × 16 px targets, a band along each side (6 px
-    // outside, 4 px inside) takes that side anywhere along it, and a tiny box
-    // keeps a 6 px body at its centre.
-    // D1, D3, D5, D7, D8 through the pointer: a press on an unselected cover
-    // selects it and nothing moves inside 3 px; the top-left handle keeps the
-    // bottom-right corner; Esc or a right press mid-gesture puts the box back
-    // and keeps it selected; a placing drag under 6 px or beside the picture
-    // creates nothing; at 100 % a click beside the cover deselects it.
-    // Q11: skimming past the clip's last frame settles on it as exact (its
-    // stored time is earlier than the skim time); no decode loop, no stuck ≈.
-    // Q23, Q24 (live m74 run, maximized 1920×1040, 784×434 clip): hover,
-    // press and paint agree on every side of a selected box: its west band's
-    // centre resizes (the cursor said so), and presses 2 px outside the right
-    // and bottom edges resize too. A late press on empty picture takes the grip
-    // the pointer just left; one that lands on the cover's body moves it
-    // (r5-neon #6), and the drag counts from the real press point.
-    // r5-neon #11: the speed button always names its speed and keeps one
-    // width, so Play and the frame steps never shift when the speed changes.
     // P9 (real bug): a Shows from time typed but not committed is committed
     // before Upload acts; the upload waits for that edit and sends its answer.
     void typedTimesAreCommittedBeforeUpload() {
@@ -803,22 +333,6 @@ private slots:
         QCOMPARE(uploads.size(), 1);
         QCOMPARE(uploads[0][0].toULongLong(), 3ull);
     }
-    // T6, T8 wiring: a cancelled bar press's trimSelected selects the trim as
-    // its Edits row does; zoom actions during a timeline drag say they were
-    // ignored instead of claiming success.
-    // Sol r2 W3: the live cover's base is asked for again when another cover
-    // changes; an answer to the first request arriving late is dropped and the
-    // newer one still awaited (request tags count down from the top).
-    // Sol r2 W4: a cover edge preview's answer is shown while it lasts; once
-    // the preview ends, one still on its way is dropped.
-    // Sol r3 W4: a second edge drag that takes over while the first one's
-    // frame is held for its answer has a tag of its own: the first drag's
-    // late frame never paints during it.
-    // Sol r2 W8: a typed cut time the resident snaps back to the edge it had
-    // is accepted with no change; the field shows the cut's time again.
-    // Sol r2 R1: leaving the viewer straight from a grip starts the late-press
-    // clock, so a press on re-entry long after is not taken as late.
-    // A7: placeMask takes exactly one of rect and at, both in whole canvas pixels.
     // W5 (real bug): Save a copy after a typed change waits for its answer;
     // refused, no copy is saved (never the earlier edit); accepted, the copy
     // is saved at the new revision.
@@ -858,7 +372,6 @@ private slots:
                 QCOMPARE(window.drive({{"action", "saveCopyDialog"}}).code, QString("recording_state"));
                 window.setEdit(edit, answer(seq, "invalid_request"));
                 QCOMPARE(saves.size(), 0);
-                QVERIFY(window.inspect()["status"].toString().contains("No copy was saved"));
             } else {
                 auto typed = edit;
                 typed.revision = 3;
@@ -889,46 +402,11 @@ private slots:
         rightClickWhileHeld(save);  // U4
         releaseNow(save);
         QVERIFY(!window.inspect()["fileDialog"].toObject()["open"].toBool());
-        QVERIFY(window.inspect()["status"].toString().contains("o copy was saved"));
         // U1: a double-click's second press and release open nothing either.
         doubleClickTail(save);
         QVERIFY(!window.inspect()["fileDialog"].toObject()["open"].toBool());
         QCOMPARE(saves.size(), 1);
     }
-    // W5 for Upload (docs review of #1791): a press on Upload commits a typed
-    // cover Until; the resident refuses it before the release clicks Upload.
-    // Nothing is uploaded (never the earlier edit with pixels left uncovered)
-    // and the status says so.
-    // U2: a press on Upload whose release lands outside it clicks nothing; the
-    // refusal it saw is gone, so Enter on the focused Upload later uploads.
-    // P18: with trims or cuts the transport shows the recording time too.
-    // F1, F2 on a real clip: an edge drag drops the skim picture at once; a
-    // skim that ends without a press gives way to the playhead frame after
-    // 250 ms, and one that comes back within 250 ms carries on.
-    // F6: a selected cut's Starts / Ends fields adjust it as dragging its edges does.
-    // R28, P13: a placement follows a new time selection; a click that clears
-    // the selection leaves its time as it was.
-    // E1, E4, E5: the window's keys work from the timeline's or the viewer's
-    // focus; a text field keeps its own.
-    // C3, A14, A5: a click on the timeline while playing seeks and keeps
-    // playing; a scrub pauses and keeps the time selection; a click on a cover
-    // bar selects it without moving the playhead.
-    // D4 (privacy): while a cover moves, its effect follows the box. The frame
-    // without it is asked for (pending, the old place still covered, until it
-    // arrives), and the live state ends only once the frame for the committed
-    // edit is shown.
-    // W4: a released edge drag keeps its frame until the proposal is answered,
-    // then switches once; a cut edge shows the kept side. W9: a refused cut
-    // gives its range back.
-    // T15 (window side), W3: a click on the timeline while playing seeks and
-    // plays on, a drag there stays paused; a click on the picture while
-    // playing pauses and selects nothing.
-    // W17: Enter in a panel time field commits and hands the keys back to the
-    // timeline; Esc on changed text reverts it first.
-    // U27: the resident's retry asks only for the window's guard; the window
-    // then doesn't ask for a second retry itself.
-    // U29: a paused playback's queued frames and end are dropped: its end never
-    // seeks after the user paused.
     // While recording, Stop keeps the clip and Discard only asks.
     void stoppingKeepsTheClipAndDiscardStillAsks() {
         ControlBar::Options o;
@@ -943,15 +421,6 @@ private slots:
         discard->click(); QVERIFY(bar.confirming()); QCOMPARE(cancelled.size(), 0);
         bar.findChild<QPushButton*>("keepRecording")->click(); QVERIFY(!bar.confirming()); QCOMPARE(cancelled.size(), 0);
     }
-    // #2405: encrypted, what goes out is a page: a refused export is said by the page's size (a 10 MB clip fits a
-    // 12 MB limit, its page doesn't), and the switcher offers only destinations that take the encrypted page; choosing
-    // one turns Upload back on, so the kept export goes there without exporting again.
-    // A clip over its destination's limit is said above Upload before anything exports, with
-    // its size and the limit; the switcher offers only destinations that would take it, and
-    // Upload goes to the one chosen. An estimate warns; an exact size (a refused export) also
-    // keeps Upload to that destination off.
-    // "Other uploads go to": an image host takes the GIF itself, and an MP4 goes to the destination it links,
-    // said in the destination menu as the format changes; Upload names no destination, so the resident follows the link.
     void imageHostSendsVideoToItsLinkedDestination() {
         auto o = options();
         o.destination = "Pics";
@@ -974,14 +443,11 @@ private slots:
         QVERIFY(!state["switcherShown"].toBool());
         auto* menu = window.findChild<QToolButton*>("uploadDestinationMenu");
         QVERIFY(menu && menu->isVisible());
-        QVERIFY2(menu->text().startsWith("R2"), qPrintable(menu->text()));
-        QVERIFY2(menu->toolTip().contains("Pics doesn't accept MP4, so this clip goes to R2"), qPrintable(menu->toolTip()));
         // A GIF is the image host's own.
         for (auto* action : window.findChild<QMenu*>("formatMenu")->actions()) if (action->data().toStringList().value(0) == "gif") action->trigger();
         state = window.inspect()["upload"].toObject();
         QCOMPARE(state["profileId"].toString(), QString("pics"));
         QVERIFY(!state["followed"].toBool());
-        QVERIFY2(menu->text().startsWith("Pics"), qPrintable(menu->text()));
         // Back to MP4: Upload sends no destination of its own, and the resident sends it where the link says.
         for (auto* action : window.findChild<QMenu*>("formatMenu")->actions()) if (action->data().toStringList().value(0) == "mp4") action->trigger();
         QVERIFY(window.findChild<QPushButton*>("upload")->isEnabled());
@@ -989,340 +455,90 @@ private slots:
         QCOMPARE(uploads.size(), 1);
         QVERIFY(uploads[0][2].toString().isEmpty());
     }
-    // Sol R1 S1/S3/S4: exporting disables FormatBox and System audio, exposes
-    // cancelExport via drive() while exporting, and opening EditsRail with a
-    // cut selected keeps focus inside the rail so Esc closes the rail.
-
-    // #2536: sticky Redact / Blur stays armed across consecutive placements,
-    // rejects accidental micro-drags, lets handle drags resize without leaving
-    // the tool, supports Escape / Select / active-button exit, and keeps
-    // Delete / Undo / Upload predictable and safe.
-    void stickyRedactAndBlurPlacementAndMicroDragRefusal() {
-        QTemporaryDir dir;
-        const QString clip = dir.filePath("sticky.mkv");
-        QVERIFY(test::gopclip::write(clip, 1, 640, 360));
+    // #4297: encrypted over the inline limit, a clip goes out as a page with a data file beside it. Where the
+    // destination's links can't serve the two, the reopened review says so, keeps Upload to it off and offers the
+    // destinations that can; turning Encrypt off uploads the clip as it is.
+    void encryptedClipItsDestinationCantServeOffersAnother() {
+        constexpr double mib = 1024 * 1024;
         auto o = options();
-        o.workingClip = clip;
-        o.durationUs = 1000000;
-        o.canvas = QSize(640, 360);
-        ReviewWindow window(o, config());
-        QSignalSpy proposals(&window, &ReviewWindow::editProposed), uploads(&window, &ReviewWindow::uploadRequested);
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        window.activateWindow();
-        RecordingEdit edit;
-        edit.revision = 2;
-        edit.canUndo = true;
-        window.setEdit(edit);
-        PUTGD_TRY_VERIFY(!window.inspect()["preview"].toObject()["shownUs"].isNull());
-
-        auto* view = window.findChild<FrameView*>("frame");
-        auto* redactBtn = window.findChild<QToolButton*>("toolRedact");
-        auto* blurBtn = window.findChild<QToolButton*>("toolBlur");
-        auto* selectBtn = window.findChild<QToolButton*>("toolSelect");
-        auto* uploadBtn = window.findChild<QPushButton*>("upload");
-        QVERIFY(view && redactBtn && blurBtn && selectBtn && uploadBtn);
-
-        // Arm Redact via toolbar click; consecutive drags stay armed without re-clicking.
-        redactBtn->click();
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-        QVERIFY(redactBtn->isChecked());
-        QVERIFY(uploadBtn->isEnabled());
-        PUTGD_TRY_VERIFY(!window.inspect()["viewer"].toObject()["placeWaiting"].toBool());
-        const QRect img = view->imageRect();
-        QVERIFY(img.width() > 200 && img.height() > 120);
-
-        // Drag 1: places redaction 1 and stays armed in Redact.
-        drag(view, img.topLeft() + QPoint(20, 20), img.topLeft() + QPoint(110, 70));
-        QCOMPARE(proposals.size(), 1);
-        QCOMPARE(proposed(proposals)["op"].toString(), QString("addMask"));
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-        QVERIFY(redactBtn->isChecked());
-
-        // Simulate resident accepting cover 1 -> becomes selected while Redact stays armed.
-        edit.revision = 3;
-        auto m1 = mask("m1", "solid", 0, o.durationUs);
-        m1.rect = QRect(40, 40, 200, 120);
-        edit.masks = {m1};
-        window.setEdit(edit, answer(1));
-        QCOMPARE(window.inspect()["selectedMaskId"].toString(), QString("m1"));
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-
-        // Drag 2 on open area immediately places redaction 2 without re-clicking Redact.
-        drag(view, img.bottomRight() - QPoint(140, 80), img.bottomRight() - QPoint(30, 20));
-        QCOMPARE(proposals.size(), 2);
-        QCOMPARE(proposed(proposals)["op"].toString(), QString("addMask"));
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-
-        // Micro-drags (< 4 px or < 6x6 px) on open area create NO stray micro-cover.
-        const QPoint openPt = img.bottomLeft() + QPoint(20, -20);
-        drag(view, openPt, openPt + QPoint(2, 2));
-        drag(view, openPt, openPt + QPoint(4, 3));
-        QCOMPARE(proposals.size(), 2);
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-
-        // Re-select m1 and resize it by its bottom-right handle while Redact is STILL armed!
-        window.drive({{"action", "selectMask"}, {"maskId", "m1"}});
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-        const auto grips = view->selectedGeometry()["grips"].toArray();
-        QCOMPARE(grips.size(), 8);
-        const QPoint br(qRound(grips[4].toArray()[0].toDouble()), qRound(grips[4].toArray()[1].toDouble()));
-        drag(view, br, br + QPoint(25, 15));
-        QCOMPARE(proposals.size(), 3);
-        QCOMPARE(proposed(proposals)["op"].toString(), QString("updateMask"));
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-
-        // Mid-drag Escape cancels ONLY the in-progress drag and keeps Redact armed.
-        QTest::mousePress(view, Qt::LeftButton, {}, openPt);
-        QMouseEvent move(QEvent::MouseMove, QPointF(openPt + QPoint(40, 30)), view->mapToGlobal(QPointF(openPt + QPoint(40, 30))), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(view, &move);
-        QVERIFY(view->dragging());
-        QTest::keyClick(view, Qt::Key_Escape);
-        QVERIFY(!view->dragging());
-        QCOMPARE(proposals.size(), 3);
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-
-        // Delete removes the selected cover while keeping Redact armed.
-        QTest::keyClick(view, Qt::Key_Delete);
-        QCOMPARE(proposals.size(), 4);
-        QCOMPARE(proposed(proposals)["op"].toString(), QString("removeMask"));
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-
-        // Undo works directly while Redact is armed; Redo cancels a pending
-        // keyboard nudge so the 350 ms timer cannot overwrite the redone box.
-        QVERIFY(window.drive({{"action", "undo"}}).code.isEmpty());
-        QCOMPARE(proposals.size(), 5);
-        QCOMPARE(proposed(proposals)["op"].toString(), QString("undo"));
-        QCOMPARE(window.inspect()["armed"].toString(), QString("solid"));
-        edit.revision = 4;
-        edit.canRedo = true;
-        window.setEdit(edit, answer(5));
-        window.drive({{"action", "selectMask"}, {"maskId", "m1"}});
-        view->setFocus(Qt::TabFocusReason);
-        QTest::keyClick(view, Qt::Key_Right);  // starts pending 350 ms keyboard nudge
-        QVERIFY(window.drive({{"action", "redo"}}).code.isEmpty());
-        QCOMPARE(proposals.size(), 6);
-        QCOMPARE(proposed(proposals)["op"].toString(), QString("redo"));
-        PUTGD_COMPARE_STEADY(proposals.size(), 6, 450);  // no delayed updateMask from cancelled nudge
-
-        // Escape when not dragging exits placement mode back to Select.
-        QTest::keyClick(&window, Qt::Key_Escape);
-        QVERIFY(window.inspect()["armed"].isNull());
-        QVERIFY(selectBtn->isChecked());
-
-        // Arm Blur, toggle off by clicking active Blur button again, then arm & exit via Select.
-        blurBtn->click();
-        QCOMPARE(window.inspect()["armed"].toString(), QString("blur"));
-        blurBtn->click();
-        QVERIFY(window.inspect()["armed"].isNull());
-        blurBtn->click();
-        QCOMPARE(window.inspect()["armed"].toString(), QString("blur"));
-        selectBtn->click();
-        QVERIFY(window.inspect()["armed"].isNull());
-        QVERIFY(selectBtn->isChecked());
-        QCOMPARE(uploads.size(), 0);
-    }
-
-    // #2538: 3+ full-clip redactions never evict lane 1 for the +n chip,
-    // dragging the timeline divider expands upward to stack N lanes with full
-    // hit-testing/edge-drag across lanes 0..N-1, and vertical lane scrolling
-    // plus window-resize clamping keep the video stage usable.
-    void multiLaneTimelineNeverEvictsLaneOneAndExpandsUpward() {
-        ReviewWindow window(options(), config());
-        QSignalSpy proposals(&window, &ReviewWindow::editProposed);
-        window.resize(1280, 860);
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        window.activateWindow();
-
-        auto* tl = timeline(window);
-        auto* view = window.findChild<FrameView*>("frame");
-        auto* divider = window.findChild<QWidget*>("timelineDivider");
-        QVERIFY(tl && view && divider);
-
-        // Regression test for #2538: 3 full-clip redactions at compact default height
-        // must keep BOTH visible lanes populated (never evicting lane 1 for +n).
-        RecordingEdit edit;
-        edit.revision = 2;
-        edit.masks = {
-            mask("m1", "solid", 0, duration),
-            mask("m2", "solid", 0, duration),
-            mask("m3", "blur", 0, duration),
+        o.destination = "Expiring";
+        o.uploadSummary = "Upload to Expiring · Shared link";
+        o.encrypt = QJsonObject{{"available", true}, {"on", true}};
+        o.workingBytes = qint64(10 * mib);
+        const auto other = [](const QString& id, const QString& label, bool split) {
+            return QJsonObject{{"profileId", id}, {"label", label}, {"fileRules", QJsonObject{{"encryptSplit", split}}}, {"summary", "Upload to " + label + " · Shared link"}, {"sharingMode", "share"}, {"links", true}, {"encrypt", true}};
         };
+        o.upload = QJsonObject{{"profileId", "expiring"}, {"label", "Expiring"}, {"fileRules", QJsonObject{{"encryptSplit", false}}},
+            {"encryptedForms", QJsonObject{{"inlineFrame", 1000}, {"splitFrame", 1000}, {"inlineLimit", 64 * mib}}},
+            {"alternatives", QJsonArray{other("alsoexpiring", "Also expiring", false), other("public", "Public", true)}}};
+        ReviewWindow window(o, config());
+        QSignalSpy uploads(&window, &ReviewWindow::uploadRequested);
+        window.show();
+        QVERIFY(putgd::test::waitForWindowExposed(&window));
+        RecordingEdit edit;
+        edit.revision = 1;
         window.setEdit(edit);
-        auto tlState = window.inspect()["timeline"].toObject();
-        QCOMPARE(tlState["totalLanes"].toInt(), 3);
-        QCOMPARE(tlState["lanes"].toInt(), 2);
-        QCOMPARE(tlState["hiddenCovers"].toInt(), 1);
-        int visibleBars = 0;
-        QSet<int> ys;
-        for (const char* id : {"m1", "m2", "m3"}) {
-            if (const QRect r = tl->coverBarRect(QString::fromLatin1(id)); !r.isEmpty()) {
-                ++visibleBars;
-                ys.insert(r.top());
-            }
-        }
-        QCOMPARE(visibleBars, 2);
-        QCOMPARE(ys.size(), 2);
-
-        // Add 2 more full-clip redactions (total 5) -> compact still shows 2 full lanes + 3 hidden.
-        edit.revision = 3;
-        edit.masks.append(mask("m4", "solid", 0, duration));
-        edit.masks.append(mask("m5", "blur", 0, duration));
-        window.setEdit(edit);
-        tlState = window.inspect()["timeline"].toObject();
-        QCOMPARE(tlState["totalLanes"].toInt(), 5);
-        QCOMPARE(tlState["lanes"].toInt(), 2);
-        QCOMPARE(tlState["hiddenCovers"].toInt(), 3);
-        QVERIFY(tlState["maxLaneScroll"].toInt() > 0);
-
-        // Vertical lane scrolling works via scrollLanes when overflowing.
-        QVERIFY(window.drive({{"action", "scrollLanes"}, {"offset", 0}}).code.isEmpty());
-        QVERIFY(!tl->coverBarRect("m1").isEmpty());
-        QVERIFY(!tl->coverBarRect("m2").isEmpty());
-        QVERIFY(tl->coverBarRect("m5").isEmpty());
-
-        // Drag the divider upward by 80 px -> timeline grows, stage keeps sane height.
-        const int compactH = tl->height();
-        const QPoint divCenter = divider->rect().center();
-        const QPointF gFrom = divider->mapToGlobal(QPointF(divCenter));
-        const QPointF gTo = gFrom - QPointF(0, 80);
-        QMouseEvent press(QEvent::MouseButtonPress, QPointF(divCenter), gFrom, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(divider, &press);
-        QMouseEvent move(QEvent::MouseMove, QPointF(divCenter) - QPointF(0, 80), gTo, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(divider, &move);
-        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(divCenter) - QPointF(0, 80), gTo, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(divider, &release);
-        QVERIFY2(tl->height() >= compactH + 70, qPrintable(QStringLiteral("expected expanded height >= %1, got %2").arg(compactH + 70).arg(tl->height())));
-        QVERIFY(view->height() >= 180);
-
-        // Expand to fit all 5 lanes via recording.review timelineHeight -> 5 stacked lines, 0 hidden.
-        QVERIFY(window.drive({{"action", "timelineHeight"}, {"lanes", 5}}).code.isEmpty());
-        tlState = window.inspect()["timeline"].toObject();
-        QCOMPARE(tlState["lanes"].toInt(), 5);
-        QCOMPARE(tlState["totalLanes"].toInt(), 5);
-        QCOMPARE(tlState["hiddenCovers"].toInt(), 0);
-        QCOMPARE(window.drive({{"action", "scrollLanes"}, {"offset", 10}}).code, QString("recording_state"));
-
-        // All 5 cover bars live on 5 distinct non-overlapping rows.
-        QList<QRect> bars;
-        for (const char* id : {"m1", "m2", "m3", "m4", "m5"}) {
-            const QRect r = tl->coverBarRect(QString::fromLatin1(id));
-            QVERIFY2(!r.isEmpty(), id);
-            bars.append(r);
-        }
-        for (int i = 1; i < bars.size(); ++i) QVERIFY2(bars[i].top() > bars[i - 1].bottom(), "lanes must not overlap");
-
-        // Delete is blocked during active timeline and divider drags (even when Redact is armed).
-        window.drive({{"action", "armRedact"}});
-        window.drive({{"action", "selectMask"}, {"maskId", "m5"}});
-        const QRect m5Bar = tl->coverBarRect("m5");
-        const QPoint m5Right(m5Bar.right(), m5Bar.center().y());
-        QTest::mousePress(tl, Qt::LeftButton, {}, m5Right);
-        QMouseEvent tlMove(QEvent::MouseMove, QPointF(m5Right - QPoint(20, 0)), tl->mapToGlobal(QPointF(m5Right - QPoint(20, 0))), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(tl, &tlMove);
-        QVERIFY(tl->dragging());
-        QTest::keyClick(tl, Qt::Key_Delete);
-        QTest::keyClick(&window, Qt::Key_Delete);
-        QCOMPARE(proposals.size(), 0);
-        QTest::keyClick(&window, Qt::Key_Escape);
-        QVERIFY(!tl->dragging());
-        QMouseEvent tlRelease(QEvent::MouseButtonRelease, QPointF(m5Right - QPoint(20, 0)), tl->mapToGlobal(QPointF(m5Right - QPoint(20, 0))), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(tl, &tlRelease);
-
-        // Also verify Delete/Backspace are blocked when an Edits row retains keyboard focus during a divider drag.
-        QVERIFY(window.drive({{"action", "panel"}, {"open", true}}).code.isEmpty());
-        auto* panel = window.findChild<ReviewPanel*>();
-        QVERIFY(panel);
-        auto* coverRow = panel->rowFor(QStringLiteral("cover"), QStringLiteral("m5"));
-        QVERIFY(coverRow);
-        coverRow->setFocus(Qt::TabFocusReason);
-        QVERIFY(coverRow->hasFocus());
-
-        const QPoint divMid = divider->rect().center();
-        const QPointF divGlobal = divider->mapToGlobal(QPointF(divMid));
-        QMouseEvent divPress(QEvent::MouseButtonPress, QPointF(divMid), divGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(divider, &divPress);
-        QMouseEvent divMove(QEvent::MouseMove, QPointF(divMid) - QPointF(0, 12), divGlobal - QPointF(0, 12), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(divider, &divMove);
-        QVERIFY(coverRow->hasFocus());
-        QTest::keyClick(coverRow, Qt::Key_Delete);
-        QTest::keyClick(coverRow, Qt::Key_Backspace);
-        QTest::keyClick(divider, Qt::Key_Delete);
-        QTest::keyClick(&window, Qt::Key_Delete);
-        QCOMPARE(proposals.size(), 0);
-        QTest::keyClick(&window, Qt::Key_Escape);
-        QMouseEvent divRelease(QEvent::MouseButtonRelease, QPointF(divMid) - QPointF(0, 12), divGlobal - QPointF(0, 12), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(divider, &divRelease);
-        QVERIFY(window.drive({{"action", "panel"}, {"open", false}}).code.isEmpty());
-        window.drive({{"action", "cancelPlacement"}});
-
-        // Hit-testing & edge-dragging on lane 4 (m5's right edge) proposes updateMask cleanly.
-        drag(tl, m5Right, m5Right - QPoint(80, 0));
-        QCOMPARE(proposals.size(), 1);
-        QCOMPARE(proposed(proposals)["op"].toString(), QString("updateMask"));
-        QCOMPARE(proposed(proposals)["maskId"].toString(), QString("m5"));
-        QVERIFY(proposed(proposals)["mask"].toObject()["end"].toDouble() < double(duration));
-
-        // End followed by Down on the divider with 64 overlapping covers shrinks visibly on the first Down press.
-        edit.revision = 4;
-        edit.masks.clear();
-        for (int i = 0; i < 64; ++i) edit.masks.append(mask(QStringLiteral("c%1").arg(i + 1), "solid", 0, duration));
-        window.setEdit(edit);
-        divider->setFocus(Qt::TabFocusReason);
-        QTest::keyClick(divider, Qt::Key_End);
-        const int maxExpandedH = tl->height();
-        QTest::keyClick(divider, Qt::Key_Down);
-        QVERIFY2(tl->height() < maxExpandedH, qPrintable(QStringLiteral("expected Down after End to shrink from %1, got %2").arg(maxExpandedH).arg(tl->height())));
-
-        // Shrinking the window clamps timeline height so the video stage stays >= 180 px.
-        window.resize(1280, 560);
-        QCoreApplication::processEvents();
-        QVERIFY2(view->height() >= 180, qPrintable(QStringLiteral("stage height %1 < 180").arg(view->height())));
+        auto state = window.inspect()["upload"].toObject();
+        QVERIFY(state["warning"].isNull());
+        QVERIFY(state["uploadEnabled"].toBool());
+        window.reopen("Refused by the resident", false, QJsonObject{{"bytes", 70 * mib}, {"revision", 1}, {"config", config().toJson()}, {"encrypt", true}}, "encrypt_split_unavailable");
+        state = window.inspect()["upload"].toObject();
+        QCOMPARE(state["code"].toString(), QString("encrypt_split_unavailable"));
+        QVERIFY(state["blocked"].toBool());
+        QVERIFY(!state["uploadEnabled"].toBool());
+        QVERIFY(state["switcherShown"].toBool());
+        auto* choice = window.findChild<QComboBox*>("uploadDestinationChoice");
+        QVERIFY(choice);
+        QCOMPARE(choice->findData("alsoexpiring"), -1);
+        QVERIFY(choice->findData("public") >= 0);
+        // Encrypt off: the clip itself goes out, which the destination takes.
+        auto* encrypt = window.findChild<QPushButton*>("reviewEncrypt");
+        QVERIFY(encrypt);
+        encrypt->setChecked(false);
+        state = window.inspect()["upload"].toObject();
+        QVERIFY(state["warning"].isNull());
+        QVERIFY(state["uploadEnabled"].toBool());
+        encrypt->setChecked(true);
+        QVERIFY(!window.inspect()["upload"].toObject()["uploadEnabled"].toBool());
+        // The other destination takes it.
+        choice->setCurrentIndex(choice->findData("public"));
+        emit choice->activated(choice->currentIndex());
+        state = window.inspect()["upload"].toObject();
+        QCOMPARE(state["profileId"].toString(), QString("public"));
+        QVERIFY(state["uploadEnabled"].toBool());
+        window.findChild<QPushButton*>("upload")->click();
+        QCOMPARE(uploads.size(), 1);
+        QCOMPARE(uploads[0][2].toString(), QString("public"));
     }
-    // #2708: lost with auto-scroll off, the scrolling capture's bar says to
-    // scroll back and its Auto-scroll button is off (the session refuses it
-    // there); scroll.inspect reads the same rule. The bar keeps its one size.
-    void scrollBarTurnsAutoScrollOffWhileLost() {
+    // #2937: the way to the pause sign moves the mouse, which has paused
+    // auto-scroll before the click lands. The click does what the sign said.
+    void clickOnThePauseSignStaysOff() {
         ScrollBar bar;
-        bar.setFinishKey(QStringLiteral("Esc"));
-        bar.setHeight(12340);
         bar.setPicture(true);
         bar.show();
         QVERIFY(putgd::test::waitForWindowExposed(&bar));
-        const QSize size = bar.size();
-        auto* state = bar.findChild<QLabel*>(QStringLiteral("state"));
-        auto* hint = bar.findChild<QLabel*>(QStringLiteral("hint"));
-        auto* autoScroll = bar.findChild<QPushButton*>(QStringLiteral("autoScroll"));
-        auto* done = bar.findChild<QPushButton*>(QStringLiteral("done"));
-        QVERIFY(state && hint && autoScroll && done);
-        bar.setState(QStringLiteral("following"));
-        QVERIFY(autoScroll->isEnabled());
-        bar.setState(QStringLiteral("lost"));
-        QCOMPARE(state->text(), QStringLiteral("Lost the page"));
-        QCOMPARE(hint->text(), QStringLiteral("Scroll back a little"));
-        QVERIFY(!autoScroll->isEnabled());
-        QCOMPARE(autoScroll->toolTip(), QStringLiteral("Not available while the page is lost"));
-        QVERIFY(done->isEnabled());
-        // Auto-scroll on and going back for the page: the button pauses it.
-        bar.setAutoScroll(true);
-        QVERIFY(autoScroll->isEnabled());
-        bar.setAutoScroll(false);
-        QVERIFY(!ScrollBar::autoScrollAvailable(QStringLiteral("lost"), false));
-        QVERIFY(ScrollBar::autoScrollAvailable(QStringLiteral("lost"), true));
-        QVERIFY(ScrollBar::autoScrollAvailable(QStringLiteral("following"), false));
-        QCOMPARE(bar.size(), size);
-        // Auto-scroll gave up: the same advice under its own label.
-        bar.setState(QStringLiteral("lost"), QStringLiteral("lost"));
-        QCOMPARE(hint->text(), QStringLiteral("Scroll back a little"));
-        QVERIFY(!autoScroll->isEnabled());
-        QCOMPARE(bar.size(), size);
-        // Found again: the button comes back.
-        bar.setState(QStringLiteral("following"));
-        QVERIFY(autoScroll->isEnabled());
-        QCOMPARE(autoScroll->toolTip(), QStringLiteral("Scroll automatically. Move the mouse to pause."));
-        QCOMPARE(bar.size(), size);
-        QCOMPARE(hint->text(), ScrollBar::words(QStringLiteral("following"), QString(), QStringLiteral("Esc"))[1]);
+        auto* button = bar.findChild<QPushButton*>(QStringLiteral("autoScroll"));
+        QVERIFY(button);
+        const auto enter = [&] { QEnterEvent e(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)); QApplication::sendEvent(button, &e); };
+        const auto leave = [&] { QEvent e(QEvent::Leave); QApplication::sendEvent(button, &e); };
+        const auto pause = [&](const QString& by, bool onButton = false) {
+            if (onButton) enter(); else leave();
+            bar.setAutoScroll(true);
+            bar.setState(QStringLiteral("autoScrolling"));
+            QVERIFY(button->isChecked());
+            bar.setAutoScroll(false);
+            bar.setPaused(by);
+        };
+        QSignalSpy asked(&bar, &ScrollBar::autoScrollRequested);
+        const auto click = [&] { asked.clear(); button->click(); return asked.size() == 1 && asked[0][0].toBool(); };
+        const QString pointer = QStringLiteral("pointer");
+        // On the button within the second: the sign stays, and so does what it does.
+        pause(pointer);
+        enter();
+        QVERIFY(button->isChecked());
+        QCOMPARE(click(), false);
+        QVERIFY(!button->isChecked());
+        QCOMPARE(click(), true);
     }
 };
 

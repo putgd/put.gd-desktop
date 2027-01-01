@@ -15,6 +15,7 @@
 #include <atomic>
 #include <QSemaphore>
 #include <QScopeGuard>
+#include <QScrollArea>
 using namespace putgd;
 namespace {
 using editor::Shape;
@@ -66,9 +67,9 @@ private slots:
  }
  // Runs Quick redact on the terminal page in `window` and returns its answer.
  // #1618: name and list get the account, the saved list and the agent's terms and patterns.
- static QJsonObject run(EditorWindow& window,const QStringList& categories,QStringList terms={},QStringList patterns={}) {
+ static QJsonObject run(EditorWindow& window,const QStringList& categories,QStringList terms={},QStringList patterns={},QStringList first={}) {
   Error error;QJsonObject result;bool answered=false;
-  window.quickRedact(categories,[&](Error e,QJsonObject r){error=e;result=r;answered=true;},terms,patterns);
+  window.quickRedact(categories,[&](Error e,QJsonObject r){error=e;result=r;answered=true;},terms,patterns,first);
   // A failed wait or a refusal fails the test and answers with nothing.
   if(!QTest::qVerify(putgd::test::waitFor([&]{return answered;}),"answered","Quick redact did not answer",__FILE__,__LINE__))return {};
   if(!QTest::qVerify(!error,"!error",qPrintable(error.code+": "+error.message),__FILE__,__LINE__))return {};
@@ -77,6 +78,39 @@ private slots:
  static void useTerminal(EditorWindow& window) {
   const auto login=ui::currentAccount().login;
   window.text().setRunner([login](const QImage&,const textjob::Options&,Error&,TextJob::Cancel){auto result=found();result.candidates=terminal(login.isEmpty()?QStringLiteral("someone"):login);return result;});
+ }
+ void anUnderlinedEmailKeepsItsAutoCoverCategoryAndUndoStep() {
+  editor::EditDocument doc(capture());QVERIFY(doc.setCrop(QRect(25,15,300,130)));
+  EditorWindow window(doc);window.text().setEngine(QStringLiteral("tesseract"));
+  window.text().setRunner(
+   [](QImage,const textjob::Options&,Error&,TextJob::Cancel){
+    TextResult raw;
+    raw.candidates={{"mei",QRect(20,10,90,14),95},{"ada@amberpost.fr",QRect(20,40,90,14),95},{"ivo",QRect(20,70,90,14),95}};
+    return raw;
+   },
+   [](QImage,const textjob::Options&,TextJob::Cancel,int){
+    TextJob::SpellingRead clean;
+    clean.candidates={{"mei@amberpost.fr",QRect(20,10,110,14),95},{"ada@amberpost.fr",QRect(20,40,110,14),95},
+                      {"ivo@amberpost.fr",QRect(20,70,110,14),95}};
+    clean.lines={{18,22,114,4},{18,52,114,4},{18,82,114,4}};
+    return clean;
+   });
+  const auto result=run(window,{"email","list"},{"mei"},{},{"email"});
+  QCOMPARE(result["counts"].toObject()["email"].toInt(),3);
+  QCOMPARE(result["counts"].toObject()["list"].toInt(),0);
+  QCOMPARE(doc.shapes().size(),3);
+  for(const auto& mark:doc.shapes()){
+   QCOMPARE(mark.suggested,QStringLiteral("email"));
+   QVERIFY(mark.rect.right()>=154);
+   QVERIFY(doc.crop().contains(mark.suggestedAt));
+  }
+  QVERIFY(doc.undo());QVERIFY(doc.shapes().isEmpty());
+  const auto warnings=run(window,{"key","email","list"},{"mei"},{},{"key"});
+  QCOMPARE(warnings["counts"].toObject()["email"].toInt(),3);
+  QCOMPARE(warnings["counts"].toObject()["list"].toInt(),1);
+  QVERIFY(doc.undo());QVERIFY(doc.shapes().isEmpty());
+  QCOMPARE(run(window,{"list"},{"mei"})["counts"].toObject()["list"].toInt(),1);
+  QCOMPARE(doc.shapes().size(),1);
  }
  // Each mark Quick redact adds names the category that suggested it, never the
  // text; moving or resizing, and an agent's update, keep it; a mark drawn by
@@ -163,6 +197,72 @@ private slots:
   // Deleted, it is not suggested again.
   QVERIFY(doc.remove(mark->id));
   const auto again=run(window,{"key"});QCOMPARE(again["created"].toArray().size(),0);
+ }
+ // #3777: contact (vCard, MECARD, mailto:, tel:) and payment (SEPA GiroCode) QR codes are covered
+ // when the matching category is selected, while ordinary URL and open Wi-Fi QR codes stay readable.
+ // Pre-upload redact-before-warn (`first`) covers a matched QR once without also warning under another kind.
+ void contactAndPaymentCodesAreCoveredBySelectedCategory() {
+  const QString vcard=QStringLiteral("BEGIN:VCARD\nVERSION:3.0\nFN:Maren Lindqvist\nTEL:+14155550192\nEMAIL:maren.lindqvist@northwind.example\nEND:VCARD");
+  const QString giro=QStringLiteral("BCD\n002\n1\nSCT\nCOBADEFFXXX\nLukas Weber\nDE89370400440532013000\nEUR42.50");
+  const QString menu=QStringLiteral("https://example.com/menu");
+  const QString openWifi=QStringLiteral("WIFI:T:nopass;S:Cafe;P:;;");
+  auto setup=[&](EditorWindow& window){
+   window.text().setRunner([=](const QImage&,const textjob::Options&,Error&,TextJob::Cancel){
+    auto result=found();
+    auto makeCode=[](const QString& text,int x,int y){
+     TextCode c;c.format="QRCode";c.text=text;c.length=text.size();
+     c.quad={QPoint(x,y),QPoint(x+50,y),QPoint(x+50,y+50),QPoint(x,y+50)};return c;
+    };
+    result.codes={makeCode(vcard,20,20),makeCode(giro,120,20),makeCode(menu,220,20),makeCode(openWifi,320,20)};
+    result.candidates={};return result;
+   });
+  };
+  // Email covers only the vCard QR; GiroCode, menu and open Wi-Fi stay untouched.
+  {editor::EditDocument doc(capture());EditorWindow window(doc);setup(window);
+   const auto res=run(window,{"email"});
+   QCOMPARE(res["created"].toArray().size(),1);
+   QCOMPARE(res["counts"].toObject()["email"].toInt(),1);
+   QCOMPARE(res["codes"].toObject(),(QJsonObject{{"email",1}}));
+   const auto* mark=doc.find(quint64(res["created"].toArray().first().toDouble()));QVERIFY(mark);
+   QCOMPARE(mark->suggested,QString("email"));
+   QVERIFY(mark->rect.contains(QRect(10,10,70,70)));
+   // Payload text never leaks into result or document state.
+   for(const auto& blob:{QString::fromUtf8(QJsonDocument(res).toJson()),QString::fromUtf8(QJsonDocument(editor::Commands::state(doc)).toJson())})
+    QVERIFY2(!blob.contains("maren.lindqvist")&&!blob.contains("4155550192"),qPrintable(blob));
+   // Deleting the suggestion remembers dismissal for email, while phone still suggests it.
+   QVERIFY(doc.remove(mark->id));
+   QCOMPARE(run(window,{"email"})["created"].toArray().size(),0);
+   const auto byPhone=run(window,{"phone"});
+   QCOMPARE(byPhone["created"].toArray().size(),1);
+   QCOMPARE(byPhone["counts"].toObject()["phone"].toInt(),1);}
+  // Card covers only the GiroCode payment QR; vCard, menu and open Wi-Fi stay untouched.
+  {editor::EditDocument doc(capture());EditorWindow window(doc);setup(window);
+   const auto res=run(window,{"card"});
+   QCOMPARE(res["created"].toArray().size(),1);
+   QCOMPARE(res["counts"].toObject()["card"].toInt(),1);
+   QCOMPARE(res["codes"].toObject(),(QJsonObject{{"payment",1}}));
+   const auto* mark=doc.find(quint64(res["created"].toArray().first().toDouble()));QVERIFY(mark);
+   QCOMPARE(mark->suggested,QString("card"));
+   QVERIFY(mark->rect.contains(QRect(110,10,70,70)));}
+  // All categories cover vCard once (email) and GiroCode once (card/payment), leaving menu and open Wi-Fi readable.
+  {editor::EditDocument doc(capture());EditorWindow window(doc);setup(window);
+   const auto res=run(window,{"email","phone","ip","card","key"});
+   QCOMPARE(res["created"].toArray().size(),2);
+   QCOMPARE(res["counts"].toObject()["email"].toInt(),1);
+   QCOMPARE(res["counts"].toObject()["card"].toInt(),1);
+   QCOMPARE(res["counts"].toObject()["phone"].toInt(),0);
+   QCOMPARE(res["codes"].toObject(),(QJsonObject{{"email",1},{"payment",1}}));}
+  // Redact-before-warn (`first = {"email"}`, `rest = {"phone", "card"}`): vCard is covered once by email
+  // and does not also count as a phone warning; GiroCode is warned under card.
+  {editor::EditDocument doc(capture());EditorWindow window(doc);setup(window);
+   QJsonObject res;Error err;bool done=false;
+   window.quickRedact({"email","phone","card"},[&](Error e,QJsonObject r){err=e;res=r;done=true;},{},{},{"email"});
+   PUTGD_TRY_VERIFY_WITH_TIMEOUT(done,5000);QVERIFY(!err);
+   QCOMPARE(res["created"].toArray().size(),2);
+   QCOMPARE(res["counts"].toObject()["email"].toInt(),1);
+   QCOMPARE(res["counts"].toObject()["phone"].toInt(),0);
+   QCOMPARE(res["counts"].toObject()["card"].toInt(),1);
+   QCOMPARE(res["codes"].toObject(),(QJsonObject{{"email",1},{"payment",1}}));}
  }
  // Lab finding F1: a later run reads the page with the other marks blacked out, so the
  // recognized boxes move a few pixels and shrink a little. A deleted suggestion is still
@@ -404,6 +504,48 @@ private slots:
   // Quick redact is free to run again.
   QCOMPARE(run(window,{"email"})["created"].toArray().size(),1);
  }
+ // #2880: reading or matching that stopped at its limit is said, with marks or without, and to an agent too.
+ void quickRedactSaysThatItStoppedEarly_data() {
+  QTest::addColumn<QString>("cut");QTest::addColumn<QString>("kind");QTest::addColumn<QString>("first");
+  const auto added=QStringLiteral("Added 1 suggested redaction"),none=QStringLiteral("No matches found in the part that was checked.");
+  QTest::newRow("reading stopped, something found")<<"truncated"<<"email"<<added;
+  QTest::newRow("reading stopped, nothing found")<<"truncated"<<"card"<<none;
+  QTest::newRow("matching stopped, nothing found")<<"unfinished"<<"name"<<none;
+  QTest::newRow("whole picture, something found")<<QString()<<"email"<<added;
+  QTest::newRow("whole picture, nothing found")<<QString()<<"card"<<"No matches found. Check the image manually.";
+ }
+ void quickRedactSaysThatItStoppedEarly() {
+  QFETCH(QString,cut);QFETCH(QString,kind);QFETCH(QString,first);
+  editor::EditDocument doc(capture());EditorWindow window(doc);
+  window.text().setRunner([cut](const QImage&,const textjob::Options&,Error&,TextJob::Cancel){
+   auto result=found();result.candidates=terminal(QStringLiteral("someone"));result.truncated=cut=="truncated";
+   return result;});
+  // Matching waits for an account lookup that is held until the test ends, so its answer is due first.
+  const auto release=std::make_shared<std::atomic_bool>(false);
+  const auto restore=qScopeGuard([release]{
+   *release=true;
+   const bool stopped=ui::stopQuickRedactWorkers(QDeadlineTimer(test::scaled(5000))),idle=test::waitFor([]{return !ui::quickRedactAccountLookupRunning();});
+   ui::setQuickRedactAccountLookup({});
+   if(!stopped||!idle)QTest::qFail("the held lookup or a worker did not end",__FILE__,__LINE__);
+  });
+  if(cut=="unfinished"){
+   ui::setQuickRedactAccountLookup([release](const std::function<bool()>&){while(!release->load())QThread::msleep(5);return ui::Account{QStringLiteral("someone"),{}};});
+   window.setQuickRedactBudgetMs(-ui::quickRedactGraceMs);
+  }
+  const auto result=run(window,{kind});
+  auto* label=window.findChild<QLabel*>("quickRedactResult");const auto text=label->text();
+  const auto warning=QStringLiteral("Quick redact stopped before checking every line. Check the whole picture by hand.");
+  QCOMPARE(text,cut.isEmpty()?first:first+"\n"+warning);
+  QCOMPARE(result["truncated"].toBool(),cut=="truncated");QCOMPARE(result["unfinished"].toBool(),cut=="unfinished");
+  // The lines wrap inside the options panel, also in the smallest window.
+  window.selectTool(editor::Tool::Redact);window.resize(window.minimumSizeHint());window.show();
+  QVERIFY(putgd::test::waitForWindowExposed(&window));
+  QVERIFY(label->wordWrap());
+  const auto* view=window.findChild<QScrollArea*>("editorPropertiesScroll")->viewport();
+  const auto left=[&]{return label->mapTo(view,QPoint(0,0)).x();};
+  PUTGD_TRY_VERIFY2(label->isVisible()&&label->width()>0&&label->height()>=label->heightForWidth(label->width())&&left()>=0&&left()+label->width()<=view->width(),
+   qPrintable(QStringLiteral("%1+%2 in %3, %4 high").arg(left()).arg(label->width()).arg(view->width()).arg(label->height())));
+ }
  // CodeRabbit 4613753607: a pattern the matcher could not run is not reported as having taken too long.
  void aPatternThatDidNotFinishIsReportedNeutrally() {
   editor::EditDocument doc(capture());EditorWindow window(doc);useTerminal(window);
@@ -412,6 +554,37 @@ private slots:
   const auto text=window.findChild<QLabel*>("quickRedactResult")->text();
   QVERIFY2(text.contains("Pattern 1 didn't finish and was skipped."),qPrintable(text));
   QVERIFY(!text.contains("took too long"));
+ }
+ // #3025: Copy all text gives what Copy text from region gives for the same picture: its order, its blank lines and
+ // its joins. Selecting follows the same order.
+ void copyAllTextIsTheCopiedText() {
+  editor::EditDocument doc(capture());EditorTextRecognition text(doc);TextResult result;
+  result.text="left one\nleft two\U0001F44B\n\nright one\nright two";result.lineTops={10,40,10,10,40};result.lineSides={{10,99},{10,120},{200,289},{200,289},{200,289}};
+  result.words={{"left",QRect(10,10,40,20),95},{"one",QRect(60,10,40,20),95},{"left",QRect(10,40,40,20),95},{"two",QRect(60,40,40,20),95},{"\U0001F44B",QRect(101,40,20,20),95},
+   {"right",QRect(200,10,40,20),95},{"one",QRect(250,10,40,20),95},{"right",QRect(200,40,40,20),95},{"two",QRect(250,40,40,20),95}};
+  TextCode code;code.format="QRCode";code.text="https://example.com/menu";code.length=code.text.size();code.quad={QPoint(10,100),QPoint(50,100),QPoint(50,130),QPoint(10,130)};result.codes={code};
+  text.setRunner([&result](const QImage&,const textjob::Options&,Error&,TextJob::Cancel){return result;});
+  text.start();PUTGD_TRY_VERIFY(done(text));
+  QCOMPARE(text.allText(),textjob::copyText(result));
+  text.layer().select(1,3);QCOMPARE(text.layer().selectedText(),QString("one\nleft two"));
+  // The code stands under the left column (#3026).
+  QCOMPARE(text.allText(),QString("left one\nleft two\U0001F44B\nhttps://example.com/menu\n\nright one\nright two"));
+  // A mark over one word: it is gone, and the rest keeps the order.
+  doc.add(redaction(QRect(55,5,50,28)));text.documentChanged();text.start();PUTGD_TRY_VERIFY(done(text));
+  QCOMPARE(text.allText(),QString("left\nleft two \U0001F44B\nhttps://example.com/menu\nright one\nright two"));
+  // A mark over the lower line of the left column: the right column still starts a line of its own, beside the left one.
+  doc.add(redaction(QRect(5,35,130,30)));text.documentChanged();text.start();PUTGD_TRY_VERIFY(done(text));
+  QCOMPARE(text.allText(),QString("left\nright one\nright two\nhttps://example.com/menu"));
+  text.layer().selectLine(1);QCOMPARE(text.layer().selectedText(),QString("right one"));
+ }
+ // The lines a code is placed by move with the crop, like the code itself.
+ void copyAllTextPlacesACodeInACroppedPicture() {
+  editor::EditDocument doc(capture());QVERIFY(doc.setCrop(QRect(0,50,400,150)));EditorTextRecognition text(doc);TextResult result;
+  result.text="above\nbelow";result.lineTops={10,100};result.words={{"above",QRect(10,10,60,20),95},{"below",QRect(10,100,60,20),95}};
+  TextCode code;code.format="QRCode";code.text="https://example.com/menu";code.length=code.text.size();code.quad={QPoint(10,50),QPoint(50,50),QPoint(50,90),QPoint(10,90)};result.codes={code};
+  text.setRunner([&result](const QImage&,const textjob::Options&,Error&,TextJob::Cancel){return result;});
+  text.start();PUTGD_TRY_VERIFY(done(text));
+  QCOMPARE(text.allText(),QString("above\nhttps://example.com/menu\nbelow"));
  }
  void wordUnderRedactMarkIsNeverReturned_data() {
   QTest::addColumn<QString>("change");

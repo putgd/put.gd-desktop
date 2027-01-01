@@ -13,6 +13,7 @@
 #include "B2Common.h"
 #include "core/StringsList.h"
 #include "core/BuildInfo.h"
+#include "storage/worker/WorkerHttpClient.h"
 #include "storage/worker/WorkerStdio.h"
 #include "core/CaBundle.h"
 #include "core/StorageProvider.h"
@@ -25,7 +26,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
-#include <QNetworkCookieJar>
 #include <QNetworkReply>
 #include <QTemporaryDir>
 #include <QThread>
@@ -54,44 +54,7 @@ Error stoppedError() { return {"cancelled", putgd::strings::storage::b2_worker_m
 thread_local QNetworkAccessManager* laneNetwork = nullptr;
 thread_local const std::atomic_bool* laneStop = nullptr;
 
-// A request body that can be read exactly once. Qt Network silently sends a request
-// again when the server closes the connection before replying; a body it cannot
-// rewind turns that into ContentReSendError, so no upload, finish or deletion is ever
-// replayed behind put.gd's back. The worker then reconciles, as for any lost reply.
-class OneShot final : public QIODevice {
-public:
-    OneShot(QByteArray bytes) : bytes_(std::move(bytes)), length_(bytes_.size()) {}
-    OneShot(const QString& path, qint64 offset, qint64 length) : file_(path), offset_(offset), length_(length), fromFile_(true) {}
-    bool open(OpenMode mode) override {
-        if (fromFile_ && (!file_.open(QIODevice::ReadOnly) || !file_.seek(offset_))) return false;
-        return QIODevice::open(mode);
-    }
-    void close() override { if (fromFile_) file_.close(); QIODevice::close(); }
-    bool isSequential() const override { return true; }
-    qint64 bytesAvailable() const override { return (length_ - read_) + QIODevice::bytesAvailable(); }
-    bool atEnd() const override { return read_ >= length_ && QIODevice::bytesAvailable() == 0; }
-    bool reset() override { return false; }
-    qint64 size() const override { return length_; }
-    // Bytes the transport has read so far; never fewer than it sent.
-    qint64 consumed() const { return consumed_.load(); }
-protected:
-    qint64 readData(char* data, qint64 maximum) override {
-        const auto want = qMin(maximum, length_ - read_);
-        if (want <= 0) return read_ >= length_ ? -1 : 0;
-        qint64 n = 0;
-        if (fromFile_) n = file_.read(data, want);
-        else { std::memcpy(data, bytes_.constData() + read_, size_t(want)); n = want; }
-        if (n > 0) { read_ += n; consumed_ = read_; }
-        return n;
-    }
-    qint64 writeData(const char*, qint64) override { return -1; }
-private:
-    QByteArray bytes_;
-    QFile file_;
-    qint64 offset_ = 0, length_ = 0, read_ = 0;
-    std::atomic<qint64> consumed_{0};
-    bool fromFile_ = false;
-};
+using worker::OneShotBody;
 
 struct Response {
     int status = 0;                 // HTTP status; 0 when no reply arrived
@@ -108,11 +71,6 @@ struct Session {
     QString apiUrl, downloadUrl, token, accountId, bucketId, bucketType;
     QStringList capabilities;
     QJsonObject allowed;
-};
-
-class NoCookies final : public QNetworkCookieJar {
-public:
-    bool setCookiesFromUrl(const QList<QNetworkCookie>&, const QUrl&) override { return false; }
 };
 
 class Client {
@@ -168,11 +126,11 @@ public:
         const int deadline = settings_.value("requestTimeoutMs").toInt(600000);
         request.setTransferTimeout(qMax(settings_.value("connectTimeoutMs").toInt(10000), 30000));
         QNetworkReply* reply = nullptr;
-        std::unique_ptr<OneShot> owned;
+        std::unique_ptr<OneShotBody> owned;
         if (verb == "GET") reply = nam.get(request);
         else {
             if (!device) {
-                owned = std::make_unique<OneShot>(body);
+                owned = std::make_unique<OneShotBody>(body);
                 owned->open(QIODevice::ReadOnly);
                 device = owned.get();
                 request.setHeader(QNetworkRequest::ContentLengthHeader, body.size());
@@ -539,7 +497,7 @@ private:
             if (cancelled.load()) { error = stoppedError(); return {}; }
             const auto url = client_.call("b2_get_upload_url", {{"bucketId", client_.session.bucketId}}, true);
             if (!url.ok()) { error = Client::failure(url, "upload_url"); return {}; }
-            OneShot body(artifact.path, 0, artifact.bytes);
+            OneShotBody body(artifact.path, 0, artifact.bytes);
             if (!body.open(QIODevice::ReadOnly)) { error = {"artifact_invalid", putgd::strings::storage::common::couldnt_read_the_temporary_upload(), {}}; return {}; }
             auto headers = infoHeaders(publication, artifact.sha256);
             headers += {{"Authorization", url.json["authorizationToken"].toString().toUtf8()}, {"X-Bz-File-Name", encodeName(name).toUtf8()},
@@ -561,7 +519,7 @@ private:
                 // An attempt cut before the transport read the whole file can't have stored it: B2
                 // keeps nothing shorter than the length and SHA-1 it was sent (#1782). Cancel then
                 // ends the upload as failed, and a stall sends it again, with nothing to look up.
-                if (!synthetic_ && body.consumed() < artifact.bytes) {
+                if (!synthetic_ && body.bytesConsumed() < artifact.bytes) {
                     if (r.aborted && cancelled.load()) { error = {"cancelled", putgd::strings::storage::b2_worker_main::cancelled_before_backblaze_b2_received(), {}}; return {}; }
                     error = Client::failure(r, "upload_file");
                     continue;
@@ -686,7 +644,7 @@ private:
                     if (cancelled.load()) { failed = stoppedError(); return false; }
                     if (lanes.ended.load()) return false;
                 }
-                OneShot body(artifact.path, offset, length);
+                OneShotBody body(artifact.path, offset, length);
                 if (!body.open(QIODevice::ReadOnly)) { failed = {"artifact_invalid", putgd::strings::storage::b2_worker_main::upload_source_unreadable(), {}}; return false; }
                 const auto r = client_.send("POST", QUrl(uploadUrl), {{"Authorization", uploadToken.toUtf8()}, {"X-Bz-Part-Number", QByteArray::number(n)},
                                                                       {"Content-Length", QByteArray::number(length)}, {"X-Bz-Content-Sha1", sha1.toUtf8()}}, {}, &body,
@@ -710,7 +668,7 @@ private:
             return false;
         };
         const auto runLane = [&](int lane) {
-            QNetworkAccessManager network;
+            putgd::worker::CookieFreeManager network;
             network.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
             laneNetwork = &network;
             laneStop = &lanes.ended;
@@ -1004,8 +962,7 @@ int main(int argc, char** argv) {
     putgd::b2::stdio.maximumLanes = putgd::b2::maximumPartLanes;
     return putgd::b2::stdio.runSession(argc, argv, "putgd-b2-worker", putgd::buildManifestJson(), putgd::useHostCaBundle,
         [](const putgd::worker::Stdio::Serve& serve) {
-            QNetworkAccessManager nam;
-            nam.setCookieJar(new putgd::b2::NoCookies);
+            putgd::worker::CookieFreeManager nam;
             nam.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
             serve([&](QJsonObject& request, putgd::Error& error, bool& uncertain) {
                 putgd::b2::Worker worker(nam, request);

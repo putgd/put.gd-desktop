@@ -36,6 +36,11 @@ struct Resolved {
     QString identityAgent;
     QString proxyKind;             // "ProxyJump", "ProxyCommand" or empty; never the command itself
     bool agent = false;            // an agent socket is there to use
+    bool agentUnresolved = false;  // IdentityAgent holds an env var or token put.gd can't resolve
+    bool identityUnresolved = false;  // an IdentityFile holds a token put.gd can't resolve
+    bool pkcs11 = false;           // PKCS11Provider is configured
+    bool gssapi = false;           // GSSAPIAuthentication is enabled
+    bool hostbased = false;        // HostbasedAuthentication is enabled
     QString chosenKey;             // the destination's own SSH key file (#1892), passed with -i; empty: none
     // The known_hosts name of this server: the HostKeyAlias, the host, or [host]:port.
     QString token() const;
@@ -50,6 +55,9 @@ Resolved resolve(const QString& ssh, const QProcessEnvironment&, const QJsonObje
 // "Connects to files.example.com:2222 as alice with key id_ed25519 (agent)"; a key file chosen
 // in Settings (#1892) is the one named.
 QString resolvedLine(const Resolved&, bool password);
+// Whether the agent ssh would ask answers that it holds no key. A desktop often starts one that nobody ever used (#4498).
+bool agentIsEmpty(const Resolved&, const QProcessEnvironment&);
+bool agentIsEmpty(const QString& socket);
 QJsonObject toJson(const Resolved&);
 // The known_hosts lines that hold a key for `token` in `files`, by ssh-keygen -F (hashed names,
 // patterns and @cert-authority lines included), and the first file that had one. `error` is set
@@ -75,6 +83,8 @@ public:
     SshProcess& operator=(const SshProcess&) = delete;
     ~SshProcess();
     bool start(const QString& program, const QStringList& arguments, const QProcessEnvironment&, QString* error);
+    // Uses already-open pipes instead of spawning ssh (for in-process tests).
+    void adoptPipes(int in, int out, int err = -1);
     pid_t pid() const { return pid_; }
     int input() const { return in_; }
     int output() const { return out_; }
@@ -129,9 +139,24 @@ private:
     std::atomic<pid_t> sshPid_{0};
 };
 
+// Non-interactive auth mode proven on the first connection and enforced on extra pooled workers
+// so opening >1 connection can never touch an SSH agent, FIDO token, or human prompt.
+enum class ExtraAuthMode { None, PasswordOnly, LocalKeyOnly };
+QString extraAuthName(ExtraAuthMode);
+ExtraAuthMode parseExtraAuth(const QString&);
+// Classifies whether a completed first sign-in is provably non-interactive. Any agent key,
+// FIDO/sk-* key, proxy, PKCS#11, hostbased, multi-factor partial auth, interactive prompt,
+// Kerberos/GSSAPI sign-in, or unrecognized setup returns ExtraAuthMode::None (keep max 1
+// connection). When GSSAPIAuthentication is enabled (Debian/Ubuntu/Fedora default), unencrypted
+// local keys require `ssh -v` stderr to prove `publickey` succeeded before pooling extra workers.
+// With an agent running, that output must also show that only key files were accepted (#4616).
+ExtraAuthMode classifyPoolAuth(const Resolved&, const QStringList& keyFiles, bool hadPassword, bool hadPassphrase,
+                               const QStringList& asked, const QString& passphraseKey, const QByteArray& sshStderr = {});
 // The options every SFTP connection runs with, then the destination and the subsystem. With
 // `pinnedOnly`, the global known_hosts is off too: only the given file's keys are accepted.
-QStringList connectionArguments(const QJsonObject& settings, const QString& knownHostsOption, bool pinnedOnly = false);
+// With `extraAuth`, ssh is strictly locked to the proven non-interactive auth path (no agent).
+QStringList connectionArguments(const QJsonObject& settings, const QString& knownHostsOption, bool pinnedOnly = false,
+                                ExtraAuthMode extraAuth = ExtraAuthMode::None);
 // ssh's startup failure as one of the codes the design lists. Messages carry no raw ssh
 // output: only the code, put.gd's own words and fields put.gd parsed (a known_hosts path).
 struct FailureContext {

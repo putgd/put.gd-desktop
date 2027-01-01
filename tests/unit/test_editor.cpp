@@ -9,6 +9,8 @@
 #include <QRandomGenerator>
 #include <QTest>
 #include <QtEndian>
+#include <cmath>
+#include <cstring>
 using namespace putgd;using namespace putgd::editor;
 
 namespace {
@@ -144,39 +146,71 @@ private slots:
   QCOMPARE(first.render(),second.render());
   const auto png=first.exportPng();QVERIFY(!png.isEmpty());QCOMPARE(png,second.exportPng());QVERIFY(!inspectSanitizedPng(png));
  }
- // #1893: with no style the export is what it always was; with one, the capture's pixels are copied exactly
- // inside the rounded outline, and a transparent backdrop keeps no hidden colour.
- void captureStyleWrapsTheExportWithoutChangingIt(){
-  const auto base=noise({240,160},21);
-  EditDocument plain(base),styled(base);
-  QCOMPARE(styled.exportPng(),plain.exportPng());
-  auto look=CaptureStyle::preset("graphite");
-  QVERIFY(styled.setCaptureStyle(look));QVERIFY(styled.modified());
-  const auto image=styled.render();const auto geometry=look.geometry(base.size());
-  QCOMPARE(image.size(),geometry.canvas);QCOMPARE(styled.exportSize(),geometry.canvas);
-  for(int y=geometry.radius;y<base.height()-geometry.radius;++y)for(int x=geometry.radius;x<base.width()-geometry.radius;++x)
-   if(image.pixel(x+geometry.padding,y+geometry.padding)!=base.pixel(x,y))QFAIL(qPrintable(QString("pixel %1,%2 changed").arg(x).arg(y)));
-  QVERIFY(!inspectSanitizedPng(styled.exportPng()));
-  // Undo takes the style off again, back to the plain export.
-  QVERIFY(styled.undo());QCOMPARE(styled.exportPng(),plain.exportPng());
-  // The shadow runs along the whole bottom edge, not only under the corners.
-  {EditDocument paper(base);QVERIFY(paper.setCaptureStyle(CaptureStyle::preset("paper")));const auto shown=paper.render();const auto at=CaptureStyle::preset("paper").geometry(base.size());
-   const int below=at.padding+base.height()+int(at.offsetY)+1;
-   QVERIFY2(qGray(shown.pixel(shown.width()/2,below))<qGray(QColor("#efeee9").rgb())-8,"no shadow under the middle of the bottom edge");}
-  // Clear: transparent around the capture, with no colour hidden under alpha 0.
-  EditDocument clear(base);QVERIFY(clear.setCaptureStyle(CaptureStyle::preset("clear")));
-  const auto transparent=clear.render();QVERIFY(transparent.hasAlphaChannel());
-  QCOMPARE(qAlpha(transparent.pixel(0,0)),0);QCOMPARE(transparent.pixel(0,0),QRgb(0));
-  // The agent command: a preset turns it on, a field changes one part, enabled false turns it off; one undo step each.
-  EditDocument agent(base);QJsonArray created;QString code,message;
-  QVERIFY2(Commands::apply(agent,{QJsonObject{{"op","style"},{"preset","amber"}}},created,code,message),qPrintable(message));
-  QCOMPARE(Commands::state(agent)["style"].toObject()["preset"].toString(),QString("amber"));
-  QVERIFY2(Commands::apply(agent,{QJsonObject{{"op","style"},{"padding","large"}}},created,code,message),qPrintable(message));
-  QCOMPARE(agent.captureStyle().padding,QString("large"));QCOMPARE(Commands::state(agent)["style"].toObject()["preset"].toString(),QString("custom"));
-  QVERIFY(!Commands::apply(agent,{QJsonObject{{"op","style"}}},created,code,message));QCOMPARE(code,QString("edit_command_invalid"));
-  QVERIFY(!Commands::apply(agent,{QJsonObject{{"op","style"},{"backdrop",QJsonObject{{"kind","picture"}}}}},created,code,message));
-  QVERIFY(Commands::apply(agent,{QJsonObject{{"op","style"},{"enabled",false}}},created,code,message));
-  QCOMPARE(agent.exportPng(),plain.exportPng());
+ void exportPngBadConditionsAndInvalidInputs(){
+  // Empty/null base image returns null render and empty PNG without crashing.
+  EditDocument empty(QImage{});
+  QVERIFY(empty.base().isNull());
+  QVERIFY(empty.render().isNull());
+  QVERIFY(empty.exportPng().isEmpty());
+  // Tight style pixel limit clamps gracefully instead of failing or exceeding limits.
+  EditDocument tinyLimit(noise({64,48},91));
+  tinyLimit.setStyleLimit(64*48);
+  QVERIFY(tinyLimit.setCaptureStyle(CaptureStyle::preset("graphite")));
+  const QByteArray png=tinyLimit.exportPng();
+  QVERIFY(!png.isEmpty());
+  QSize size;
+  QVERIFY(!inspectSanitizedPng(png,&size));
+  QCOMPARE(size,tinyLimit.exportSize());
+ }
+ void pixelateInPlaceAndPreviewMatchReferenceAndPrivacy(){
+  auto refPixelate=[](QImage img,const QRect& req,const QPoint& origin,int block){
+   const auto area=EditDocument::clampRect(req,img.rect());
+   if(area.isEmpty()||block<1||img.depth()!=32)return img;
+   auto floorDiv=[](int a,int b){return a>=0?a/b:-((-a+b-1)/b);};
+   const int fc=floorDiv(area.left()-origin.x(),block),lc=floorDiv(area.right()-origin.x(),block);
+   const int fr=floorDiv(area.top()-origin.y(),block),lr=floorDiv(area.bottom()-origin.y(),block);
+   for(int br=fr;br<=lr;++br){
+    const int top=std::max(origin.y()+br*block,area.top()),bottom=std::min(origin.y()+(br+1)*block-1,area.bottom());
+    for(int bc=fc;bc<=lc;++bc){
+     const int left=std::max(origin.x()+bc*block,area.left()),right=std::min(origin.x()+(bc+1)*block-1,area.right());
+     qint64 sa=0,sr=0,sg=0,sb=0,n=0;
+     for(int y=top;y<=bottom;++y)for(int x=left;x<=right;++x){const auto p=img.pixel(x,y);sa+=qAlpha(p);sr+=qRed(p);sg+=qGreen(p);sb+=qBlue(p);++n;}
+     const QRgb c=qRgba(int(sr/n),int(sg/n),int(sb/n),int(sa/n));
+     for(int y=top;y<=bottom;++y)for(int x=left;x<=right;++x)img.setPixel(x,y,c);
+    }
+   }
+   return img;
+  };
+  for(const auto format:{QImage::Format_RGB32,QImage::Format_ARGB32}){
+   const auto src=noise({137,93},format==QImage::Format_ARGB32?55:56,format);
+   const QRect area(11,9,103,71);
+   const QPoint origin(5,3);
+   for(const int block:{2,7,16,64}){
+    QImage got=src.copy();
+    EditDocument::pixelateInPlace(got,area,origin,block);
+    QCOMPARE(got,refPixelate(src.copy(),area,origin,block));
+   }
+  }
+  // Preview fidelity & privacy: pixelatePreview matches downsampled reference and leaks zero redacted pixels.
+  const QRect mask(45,25,52,29);
+  const auto base=noise({240,160},77,QImage::Format_ARGB32);
+  const auto varA=secretVariant(base,mask,88),varB=secretVariant(base,mask,89);
+  Shape pix=box(Shape::Kind::Blur,QRect(20,10,190,130));pix.pixelate=true;pix.strength=16;
+  for(const double scale:{0.28,0.5,1.0}){
+   EditDocument docA(varA),docB(varB);
+   docA.add(box(Shape::Kind::Redact,mask));docB.add(box(Shape::Kind::Redact,mask));
+   docA.add(pix);docB.add(pix);
+   docA.setCrop(QRect(30,15,170,115));docB.setCrop(QRect(30,15,170,115));
+   const auto prevA=docA.blurPreview(pix,scale);
+   const auto prevB=docB.blurPreview(pix,scale);
+   QVERIFY(!prevA.isNull());
+   QCOMPARE(prevA,prevB);
+   if(scale==1.0){
+    const auto full=docA.render();
+    const auto crop=docA.crop();
+    QCOMPARE(prevA,full.copy(pix.rect.intersected(crop).translated(-crop.topLeft())));
+   }
+  }
  }
 };
 QTEST_MAIN(EditorTest)

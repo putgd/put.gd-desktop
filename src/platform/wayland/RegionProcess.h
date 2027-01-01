@@ -11,7 +11,6 @@
 #include <memory>
 #include <optional>
 #include "core/Log.h"
-#include "putgd/strings/platform.h"
 
 namespace putgd {
 // Owns one geometry-only helper. No callback can authorize capture before its
@@ -25,7 +24,8 @@ public:
  ~WaylandRegionProcess() override;
  // pixels (Screenshot first, #629): the frozen frames, in layout order, that the
  // helper shows as its backdrop. Empty keeps the transparent live selector.
- void start(const QList<CaptureFrame>&,std::function<void(QRectF,Error)>,QString outcome={},const QList<CaptureFrame>& pixels={},QJsonObject appearance={});
+ // windows: what the tool "window" chooses from, as ScreenTool::start() takes them.
+ void start(const QList<CaptureFrame>&,std::function<void(QRectF,Error)>,QString outcome={},const QList<CaptureFrame>& pixels={},QJsonObject appearance={},QString tool={},std::shared_ptr<QJsonObject> reading={},QJsonArray windows={});
  // Live selection before durable acceptance: the selector shows now, and its
  // geometry waits for begin(). No pixels are involved until the caller acts on
  // that result. terminal reports a failure or cancellation before begin();
@@ -56,15 +56,16 @@ public:
  qint64 prestartedProcessId() const { return prestarted_?prestarted_->processId():0; }
  // The press that started one opened no selector after all.
  void dropPrestart() { dropPrestarted(); }
- void cancel(Error={"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});
+ void cancel();
+ void cancel(Error);
  // Permanently stop this request owner without calling into its dying caller.
  void shutdown();
  bool busy() const { return process_!=nullptr; }
  bool cleanupRequired() const { return cleanupRequired_; }
  qint64 processId() const { return process_?process_->processId():0; }
  QJsonObject diagnostics() const;
- // A drag that began before the selector could take input (kind: press, move
- // or release; logical layout coordinates). Held until the helper has begun,
+ // A drag that began before the selector could take input (kind: enter, press,
+ // move or release; logical layout coordinates). Held until the helper has begun,
  // keeping only the latest of consecutive moves. armPointerRelay() holds it from
  // before the helper is even started; disarm drops what no helper will take.
  void relayPointer(const QString& kind,QPointF logical);
@@ -75,6 +76,8 @@ public:
  // nothing. grantKeyboard hands it the keyboard outright, with the key that asked
  // for it; false until the helper has begun.
  void setDeferKeyboard(bool defer) { deferKeyboard_=defer; }
+ // A live selector can map while a popup still holds input on some compositors.
+ void setCheckInputFocus(bool check) { checkInputFocus_=check; }
  // Delayed capture (#1363): the next live selection (start or prepare) shows the
  // countdown after the area is chosen and answers once its pill is gone.
  void setDelaySeconds(int seconds) { delaySeconds_=seconds>0?seconds:0; }
@@ -95,6 +98,7 @@ private:
  // The control channel allows 64 frames a second: moves go out at most every
  // 33 ms, the latest one winning; a press or release flushes it first.
  QTimer moveFlush_; std::optional<QPointF> pendingMove_; bool deferKeyboard_=false,pointerArmed_=false;
+ bool checkInputFocus_=false,checkingInputFocus_=false;
  void flushMove();
  QProcess* process_=nullptr; CaptureControl* control_=nullptr;
  QTimer deadline_,stopDeadline_;
@@ -102,6 +106,7 @@ private:
  QProcess* prestarted_=nullptr; bool prestartedRunning_=false; QTimer prestartExpiry_;
  void dropPrestarted(bool wait=false);
  std::function<void(QRectF,Error)> reply_;
+ QString tool_;QJsonArray windows_;std::shared_ptr<QJsonObject> reading_;
  Error failure_; QJsonObject lastExit_;
  HelperOutput output_{"putgd-region",logCapture()};
  bool ready_=false,begun_=false,resultReceived_=false,accepted_=false,cancelling_=false,terminal_=false,teardownCertified_=false,cleanupRequired_=false,closing_=false;

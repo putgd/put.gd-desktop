@@ -52,10 +52,6 @@ public:
  // Whether this failure should be announced: once until it changes or clears
  // (no error), across resident starts. It stays in the log and diagnostics each time.
  static bool announceOnce(const FileManagerContext&,const Error&);
- // What the cleanup service runs when the AppImage is gone: remove owned files and our COSMIC entry only.
- // The service itself runs the launcher's shell copy (no put.gd binary is left
- // then); this is the same cleanup in process, for any put.gd resident.
- static Error cleanupIfMissing(const FileManagerContext&);
  // The menu labels and the per-user file paths, for tests and diagnostics.
  static QString label();
  static QString encryptedLabel(); // #2119: the entry that uploads encrypted links

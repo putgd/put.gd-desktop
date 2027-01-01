@@ -5,15 +5,11 @@ Fixture "AppImages" are a small compiled program with the AppImage type 2 magic
 at offset 8. Each answers --appimage-updateinformation and --version from files
 beside it and records a real start; no image is mounted.
 """
-import grp
 import os
 from pathlib import Path
-import pwd
 import shutil
-import socket
 import subprocess
 import tempfile
-import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,13 +53,6 @@ int main(int argc, char** argv) {
 """
 
 
-def private_group():
-    """Whether the primary group is the user's own: same name, no other members."""
-    user = pwd.getpwuid(os.getuid()).pw_name
-    group = grp.getgrgid(os.getgid())
-    return group.gr_name == user and set(group.gr_mem) <= {user}
-
-
 def shell_quoted(value):
     return "'" + value.replace("'", "'\\''") + "'"
 
@@ -105,7 +94,7 @@ class LoginStartTest(unittest.TestCase):
         Path(str(path) + ".version").write_text(version + "\n")
         return path
 
-    def render(self, configured, info=NIGHTLY, kind="appimage", entry_text=None, watch_unit=""):
+    def render(self, configured, info=NIGHTLY, kind="appimage", entry_text=None):
         self.script = self.root / "start.sh"
         self.entry = self.root / "putgd.desktop"
         self.configuration = self.root / "config.json"
@@ -113,19 +102,9 @@ class LoginStartTest(unittest.TestCase):
             self.configuration.write_text('{"preferences":{"launchAtLogin":true}}\n')
         identity = "a" * 64
         text = SCRIPT.read_text()
-        # Where the login's user manager listens; a stand-in socket, nothing answers it.
-        # A short root: a socket path may not pass 107 bytes, however long TMPDIR is.
-        if not hasattr(self, "runtimes"):
-            self.runtimes = tempfile.TemporaryDirectory(prefix="pg-rt-", dir="/tmp")
-            self.addCleanup(self.runtimes.cleanup)
-        runtime = Path(self.runtimes.name) / "user"
-        if not runtime.exists():
-            (runtime / "systemd").mkdir(parents=True)
-            with socket.socket(socket.AF_UNIX) as listener:
-                listener.bind(str(runtime / "systemd/private"))
         values = {"CONFIGURED": str(configured), "UPDATE_INFORMATION": info, "KIND": kind,
-                  "ENTRY": str(self.entry), "SCRIPT": str(self.script), "WATCH_UNIT": watch_unit,
-                  "USER_RUNTIME": str(runtime)}
+                  "ENTRY": str(self.entry), "SCRIPT": str(self.script), "WATCH_UNIT": "",
+                  "USER_RUNTIME": ""}
         for key, value in values.items():
             text = text.replace("__PUTGD_" + key + "__", shell_quoted(value))
         text = text.replace("__PUTGD_ID__", identity)
@@ -138,7 +117,6 @@ class LoginStartTest(unittest.TestCase):
 
     def run_script(self, *args):
         env = dict(os.environ, PG_RECEIPT=str(self.receipt), PG_PROBES=str(self.probes))
-        env.update(getattr(self, "command_env", {}))
         completed = subprocess.run(["/bin/sh", str(self.script), *args], env=env, cwd=self.root,
                                    capture_output=True, text=True, timeout=60)
         started = self.receipt.read_text().splitlines() if self.receipt.exists() else []
@@ -183,6 +161,40 @@ class LoginStartTest(unittest.TestCase):
         self.assertTrue(self.entry.is_symlink())
         self.assertTrue(original.exists())
 
+
+    def test_appimage_deleted_while_running_keeps_its_startup_until_the_next_login(self):
+        # #2969: someone updating by hand deletes the old file, then downloads the next one.
+        configured = self.images / "putgd-26.1203.8061-nightly-x86_64.AppImage"
+        self.render(configured)
+        self.run_script("--cleanup-if-missing")
+        self.assertTrue(self.entry.exists() and self.script.exists())
+        unfinished = self.image("putgd-26.1204.8200-nightly-x86_64.AppImage", "26.1204.8200-nightly", mode=0o644)
+        self.image("putgd-26.1204.8100-nightly-x86_64.AppImage", "26.1204.8100-nightly")
+        newest = self.image("putgd-26.1204.8150-nightly-x86_64.AppImage", "26.1204.8150-nightly")
+        self.assertEqual(self.run_script("--background")[1], [str(newest) + " --background"])
+        self.assertTrue(self.entry.exists() and self.script.exists())
+        # With only an unfinished download there at login, nothing starts and nothing is shown.
+        for image in self.images.glob("putgd-*.AppImage"):
+            if image != unfinished:
+                image.unlink()
+        self.receipt.unlink()
+        completed, started = self.run_script("--background")
+        self.assertEqual((completed.returncode, completed.stdout, completed.stderr, started), (0, "", "", []))
+        self.assertFalse(self.entry.exists() or self.script.exists())
+
+    def test_a_browsers_numbered_copy_is_started(self):
+        # #3015: Chrome saves a second download as "name (1).AppImage", Firefox as "name(1).AppImage".
+        configured = self.images / "putgd-26.1203.8061-nightly-x86_64.AppImage"
+        other = self.image("Obsidian-1.7.0-x86_64 (1).AppImage", "1.7.0")
+        words = self.image("putgd-26.1204.8300-nightly-x86_64 (old)(1).AppImage", "26.1204.8300-nightly")
+        self.image("putgd-26.1204.8200-x86_64 (1).AppImage", "26.1204.8200", info=STABLE)
+        self.image("putgd-26.1204.8250-nightly-x86_64 (1).AppImage", "26.1204.8250-nightly", magic=False)
+        for name in ("putgd-26.1204.8100-nightly-x86_64 (1).AppImage", "putgd-26.1204.8150-nightly-x86_64(12).AppImage"):
+            image = self.image(name, name.split("-x86_64")[0][len("putgd-"):])
+            self.assertStarts(configured, image)
+            self.receipt.unlink()
+        probes = self.probes.read_text()
+        self.assertFalse(str(other) in probes or str(words) in probes, probes)
 
     def test_newer_image_of_another_channel_is_not_started(self):
         configured = self.image("putgd-0.1.1-nightly.800-x86_64.AppImage", "0.1.1-nightly.800")
@@ -256,7 +268,7 @@ class LoginStartTest(unittest.TestCase):
         obsidian = self.image("obsidian.AppImage", "1.7.0")
         other = self.image("other.appimage", "26.1203.8061-nightly")
         self.render(configured)
-        completed, started = self.run_script("--cleanup-if-missing")
+        completed, started = self.run_script("--background")
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr, started), (0, "", "", []))
         self.assertFalse(self.entry.exists())
         self.assertFalse(self.script.exists())
@@ -279,7 +291,7 @@ class LoginStartTest(unittest.TestCase):
         self.image("put.gd_2.appimage", "26.1203.8061-nightly", mode=0o644)
         self.image("put.gd_3.appimage", "26.1203.8061-nightly", magic=False)
         self.render(configured)
-        completed, started = self.run_script("--cleanup-if-missing")
+        completed, started = self.run_script("--background")
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr, started), (0, "", "", []))
         self.assertFalse(self.entry.exists())
         self.assertFalse(self.script.exists())

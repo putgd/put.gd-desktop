@@ -10,7 +10,12 @@ namespace putgd::editor {
 QByteArray TextLayer::inputSignature(const EditDocument& doc) {
  QByteArray bytes;QDataStream out(&bytes,QIODevice::WriteOnly);
  out<<doc.crop();
- for(const auto& shape:doc.shapes())if(shape.kind==Shape::Kind::Redact)out<<shape.id<<EditDocument::clampRect(shape.rect,doc.imageRect());
+ // A layer's pixels are immutable for its lifetime. Use the unclipped
+ // rectangle because resizing beyond the crop changes the pixels inside it.
+ for(const auto& shape:doc.shapes()){
+  if(shape.kind==Shape::Kind::Redact)out<<shape.id<<EditDocument::clampRect(shape.rect,doc.imageRect());
+  if(shape.kind==Shape::Kind::Image)out<<shape.id<<shape.rect;
+ }
  return bytes;
 }
 bool TextLayer::touchesRedaction(const QRect& box,const QList<QRect>& redactions) {
@@ -35,13 +40,14 @@ void TextLayer::exclude(QList<RecognizedWord>& words,QList<RecognizedCode>& code
  // A word starts a new line when it is not beside the line so far: its centre
  // is outside the height of that line's words, or it begins left of the word
  // before it. The whole line counts, not only the word before: recognition
- // gives a dash or a dot a box a few pixels high.
- int line=0;QRect current;
+ // gives a dash or a dot a box a few pixels high. A line the caller gave
+ // counts too: the next column can begin beside the last line of this one.
+ int line=0,given=0;QRect current;
  for(qsizetype i=0;i<words.size();++i){
-  const auto& now=words.at(i).rect;
+  const auto& now=words.at(i).rect;const int own=words.at(i).line;
   if(i>0){const int middle=now.center().y();
-   if(middle<current.top()||middle>current.bottom()||now.left()<words.at(i-1).rect.left()){++line;current={};}}
-  current=current.united(now);words[i].line=line;
+   if(own!=given||middle<current.top()||middle>current.bottom()||now.left()<words.at(i-1).rect.left()){++line;current={};}}
+  current=current.united(now);given=own;words[i].line=line;
  }
 }
 QString TextLayer::join(const QList<RecognizedWord>& words,int from,int to) {

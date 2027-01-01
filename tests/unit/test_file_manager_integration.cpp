@@ -1,6 +1,6 @@
+#include "app/CommandLineTools.h"
 #include "app/FileManagerIntegration.h"
-#include "app/FileManagerWatch.h"
-#include "filemanager/encrypted-entry.h"
+#include "app/AppImageWatch.h"
 #include "fixtures/ElfImage.h"
 #include "fixtures/Waits.h"
 #include <QCoreApplication>
@@ -10,12 +10,11 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QtEndian>
-#include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/un.h>
 #include <unistd.h>
+#include <cstdio>
 #include <cstring>
+#include <string>
 using namespace putgd;
 namespace {
 constexpr auto programMode=QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner|QFile::ReadGroup|QFile::ExeGroup|QFile::ReadOther|QFile::ExeOther;
@@ -303,33 +302,22 @@ private slots:
   QVERIFY(!QFileInfo::exists(QDir(c.stateRoot).filePath("file-manager-replaced/ding/home/.local/share/nautilus/scripts/"+encryptedScript)));
  }
  // #2132 S2, L2: the AppImage is deleted right after the package started, with no AppImage pass in
- // between. Its removal (in process and the launcher's shell) leaves the package's DING scripts and
+ // between. Its removal leaves the package's DING scripts and
  // any edited entry, and removes only its own exact files.
  void appImageRemovalLeavesThePackagesAndEditedFiles() {
-  for(const bool shell:{false,true}) {
-   Fixture f;auto& c=f.context;c.installation="appimage";f.installDing();
-   const SearchPath tools(c.searchPath);
-   const auto result=FileManagerIntegration::apply(c);QVERIFY(!result.error);
-   const auto nemo=QStringLiteral("nemo/actions/putgd-upload.nemo_action");const auto edited=readAll(f.menu(nemo))+"Quote=single\n";write(f.menu(nemo),edited);
-   auto system=c;system.installation="system";QVERIFY(!FileManagerIntegration::apply(system).error);
-   QVERIFY(QFile::remove(c.appImage));
-   if(shell)QCOMPARE(f.run(result.launcher,{"--cleanup-if-missing"}),0);
-   else QVERIFY(!FileManagerIntegration::cleanupIfMissing(c));
-   QVERIFY2(readAll(f.ding()).contains("launcher='"+c.systemLauncher.toUtf8()+"'\n"),shell?"shell":"in process");
-   QVERIFY(readAll(f.ding(encryptedScript)).contains("launcher='"+c.systemLauncher.toUtf8()+"'\n"));
-   QCOMPARE(readAll(f.menu(nemo)),edited);
-   QVERIFY(!QFileInfo::exists(f.menu("kio/servicemenus/putgd-upload.desktop")));
-   QVERIFY(!QFileInfo::exists(QDir(c.dataRoot).filePath("file-manager/appimage.owned")));
-  }
+  Fixture f;auto& c=f.context;c.installation="appimage";f.installDing();
+  write(f.path("bin/sleep"),"#!/bin/sh\n",programMode);  // the grace for updates
+  const auto result=FileManagerIntegration::apply(c);QVERIFY(!result.error);
+  const auto nemo=QStringLiteral("nemo/actions/putgd-upload.nemo_action");const auto edited=readAll(f.menu(nemo))+"Quote=single\n";write(f.menu(nemo),edited);
+  auto system=c;system.installation="system";QVERIFY(!FileManagerIntegration::apply(system).error);
+  QVERIFY(QFile::remove(c.appImage));
+  QCOMPARE(f.run(result.launcher,{"--cleanup-if-missing"},{},{{"HOME",c.home},{"XDG_CACHE_HOME",f.path("cache")}}),0);
+  QVERIFY(readAll(f.ding()).contains("launcher='"+c.systemLauncher.toUtf8()+"'\n"));
+  QVERIFY(readAll(f.ding(encryptedScript)).contains("launcher='"+c.systemLauncher.toUtf8()+"'\n"));
+  QCOMPARE(readAll(f.menu(nemo)),edited);
+  QVERIFY(!QFileInfo::exists(f.menu("kio/servicemenus/putgd-upload.desktop")));
+  QVERIFY(!QFileInfo::exists(QDir(c.dataRoot).filePath("file-manager/appimage.owned")));
  }
- // #2132 S6: a retirement that fails stays recorded and succeeds on a later pass.
- // #2132 L4: an entry written under one spelling of the home folder (/home) is recognized under
- // another (/var/home): here a link to the same home.
-
- // #2132 R2-1: a launcher an earlier AppImage wrote, before entries carried hashes, would remove an
- // edited entry when the image goes. The package's start upgrades an exact one, keeping its paths.
- // #2132 R3-1, R3-2: the upgrade keeps the launcher's own mode, and the record's hashes are added
- // at a later start when writing them failed, once only.
  // A launcher that isn't exactly one put.gd wrote is left as it is.
  void aChangedLauncherIsLeftAlone() {
   Fixture f;auto& c=f.context;c.installation="appimage";QVERIFY(!FileManagerIntegration::apply(c).error);
@@ -337,21 +325,24 @@ private slots:
   write(launcher,changed,programMode);
   auto system=c;system.installation="system";QVERIFY(!FileManagerIntegration::apply(system).error);
   QCOMPARE(readAll(launcher),changed);
+  // The exact one of the AppImage before this version is brought up to date (#2939).
+  const auto earlier=FileManagerIntegration::earlierLauncherForTesting(c);write(launcher,earlier,programMode);
+  QVERIFY(!FileManagerIntegration::apply(system).error);QVERIFY(readAll(launcher)!=earlier);
  }
  // #2132 R2-2: even when the AppImage's record still names the package's DING script (its update
- // failed), the AppImage's removal and passes never delete what the package wrote.
+ // failed), the AppImage's removal never deletes what the package wrote.
  void theAppImageNeverRemovesThePackagesScripts() {
   Fixture f;auto& c=f.context;c.installation="appimage";f.installDing();
-  const SearchPath tools(c.searchPath);
-  QVERIFY(!FileManagerIntegration::apply(c).error);
+  write(f.path("bin/sleep"),"#!/bin/sh\n",programMode);  // the grace for updates
+  const auto result=FileManagerIntegration::apply(c);QVERIFY(!result.error);
   const auto recordFile=QDir(c.dataRoot).filePath("file-manager/appimage.owned");const auto before=readAll(recordFile);
   auto system=c;system.installation="system";QVERIFY(!FileManagerIntegration::apply(system).error);
   write(recordFile,before);
   QVERIFY(QFile::remove(c.appImage));
-  QVERIFY(!FileManagerIntegration::cleanupIfMissing(c));
+  QCOMPARE(f.run(result.launcher,{"--cleanup-if-missing"},{},{{"HOME",c.home},{"XDG_CACHE_HOME",f.path("cache")}}),0);
+  QVERIFY(!QFileInfo::exists(recordFile));
   for(const auto& name:{script,encryptedScript})QVERIFY(readAll(f.ding(name)).contains("launcher='"+c.systemLauncher.toUtf8()+"'\n"));
  }
- // DING's scripts are the package's own: one reached through another name for the same folder isn't moved (#2119).
  void cosmicMergeLeavesOtherEntriesUnchanged() {
   Fixture f;auto& c=f.context;c.installation="appimage";f.installCosmic();
   const QByteArray layouts[]={
@@ -398,46 +389,93 @@ private slots:
  }
  void deletedAppImageCleanupRemovesOwnedFilesOnly() {
   Fixture f;auto& c=f.context;c.installation="appimage";f.installCosmic();
-  const SearchPath tools(c.searchPath);
+  write(f.path("bin/sleep"),"#!/bin/sh\n",programMode);  // the grace for updates
   const auto unrelated=QByteArray("[\n    (name: \"Mine\", steps: [\"xdg-open %F\"]),\n]\n");
   write(f.cosmic(),unrelated);
-  QVERIFY(!FileManagerIntegration::apply(c).error);
-  QVERIFY(!FileManagerIntegration::cleanupIfMissing(c));
+  const auto result=FileManagerIntegration::apply(c);
+  QVERIFY(!result.error);
+  const auto cleanup=[&]{return f.run(result.launcher,{"--cleanup-if-missing"},{},{{"HOME",c.home},{"XDG_CACHE_HOME",f.path("cache")}});};
+  QCOMPARE(cleanup(),0);
   QVERIFY(QFileInfo::exists(f.menu(menuFiles[0])));
   // An update wrote the next image under a new name: not missing.
   QVERIFY(QFile::remove(c.appImage));
-  write(f.path("Applications/putgd-26.1101.1-x86_64.AppImage"),elfImage(updateInformation),programMode);
-  QVERIFY(!FileManagerIntegration::cleanupIfMissing(c));
-  QVERIFY(QFileInfo::exists(f.menu(menuFiles[0])));
-  // Another channel's image is not this installation.
-  QVERIFY(QFile::remove(f.path("Applications/putgd-26.1101.1-x86_64.AppImage")));
-  write(f.path("Applications/putgd-26.1101.2-x86_64.AppImage"),elfImage("zsync|https://app.put.gd/dl/stable/appimage.zsync"),programMode);
+  // Runnable AppImage stand-in: the shell script verifies the AI\x02 magic and asks --appimage-updateinformation.
+  const auto stub=f.path("appimage.bin");
+  QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),stub));
+  QVERIFY(QFile::setPermissions(stub,programMode));
+  {QFile image(stub);QVERIFY(image.open(QIODevice::ReadWrite));QVERIFY(image.seek(8));QCOMPARE(image.write("AI\x02",3),qint64(3));}
+  const auto fakeImage=[&](const QString& name,const QByteArray& info) {
+   const auto target=f.path("Applications/"+name);
+   QCOMPARE(::link(QFile::encodeName(stub).constData(),QFile::encodeName(target).constData()),0);
+   write(target+".info",info+'\n');
+  };
+  // The last two are a browser's numbered copies (#3015).
+  for(const QString name:{"putgd-26.1101.1-x86_64.AppImage","putgd-26.1101.1-x86_64 (1).AppImage","putgd-26.1101.1-x86_64(1).AppImage"}) {
+   fakeImage(name,updateInformation);
+   QCOMPARE(cleanup(),0);
+   QVERIFY2(QFileInfo::exists(f.menu(menuFiles[0])),qPrintable(name));
+   QVERIFY(QFile::remove(f.path("Applications/"+name)));
+   QVERIFY(QFile::remove(f.path("Applications/"+name+".info")));
+  }
+  // Another channel's image is not this installation, nor is one under a name put.gd doesn't know.
+  fakeImage("putgd-26.1101.3-x86_64 (old).AppImage",updateInformation);
+  fakeImage("putgd-26.1101.2-x86_64.AppImage","zsync|https://app.put.gd/dl/stable/appimage.zsync");
   write(f.menu("kio/servicemenus/other.desktop"),"[Desktop Entry]\n");
-  const auto error=FileManagerIntegration::cleanupIfMissing(c);
-  QVERIFY2(!error,qPrintable(error.message));
+  QCOMPARE(cleanup(),0);
   for(const auto& relative:allMenuFiles)QVERIFY(!QFileInfo::exists(f.menu(relative)));
   for(const auto& name:{script,encryptedScript}){QVERIFY(!QFileInfo::exists(f.nautilus(name)));QVERIFY(!QFileInfo::exists(f.caja(name)));}
   QVERIFY(!QFileInfo::exists(FileManagerIntegration::launcherPath(c)));
   QVERIFY(!QFileInfo::exists(QDir(c.dataRoot).filePath("file-manager/appimage.owned")));
   QCOMPARE(readAll(f.cosmic()),unrelated);QVERIFY(QFileInfo::exists(f.menu("kio/servicemenus/other.desktop")));
  }
- // #2337: Gear Lever's Reload metadata trashes a custom-named AppImage and installs put.gd.appimage
- // (or a numbered/versioned put.gd*.appimage). Cleanup preserves menu entries only for matching put.gd names.
- // An older AppImage wrote one COSMIC entry: the next start replaces it with both, in order,
- // and the launcher's shell cleanup later removes both lines (#2119).
- // A user manager at this runtime directory; nothing answers the socket (#1112).
- static void managerSocket(const QString& runtime) {
-  QVERIFY(QDir().mkpath(runtime+"/systemd"));
-  const int fd=::socket(AF_UNIX,SOCK_STREAM,0);QVERIFY(fd>=0);
-  sockaddr_un address{};address.sun_family=AF_UNIX;const auto bytes=QFile::encodeName(runtime+"/systemd/private");
-  QVERIFY(size_t(bytes.size())<sizeof(address.sun_path));std::memcpy(address.sun_path,bytes.constData(),size_t(bytes.size()));
-  QCOMPARE(::bind(fd,reinterpret_cast<const sockaddr*>(&address),sizeof(address)),0);::close(fd);
+ // #2939: with the image go the commands in ~/.local/bin, the icon copy and put.gd's own notes, by the same watch.
+ void deletedAppImageTakesItsCommandsAndNotes_data() {
+  QTest::addColumn<QString>("change");QTest::addColumn<QStringList>("stay");
+  const QString commands="home/.local/bin/putgd",cli="home/.local/bin/putgd-cli",icon="cache/putgd/putgd.svg";
+  const QString own="put.gd's data/putgd/file-manager/",stamp=own+"appimage.stamp",encrypted=own+"encrypted-entry-hidden",images=own+"upload-images-only",record="put.gd's data/putgd/cli-path/appimage.owned";
+  const QStringList all{commands,cli,icon,stamp,encrypted,images,record};
+  QTest::newRow("deleted")<<QString()<<QStringList{};
+  QTest::newRow("an edited command stays")<<"edited"<<QStringList{commands};
+  QTest::newRow("a link of the user's stays")<<"link"<<QStringList{commands};
+  QTest::newRow("a pipe of the user's stays")<<"pipe"<<QStringList{commands};
+  QTest::newRow("commands of another image stay")<<"other image"<<QStringList{commands,cli,record};
+  QTest::newRow("in the default cache folder")<<"default cache"<<QStringList{};
+  QTest::newRow("another file as icon stays")<<"icon"<<QStringList{icon};
+  QTest::newRow("a package reads the markers too")<<"package"<<QStringList{encrypted,images};
+  QTest::newRow("updated in place")<<"updated"<<all;
+  QTest::newRow("on a drive that isn't mounted")<<"folder"<<all;
  }
- // "Other uploads go to": the image host's marker lists the types Upload with put.gd takes, at the path the
- // plugins read, and the one matcher the Nautilus, Caja and Peony plugins share reads names and URIs by it.
- // #2136: the resident's marker hides Upload encrypted with put.gd. The Nemo and PCManFM-Qt
- // conditions in the per-user copies (the packaged files' text) find it the way those file
- // managers run them, through /bin/sh, under $XDG_DATA_HOME or else ~/.local/share.
+ void deletedAppImageTakesItsCommandsAndNotes() {
+  QFETCH(QString,change);QFETCH(QStringList,stay);
+  Fixture f;auto& c=f.context;c.installation="appimage";const SearchPath tools(c.searchPath);
+  write(f.path("bin/sleep"),"#!/bin/sh\n",programMode);  // the grace for updates
+  // An image reached through a link, as /home is on some systems, and with a quote in its name.
+  const auto folder=f.path("Applications"),image=folder+"/put.gd's.AppImage";
+  QVERIFY(QFile::rename(c.appImage,image));QVERIFY(QFile::link(folder,f.path("linked")));c.appImage=f.path("linked/put.gd's.AppImage");
+  const auto commands=[&](const QString& appImage) {
+   CommandLineToolsContext cli;cli.home=c.home;cli.dataHome=c.dataHome;cli.configHome=c.configHome;cli.dataRoot=c.dataRoot;cli.installation="appimage";
+   cli.appImage=appImage;cli.pathEnvSet=true;cli.systemBinDirs={f.path("system bin")};return CommandLineTools::apply(cli).state;
+  };
+  QVERIFY(!FileManagerIntegration::apply(c).error);QCOMPARE(commands(c.appImage),QString("active"));
+  QVERIFY(!FileManagerIntegration::setEncryptedEntryHidden(c.dataRoot,true,"catbox"));QVERIFY(!FileManagerIntegration::setImagesOnly(c.dataRoot,{"png"}));
+  const QString cache=change=="default cache"?"home/.cache":"cache";const auto icon=f.path(cache+"/putgd/putgd.svg");write(icon,readAll(c.iconSource));
+  const QStringList users{f.path("xdg config/putgd/config.json"),f.path("put.gd's data/putgd/history.sqlite3"),f.path("put.gd's data/putgd/captures/a.png"),f.path("cache/putgd/other")};
+  for(const auto& path:users)write(path,"mine\n");
+  const auto command=f.path("home/.local/bin/putgd");
+  if(change=="edited")write(command,readAll(command)+"# mine\n",programMode);
+  if(change=="link"){QVERIFY(QFile::rename(command,f.path("tool")));QVERIFY(QFile::link(f.path("tool"),command));}
+  if(change=="pipe"){QVERIFY(QFile::remove(command));QCOMPARE(::mkfifo(QFile::encodeName(command).constData(),0600),0);}
+  if(change=="other image"){write(f.path("elsewhere/putgd.AppImage"),elfImage(updateInformation),programMode);QCOMPARE(commands(f.path("elsewhere/putgd.AppImage")),QString("active"));}
+  if(change=="icon")write(icon,"<svg>mine</svg>\n");
+  if(change=="package")write(f.path("put.gd's data/putgd/file-manager/system.stamp"),"26.1031.1\n");
+  if(change!="updated")QVERIFY(QFile::remove(image));if(change=="folder")QVERIFY(QDir(folder).removeRecursively());
+  QCOMPARE(f.run(FileManagerIntegration::launcherPath(c),{"--cleanup-if-missing"},{},{{"HOME",c.home},{"XDG_CACHE_HOME",change=="default cache"?QString():f.path(cache)}}),0);
+  QStringList left;
+  for(const QString relative:{QString("home/.local/bin/putgd"),QString("home/.local/bin/putgd-cli"),cache+"/putgd/putgd.svg",QString("put.gd's data/putgd/file-manager/appimage.stamp"),
+      QString("put.gd's data/putgd/file-manager/encrypted-entry-hidden"),QString("put.gd's data/putgd/file-manager/upload-images-only"),QString("put.gd's data/putgd/cli-path/appimage.owned")})if(QFileInfo::exists(f.path(relative)))left<<relative;
+  QCOMPARE(left,stay);
+  for(const auto& path:users)QCOMPARE(readAll(path),QByteArray("mine\n"));
+ }
  void folioForeignHelperConflictSkipsBothAndLeavesDirPermissionsUntouched() {
   Fixture f;auto& c=f.context;c.installation="appimage";
   const auto manifestPath=f.menu("folio/plugins/putgd/manifest.json");
@@ -500,5 +538,20 @@ private slots:
   QVERIFY(QFile::remove(uploadPath));
  }
 };
-QTEST_GUILESS_MAIN(FileManagerIntegrationTest)
+int main(int argc,char** argv) {
+ if(argc==2&&argv[0]&&std::strcmp(argv[1],"--appimage-updateinformation")==0) {
+  const auto path=std::string(argv[0])+".info";
+  if(FILE* file=std::fopen(path.c_str(),"rb")) {
+   char buffer[1024];
+   while(const auto count=std::fread(buffer,1,sizeof(buffer),file))
+    if(std::fwrite(buffer,1,count,stdout)!=count)break;
+   std::fclose(file);
+  }
+  return 0;
+ }
+ QCoreApplication app(argc,argv);
+ FileManagerIntegrationTest tc;
+ QTEST_SET_MAIN_SOURCE_PATH
+ return QTest::qExec(&tc,argc,argv);
+}
 #include "test_file_manager_integration.moc"

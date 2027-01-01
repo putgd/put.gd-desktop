@@ -97,10 +97,10 @@ private:
     int loadedConnectMs_ = 10000, loadedRequestMs_ = 600000;  // as saved, possibly finer than a second
     UploaderRows *headers_ = nullptr, *parameters_ = nullptr, *arguments_ = nullptr, *secrets_ = nullptr;
     QPushButton* import_ = nullptr;
-    QLabel *notice_ = nullptr, *problem_ = nullptr;
+    QLabel* notice_ = nullptr;
     QFormLayout *requestForm_ = nullptr, *responseForm_ = nullptr;
     QWidget *fileFormRow_ = nullptr, *argumentsRow_ = nullptr, *dataRow_ = nullptr, *insecureRow_ = nullptr;
     QString dataTyped_;       // the secret request body as typed
-    bool dataStored_ = false, storedKnown_ = false;
+    bool dataStored_ = false;
 };
 }

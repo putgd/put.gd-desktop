@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include "putgd/strings/core.h"
 
@@ -76,15 +77,15 @@ QString Settings::uploadEncryptedActionName() { return QStringLiteral("uploadenc
 QString Settings::albumActionName() { return QStringLiteral("album"); }
 QString Settings::shortenActionName() { return QStringLiteral("shorten"); }
 QString Settings::albumImagesActionName() { return QStringLiteral("albumimages"); }
-QStringList Settings::extraShortcutActionNames() { return {regionEncryptedActionName(), uploadFilesActionName(), uploadEncryptedActionName(), albumActionName(), albumImagesActionName(), shortenActionName()}; }
-QStringList Settings::invocableActionNames() { return actionNames() << recordingActionName() << repeatActionName() << textActionName() << imageCopyActionName() << scrollEditActionName() << shortenActionName(); }
+QStringList Settings::extraShortcutActionNames() { return {regionEncryptedActionName(), uploadFilesActionName(), uploadEncryptedActionName(), albumActionName(), albumImagesActionName(), shortenActionName(), "pickcolor", "ruler", "pin"}; }
+QStringList Settings::invocableActionNames() { return actionNames() << recordingActionName() << repeatActionName() << textActionName() << imageCopyActionName() << scrollEditActionName() << shortenActionName() << "pickcolor" << "ruler" << "pin"; }
 const QList<Settings::HotkeyGroup>& Settings::hotkeyGroups() {
     static const QList<HotkeyGroup> groups{
         {putgd::strings::core::settings::screen_capture(), {
             QStringLiteral("region"), QStringLiteral("window"), QStringLiteral("monitor"), QStringLiteral("desktop"),
             QStringLiteral("scroll"), repeatActionName(), QStringLiteral("edit"), scrollEditActionName(),
-            regionEncryptedActionName(), recordingActionName()}},
-        {putgd::strings::core::settings::copy_to_clipboard(), {textActionName(), imageCopyActionName(), shortenActionName()}},
+            regionEncryptedActionName(), recordingActionName(), QStringLiteral("pin")}},
+        {putgd::strings::core::settings::copy_to_clipboard(), {textActionName(), imageCopyActionName(), shortenActionName(), "pickcolor", "ruler"}},
         {putgd::strings::core::settings::upload(), {QStringLiteral("clipboard"), uploadFilesActionName(), uploadEncryptedActionName()}},
         {putgd::strings::core::settings::albums(), {albumActionName(), albumImagesActionName()}},
     };
@@ -104,11 +105,14 @@ const QList<Settings::Command>& Settings::actionTable() {
         {"text", putgd::strings::core::settings::copy_text_from_region(), putgd::strings::core::settings::copy_text(), 2, false},
         {"copyimage", putgd::strings::core::settings::copy_image_from_region(), {}, 2, false},
         {"shorten", strings::core::shorteners::clipboard_action(), {}, 2, false},
+        {"pickcolor", strings::core::screen_tools::pick(), {}, 2, false},
+        {"ruler", strings::core::screen_tools::ruler(), {}, 2, false},
+        {"pin", strings::core::pins::action(), {}, 2, false},
         {"clipboard", putgd::strings::core::settings::upload_clipboard(), putgd::strings::core::settings::upload_clipboard(), 3, true},
         // Council 2026-12-02: tray rows and bar entries whose hotkey IDs are hyphen-free in hotkeyGroups().
-        {"upload-files", putgd::strings::core::settings::upload_files(), {}, 3, false, false},
-        {"album", putgd::strings::core::settings::make_an_album(), putgd::strings::core::settings::make_an_album(), 3, false, false},
-        {"album-images", putgd::strings::core::settings::make_an_album_from_images(), {}, 3, false, false},
+        {"upload-files", putgd::strings::core::settings::upload_files(), {}, 3, false},
+        {"album", putgd::strings::core::settings::make_an_album(), putgd::strings::core::settings::make_an_album(), 3, false},
+        {"album-images", putgd::strings::core::settings::make_an_album_from_images(), {}, 3, false},
     };
     return table;
 }
@@ -164,7 +168,7 @@ Error Settings::validateShortcut(const QString& portable) {
 }
 QStringList Settings::mainCaptureChoices() { return {"region", "edit", "window", "monitor", "desktop", "scroll"}; }
 QList<int> Settings::captureDelayChoices() { return {0, 3, 5, 10}; }
-bool Settings::delayableAction(const QString& action) { return QStringList{"region", "window", "monitor", "desktop", "repeat", "edit", "text", "copyimage"}.contains(action); }
+bool Settings::delayableAction(const QString& action) { return QStringList{"region", "window", "monitor", "desktop", "repeat", "edit", "text", "copyimage", "pin"}.contains(action); }
 bool Settings::delayableEditSource(const QString& source) { return QStringList{"region", "window", "desktop"}.contains(source); }
 
 QString Settings::quickRedactPatternError(const QString& pattern) {
@@ -597,7 +601,7 @@ Error Settings::validate(const QJsonObject& original, const ProfileValidator& va
         return invalid("/retention/logBytes", putgd::strings::core::settings::log_storage_invalid());
     const auto preferences = doc["preferences"].toObject();
     QStringList preferenceKeys{"notifications", "launchAtLogin"};
-    for (const auto* optional : {"annotationDefaults", "historyPreviewQuality", "scrollCaptureMaxHeight", "scrollCaptureFromTop", "scrollCaptureAutoScroll", "uploadClipboardBehavior", "linkFormat", "mainCaptureAction", "regionSelectionMode", "captureDelaySeconds", "captureDelayShortcuts", "recordingFrameRate", "recordingMicrophone", "recordingMicrophoneDevice", "recordingClickHighlights", "unlockCredentialsAtStartup", "editorRecentColors", "textRecognitionEngine", "textRecognitionLanguages", "quickRedactTerms", "quickRedactPatterns", "sensitiveTextCheck", "captureStyle", "diagnostics", "appearance", "updates", "fileManagerFolders", "fileManagerMenu", "commandLineTools", "unhingedMode"})
+    for (const auto* optional : {"annotationDefaults", "historyPreviewQuality", "scrollCaptureMaxHeight", "scrollCaptureFromTop", "scrollCaptureAutoScroll", "uploadClipboardBehavior", "linkFormat", "mainCaptureAction", "regionSelectionMode", "colorPickerFormat", "captureDelaySeconds", "captureDelayShortcuts", "recordingFrameRate", "recordingMicrophone", "recordingMicrophoneDevice", "recordingClickHighlights", "unlockCredentialsAtStartup", "editorRecentColors", "textRecognitionEngine", "textRecognitionLanguages", "quickRedactTerms", "quickRedactPatterns", "sensitiveTextCheck", "captureStyle", "diagnostics", "appearance", "updates", "fileManagerFolders", "fileManagerMenu", "commandLineTools", "unhingedMode"})
         if (preferences.contains(optional)) preferenceKeys.append(optional);
     if (!doc["preferences"].isObject() || !keys(preferences, preferenceKeys) ||
         !preferences["notifications"].isBool() || !preferences["launchAtLogin"].isBool())
@@ -655,6 +659,8 @@ Error Settings::validate(const QJsonObject& original, const ProfileValidator& va
     if (preferences.contains("scrollCaptureAutoScroll") && !preferences["scrollCaptureAutoScroll"].isBool()) return invalid("/preferences/scrollCaptureAutoScroll", putgd::strings::core::settings::choose());
     if (preferences.contains("mainCaptureAction") && !choice(preferences["mainCaptureAction"], mainCaptureChoices()))
         return invalid("/preferences/mainCaptureAction", putgd::strings::core::settings::choose_main_capture());
+    if (preferences.contains("colorPickerFormat") && !choice(preferences["colorPickerFormat"], {"hex", "rgb", "hsl"}))
+        return invalid("/preferences/colorPickerFormat", strings::core::screen_tools::invalid_format());
     if (preferences.contains("regionSelectionMode") && !choice(preferences["regionSelectionMode"], {"live", "screenshot_first"}))
         return invalid("/preferences/regionSelectionMode", putgd::strings::core::settings::choose_live_screenshot_first_region());
     if (preferences.contains("captureDelaySeconds") && !(preferences["captureDelaySeconds"].isDouble() && integer(preferences["captureDelaySeconds"], 0, 10) && captureDelayChoices().contains(preferences["captureDelaySeconds"].toInt())))
@@ -802,7 +808,7 @@ Settings Settings::fromValidated(const QJsonObject& original) {
     settings.actions.insert(scrollEditActionName(), {scrollEdit["destination"].toString(), scrollEdit["profileId"].toString(), scrollEdit["shortcut"].toString(), scrollEdit["publicationMode"].toString("default")});
     const auto regionEncrypted = effectiveAction(doc, regionEncryptedActionName());
     settings.actions.insert(regionEncryptedActionName(), {regionEncrypted["destination"].toString(), regionEncrypted["profileId"].toString(), regionEncrypted["shortcut"].toString(), regionEncrypted["publicationMode"].toString("default")});
-    for (const auto& extra : QStringList{uploadFilesActionName(), uploadEncryptedActionName(), albumActionName(), albumImagesActionName(), shortenActionName()})
+    for (const auto& extra : QStringList{uploadFilesActionName(), uploadEncryptedActionName(), albumActionName(), albumImagesActionName(), shortenActionName(), "pickcolor", "ruler", "pin"})
         settings.actions.insert(extra, {QString{}, QString{}, doc["actions"].toObject().value(extra).toObject().value("shortcut").toString(), QStringLiteral("default")});
     for (const auto& entry : doc["profiles"].toArray()) settings.profiles.insert(entry.toObject()["id"].toString(), entry.toObject());
     const auto archive = doc["archive"].toObject();
@@ -857,6 +863,7 @@ Settings Settings::fromValidated(const QJsonObject& original) {
     settings.scrollCaptureFromTop = doc["preferences"].toObject()["scrollCaptureFromTop"].toBool(false);
     settings.scrollCaptureAutoScroll = doc["preferences"].toObject()["scrollCaptureAutoScroll"].toBool(false);
     settings.mainCaptureAction = doc["preferences"].toObject()["mainCaptureAction"].toString("region");
+    settings.colorPickerFormat = doc["preferences"].toObject()["colorPickerFormat"].toString("hex");
     settings.regionSelectionMode = doc["preferences"].toObject()["regionSelectionMode"].toString("live");
     settings.recordingFrameRate = doc["preferences"].toObject()["recordingFrameRate"].toInt(30);
     settings.recordingMicrophone = doc["preferences"].toObject()["recordingMicrophone"].toBool(false);

@@ -40,8 +40,16 @@ QJsonArray waylandRegionLayout(const QList<CaptureFrame>& frames, Error& error) 
    error=invalid(); return {};
   }
   names.insert(frame.identity);
-  result.append(QJsonObject{{"identity",frame.identity},{"logicalRect",waylandRegionRectangle(frame.logicalRect)},
-                            {"rotation",frame.rotation}});
+  QJsonObject row{{"identity",frame.identity},{"logicalRect",waylandRegionRectangle(frame.logicalRect)},
+                  {"rotation",frame.rotation}};
+  if(!frame.nativeRect.isEmpty()) {
+   if(!std::isfinite(frame.density) || frame.density<=0 || frame.density>32 || !validRect(frame.nativeRect)) {
+    error=invalid(); return {};
+   }
+   row["density"]=frame.density;
+   row["nativeRect"]=QJsonArray{frame.nativeRect.x(),frame.nativeRect.y(),frame.nativeRect.width(),frame.nativeRect.height()};
+  }
+  result.append(std::move(row));
  }
  return result;
 }
@@ -51,7 +59,8 @@ QList<CaptureFrame> waylandRegionLayout(const QJsonArray& array, Error& error) {
  for(const auto& value:array) {
   if(!value.isObject()) { error=invalid(); return {}; }
   const auto row=value.toObject();
-  if(row.size()!=3 || !row["identity"].isString() || !row["logicalRect"].isObject() ||
+  const bool hasScale=row.contains("density") || row.contains("nativeRect");
+  if(row.size()!=(hasScale?5:3) || !row["identity"].isString() || !row["logicalRect"].isObject() ||
      !row["rotation"].isDouble() || row["rotation"].toDouble()!=row["rotation"].toInteger()) {
    error=invalid(); return {};
   }
@@ -60,6 +69,22 @@ QList<CaptureFrame> waylandRegionLayout(const QJsonArray& array, Error& error) {
   const auto rotation=row["rotation"].toInteger();
   if(rotation!=0 && rotation!=90 && rotation!=180 && rotation!=270) { error=invalid(); return {}; }
   frame.rotation=int(rotation);
+  if(hasScale) {
+   if(!row["density"].isDouble() || !row["nativeRect"].isArray()) { error=invalid(); return {}; }
+   const double density=row["density"].toDouble();
+   const auto native=row["nativeRect"].toArray();
+   if(!std::isfinite(density) || density<=0 || density>32 || native.size()!=4) { error=invalid(); return {}; }
+   int n[4]={};
+   for(int i=0;i<4;++i) {
+    if(!native[i].isDouble() || !std::isfinite(native[i].toDouble()) || native[i].toDouble()!=native[i].toInteger() ||
+       std::abs(native[i].toInteger())>1000000) { error=invalid(); return {}; }
+    n[i]=int(native[i].toInteger());
+   }
+   const QRect nativeRect(n[0],n[1],n[2],n[3]);
+   if(!validRect(nativeRect)) { error=invalid(); return {}; }
+   frame.density=density;
+   frame.nativeRect=nativeRect;
+  }
   if(frame.identity.isEmpty() || frame.identity.toUtf8().size()>256 || frame.identity.contains(QChar::Null) ||
      names.contains(frame.identity)) { error=invalid(); return {}; }
   names.insert(frame.identity); frames.append(std::move(frame));

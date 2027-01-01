@@ -1,4 +1,8 @@
+#include <libsecret/secret.h>
+
 #include "CredentialStore.h"
+#include "KeyringState.h"
+#include "SecretServiceWrite.h"
 #include "putgd/strings/core.h"
 #include "core/Log.h"
 #include <qt6keychain/keychain.h>
@@ -6,9 +10,6 @@
 #include <QMutexLocker>
 #include <QPointer>
 #include <memory>
-#if defined(Q_OS_LINUX)
-#include <dlfcn.h>
-#endif
 namespace putgd {
 namespace {
 // oo7-daemon up to at least 0.7.3, built with OpenSSL as Fedora builds it, derives a session's AES key
@@ -16,40 +17,58 @@ namespace {
 // (fixed upstream in oo7 commit 9427bc7). libsecret keeps one session for its whole process, so in
 // such a resident every read comes back as "not found" and every store is refused. Dropping
 // libsecret's shared service makes its next call open a new session with a new key (#2305). Only a
-// libsecret that is already loaded (QtKeychain's libsecret backend) is touched; with KWallet it does nothing.
+// libsecret's shared service is independent of KWallet.
 void freshSecretSession() {
-#if defined(Q_OS_LINUX)
-    void* library = dlopen("libsecret-1.so.0", RTLD_LAZY | RTLD_NOLOAD);
-    if (!library) return;
-    if (auto* disconnect = reinterpret_cast<void (*)()>(dlsym(library, "secret_service_disconnect"))) disconnect();
-    dlclose(library);
-#endif
+    secret_service_disconnect();
 }
+Error storeError(QKeychain::Error error);
 // Reads one entry. One the store says is missing is read once more on a new session: a session
-// that can't decrypt answers "not found" too (#2305).
-void readEntry(QObject* parent, const QString& name, std::function<void(QKeychain::ReadPasswordJob*)> done, bool again = true) {
+// that can't decrypt answers "not found" too (#2305). A keychain still locked after its password
+// question was cancelled does as well, and another read would only ask again (#3081).
+// A locked Secret Service that hides entries (oo7) never prompts during SearchItems; when allowed,
+// unlock its default collection once and read again (#3969).
+void readEntry(QObject* parent, const QString& name, std::function<void(Error, QByteArray)> done,
+               bool again = true, bool tryUnlock = true) {
     auto* job = new QKeychain::ReadPasswordJob("putgd", parent);
     job->setInsecureFallback(false);
     job->setKey(name);
-    QObject::connect(job, &QKeychain::Job::finished, parent, [parent, name, done = std::move(done), again](QKeychain::Job* base) {
-        if (again && base->error() == QKeychain::EntryNotFound) {
-            qCInfo(logApp) << "Keychain entry read as missing; reading it again on a new secret-service session";
-            freshSecretSession();
-            readEntry(parent, name, done, false);
-            return;
+    QObject::connect(job, &QKeychain::Job::finished, parent,
+                     [parent, name, done = std::move(done), again, tryUnlock](QKeychain::Job* base) mutable {
+        auto* read = static_cast<QKeychain::ReadPasswordJob*>(base);
+        if (read->error() == QKeychain::EntryNotFound) {
+            const bool locked = loginKeyringLocked();
+            if (tryUnlock && locked) {
+                const auto fallback = storeError(read->error());
+                unlockDefaultKeyring(parent, name, [parent, name, done = std::move(done), fallback](KeyringUnlock outcome) mutable {
+                    if (outcome == KeyringUnlock::Unlocked) {
+                        readEntry(parent, name, std::move(done), true, false);
+                        return;
+                    }
+                    if (outcome == KeyringUnlock::Dismissed)
+                        done({"credential_access_denied", putgd::strings::core::credential_store::couldnt_access_the_system_keychain(), {{"locked", true}}}, {});
+                    else done(fallback, {});
+                });
+                return;
+            }
+            if (again && !locked) {
+                qCInfo(logApp) << "Keychain entry read as missing; reading it again on a new secret-service session";
+                freshSecretSession();
+                readEntry(parent, name, std::move(done), false, false);
+                return;
+            }
         }
-        if (!again) qCInfo(logApp) << "Keychain read on a new secret-service session" << (base->error() ? "still failed" : "succeeded");
-        done(static_cast<QKeychain::ReadPasswordJob*>(base));
+        if (!again) qCInfo(logApp) << "Keychain read on a new secret-service session" << (read->error() ? "still failed" : "succeeded");
+        done(storeError(read->error()), read->error() ? QByteArray{} : read->binaryData());
     });
     job->start();
 }
-Error storeError(QKeychain::Job* job) {
-    if (!job->error()) return {};
+Error storeError(QKeychain::Error error) {
+    if (!error) return {};
     // Backend error strings can contain service details; expose stable categories only.
-    const auto denied = job->error() == QKeychain::AccessDenied || job->error() == QKeychain::AccessDeniedByUser;
+    const auto denied = error == QKeychain::AccessDenied || error == QKeychain::AccessDeniedByUser;
     // An entry that isn't there says so in its details, for a caller that only reads one if it exists.
     // A locked keychain can answer "not found" too, so the message offers both ways out.
-    if (job->error() == QKeychain::EntryNotFound)
+    if (error == QKeychain::EntryNotFound)
         return {"credential_store_unavailable",
                 putgd::strings::core::credential_store::couldnt_find_the_saved_credentials(),
                 QJsonObject{{"missing", true}}};
@@ -103,6 +122,7 @@ QString CredentialStore::cacheKey(const QString& profile, const QJsonObject& ref
 void CredentialStore::remember(const QString& key, Credentials value) {
     QMutexLocker lock(&mutex_);
     value.generation = ++generation_;
+    missing_.remove(key);
     cache_.insert(key, std::move(value));
 }
 void CredentialStore::setSession(const QString& profile, Credentials value) {
@@ -121,6 +141,23 @@ std::optional<Credentials> CredentialStore::cached(const QString& profile, const
     const auto it = cache_.constFind(key);
     if (it == cache_.cend()) return std::nullopt;
     return *it;
+}
+void CredentialStore::setKeychainKnown(std::function<bool(const QString& reference)> known) {
+    QMutexLocker lock(&mutex_);
+    keychainKnown_ = std::move(known);
+}
+QJsonObject CredentialStore::notLoaded(const QString& profile, const QJsonObject& reference) const {
+    std::function<bool(const QString&)> known;
+    QString name;
+    {
+        QMutexLocker lock(&mutex_);
+        const auto key = cacheKey(profile, reference);
+        if (!key.startsWith("keychain:") || cache_.contains(key) || missing_.contains(key) || pendingErases_.value(key) > 0) return {};
+        known = keychainKnown_;
+        name = reference["reference"].toString();
+    }
+    if (known && !known(name)) return {};
+    return {{"reason", "unlock_required"}};
 }
 void CredentialStore::enqueueKeychain(const QString& key, std::function<void(std::function<void()>)> work) {
     keychainQueue_[key].enqueue(std::move(work));
@@ -146,6 +183,7 @@ void CredentialStore::startNextKeychain(const QString& key) {
         guard->startNextKeychain(key);
     });
 }
+bool CredentialStore::keychainLocked() const { return loginKeyringLocked(); }
 void CredentialStore::unlock(const QString& profile, const QJsonObject& reference, std::function<void(Error)> reply) {
     if (reference["mode"] != "keychain" || cacheKey(profile, reference).isEmpty()) {
         reply({"credential_setup_required", putgd::strings::core::credential_store::no_keychain_credentials_are_saved(), {}});
@@ -158,7 +196,8 @@ void CredentialStore::unlock(const QString& profile, const QJsonObject& referenc
         QMutexLocker lock(&mutex_);
         erasedBefore = erased_.value(key);
     }
-    enqueueKeychain(key, [this, name, key, erasedBefore, reply = std::move(reply)](std::function<void()> done) mutable {
+    const bool allowPrompt = allowCollectionUnlock_;
+    enqueueKeychain(key, [this, name, key, erasedBefore, allowPrompt, reply = std::move(reply)](std::function<void()> done) mutable {
         {
             QMutexLocker lock(&mutex_);
             if (erased_.value(key) != erasedBefore) {
@@ -168,18 +207,27 @@ void CredentialStore::unlock(const QString& profile, const QJsonObject& referenc
                 return;
             }
         }
-        readEntry(this, name, [this, reply = std::move(reply), key, erasedBefore, done = std::move(done)](QKeychain::ReadPasswordJob* read) mutable {
+        readEntry(this, name, [this, reply = std::move(reply), key, erasedBefore, done = std::move(done)](Error error, QByteArray data) mutable {
+            // Unlocking it again doesn't help: it has to be entered again. A sign-out meanwhile knows better.
+            // A locked keychain says nothing about its entries: GNOME answers "not found", KDE an empty value.
+            const auto gone = [this, &key, erasedBefore] {
+                if (loginKeyringLocked()) return false;
+                QMutexLocker lock(&mutex_);
+                if (erased_.value(key) == erasedBefore) missing_.insert(key);
+                return true;
+            };
             auto finish = [&reply, &done](Error e) {
                 reply(std::move(e));
                 done();
             };
-            if (auto error = storeError(read)) {
+            if (error) {
+                if (error.details["missing"].toBool()) gone();
                 finish(error);
                 return;
             }
-            auto value = decode(read->binaryData());
-            if (auto error = validCredentials(value)) {
-                finish(error);
+            auto value = decode(data);
+            if (auto invalid = validCredentials(value)) {
+                finish(gone() ? invalid : Error{"credential_access_denied", putgd::strings::core::credential_store::couldnt_access_the_system_keychain(), {}});
                 return;
             }
             {
@@ -193,7 +241,7 @@ void CredentialStore::unlock(const QString& profile, const QJsonObject& referenc
             }
             remember(key, std::move(value));
             finish({});
-        });
+        }, true, allowPrompt);
     });
 }
 void CredentialStore::save(const QString& profile, const QJsonObject& reference, Credentials value, std::function<void(Error)> reply) {
@@ -239,6 +287,7 @@ void CredentialStore::save(const QString& profile, const QJsonObject& reference,
                   {
                       // Erased (a sign-out) while this store was in flight: what it stored is not kept.
                       QMutexLocker lock(&mutex_);
+                      missing_.remove(key);
                       if (erased_.value(key) != erasedBefore) {
                           const bool eraseQueued = pendingErases_.value(key) > 0;
                           lock.unlock();
@@ -322,6 +371,7 @@ void CredentialStore::updateIfGeneration(const QString& profile, const QJsonObje
                   quint64 committedGen = 0;
                   {
                       QMutexLocker lock(&mutex_);
+                      missing_.remove(key);
                       const auto it = cache_.constFind(key);
                       if (erased_.value(key) != erasedBefore || it == cache_.cend() || it->generation != expectedGeneration) {
                           const bool eraseQueued = pendingErases_.value(key) > 0;
@@ -345,14 +395,23 @@ void CredentialStore::updateIfGeneration(const QString& profile, const QJsonObje
 // session (#2305), unless the entry was erased (a sign-out) or its generation changed since the save began.
 void CredentialStore::write(const QString& name, const QByteArray& bytes, const QString& key, quint64 erasedBefore,
                             std::optional<quint64> expectedGeneration, bool again, std::function<void(Error)> reply) {
-    auto* job = new QKeychain::WritePasswordJob("putgd", this);
-    job->setInsecureFallback(false);
-    job->setKey(name);
-    job->setBinaryData(bytes);
-    connect(job, &QKeychain::Job::finished, this, [this, name, bytes, key, erasedBefore, expectedGeneration, again, reply](QKeychain::Job* base) {
+    const bool guardedPrompt = secretServiceAsksForWrite();
+    auto completed = [this, name, bytes, key, erasedBefore, expectedGeneration, again, guardedPrompt,
+                      reply = std::move(reply)](QKeychain::Error error, bool unanswered) {
+        if (guardedPrompt && error == QKeychain::AccessDeniedByUser) {
+            reply({"credential_access_denied", putgd::strings::core::credential_store::keychain_save_cancelled(),
+                   {{"durableWriteCommitted", false}}});
+            return;
+        }
+        // KWallet answers that it stored the login although it stayed locked and kept nothing (#3123).
+        if (!error && (guardedPrompt ? defaultKeyringLocked() : loginKeyringLocked())) {
+            reply({"credential_access_denied", putgd::strings::core::credential_store::couldnt_access_the_system_keychain(), {{"locked", true}}});
+            return;
+        }
         // A denied store is the user's answer: never asked again.
-        if (!again || base->error() != QKeychain::OtherError) {
-            reply(storeError(base));
+        // A failed session still gets one retry (#2305), before a question and after an answered one.
+        if (!again || unanswered || error != QKeychain::OtherError) {
+            reply(storeError(error));
             return;
         }
         {
@@ -376,6 +435,17 @@ void CredentialStore::write(const QString& name, const QByteArray& bytes, const 
         qCInfo(logApp) << "Keychain store refused; storing it again on a new secret-service session";
         freshSecretSession();
         write(name, bytes, key, erasedBefore, expectedGeneration, false, reply);
+    };
+    if (guardedPrompt) {
+        writeSecretServiceEntry(this, name, bytes, std::move(completed));
+        return;
+    }
+    auto* job = new QKeychain::WritePasswordJob("putgd", this);
+    job->setInsecureFallback(false);
+    job->setKey(name);
+    job->setBinaryData(bytes);
+    connect(job, &QKeychain::Job::finished, this, [completed = std::move(completed)](QKeychain::Job* base) {
+        completed(base->error(), false);
     });
     job->start();
 }
@@ -385,30 +455,67 @@ void CredentialStore::erase(const QString& profile, const QJsonObject& reference
         reply({"credential_setup_required", putgd::strings::core::credential_store::no_stored_credentials_are_selected(), {}});
         return;
     }
+    const bool keychain = reference["mode"] == "keychain";
+    if (keychain) {     // before forget(): notLoaded() must not take it for a locked one in between
+        QMutexLocker lock(&mutex_);
+        ++pendingErases_[key];
+    }
     forget(profile, reference);
-    if (reference["mode"] != "keychain") {
+    if (!keychain) {
         reply({});
+        return;
+    }
+    eraseKeychain(key, reference["reference"].toString(), std::move(reply));
+}
+void CredentialStore::eraseEntry(const QString& profile, const QJsonObject& reference, std::function<void(Error)> reply) {
+    const auto key = cacheKey(profile, reference);
+    if (!key.startsWith("keychain:")) {
+        reply({"credential_setup_required", putgd::strings::core::credential_store::no_keychain_credentials_are_saved(), {}});
         return;
     }
     {
         QMutexLocker lock(&mutex_);
         ++pendingErases_[key];
     }
-    const auto name = reference["reference"].toString();
+    eraseKeychain(key, reference["reference"].toString(), std::move(reply));
+}
+void CredentialStore::eraseKeychain(const QString& key, const QString& name, std::function<void(Error)> reply) {
     enqueueKeychain(key, [this, key, name, reply = std::move(reply)](std::function<void()> done) mutable {
-        auto* job = new QKeychain::DeletePasswordJob("putgd", this);
-        job->setInsecureFallback(false);
-        job->setKey(name);
-        connect(job, &QKeychain::Job::finished, this, [this, key, reply = std::move(reply), done = std::move(done)](QKeychain::Job* base) mutable {
+        // REFUSED: the keychain's own error. HIDDEN: it is locked, so the entry is still there.
+        auto ended = [this, key, reply = std::move(reply), done = std::move(done)](Error refused, bool hidden) {
             {
                 QMutexLocker lock(&mutex_);
+                if (missing_.contains(key)) hidden = false;     // it was gone before
+                if (!refused && !hidden) missing_.insert(key);
                 auto it = pendingErases_.find(key);
                 if (it != pendingErases_.end() && --(*it) <= 0) pendingErases_.erase(it);
             }
-            reply(base->error() == QKeychain::EntryNotFound ? Error{} : storeError(base));
+            if (refused) reply(refused);
+            else if (hidden) reply({"credential_access_denied", putgd::strings::core::credential_store::keychain_locked_not_deleted(), {{"locked", true}}});
+            else reply({});
             done();
-        });
-        job->start();
+        };
+        auto remove = [this, name, ended] {
+            auto* job = new QKeychain::DeletePasswordJob("putgd", this);
+            job->setInsecureFallback(false);
+            job->setKey(name);
+            connect(job, &QKeychain::Job::finished, this, [ended](QKeychain::Job* base) {
+                // A refused deletion leaves the entry. So does a locked keychain that hides it, and that one reports no error (#3080).
+                const bool refused = base->error() && base->error() != QKeychain::EntryNotFound;
+                ended(refused ? storeError(base->error()) : Error{}, !refused && loginKeyringLocked());
+            });
+            job->start();
+        };
+        if (!loginKeyringLocked()) {
+            remove();
+            return;
+        }
+        // Deleting from a locked KWallet asks for its password. When that is cancelled, KWallet keeps the login but
+        // not its labels, and it can't be read again (#3080). A read asks the same question and changes nothing.
+        readEntry(this, name, [ended, remove](Error, QByteArray) {
+            if (loginKeyringLocked()) ended({}, true);
+            else remove();
+        }, true, false);
     });
 }
 }

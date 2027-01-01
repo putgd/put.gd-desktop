@@ -59,7 +59,11 @@ capture sends its wheel steps through are vendored the same way:
 `share/doc/putgd/wayland-wlr-virtual-pointer-unstable-v1.xml`, and KWin's `fake-input.xml` from
 plasma-wayland-protocols 1.17.0 (Copyright 2015 Martin Gräßlin, LGPL-2.1-or-later), installed as
 `share/doc/putgd/wayland-fake-input.xml`. The native packages and the AppImage also ship the
-LGPL 2.1 text for that file as `share/doc/putgd/LGPL-2.1.txt`.
+LGPL 2.1 text for that file as `share/doc/putgd/LGPL-2.1.txt`. An area recording on Hyprland
+copies its area through `wlr-screencopy-unstable-v1.xml` from wlr-protocols (last changed in commit
+`a741f0ac5d655338a5100fc34bc8cec87d237346`, Copyright 2018 Simon Ser and 2019 Andri Yngvason,
+MIT-style), vendored unmodified and installed as
+`share/doc/putgd/wayland-wlr-screencopy-unstable-v1.xml`.
 
 The GNOME integration imports the installed Shell/GJS/Mutter APIs; it does not bundle
 a replacement GNOME runtime. The KDE integration links the distro LayerShellQt
@@ -80,7 +84,7 @@ every bundled component with its version, licence, source and files, and
 This inventory records build and package inputs. Actual installed-package notice
 inspection, lifecycle checks and the complete release matrix remain release gates.
 
-The scrolling capture's tracker, `src/core/ScrollTracker.cpp` and `ScrollTracker.h`, ports
+The scrolling capture tracker ports
 the band matcher of wayscrollshot (`https://github.com/jswysnemc/wayscrollshot`,
 `src/stitch/band/`, commit `703474ad7b94a504306d7a93d21668ee162ebf1c`, MIT, Copyright (c) 2025)
 and of mark-shot's `crates/shot-stitch` (`https://github.com/jswysnemc/mark-shot`, commit
@@ -88,8 +92,18 @@ and of mark-shot's `crates/shot-stitch` (`https://github.com/jswysnemc/mark-shot
 row signature by brightness in column bands from 4% to 96% of the width compared with a
 tolerance, the order of candidates by their distance from the expected offset, the motion
 mask that keeps what does not move out of the vote, the fixed header and footer kept once,
-the lookup of a frame inside the image already built and the growth at both ends. Both files
-carry the two copyright lines and the MIT permission notice. `putgd-record` links the tracker,
+the lookup of a frame inside the image already built and the growth at both ends. The port spans
+`ScrollTracker.h`, `ScrollTracker.cpp`, `ScrollFrame.h`, `ScrollSignature.cpp`,
+`ScrollScores.h`, `ScrollScores.cpp`, `ScrollSearch.cpp`, `ScrollChoice.cpp`,
+`ScrollRedraw.cpp`, `ScrollAlignment.cpp`, `ScrollLists.cpp`, `ScrollRepeats.cpp`,
+`ScrollRecovery.cpp`, `ScrollWarnings.cpp`, `ScrollColourCheck.cpp`,
+`ScrollWait.cpp`, `ScrollVideoEdge.cpp`, `ScrollDynamic.cpp`,
+`ScrollLatePictures.cpp`, `ScrollVeil.cpp`, `ScrollLearning.cpp`,
+`ScrollGround.cpp`, `ScrollPinMask.cpp`, `ScrollLoose.cpp`,
+`ScrollPaneHistory.cpp`, `ScrollPaneEdges.cpp`, `ScrollPaneDraw.cpp` and `ScrollStore.h`
+under `src/core/`.
+`ScrollTracker.h` carries both copyright lines and the full MIT permission notice.
+`putgd-record` links the tracker,
 so every package carries the same lines and notice in `scroll-tracker-LICENSE` (the AppImage's
 notices list it as a component embedded in put.gd), and the DEB and RPM packages' `runtime-notices.txt` too.
 

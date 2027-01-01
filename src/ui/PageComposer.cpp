@@ -209,7 +209,7 @@ class NoteLine final:public QWidget {
 public:
  NoteLine(const PageComposer::Line& line,QWidget* parent):QWidget(parent){
   setObjectName("pageNote");grid_=new QGridLayout(this);grid_->setContentsMargins(0,0,0,0);grid_->setHorizontalSpacing(space(Space::s));grid_->setVerticalSpacing(space(Space::xs));
-  text_=Ui::label(line.text,line.body?"body":"secondary",this);text_->setObjectName("pageNoteText");text_->setTextFormat(Qt::PlainText);text_->setWordWrap(true);text_->setAlignment(Qt::AlignLeft|Qt::AlignTop);
+  text_=Ui::label(line.text,"secondary",this);text_->setObjectName("pageNoteText");text_->setTextFormat(Qt::PlainText);text_->setWordWrap(true);text_->setAlignment(Qt::AlignLeft|Qt::AlignTop);
   if(!line.actionLabel.isEmpty()){
    button_=new QPushButton(line.actionLabel,this);button_->setObjectName("pageNoteAction");Ui::role(button_,"textAction");button_->setProperty("uiFlush",true);button_->setAutoDefault(false);
    // The action is exactly one text line tall, so it sits on the note's line.
@@ -400,9 +400,9 @@ protected:
   const auto& rows=composer_->rowWidgets_;const int at=target_<rows.size()?rows[target_]->y():(rows.isEmpty()?0:rows.last()->geometry().bottom()+1);
   const int thick=std::max(2,Ui::scaled(2));line_->setGeometry(space(Space::m),std::max(0,at-thick/2),width()-2*space(Space::m),thick);
   line_->show();line_->raise();
-  // Near the visible edges the list scrolls while the drag waits there.
-  const auto inView=composer_->scroll_->viewport()->mapFrom(this,QPoint(0,y));const int edge=Ui::scaled(32),h=composer_->scroll_->viewport()->height();
-  step_=inView.y()<edge?-Ui::scaled(12):inView.y()>h-edge?Ui::scaled(12):0;if(step_)scroll_.start();else scroll_.stop();
+  // Near the visible edges the list scrolls, whether the drag waits there or keeps moving.
+  const auto inView=mapTo(composer_->scroll_->viewport(),QPoint(0,y));const int edge=Ui::scaled(32),h=composer_->scroll_->viewport()->height();
+  step_=inView.y()<edge?-Ui::scaled(12):inView.y()>h-edge?Ui::scaled(12):0;if(!step_)scroll_.stop();else if(!scroll_.isActive())scroll_.start();
  }
  void dragLeaveEvent(QDragLeaveEvent*)override{line_->hide();scroll_.stop();}
  void dropEvent(QDropEvent* e)override{
@@ -486,7 +486,12 @@ PageComposer::PageComposer(UiSession& session,QWidget* parent):QWidget(parent,Qt
  connect(&session_,&UiSession::pageDraftChanged,this,[this]{
   // Read at once: the person's unsaved edits ride on whatever it brings. A window that hasn't read the draft yet (its
   // first read failed) reads it now (#2179 Sol S34).
-  if(!loaded_){if(isVisible())load();return;}if(session_.pageDraft().value("revision").toInteger(-1)==revision_)return;load();
+  if(!loaded_){if(isVisible())load();return;}// News of an older draft than this one brings nothing (#4502).
+  if(session_.pageDraft().value("revision").toInteger(-1)<=revision_)return;
+  // Most likely this window's own save, whose answer brings that revision. Reading the draft now would turn Share off
+  // for a moment, and a click on it that caused the save would be lost (#4502). saved() looks again.
+  if(saving_){movedWhileSaving_=true;return;}
+  load();
  });
  // The destination's check and the passphrase follow live: a passed Test or an unlock enables Share without reopening.
  for(auto signal:{&UiSession::destinationStatusChanged,&UiSession::credentialsChanged})connect(&session_,signal,this,[this]{if(isVisible())load();});
@@ -789,7 +794,6 @@ QString PageComposer::destinationName(const QJsonObject& d)const{
  const auto label=d.value("label").toString();const auto kind=service(d.value("provider").toString());
  if(label.isEmpty())return kind;if(kind.isEmpty()||label==kind||label.endsWith("("+kind+")"))return label;return label+" ("+kind+")";
 }
-qint64 PageComposer::bundleBytes(const QString& title,const QJsonArray& draftRows){return localBundleBytes(title,draftRows,{});}
 encrypt::PageManifest PageComposer::manifest(const QString& title,const QJsonArray& draftRows,const QJsonArray& resolved){
  // The manifest as the resident will build it: the uploaded name and the title as a page carries them (PageBundle.h).
  encrypt::PageManifest out;out.title=encrypt::pageTitle(title);
@@ -802,7 +806,6 @@ qint64 PageComposer::localBundleBytes(const QString& title,const QJsonArray& dra
  return encrypt::pageBundleBytes(encrypt::encodePageManifest(page).size(),sizes);
 }
 qint64 PageComposer::manifestBytes()const{return encrypt::encodePageManifest(manifest(draft_.value("title").toString(),draft_.value("rows").toArray(),rows_)).size();}
-qint64 PageComposer::contentBytes()const{qint64 sum=0;for(const auto& v:draft_.value("rows").toArray())sum+=v.toObject().value("bytes").toInteger();return sum;}
 QJsonArray PageComposer::countedRows(QJsonArray* resolved)const{
  // The rows the page would hold: a row with no copy left can't, so its size is not in the total.
  QJsonArray rows,kept;const auto all=draft_.value("rows").toArray();
@@ -835,7 +838,7 @@ void PageComposer::updateLines(){
   // Each suggestion is checked against the whole bundle without it (its manifest entry goes too), so it really fits.
   QJsonArray counted;const auto keep=countedRows(&counted);const auto title=draft_.value("title").toString();const qint64 total=localBundleBytes(title,keep,counted);
   const qint64 textOnly=dest.value("textOnlyLimitBytes").toInteger();const qint64 limit=textOnly>0?std::min(limitBytes,bundleWithin(title,textOnly,encryptOn())):limitBytes;
-  const auto previousOver=overRows_;overRows_.clear();
+  overRows_.clear();
   if(!keep.isEmpty()&&total>limit){
    QList<int> draftIndex;const auto all=draft_.value("rows").toArray();for(int i=0;i<all.size();++i)if(rows_.at(i).toObject().value("available").toBool(true))draftIndex<<i;
    const auto without=[&](const QSet<int>& out){QJsonArray r,c;for(int i=0;i<keep.size();++i)if(!out.contains(i)){r.append(keep.at(i));c.append(counted.at(i));}return localBundleBytes(title,r,c);};
@@ -876,14 +879,13 @@ void PageComposer::updateLines(){
    blocking_<<line;
    }
   }
-  Q_UNUSED(previousOver);
   // The suggested rows' sizes read in the danger colour while the line shows; the accent wash stays for rows just added.
   for(int i=0;i<rowWidgets_.size();++i)rowWidgets_[i]->setSuggested(overRows_.contains(i));
   int missing=0;for(const auto& v:rows_)if(!v.toObject().value("available").toBool(true))++missing;
   if(missing>0)blocking_<<Line{putgd::strings::ui::page_composer::missing_no_copy(missing),"removeUnavailable",putgd::strings::ui::page_composer::remove_missing(missing)};
   if(!rows.isEmpty()&&manifestBytes()>manifestLimit)blocking_<<Line{putgd::strings::ui::page_composer::too_long()};
   // Notes: sharing facts first, one per fact, only while true. What the link opens to comes first, while there is
-  // something to open; then where the page goes when it isn't the default, and what can't be undone there, in body text.
+  // something to open; then where the page goes when it isn't the default, and what can't be undone there.
   // Two treatments only: muted facts, and warnings with the alert glyph (where the page goes instead, what can't be
   // undone there, private items on a plain page).
   const auto fact=[](const QString& text,bool warning){Line line{text,{},{},false,false};line.warning=warning;return line;};
@@ -918,7 +920,7 @@ void PageComposer::updateLines(){
  if(!status_.isEmpty()){if(statusError_)blocking_<<Line{status_,{},{},true,false};else notes_<<Line{status_,{},{},false,false};}
  // Rebuild the two areas, only when what they say changed: a background save or re-read that changes nothing leaves
  // the widgets (and focus on a reason's button) as they are.
- const auto signature=[](const QList<Line>& list){QStringList out;for(const auto& l:list)out<<QStringList{l.text,l.action,l.actionLabel,l.actionName,QString::number(l.error),QString::number(l.blocks),QString::number(l.warning),QString::number(l.body)}.join(QChar(0x1f));return out.join(QChar(0x1e));};
+ const auto signature=[](const QList<Line>& list){QStringList out;for(const auto& l:list)out<<QStringList{l.text,l.action,l.actionLabel,l.actionName,QString::number(l.error),QString::number(l.blocks),QString::number(l.warning)}.join(QChar(0x1f));return out.join(QChar(0x1e));};
  if(const auto shown=signature(blocking_)+QChar(0x1d)+signature(notes_);shown==linesShown_){fitNotes();return;}else linesShown_=shown;
  while(auto* item=blockingLayout_->takeAt(0)){if(auto* w=item->widget()){for(auto* b:w->findChildren<QPushButton*>())b->setProperty("deleting",true);w->deleteLater();}delete item;}
  // One Open Destinations for every reason about the destination. A single reason carries it on its own line; with
@@ -1241,6 +1243,8 @@ void PageComposer::saved(quint64 count,Error error,const QJsonObject& answer){
   // Edits made while this save was on its way go next.
   if(!saving_&&!saveDelay_->isActive()&&(dirty_||pendingEdits()))save();else{updateLines();updateBand();}
  }
+ // The draft moved while the save was on its way, and not by the save alone: read what it is now.
+ if(!saving_&&std::exchange(movedWhileSaving_,false)&&session_.pageDraft().value("revision").toInteger(-1)>revision_)load();
  // Waiting work (Share, an agent's command) hears a failed save at once; otherwise once every edit is saved.
  // A conflict fails it too: what the window showed was never saved, so Share must not go ahead with the
  // resident's draft (#2179 council: content the user never reviewed).

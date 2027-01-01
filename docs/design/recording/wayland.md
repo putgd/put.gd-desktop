@@ -15,9 +15,34 @@ reports it as `acquisition`:
   (version 3 or later) on a Plasma session. `kdeScreencast {available,
   version, outputs:[{name, logical}]}` carries the facts. A monitor or
   `desktop` target streams the named output (the first output when the
-  identity is empty) and a `region` with a rectangle streams that logical
-  rectangle (`stream_region`) with an odd width or height rounded down to
-  even, so no crop is needed. KWin only
+  identity is empty) at the output's current physical `wl_output` mode
+  (transposed when rotated 90° or 270°, with any odd physical axis cropped to
+  even, [#3518](https://github.com/putgd/put.gd-desktop/issues/3518)); if no
+  mode of at least 2 px per axis was reported, it falls back to the logical
+  even size. A `region` with a rectangle streams in physical pixels
+  ([#3455](https://github.com/putgd/put.gd-desktop/issues/3455)): for a region
+  inside one output it requests a non-resampling aligned `stream_region` (or
+  falls back to `stream_output` only when no such rectangle fits inside the
+  output, which can happen when a selection is pinned to output edges that fall
+  between physical pixels, such as a whole output at a non-whole origin,
+  [#3453](https://github.com/putgd/put.gd-desktop/pull/3453)) and crops
+  (`videocrop`) strictly back to the selected physical rectangle with any odd
+  physical axis rounded down to even; otherwise (spanning outputs, or on
+  version 5 or later an output below 100% or overlapped by a higher-scale
+  output) it falls back to an unaligned `stream_region` at the highest
+  intersecting output's scale (at least 1.0, cropped to even when needed). For
+  both output and region targets, the ready ring, dimming and the control bar
+  stay in logical coordinates while the ready layout carries `stream` (the
+  predicted physical stream size) and `canvas`, exports and click mapping use
+  the even physical pixels. If the even
+  physical canvas would be under 2 px, preparation fails with
+  `recording_target` ("The selected region is too small to record"). If
+  PipeWire delivers a first frame whose size differs from the predicted
+  physical stream size, the pipeline stops at once without trying other
+  encoders and fails with `recording_failed` and
+  `details.reason: stream_size_mismatch` ("The screen stream changed size and
+  no longer matches the selected region") so the fixed crop cannot include
+  pixels outside the selection. KWin only
   advertises the protocol to executables whose application desktop entry
   lists it in `X-KDE-Wayland-Interfaces`; packaging installs
   `putgd-record.desktop` with `Exec=<bindir>/putgd-record` for that, the
@@ -27,7 +52,7 @@ reports it as `acquisition`:
   session (`mutterScreenCast {available, service}`). A monitor or `desktop`
   target calls `RecordMonitor` with the Qt screen's connector name (the
   primary screen when the identity is empty), a `region` with a rectangle
-  calls `RecordArea` with the same even-size rounding;
+  calls `RecordArea` with an odd width or height rounded down to even;
   `PipeWireStreamAdded` delivers the node. The service
   answers session clients on the GNOME desktops tested; where it refuses,
   the error is reported and the portal remains the way to share.
@@ -70,7 +95,22 @@ reports it as `acquisition`:
   never a chooser. Monitor streams the named output; `desktop` only with one
   output (with several, `targets` leaves it out and `targetReasons.desktop` says why);
   a `region` is cropped (`videocrop`, native pixels) from the output it lies
-  on, and one spanning outputs is `recording_unsupported`. `window` takes an
+  on, and one spanning outputs is `recording_unsupported`. On Hyprland, when a
+  `region` is a strict sub-area of an unscaled (`scale = 1`, mode pixels equal
+  to logical size), unrotated (`WL_OUTPUT_TRANSFORM_NORMAL`) output and the
+  compositor offers `zwlr_screencopy_manager_v1` v3+, `ImageCopySource` copies
+  only that area through `capture_output_region` (`copy` for the first frame
+  and `copy_with_damage` afterwards, turning `y_invert` frames upright before
+  `appsrc` and watching `wl_registry.global_remove` to report `source_lost` if
+  the output goes away; #3505). `open()` probes one copy before committing and
+  falls back silently to `ext-image-copy-capture` if area copying is
+  unavailable, offers no usable format/size, or fails; after start, area copies
+  that keep failing for 2 s or an unusable later offer end the capture with
+  `source_lost`. Click highlights on
+  Hyprland come from `hyprland-mouse-binds` in desktop coordinates, so the
+  compositor keeps painting the cursor and area copying stays active when click
+  highlights are enabled. Whole-monitor, desktop, window, scaled, rotated, and
+  non-Hyprland recordings remain on `ext-image-copy-capture`. `window` takes an
   identity from `recording.windows` (ext toplevel identifiers, no rect), or
   the window active at `prepare` when empty, resolved by the resident; `targets` lists it only where the toplevel capture source exists
   (labwc 0.20, Mir 2.29). A window that changes size is scaled with borders
@@ -98,7 +138,17 @@ Cancelling a picker ends the operation as `cancelled`. Cancel, discard, Stop,
 an automatic stop and a capture failure close the stream (`Session.Close`,
 `Session.Stop` or the protocol's `close`), which ends the share. After a stop
 the close is sent before review opens, without waiting for the compositor's
-reply.
+reply. Conversely, on the PipeWire paths, when the desktop ends a live
+screen-cast session itself (Mutter's `Session.Closed`, KWin's `closed` event,
+or `org.freedesktop.portal.Session.Closed`, for example from GNOME's Stop
+Screen Sharing indicator), a running or paused recording of any target
+(`region`, `monitor`, `desktop` or `window`) stops cleanly into review with
+`stopReason: target_closed` and keeps the clip so far; a session still in
+`ready` or `starting` fails with `recording_target_closed` and a plain
+message (#4097). (`wlr-capture` keeps `source_lost` when a non-window output
+goes away.) Except when the recorded window closed, the review, a
+notification and `stopDetails` say that the desktop no longer shared the screen,
+for example because the display went off (#4604).
 `tests/unit` covers the portal stream
 demarshalling; the PipeWire paths are exercised on the Fedora GNOME and Debian
 KDE desktops and `wlr-capture` on the Fedora 45 and Ubuntu Budgie 26.04 goldens.
@@ -118,7 +168,8 @@ once with `recording_start_failed` and `details.reason: pipewire_unreachable`
 ("PipeWire is not running, so the screen could not be recorded"). A window
 source that can't be reopened stops the capture with `stopReason: source_lost`;
 the clip so far goes to review when that stop finishes it, and the session
-fails if it doesn't. Scrolling capture's frame source still lets `pipewiresrc`
+fails if it doesn't. When the stream of a screen or region fails and the desktop
+didn't close it, the clip is kept the same way, with `stopReason: error`. Scrolling capture's frame source still lets `pipewiresrc`
 connect on its own; its helper is ended whenever a command misses its deadline.
 
 A PipeWire restart while the source starts removes the stream the compositor
@@ -185,7 +236,13 @@ nothing in the clip. A resize changes the stream: KWin renegotiates its size,
 and Mutter draws the window into a larger fixed buffer and names its place in
 each frame's PipeWire crop region, which the pipeline applies with a runtime
 `videocrop`. Every frame is then scaled, letterboxed, into the canvas taken
-from the window's size at `prepare` (at its output's scale), so the encoder
+from the window's size at `prepare` (at its output's scale — on Plasma, inferred
+from the hosting output's `wl_output` mode and `xdg_output` logical size,
+preferring the output containing the window's center and otherwise the largest
+overlap, and falling back to `QScreen::devicePixelRatio()` when no usable mode
+is reported, so fractional scales record at native physical pixels instead of
+Qt's integer-ceiling 2× scale,
+[#3525](https://github.com/putgd/put.gd-desktop/issues/3525)), so the encoder
 never sees a size change. `pipewiresrc` before 1.5 (Debian 13 ships 1.4.2)
 forgets its negotiated caps and fails KWin's renegotiation with `unhandled
 format`; the helper drops that source's EOS, reopens a new `pipewiresrc` on the
@@ -195,13 +252,14 @@ A covered window keeps recording its own live content, and so does a
 minimized one: KWin 6.3, 6.6 and 6.8 and Mutter (GNOME 50) all keep rendering
 the window for its stream. The pointer is embedded while it is over the window.
 KWin 6.6 and later include the server-side title bar in a window stream, KWin
-6.3 does not; a client-side decoration is part of the window everywhere. When
-the window closes, KWin sends the stream's `closed` event and Mutter its
-session's `Closed` signal: a running capture stops into review with
+6.3 does not; a client-side decoration is part of the window everywhere. When the window closes, KWin sends the stream's `closed` event and Mutter its
+session's `Closed` signal: a running or paused capture stops into review with
 `stopReason: target_closed` and the clip so far (0.12–0.24 s after the window
-closed), and a ready session that never recorded fails
-`recording_target_closed`. A source that cannot be reopened stops with
-`stopReason: source_lost`, and goes to review if that stop finishes the clip.
+closed), and a ready or starting session that never recorded fails
+`recording_target_closed`. The same path handles the desktop ending a
+PipeWire `region`, `monitor` or `desktop` screen-cast session (#4097). A
+source that cannot be reopened stops with `stopReason: source_lost`, and goes
+to review if that stop finishes the clip.
 
 Acceptance on Kubuntu 26.04 (KWin 6.6.6), Debian 13 (KWin 6.3.6), Aurora
 (KWin 6.8.2), Fedora 44 (GNOME 50.6) and Ubuntu 26.04 (GNOME 50.1, VM) with
@@ -218,8 +276,11 @@ header (CLOCK_MONOTONIC: Mutter's paint time, KWin's previous output
 presentation). As a live `GstBaseSrc` it shifts every one of them by the first
 frame's arrival delay and waits on the clock for faster frames, so before
 #86 the whole video track was late by whatever the first frame waited (0 to
-90 ms on Plasma, different every recording). The helper now uses a private
-`pipewiresrc` subclass without those sync times, runs the pipeline on the
+90 ms on Plasma, different every recording). The helper now uses a shared
+private `pipewiresrc` subclass (`putgdpipewiresrc`, `src/record/PipeWireSource.*`,
+also used by scrolling capture's `FrameTap`,
+[#3655](https://github.com/putgd/put.gd-desktop/issues/3655)) without those sync
+times, runs the recording pipeline on the
 monotonic system clock (pulsesrc slaves to it) and stamps each frame when it
 reaches the pipeline, as `ximagesrc` stamps a frame when it reads it. Arrival
 rather than the header time is deliberate: KWin's header time runs about 40 ms
@@ -255,10 +316,23 @@ lateness of video and audio at their encoders, the age of the compositor
 frame times (min/mean/max), and `frames: N reached the video encoder, M
 leaked at the capture queue`.
 
-The stamping probe copies each PipeWire frame out on the source thread, so the
-compositor's stream buffers (KWin offers 2–4) return at once instead of
-waiting in the capture queue and the converter; a compositor skips a frame
-whenever none is free (#6). KWin 6.7's screencast throttle runs only when
+A compositor has only a few stream buffers (KWin offers 2–4) and skips a frame
+whenever none is free (#6). So a recording's `pipewiresrc` has
+`always-copy=true` (#3745): it copies each frame, and the buffer goes back
+before the next one is read. The stamping probe copies the frame once more on
+the source thread, because the element shares its own copy with its keepalive.
+
+Without `always-copy` the element holds the compositor's last buffer until the
+next frame, for that keepalive. On a busy computer KWin can send the buffer a
+second time while it is held; `pipewiresrc` then drops the delivery ("buffer
+was not recycled") without giving the buffer back, and PipeWire's shared busy
+count for it never returns to zero, so KWin can't use it again. The stream that
+showed this had three buffers. After two were lost this way and the third was
+held, the picture stopped for good while the sound went on. CI checks that the
+plugin holds no buffer once the source rests
+(`tests/native/pipewire/run_buffers.sh`).
+
+KWin 6.7's screencast throttle runs only when
 the negotiated `max_framerate` is non-zero, with an integer-millisecond
 interval stamped after its synchronous readback, which stretched every
 interval to about 20 ms (48 records per second, 31 distinct frames in the
@@ -296,8 +370,9 @@ share was ever opened.
 - **KDE Plasma**: the helper itself shows the layer-shell screenshot selector
   (`LayerShellRegionOverlay`, the same class `putgd-region` runs), which reports
   a logical rectangle only after KWin has rendered its surfaces transparent
-  and unmapped them; then `stream_region` (or the portal plus `videocrop`)
-  starts for that rectangle, even-sized as above. The helper sends `selecting` while it is
+  and unmapped them; then `kde-screencast` (physical-pixel `stream_region` or
+  `stream_output` plus `videocrop` as above, or the portal plus `videocrop`)
+  starts for that rectangle. The helper sends `selecting` while it is
   open.
 - **GNOME**: clients cannot place surfaces, so the resident asks the put.gd
   Shell extension (recording protocol 1, `SelectArea`) for the rectangle with
@@ -342,7 +417,10 @@ allows them:
   the area, onto another monitor, or, failing all, inside the corner. The
   extension follows the bar window's size changes and places it again with
   that first decision, so a widened bar stays on its monitor and its cutout
-  follows. A bar left
+  follows. A bar someone moved (**Super** and drag) keeps that place, anchored by its
+  right edge and whole on its monitor, as on X11. Only a bar that belongs outside the area
+  goes back to its automatic place, when it was left on the area or grew onto it (#2984). While the bar is hidden its place is
+  dimmed like the rest (#3096). A bar left
   inside makes the resident report `handle` and send the helper
   `overlay {handle: true}`: from Record on the bar is the dot-and-Stop handle,
   which the extension keeps in the corner.

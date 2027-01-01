@@ -3,14 +3,13 @@
 #include <QJsonObject>
 #include <QString>
 #include <functional>
-#include "putgd/strings/resident.h"
 
 namespace putgd {
 namespace scroll {
 // The production helper's reply deadlines (ScrollHelperBackend). A session
 // client waits past them (LocalServer::replyDeadlineMs), so the resident's own
 // answer always reaches the caller.
-inline constexpr int helperStartupMs = 10000, helperCommandMs = 15000, helperStopMs = 2 * helperCommandMs;
+inline constexpr int helperStartupMs = 10000, helperProbeMs = 30000, helperCommandMs = 15000, helperStopMs = 2 * helperCommandMs;
 // A capture has no time limit of its own: one that nobody touches (no frame
 // placed with movement, no command) for this long ends as Done, the image kept.
 inline constexpr int idleLimitMs = 600000;
@@ -31,23 +30,25 @@ public:
     // frame_source_unavailable, region_unavailable. The helper backend adds
     // message? (why, for details) and selection: "helper"|"shell"|"none" (who
     // selects the region here), and before its first probe has answered the
-    // reasons scroll_not_probed, scroll_probe_pending and scroll_probe_failed.
-    // These probe states are transient: refresh before deciding availability
-    // and do not present them as a permanent desktop failure.
+    // reasons scroll_not_probed, scroll_probe_pending, scroll_probe_failed and
+    // scroll_probe_timeout. These probe states are transient: refresh before
+    // deciding availability and do not present them as a permanent desktop failure.
     virtual QJsonObject capabilities() const = 0;
     // Makes capabilities() current (a lazy helper probe); never starts capture.
-    virtual void refreshCapabilities(std::function<void()> done) { done(); }
+    virtual void refreshCapabilities(std::function<void()> done, bool retryProbeError = true) { Q_UNUSED(retryProbeError); done(); }
     // Unsolicited events, each {"id", "event", ...}:
     //   selected  {rect: [x, y, w, h]}                    the user finished the drag
     //   progress  {state: "waiting"|"following"|"lost"|"scrollingToTop"|"autoScrolling"|"paused"|"resuming",
     //              driver: "user"|"putgd", paused, pausedBy?: "pointer"|"pointer_unavailable"|"scrolled"|"lost"|"no_movement",
-    //              height, placed, skipped, steps, pixelsPerNotch}
+    //              lostBy?: "video", height, placed, skipped, steps, pixelsPerNotch}
     //             driver: who turns the page now (#1515); paused: auto-scroll
     //             handed the wheel back by itself, pausedBy why (#1514).
+    //             lostBy: only while state is lost, and only where put.gd knows
+    //             why: a playing video fills the first screen (#3674).
     //   finished  {path, bytes, sha256, width, height,
     //              endReason: "end_of_content"|"top_not_reached"|"height_cap"|"done"|"lost_track",
     //              truncated, appliedMaxHeight, topReached?: false, note?,
-    //              scrolledBy: "user"|"putgd"|"both"|"none", framesPlaced, framesSkipped, endedLost, reachedEnd, foundAgain,
+    //              scrolledBy: "user"|"putgd"|"both"|"none", framesPlaced, framesSkipped, endedLost, lostBy?: "video", reachedEnd, foundAgain, mismatched?, orderUnsure?,
     //              stats: {steps, pixelsPerNotch, lowConfidenceSteps, elapsedMs, frames, recovered, pinnedRegions, framesPerSecond,
     //                      sourceRate?: {asked, atEnd, delivered, fallback?, atAsked?, fallbackWindows?}}}
     //             sourceRate: a source that grabs at a fixed rate (X11) only:
@@ -63,12 +64,22 @@ public:
     //             to the top (fromTop) could not prove the top. done: finished
     //             (Done, stop, the hotkey, Esc, the idle bound, or auto-scroll
     //             at the end after skipped frames) and whole as far as it was
-    //             scrolled. lost_track: finished while the tracker was lost.
+    //             scrolled. lost_track: finished while the tracker was lost;
+    //             lostBy as in progress.
     //             truncated is height_cap, lost_track and top_not_reached.
     //             foundAgain: times the tracker lost the page while the user
     //             turned it and found its place again (rows may be missing
     //             there); the service says so in the note and a notice, and
     //             the end reason stays.
+    //             mismatched: frames that did not show what the image holds
+    //             at their place (or a wrong-colour fill where the page changed
+    //             background colour, #3719/#3657), a whole number, 0 when
+    //             missing. Above 0 parts of the image may be missing or
+    //             repeated (#2828, #2819); said the same way, and the end
+    //             reason stays.
+    //             orderUnsure: frames that may belong on the other side of the
+    //             one before, a whole number, 0 when missing. Above 0 parts of
+    //             the image may be in the wrong order (#2804); said the same way.
     //   cancelled {}                                      Cancel on the bar, Esc in the selector, or a
     //                                                     stop before the first frame was stitched
     //   failed    {error: {code, message, details}}
@@ -125,7 +136,7 @@ public:
     void control(const QString&, const QString&, const QJsonObject&, Reply reply) override { reply(unavailable(), {}); }
     void discard(const QString&) override {}
 private:
-    Error unavailable() const { return {"scroll_unavailable", putgd::strings::resident::scroll_backend::scrolling_capture_is_not_available(), {{"reason", reason_}}}; }
+    Error unavailable() const;
     QString reason_;
 };
 }

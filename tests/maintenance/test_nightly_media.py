@@ -13,13 +13,24 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.lab import nightly_media as m, nightly_raw as raw
-
 try:
     from PIL import Image
 except ImportError:
     Image = None
+
+
+def setUpModule():
+    # The lab contract runner stages this suite in the verified harness.
+    # Never borrow a worker or controller from another checkout on sys.path.
+    global m, raw
+    root = Path(__file__).resolve().parents[2]
+    lab = root / 'tools/lab'
+    if not all((lab / name).is_file() for name in ('nightly_media.py', 'nightly_raw.py')):
+        raise RuntimeError('Run this suite with python3 tools/ci/contracts.py lab --harness PATH_TO_PIN')
+    sys.path.insert(0, str(root))
+    from tools.lab import nightly_media as m, nightly_raw as raw
+    if any(Path(module.__file__).resolve().parent != lab for module in (m, raw, raw.archive)):
+        raise RuntimeError('Expected raw evidence helpers from the staged harness')
 
 
 class Objects:
@@ -143,6 +154,33 @@ class Media(unittest.TestCase):
             mixed = audio.read_bytes()
             m.movie(mixed, self.proof(mixed,motionVerified=True), {m.digest(mixed):dict(self.ref,frames=frames)})
         self.roundtrip(data)
+
+    def test_ffmpeg_version_once_or_the_same_twice(self):
+        # ffprobe's and ffmpeg's answers are made up here, so that this needs neither, nor ffmpeg 9 (#3648).
+        pictures = [bytes([value])*(640*320*3) for value in (1, 2)]
+        data = b'synthetic container'
+        refs = {m.digest(data):dict(self.ref, frames=[m.digest(p) for p in pictures])}
+
+        def movie(encoder):
+            info = dict(chapters=[], format=dict(tags=dict(major_brand='isom', minor_version='512',
+                            compatible_brands='isomiso2avc1mp41', encoder=encoder)),
+                        streams=[dict(codec_type='video', codec_name='h264', width=640, height=320, nb_frames='2',
+                                      disposition=dict(attached_pic=0),
+                                      tags=dict(language='und', handler_name='VideoHandler'))])
+            with patch.object(m.subprocess, 'check_output', return_value=json.dumps(info).encode()), \
+                    patch.object(m.subprocess, 'Popen') as popen:
+                process = popen.return_value.__enter__.return_value
+                process.stdout, process.wait.return_value = io.BytesIO(b''.join(pictures)), 0
+                m.movie(data, self.proof(data, motionVerified=True), refs)
+
+        one = 'Lavf63.1.103'
+        for good in (one, one+';'+one):
+            with self.subTest(good):
+                movie(good)
+        for bad in (one+';Lavf63.1.104', one+';Lavf63.1.1', one+';Lavf63.1.1030', ';'.join([one]*3), one+';', ';'+one,
+                    one+one, one+'; '+one, one+';canary password', 'canary password', ''):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                movie(bad)
 
     def test_plan_isolates_held_rows_and_refuses_public_modes(self):
         first, second = (self.root/'ne/12345678'/x for x in ('one','two'))

@@ -60,7 +60,8 @@ put.gd runs on x86_64 Linux. The installer picks the package for your distributi
 checksums, then installed, and it adds the signed update repository. On Arch, pacman
 installs it from the signed put.gd repository. On other distributions, Atomic systems, or
 Arch derivatives with a different OpenSSL, it installs the self-updating AppImage after
-checking its checksum:
+checking its checksum. The Hannah Montana Linux v26 live ISO needs an extra step.
+See [Install on Hannah Montana Linux v26](docs/user/user-guide.md#install-on-hannah-montana-linux-v26).
 
 ```sh
 curl -fsSL https://app.put.gd/install | sh
@@ -198,7 +199,7 @@ gives AI agents the same controls.
 | | |
 | --- | --- |
 | **Desktops** | [Cinnamon](https://app.put.gd/userguide/desktops.html#cinnamon), [GNOME 50 and 51](https://app.put.gd/userguide/desktops.html#gnome), [KDE Plasma](https://app.put.gd/userguide/desktops.html#kde-plasma), [Budgie](https://app.put.gd/userguide/desktops.html#budgie), [Hyprland](https://app.put.gd/userguide/desktops.html#hyprland) (tested on Omarchy and NixOS) |
-| **Packages** | Signed `apt` repos for Ubuntu 24.04 and 26.04, Linux Mint 22 and Debian 13 (DEB). Signed `dnf` repos for Fedora 44 and 45 (RPM). Signed `pacman` repo for Arch and Arch-based distributions. Nix flake for NixOS. Self-updating AppImage for distributions with glibc 2.39 or newer and FUSE. x86_64 only. |
+| **Packages** | Signed `apt` repos for Ubuntu 24.04 and 26.04, Linux Mint 22 and Debian 13 (DEB). [Hannah Montana Linux v26](docs/user/user-guide.md#install-on-hannah-montana-linux-v26) uses the Debian 13 DEB or the AppImage. Signed `dnf` repos for Fedora 44 and 45 (RPM). Signed `pacman` repo for Arch and Arch-based distributions. Nix flake for NixOS. Self-updating AppImage for distributions with glibc 2.39 or newer and FUSE. x86_64 only. |
 | **Storage** | [Amazon S3 and S3-compatible servers](https://app.put.gd/userguide/destinations-s3.html#s3-compatible-services) (such as Garage), [Backblaze B2](https://app.put.gd/userguide/destinations-b2.html), [Cloudflare R2](https://app.put.gd/userguide/destinations-r2.html), [Google Cloud Storage](docs/user/gcs.md), [Nextcloud](https://app.put.gd/userguide/destinations-nextcloud.html#nextcloud), [Proton Drive](https://app.put.gd/userguide/destinations-proton.html) (experimental, links open a share page), [SFTP](https://app.put.gd/userguide/destinations-sftp.html) (using your OpenSSH client), [WebDAV](https://app.put.gd/userguide/destinations-nextcloud.html#webdav), and [custom HTTP uploaders](https://app.put.gd/userguide/destinations-custom.html) (ShareX `.sxcu`, tested with Zipline, Chibisafe and XBackBone) |
 
 [Your desktop](https://app.put.gd/userguide/desktops.html) says what put.gd can and can't do on each one.
@@ -214,6 +215,15 @@ gives AI agents the same controls.
   (or in memory for the current session), never in its config files. SFTP uses your own SSH
   keys and agent and never changes your `~/.ssh` files.
 - put.gd checks app.put.gd for updates once a day. You can turn that off.
+
+## Contributing
+
+This repository contains the Linux app, its unit and integration tests, CI, UI catalog
+and [product documentation](docs/README.md). To check a change, follow the
+[lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md) for builds and desktop checks in Kubernetes.
+See [available workloads](https://github.com/putgd/lab/blob/main/docs/workloads.md) for coverage and gaps.
+The [test harness](https://github.com/putgd/test-harness/blob/trunk/docs/testing/README.md) defines the desktop checks and acceptance criteria.
+[put.gd-evidence](https://github.com/putgd/put.gd-evidence) holds the results.
 
 ## More
 

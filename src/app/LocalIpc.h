@@ -24,7 +24,8 @@ LocalActivation activateLocalSession(const QString& path,const QByteArray& reque
 // that never came leaves the request's outcome unknown. errorCode is one of
 // activation_timeout, transport_failed, response_too_large, invalid_response.
 struct LocalExchange { bool connected=false; bool sent=false; QByteArray response; QString errorCode; };
-LocalExchange exchangeLocalSession(const QString& path,const QByteArray& request,int deadlineMs,qsizetype maximumResponse);
+LocalExchange exchangeLocalSession(const QString& path,const QByteArray& request,int deadlineMs,qsizetype maximumResponse,
+                                   const std::function<bool(const LocalPeer&)>& admit={});
 class LocalIpcConnection final : public QObject {
  Q_OBJECT
 public:
@@ -50,6 +51,9 @@ public:
  explicit LocalIpcServer(QObject* parent=nullptr);
  ~LocalIpcServer() override;
  bool listen(const QString& path);
+#ifdef Q_OS_LINUX
+ void setAccepting(bool enabled);
+#endif
  QString fullServerName() const;
  LocalIpcConnection* nextPendingConnection();
  static bool removeServer(const QString& path);

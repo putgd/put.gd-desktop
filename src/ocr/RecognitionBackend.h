@@ -35,6 +35,9 @@ struct BackendOutput {
  QString failedLanguage;
  QString engineVersion;
  Recognition recognition;
+ // The panels of an engine that already read in panel order. Copy text can
+ // use these bounds to bring wide table cells back together.
+ QList<QRect> copyPanels;
  // Additional words appended after copiedText() for Quick redact candidates
  // only (never copied). Every word appended here has kept=false, reread=true.
  QList<BackendRereadGroup> rereads;

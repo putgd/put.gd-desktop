@@ -1,6 +1,8 @@
 #pragma once
 #include "platform/Geometry.h"
-#include "Ui.h"
+#include "UiMetrics.h"
+#include "Theme.h"
+#include "RoundedBox.h"
 #include <cmath>
 #include <QAccessible>
 #include <QGuiApplication>
@@ -125,9 +127,6 @@ inline bool adjustRegion(QRectF& selection, const QRectF& screen, int key, Qt::K
         selection.moveTop(std::clamp(selection.top() + step.y(), screen.top(), screen.bottom() - selection.height()));
     }
     return true;
-}
-inline bool adjustRegion(QRectF& selection, const QRectF& screen, const QKeyEvent& event) {
-    return adjustRegion(selection, screen, event.key(), event.modifiers());
 }
 enum class RegionKeyAction { Ignore, Change, Accept, Cancel };
 inline RegionKeyAction regionKey(QRectF& selection, const QRectF& screen, int key, Qt::KeyboardModifiers modifiers = {}) {

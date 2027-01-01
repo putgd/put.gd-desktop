@@ -254,8 +254,7 @@ name, and its data file shares that stem: `k3Xq9vTa2mPw.html` and `k3Xq9vTa2mPw.
 The resident never maps libcrypto:
 
 - `putgd_encrypt_page` (Qt Core only) builds and checks pages. The resident links it.
-- `putgd_encrypt` (OpenSSL) holds the crypto. Only `putgd-cli` and tests link it, and
-  `tools/ci/check_layers.py` keeps it that way.
+- `putgd_encrypt` (OpenSSL) holds the crypto. Only `putgd-cli` and tests link it.
 
 Each item is encrypted by a short-lived `putgd-cli --encrypt-job` child (`src/core/EncryptJob.cpp`,
 `src/encrypt/EncryptJobMain.cpp`). The resident writes one JSON request on its standard input: the

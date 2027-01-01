@@ -14,12 +14,12 @@
 #include <QSet>
 #include <QPixmap>
 #include <QUrl>
-#include "putgd/strings/settings.h"
-class QAction;class QToolButton;class QTabWidget;class QListWidget;class QSpinBox;class QDoubleSpinBox;class QTimer;class QComboBox;class QLineEdit;class QCheckBox;class QLabel;class QPushButton;class QPlainTextEdit;class QDialog;class QFormLayout;class QGridLayout;class QProgressBar;
+class QAction;class QToolButton;class QTabWidget;class QListWidget;class QScrollArea;class QSpinBox;class QDoubleSpinBox;class QTimer;class QComboBox;class QLineEdit;class QCheckBox;class QLabel;class QPushButton;class QPlainTextEdit;class QDialog;class QFormLayout;class QGridLayout;class QProgressBar;class QVBoxLayout;class QHBoxLayout;
 namespace putgd {
 class ShortcutEditor;class CustomUploaderPanel;class DavDestinationPanel;class SftpPanel;
 class GcsPanel;class GDrivePanel;class DropboxPanel;class CatboxPanel;class UguuPanel;class ImgurPanel;class OtherUploadsCard;class ErrorLogPage;namespace Ui{class Banner;class ActivityStrip;}
 class AnnotationPreferences;
+struct OAuthSignInController;
 class SettingsWindow final:public RetainedWindow {
  Q_OBJECT
 public:
@@ -33,10 +33,25 @@ public:
  QJsonObject saveViewState()const;
  bool restoreViewState(const QJsonObject&);
  bool flushAutosave();
+ bool flushForClose();
  Error actionSaveError()const;bool hasCredentialInputs()const;
+ // Unsaved state that must stop an action, plus where to take the user so they can finish or undo it (#4673).
+ struct ActionBlock {
+  Error error;
+  QString tab;        // "destinations" or "settings"
+  QString page;       // Settings page key when tab == "settings"
+  QString profileId;  // Destination ID when tab == "destinations"
+  QString field;      // Relative destination field (or "credentials"/"passphrase"), or Settings configPath
+  QString buttonText;
+  explicit operator bool()const{return bool(error);}
+ };
+ ActionBlock actionBlock(const QString& action,bool screen)const;
+ bool openActionBlock(const ActionBlock& block);
  QString autosaveText()const;
  // A conflict or a refused save: edits wait in this window, not in the file.
  bool changesUnsaved()const{return conflict_||autosaveBlocked_;}
+ // Any unsaved change, pending autosave, typing pause, typed credential or provisional destination (#2976).
+ bool hasUnsavedEdits()const;
  // Output settings (#2151: Settings → Save & share): Capture output, focused on the affected
  // actions' exceptions when they have their own output, or Local copies' Keep a local copy.
  void showCaptureSettings(const QStringList& affectedActions={});void showLocalCopySettings();
@@ -50,11 +65,12 @@ public:
  void setLocaleForTesting(QString locale) {localeOverride_=std::move(locale);showTextLanguages();}
  QString currentPage()const;
  bool showPage(const QString& key);
+ void ensureCurrentPage();
  // ui.settingsPage: show a page, or read one's cards and their visible rows as a user sees them.
  void settingsPageCommand(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply);
  // ui.hotkeys: inspect rows and page state, or set, clear, restore or check hotkeys through the page's path.
  void hotkeysCommand(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply);
- ShortcutEditor* shortcutEditor() const { return shortcuts_; }
+ ShortcutEditor* shortcutEditor() const;
  // General → Updates (#293), scrolled into view.
  void showUpdates();
  // #2118: destination profileId's Encrypted links card, its Test upload and link focused when offered;
@@ -124,11 +140,13 @@ public:
  void showErrorLog(const QJsonObject& target={});
  // ui.errorLog: the page's controls, driven the way a user does.
  void errorLogCommand(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply);
- ErrorLogPage* errorLog()const{return errorLogPage_;}
+ ErrorLogPage* errorLog()const;
  // Selects that destination in the list as Destinations shows it (the draft's order); false when it isn't there.
  bool selectDestination(const QString& profileId);
 signals:
  void viewStateChanged();
+ // A page or a destination's form was just built; the window puts it in its place for Tab.
+ void controlsAdded();
  void actionRequested(const QString&);
  void quitRequested();
  // Capture's "Add a destination…" when none exists: the main window shows Destinations.
@@ -145,8 +163,73 @@ protected:
  bool eventFilter(QObject*,QEvent*)override;
  void showEvent(QShowEvent*)override;
 private:
+ bool generalBuilt_=false,captureBuilt_=false,outputBuilt_=false,shortenersBuilt_=false,
+      textBuilt_=false,shortcutsBuilt_=false,advancedBuilt_=false,errorsBuilt_=false,
+      destinationsBuilt_=false;
+ QJsonObject restoredNumbers_;
+ QString restoredNumbersRevision_;
+ int restoredProfileIndex_=-1;
+ bool hasRestoredProfileIndex_=false;
+ bool restoredAdvanced_=false,restoredResourceLimits_=false,restoredDesktopSupportDetails_=false;
+ QJsonObject lastRecordingMicrophones_,lastClickHighlights_;
+ bool hasLastRecordingMicrophones_=false,hasLastClickHighlights_=false;
+ QWidget* destinationBody_=nullptr;
+ QVBoxLayout* destinationColumnBox_=nullptr;
+ QFormLayout* destinationDetailsForm_=nullptr;
+ QFormLayout* protonForm_=nullptr;
+ QFormLayout* protonPublicationForm_=nullptr;
+ QWidget* protonAdvancedPanel_=nullptr;
+ QWidget* destinationPageHost_=nullptr;
+ QVBoxLayout* destinationPaneLayout_=nullptr;
+ QPointer<QObject> settingsAlignFamily_,destinationAlignFamily_;
+ QScrollArea* createScrollPage(const QString& title,QVBoxLayout** outBox,QHBoxLayout** outTitleRow);
+ QFormLayout* addSection(QVBoxLayout* box,const QString& heading,const QString& description={},QList<QFormLayout*>* collect=nullptr);
+ QWidget* addSetting(QFormLayout* form,const QString& label,QWidget* control,const QString& path,const QString& hint={},const QString& unit={});
+ void finishPreferencePage(const QString& key,QScrollArea* scroll,QVBoxLayout* box,const QList<QFormLayout*>& forms,bool isShortcuts=false);
+ void wirePageInputs(QWidget* root);
+ void styleDestinationSubtree(QWidget* root);
+ void refreshSettingsAlignment();
+ void tabFromTopToBottom(QWidget* page);
+ void refreshDestinationAlignment();
+ void updateErrorsBadge();
+ void ensurePage(const QString& key);
+ void buildGeneralPage();
+ void buildCapturePage();
+ void buildOutputPage();
+ void buildShortenersPage();
+ void buildTextPage();
+ void buildShortcutsPage();
+ void buildAdvancedPage();
+ void buildErrorsPage();
+ void ensureDestinations();
+ void ensureProviderPanel(const QString& provider);
+ void ensureCustomUploaderPanel();
+ void ensureDavPanel();
+ void ensureSftpPanel();
+ void ensureGcsPanel();
+ void ensureGDrivePanel();
+ void ensureDropboxPanel();
+ void ensureUguuPanel();
+ void ensureCatboxPanel();
+ void ensureImgurPanel();
+ void ensureOtherUploadsCard();
+ bool hasTypedCredentials(QString* profileId=nullptr,bool* passphrase=nullptr)const;
+ void ensureProtonPanel();
+ void insertCredentialRow(QWidget* made,int& at);
+ void populateGeneral();
+ void populateCapture();
+ void populateOutput();
+ void populateText();
+ void populateShortcuts();
+ void populateAdvanced();
+ void populateDestinations();
+ void refreshDiagnosticsGeneral();
+ void refreshDiagnosticsText();
+ void refreshDiagnosticsShortcuts();
+ void refreshDiagnosticsAdvanced();
+ void refreshClickHighlights();
  void driveEncryptedLinks(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply,int budgetMs);
- template<class T>T findControl(const QString& name)const{auto value=findChild<T>(name);return value?value:destinationPage_->findChild<T>(name);}
+ template<class T>T findControl(const QString& name)const{auto value=findChild<T>(name);return value?value:(destinationPage_?destinationPage_->findChild<T>(name):nullptr);}
  static qint64 displayUnit(const QString&);
  bool chooseOutputFolder(QLineEdit* field);void outputFolderChosen(QLineEdit* field,const FileDialog::Result&);
  FileDialog* folderChooser_=nullptr;QHash<QLineEdit*,QWidget*> chooserFailures_;
@@ -155,7 +238,7 @@ private:
  QComboBox *captureProfile_=nullptr,*captureSharing_=nullptr;
  // History items uploaded to each destination, counted when it is selected (#1759).
  QHash<QString,int> uploadedCounts_;void refreshUploadedCount();QHash<QString,quint64> countRequests_;quint64 countSerial_=0;
- QHash<QString,bool> credentialAvailability_;QStringList outputRecoveryActions_;QGridLayout* captureExceptionRows_=nullptr;
+ QHash<QString,QString> credentialStates_;QStringList outputRecoveryActions_;QGridLayout* captureExceptionRows_=nullptr;
  QToolButton* captureExceptions_=nullptr;QHash<QString,QCheckBox*> useCaptureDefault_;QHash<QString,QWidget*> captureEditors_;
  bool captureDefaultsEnabled_=false,captureRoutingEdited_=false,recordingRoutingEdited_=false;
  QLabel* captureOutputNotice_=nullptr;QHash<QString,QLabel*> captureStatus_,captureSummary_;QHash<QString,QCheckBox*> captureOverride_;
@@ -192,12 +275,12 @@ private:
  QList<std::function<void(Error)>> saveWaiters_;void settleSaveWaiters(const Error& error={});
  QString savedEncryptMode(const QString& profileId)const;QJsonObject encryptState()const;
  // Unsaved destination groups and settings, "<id>|<group>" or "|<path>", with the reason.
- QMap<QString,QString> notSaved_;
+ QMap<QString,QString> refusalsSaid_,notSaved_;
  QPointer<QWidget> typingControl_;
- void queueEdit(QWidget*,QString path={});void queueDestinationEdit(QWidget*,const QString& path);void queueWholeDestination(const QString& id,QWidget*);void queueGlobal(const QString& key,const QStringList& paths,QWidget*);void queueOrder();void queueRemoval(const QString& id);QStringList routingPaths()const;
- void enqueue(SaveOperation);void requeue(SaveOperation);SaveOperation merged(SaveOperation older,const SaveOperation& newer)const;void checkQueue();bool acceptedHas(const QString& id)const;bool waitsForDestination(const SaveOperation&,const QJsonObject& accepted)const;bool meetsPreconditions(SaveOperation&);void renameAddedDestination(const QString& from,const QString& to);void queueRouting(QWidget*,const QString& onlyFor={});static QString routeOf(const QString& path);void strip(SaveOperation&,const QString& group)const;void retrySaving();QStringList removedElsewhere_;QPointer<QWidget> pasting_;bool restoredDraft_=false;QJsonObject restoredBase_;void drainSaves();void operationSettled(const SaveOperation&);void saveAnswered(SaveOperation,const Result&,const QJsonObject& sent,const QJsonObject& restoredSent);void saveRefused(SaveOperation,const Error&,const QJsonObject& sent);void showUnsavedDestinations();void settleDirty();void retryAfterConflict();void queueDraftDifferences(const QJsonObject& base,bool withOrder=true);bool replayRestoredDraft();void reconciled();void dropRoutesTo(const QString& id,const QString& reason={});static bool setsInheritance(const SaveOperation& op);bool refusedAdd(const QString& id)const;bool removalInFlight(const QString& id)const;bool answered_=false;
+ void queueEdit(QWidget*,QString path={});void queueDestinationEdit(QWidget*,const QString& path);void queueWholeDestination(const QString& id,QWidget*,bool saved=false);void queueGlobal(const QString& key,const QStringList& paths,QWidget*);void queueOrder();void queueRemoval(const QString& id);QStringList routingPaths()const;
+ void enqueue(SaveOperation);void requeue(SaveOperation);SaveOperation merged(SaveOperation older,const SaveOperation& newer)const;void checkQueue();bool acceptedHas(const QString& id)const;bool waitsForDestination(const SaveOperation&,const QJsonObject& accepted)const;bool meetsPreconditions(SaveOperation&);void renameAddedDestination(const QString& from,const QString& to);void queueRouting(QWidget*,const QString& onlyFor={});static QString routeOf(const QString& path);void strip(SaveOperation&,const QString& group)const;void retrySaving();QStringList removedElsewhere_;QPointer<QWidget> pasting_;bool restoredDraft_=false;QJsonObject restoredBase_;void drainSaves();void operationSettled(const SaveOperation&);void clearDavProblems(const SaveOperation&);void saveAnswered(SaveOperation,const Result&,const QJsonObject& sent,const QJsonObject& restoredSent);void saveRefused(SaveOperation,const Error&,const QJsonObject& sent);void showUnsavedDestinations();void settleDirty();void retryAfterConflict();void queueDraftDifferences(const QJsonObject& base,bool withOrder=true);bool replayRestoredDraft();void reconciled();void dropRoutesTo(const QString& id,const QString& reason={});static bool setsInheritance(const SaveOperation& op);bool refusedAdd(const QString& id)const;bool removalInFlight(const QString& id)const;bool answered_=false;
  QJsonObject acceptedDocument()const;QJsonObject applyOperation(QJsonObject,const SaveOperation&)const;QMap<QString,QJsonValue> sendableValues(const SaveOperation&,const QJsonObject& accepted,QJsonObject* insertion)const;QJsonValue fallbackValue(const SaveOperation&,const QJsonObject& accepted,const QString& path)const;
- QString localProblem(const QJsonObject& profile,const QStringList& group)const;bool savePending()const{return saving_||!saveQueue_.isEmpty();}bool queued(const QString& key)const;void flushTyping();void refreshDestinationList(const QJsonObject& document={});void refreshCredentialHint();void inlineError(QWidget*,const QString&);bool updateRegionFeedback(bool clearOnly=false);void showFileError();bool formOwnsFeedback(QWidget*)const;void showS3SettingsProblems();void autosaveFailure(const Error&);
+ QString localProblem(const QJsonObject& profile,const QStringList& group)const;bool savePending()const{return saving_||!saveQueue_.isEmpty();}bool queued(const QString& key)const;void flushTyping();void refreshDestinationList(const QJsonObject& document={});void refreshCredentialHint();void clearCredentialHint(const QString& state);void inlineError(QWidget*,const QString&);bool updateRegionFeedback(bool clearOnly=false);void showFileError();bool formOwnsFeedback(QWidget*)const;void showS3SettingsProblems();void autosaveFailure(const Error&);
  // The control a settings key is edited in, for a field error.
  QWidget* settingsField(const QString& field)const;
  // Move to Cloudflare R2 (#1678): converts the selected S3 destination in place, one operation.
@@ -224,13 +307,14 @@ private:
  QWidget* shortenerSection_=nullptr;
  ErrorLogPage* errorLogPage_=nullptr;
  void fitRails();QWidget *settingsRail_=nullptr,*destinationRail_=nullptr;QListWidget* settingsNavigation_=nullptr;QPushButton* addDestination_=nullptr;
- QTimer* typingPause_=nullptr;QPointer<QWidget> destinationPage_;QTabWidget* tabs_=nullptr;QListWidget* destinationList_=nullptr;
+ QTimer* typingPause_=nullptr;QPointer<QWidget> destinationPage_;QScrollArea* destinationScroll_=nullptr;QTabWidget* tabs_=nullptr;QListWidget* destinationList_=nullptr;
  QWidget *linksPanel_=nullptr,*connectionPanel_=nullptr;QPushButton* defaultButton_=nullptr;
  QPushButton* credentialStoreButton_=nullptr;
  QLabel *credentialStoreReason_=nullptr,*passwordStoreReason_=nullptr,*credentialStorageNotice_=nullptr;
- QLabel* credentialHint_=nullptr;QFormLayout* credentialForm_=nullptr;
+ QLabel* credentialHint_=nullptr;QFormLayout* credentialForm_=nullptr;QString credentialHintFor_;  // the destination whose stored login is shown
  QLabel *configPath_=nullptr,*endpointHint_=nullptr,*linkExample_=nullptr,*destinationStatus_=nullptr,*fileError_=nullptr,*destinationFileError_=nullptr,*olderVersionCopy_=nullptr;
  QToolButton* resourceLimitsToggle_=nullptr;QWidget* resourceLimits_=nullptr;QLabel* uploadReserveHint_=nullptr;void updateResourceLimits();void refreshEffectiveLimits();void updateLimitHints();QHash<QString,QLabel*> limitHints_;QJsonObject effectiveLimits_;
+ int updateCheck_=0;
  void refreshUpdateStatus();void checkForUpdates(std::function<void(Error,QJsonObject)> done);
  // The Channel choice (#344): Stable or Nightly, showing this build's own
  // channel while the stored setting is "build" (the default); the build's
@@ -251,20 +335,24 @@ private:
  QString checkState(const QJsonObject& profile)const;
  QString checkText(const QJsonObject& profile,const QString& passed,const QString& testFailed,const QString& uploadFailed,const QString& untested)const;
  void updateProtonAccountDisplay();void sizeProtonAccountButtons();bool applyProtonAccountResult(const QString&,const QJsonObject&,bool write);
- QString setupBlockedReason()const;bool admitSetup();
- void beginSetup(const QString&,const QJsonObject& input={});void pollSetup();void updateSetupButton();void updateStoreButtons();void configurationChanged();
+ QString shownDestinationProblem()const;QString setupBlockedReason()const;bool admitSetup();
+ QJsonObject typedTestCredentials()const;void beginSetup(const QString&,const QJsonObject& input={});void pollSetup();void updateSetupButton();void updateStoreButtons();void configurationChanged();
  // A control's own (provider) enabled state; setup in progress disables it on top.
  void allowControl(QWidget*,bool allowed);bool setupBusy_=false;
  void setupFeedback(const QString&,bool success=false);
+ void showTestNotice(const QString& message);
+ // A finished step that asks for another test. SHOWN: its destination is the one on screen.
+ void askForTest(const QString& message,bool shown);
+ QString destinationFeedback()const;
  void populate();QJsonObject profileEditorState()const;void applyProfileEditor(const QJsonObject&);QJsonObject editedProfile()const;
  void endAppearancePreview();
- void refresh(bool preserveDrafts=false);void refreshMetadata();void dirty();void addS3Profile(const QString& defaultLabel=putgd::strings::settings::settings_window::s3_type(),const QString& name={},const QString& provider={});void resetDraft(bool reloadFile);QJsonObject candidate() const;bool selectedDestinationChanged()const;void loadProfile();void storeProfile();void rebuildProfiles(int selected,const QString& defaultProfile={},bool keepEditor=false);void status(const Error&);
+ void refresh(bool preserveDrafts=false);void refreshMetadata();void dirty();void addS3Profile(const QString& defaultLabel,const QString& name,const QString& provider);void resetDraft(bool reloadFile);QJsonObject candidate() const;bool selectedDestinationChanged()const;void loadProfile();void storeProfile();void rebuildProfiles(int selected,const QString& defaultProfile={},bool keepEditor=false);void status(const Error&);
  void switchProvider();void importDevelopmentProfile();
  QStringList profileOrder()const;void applyProfileOrder(const QStringList&);Error moveDestination(int from,int to);void restoreReorderBaseline();void showFileOrder();
  bool reorderPending_=false; // a move not saved yet, which a conflict or refusal puts back
  QAction *moveUp_=nullptr,*moveDown_=nullptr;
  QJsonObject retainedProfileEditor()const;bool hasRetainedDrafts()const;
- void rememberCredentialInputs();void restoreCredentialInputs();void clearCurrentCredentialInputs();
+ void rememberCredentialInputs();void restoreCredentialInputs();void clearCurrentCredentialInputs();void clearStoredCredentialInputs(const QString& profileId,const QString& provider);
  void toggleCredentialSecret(bool shown);void resetCredentialSecretDisplay();
  QPushButton* showSecret_=nullptr;bool savedSecretShown_=false;quint64 secretRevealSerial_=0;
  // values: a custom uploader's typed secret values by credential-store key (#1361).
@@ -277,6 +365,25 @@ private:
  // Remove destination for Nextcloud: sign out (revoke) first, say whether the server confirmed it,
  // then remove.
  void revokeBeforeRemoving(const QString& profileId);
+ void pollSignOut(const QString& id, std::function<void(bool, const QJsonObject&)> finished);
+ void revokeOAuthBeforeRemoving(const QString& profileId, QString& removing, const QString& feedback, const QString& unconfirmed);
+ friend struct OAuthSignInController;
+ OAuthSignInController dropboxController();
+ OAuthSignInController gdriveController();
+ // For the services that sign out before a removal. `job` is the finished sign-out, empty when it gave no answer.
+ bool selectedLoginInKeychain()const;
+ // A locked keychain kept the login. The destination stays, since only it can try again (#3080).
+ bool removalWaitsForKeychain(const QJsonObject& job);
+ // `message`, and that the login may still be in the keychain when the sign-out didn't finish.
+ static QString withLoginLeft(const QString& message,bool inKeychain,const QJsonObject& job);
+ // For the other services (#3090): delete the login put.gd saved, then remove. It stays while something else uses it.
+ bool loginToForget(const QString& profileId)const;
+ bool signsOutOfProton(const QString& profileId)const;
+ bool loginShared(const QString& profileId)const;
+ void forgetLoginBeforeRemoving(const QString& profileId);
+ QString loginForgetting_,loginRemoving_;std::function<void()> removeShown_;
+ // Said when the removal is saved: an accepted save clears what the feedback lines said before.
+ void sayOnceRemoved(const QString& profileId,const QString& message);
  void davSignInEvent(const QString& setupId,const QUrl& url);void openDavBrowser();void cancelDavSignIn();
  // A finished setup job of a Nextcloud or WebDAV destination; true when it was handled whole.
  bool davSetupFinished(const QJsonObject& job,const QJsonObject& data,const Error& error,bool currentTest);
@@ -310,10 +417,12 @@ private:
  QJsonObject provisionalProfile_;
  UiSession& settings_;
  QJsonArray setupJobs_;QTimer* setupTimer_=nullptr;bool setupPollActive_=false,testAccepting_=false,saving_=false,resetting_=false;
- QJsonArray profileEditors_;int setupAccepting_=0;
+ QJsonArray profileEditors_;int setupAccepting_=0,sftpLookupsAccepting_=0;
+ // Only SFTP's lookup runs (#4337), and the button clicked during it or during a save (#4359), for the destination shown then.
+ bool lookupOnly_=false;QPushButton* waitingButton_=nullptr;QString waitingProfile_;bool saveUnderWay()const;bool ownWorkInTheWay()const;bool waitForOwnWork(QPushButton* button);
  QString baseRevision_;
  QString metadataText_; // Canonical metadata; display-only wrap characters never enter diagnostics copies.
- QJsonObject draft_;QString observed_;bool loading_=false,appearancePreviewed_=false,dirty_=false,conflict_=false,initialProfile_=false;int profileIndex_=-1;
+ QJsonObject draft_;QString observed_;bool loading_=false,appearancePreviewed_=false,dirty_=false,queueingEdit_=false,conflict_=false,initialProfile_=false;int profileIndex_=-1;
  // Cloudflare R2's Account ID and Jurisdiction (#1678), and the line saying Account ID, Jurisdiction
  // and Bucket aren't saved.
  QLineEdit* r2AccountId_=nullptr;QComboBox* r2Jurisdiction_=nullptr;QLabel* r2UnitStatus_=nullptr;
@@ -322,9 +431,9 @@ private:
  QHash<QString,QString> r2BucketFrom_;
  // Another S3-compatible service's region and endpoint, kept while Amazon S3 is picked (#1699).
  QPair<QString,QString> s3OtherService_;
- QLabel *settingsReceipt_=nullptr,*destinationReceipt_=nullptr;
- QLabel *status_=nullptr,*metadata_=nullptr;QWidget* capabilities_=nullptr;
- ShortcutEditor* shortcuts_;QHash<QString,QComboBox*> actionProfiles_;QHash<QString,QLineEdit*> folders_,s3_,numbers_,templates_;
+ QLabel *settingsReceipt_=nullptr,*destinationReceipt_=nullptr,*testNotice_=nullptr;
+ QLabel *status_=nullptr,*metadata_=nullptr;QWidget* capabilities_=nullptr;QFormLayout* preferencesForm_=nullptr;QLabel* trayNotice_=nullptr;
+ ShortcutEditor* shortcuts_=nullptr;QHash<QString,QComboBox*> actionProfiles_;QHash<QString,QLineEdit*> folders_,s3_,numbers_,templates_;
  QComboBox *providerType_=nullptr,*protonFolder_=nullptr;QSpinBox* protonExpiration_=nullptr;QDoubleSpinBox* protonTimeout_=nullptr;
  QComboBox* b2LinkMode_=nullptr;QSpinBox* b2LinkDays_=nullptr;
  QCheckBox* protonShare_=nullptr;QLineEdit* protonPassword_=nullptr;
@@ -336,20 +445,20 @@ private:
  QUrl pendingProtonUrl_;QString pendingProtonSetup_;QPushButton* protonBrowserRetry_=nullptr;bool protonBrowserOpening_=false;
  QString protonAccountUid_,protonAccountEmail_;bool protonBrowserOpened_=false;
  std::function<void()> updateProviderVisibility_;
- QSpinBox* scrollHeight_; QCheckBox* scrollFromTop_; QCheckBox* scrollAutoScroll_;
+ QSpinBox* scrollHeight_=nullptr; QCheckBox* scrollFromTop_=nullptr; QCheckBox* scrollAutoScroll_=nullptr;
  // #1729: Random names style; the rows show only while Random names is selected.
  QComboBox* randomStyle_=nullptr;QSpinBox* randomLength_=nullptr;QCheckBox *randomUppercase_=nullptr,*randomDigits_=nullptr;QFormLayout* namingForm_=nullptr;void showRandomNameRows();QToolButton* patternToggle_=nullptr;QWidget *patternRow_=nullptr,*patternPanel_=nullptr;
- QComboBox* historyPreviewQuality_;
+ QComboBox* historyPreviewQuality_=nullptr;
  AnnotationPreferences* annotations_=nullptr;
 
- QCheckBox *keepThumbnails_,*unlimitedPreviews_,*downloadPreviews_;
- QLabel* previewUsage_;
- QPushButton *restorePreviews_,*cancelPreviews_,*scanPreviews_;
+ QCheckBox *keepThumbnails_=nullptr,*unlimitedPreviews_=nullptr,*downloadPreviews_=nullptr;
+ QLabel* previewUsage_=nullptr;
+ QPushButton *restorePreviews_=nullptr,*cancelPreviews_=nullptr,*scanPreviews_=nullptr;
  QString previewJob_,previewSummary_;
  quint64 previewRequestId_=0;
  bool previewRetry_=false;
  void previewRequest(QJsonObject params);
- QLineEdit *root_,*profileId_,*profileLabel_,*reference_,*access_,*secret_,*token_;QComboBox *mainCapture_=nullptr,*profile_,*credentialMode_,*acl_,*naming_,*collision_,*addressing_,*regionChoices_,*regionSelection_,*captureDelay_,*recordingFrameRate_,*recordingMicrophone_,*uploadClipboard_,*linkFormat_,*appearance_;QPlainTextEdit* providerJson_;QCheckBox *keep_,*notifications_,*login_,*unlockAtStartup_,*fileManagerMenu_,*commandLineTools_,*recordingClicks_,*captureDelayShortcuts_,*unhinged_;
+ QLineEdit *root_=nullptr,*profileId_=nullptr,*profileLabel_=nullptr,*reference_=nullptr,*access_=nullptr,*secret_=nullptr,*token_=nullptr;QComboBox *mainCapture_=nullptr,*profile_=nullptr,*credentialMode_=nullptr,*acl_=nullptr,*naming_=nullptr,*collision_=nullptr,*addressing_=nullptr,*regionChoices_=nullptr,*regionSelection_=nullptr,*colorPickerFormat_=nullptr,*captureDelay_=nullptr,*recordingFrameRate_=nullptr,*recordingMicrophone_=nullptr,*uploadClipboard_=nullptr,*linkFormat_=nullptr,*appearance_=nullptr;QPlainTextEdit* providerJson_=nullptr;QCheckBox *keep_=nullptr,*notifications_=nullptr,*login_=nullptr,*unlockAtStartup_=nullptr,*fileManagerMenu_=nullptr,*commandLineTools_=nullptr,*recordingClicks_=nullptr,*captureDelayShortcuts_=nullptr,*unhinged_=nullptr;
  QWidget* commandLineSection_=nullptr;QLabel* commandLineToolsStatus_=nullptr;
  // #1364: Capture → Screen recording's microphone choice and click highlights
  // ask the resident what the sound server and the desktop offer right now.
@@ -401,6 +510,6 @@ public:
 private:
  QLabel *recordingMicrophoneStatus_=nullptr,*recordingClicksStatus_=nullptr;
  QElapsedTimer recordingInputsAsked_;bool clickHighlightsAsked_=false;QJsonArray recordingDevices_;bool recordingDevicesShown_=false;
- static constexpr int recordingInputsEveryMs=10000;QComboBox* fileManagerFolders_;
+ static constexpr int recordingInputsEveryMs=10000;QComboBox* fileManagerFolders_=nullptr;
 };
 }

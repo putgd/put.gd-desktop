@@ -13,9 +13,11 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <array>
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <initializer_list>
 #include <gst/gst.h>
 #include <mutex>
 #include <thread>
@@ -46,12 +48,21 @@ public:
         // through appsrc; rect is the stream size. Replaces ximagesrc.
         ImageCopySource* imageCopy = nullptr;
         QRect crop;                  // optional stream-relative crop for region recording
+        // When valid, verify the PipeWire stream's negotiated frame size matches
+        // this prediction so static videocrop margins cannot leak outside pixels
+        // or produce a clip whose dimensions disagree with the session canvas.
+        QSize expectedStreamSize;
+        // The frames may arrive at another size than rect says: the display's own pixels instead of
+        // desktop units. They are taken as they are, and crop, when valid, is scaled to them (#4553).
+        bool followSize = false;
         // A window stream: its frames change size with the window, so they are
         // scaled, letterboxed, into this fixed canvas before the encoder.
         QSize canvas;
         // Mutter's window stream draws the window into a larger buffer and says
         // where in each frame's PipeWire crop region; follow it per frame.
         bool followCrop = false;
+        // That place can be smaller than the window GNOME drew (#4562): find the window's edges in the frame.
+        bool findDrawnWindow = false;
         // A source error is reported as sourceLost rather than failed and the
         // pipeline keeps running, so the session can reopen the stream
         // (reopenSource) or end it as a stop (a recorded window closed).
@@ -80,7 +91,8 @@ public:
     // anyway and keeps what was written (#129).
     void stop(std::function<void(Error, qint64 durationUs)>);
     static constexpr int stopDrainMs = 10000;
-    void cancel();
+    // Ends the capture now; the file goes with it unless it is to stay.
+    void cancel(bool removeOutput = true);
     // Replaces the PipeWire source with a new one on the same node, keeping the
     // clip, its clock and its timeline. pipewiresrc before 1.5 drops its
     // possible caps once negotiated, so KWin's renegotiation after a window
@@ -91,8 +103,14 @@ public:
     bool paused() const { return timeline_.paused(); }
     qint64 retainedUs() const;
     qint64 fileBytes() const;
+    // The size of the pictures in the clip, known from the first one on and kept after the recording.
+    QSize pictureSize() const { return pictureSize_.load(); }
     QString encoder() const { return encoder_; }
+    QString converter() const { return converter_; }
     QString audioEncoder() const { return audioEncoder_; }
+    // GPU colour-space converter paired with a hardware video encoder, or empty
+    // when the encoder uses CPU videoconvert (#3519).
+    static QString gpuConverterFor(const QString& encoder);
     // What the clip's audio track holds: the sources that were opened.
     bool recordsSystemAudio() const { return !audioEncoder_.isEmpty() && options_.audio; }
     bool recordsMicrophone() const { return !audioEncoder_.isEmpty() && options_.microphone; }
@@ -112,7 +130,10 @@ public:
     qint64 framesDropped() const;
     QJsonObject status() const;
 signals:
-    void failed(putgd::Error);
+    // The capture ended with an error. What was recorded before it (retainedUs, 0 for nothing) stays in the clip.
+    void failed(putgd::Error, qint64 retainedUs);
+    // It is about to: the clip is being closed after a failure, and failed() follows.
+    void finishing();
     // The PipeWire source failed while reopenableSource is set; once per failure.
     void sourceLost(putgd::Error);
     // A start attempt's native source failed with a resource error, emitted
@@ -129,6 +150,7 @@ signals:
     void microphoneGone(QString reason);
 private:
     friend class RecordingStorageContract;
+    friend class RecordingImageCopyStart;
     friend class RecordingPipelineThroughput;
     // In-process storage fault seam; never exposed through helper commands or environment.
     std::function<RecordingStorage()> storageProbe_;
@@ -144,7 +166,7 @@ private:
     // and restoreEncodedTime puts it back on the output, in order. `stepped` is
     // sticky for restamping; `dropping` ends at Stop, so the clip ends where its
     // last slot was instead of at the last kept frame.
-    struct RepeatSkip { std::atomic<bool> dropping{false}, stepped{false}; std::atomic<gint64> skipped{0}; bool restamps = false; std::mutex mutex; std::deque<gint64> inEncoder; gint64 encoderOffset = 0; bool offsetKnown = false; };
+    struct RepeatSkip { std::atomic<bool> dropping{false}, stepped{false}, startupGap{false}; std::atomic<gint64> skipped{0}; bool restamps = false; std::mutex mutex; std::deque<gint64> inEncoder; gint64 encoderOffset = 0; bool offsetKnown = false; };
     // The rate gate before the capture queue: frames the source delivered,
     // frames kept, and the period kept frames are spaced by (the configured
     // frame's until the adaptive rate lowers it). ximagesrc's frames pass
@@ -163,7 +185,7 @@ private:
     // advancing through videorate.
     // A passed repeat must not cost a changed frame its slot: a change arriving
     // early after a repeat takes the next slot instead of being dropped.
-    struct FrameClock { RateGate* gate = nullptr; gint64 previous = -1, arrival = 0, headerPts = -1, repeatedPts = 0, lastArrival = -1, lastPassed = -1; GstBuffer* lastKept = nullptr; gint64 distinctContents = 0, sameContents = 0, early = 0, resyncs = 0, afterRepeat = 0, ownHeld = 0; bool compositorTimes = false, locked = true, lastWasRepeat = false, ownFrames = false; Spread age, interval; FrameLock lock; };
+    struct FrameClock { RateGate* gate = nullptr; gint64 previous = -1, arrival = 0, headerPts = -1, repeatedPts = 0, lastArrival = -1, lastPassed = -1; GstBuffer* lastKept = nullptr; gint64 distinctContents = 0, sameContents = 0, early = 0, resyncs = 0, afterRepeat = 0, ownHeld = 0; bool compositorTimes = false, locked = true, lastWasRepeat = false, ownFrames = false, shallowCopy = false; QSize expectedSize; bool sizeChecked = false; std::atomic<bool>* sizeMismatch = nullptr; Spread age, interval; FrameLock lock; };
     static GstPadProbeReturn probe(GstPad*, GstPadProbeInfo*, gpointer);
     // One capture branch before the mix (or the microphone alone): keeps a
     // runaway device clock out of the mixer (#129), feeds the level meter and
@@ -174,9 +196,6 @@ private:
     static GstPadProbeReturn tapAudio(GstPad*, GstPadProbeInfo*, gpointer);
     AudioTap microphone_, system_;
     ClickOverlay clicks_;
-    // The encoder's input format, read from its caps for the ring's planes.
-    struct ClickFrame { bool known = false, drawable = false; int width = 0, height = 0; bool nv12 = false; };
-    ClickFrame clickFrame_;
     // The buffer to encode in the frame's place: its own picture with the rings drawn, or the frame itself when that cannot be made. Takes the reference.
     static GstBuffer* drawClicks(RecordingPipeline* self, GstPad* pad, GstBuffer* buffer, gint64 runningNs);
     QString microphoneLostReason_;
@@ -185,14 +204,40 @@ private:
     QElapsedTimer microphoneQuiet_;
     void loseMicrophone(const QString& reason);
     static GstPadProbeReturn restoreEncodedTime(GstPad*, GstPadProbeInfo*, gpointer);
+    struct VaBoundedVbrProbe { bool amdDevice = false; bool supportsBoundedVbr = false; };
+    // The PCI vendor of a graphics device's node, such as "0x8086", or empty.
+    static QByteArray drmVendor(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
+    // The node a VA element works on, or empty.
+    static QString vaDevicePath(GstElement*);
+    static constexpr std::array<const char*, 2> cardEncoders{"vah264lpenc", "vah264enc"};
+    static bool encoderTakes(const QString& encoder, const QSize& size);
+    static QSize encodedSize(const Options&);
+    static bool isAmdDrmNode(const QString& nodePath, const QString& sysDrmDir = QStringLiteral("/sys/class/drm"));
+    static VaBoundedVbrProbe probeVaBoundedVbr(const QString& name);
+    static QString videoEncoderDescription(const QString& name, int kbps, int fps, const QSize& size, bool allCores, bool amdDevice, bool supportsBoundedVbr);
+    static bool aboveUhd30(const GstCaps*);
+    static GstPadProbeReturn configureVaReferences(GstPad*, GstPadProbeInfo*, gpointer);
+    static GstPadProbeReturn followSize(GstPad*, GstPadProbeInfo*, gpointer);
+    struct SizeFollow { GstElement *crop = nullptr, *size = nullptr; QSize stated; QRect wanted; std::atomic<bool>* mismatch = nullptr; bool fixed = false; };
+    SizeFollow sizeFollow_;
+    struct SizeCheck { QString encoder; std::atomic<QSize>* size; };
+    static GstPadProbeReturn checkEncodedSize(GstPad*, GstPadProbeInfo*, gpointer);
+    static GstPadProbeReturn notePictureSize(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn stampFrame(GstPad*, GstPadProbeInfo*, gpointer);
     static GstPadProbeReturn gateFrame(GstPad*, GstPadProbeInfo*, gpointer);
     // reopenableSource: the source's own EOS (sent after its error) must not
     // finalize the clip; stop() sends EOS past the source instead.
     static GstPadProbeReturn dropSourceEos(GstPad*, GstPadProbeInfo*, gpointer);
+    // GPU colour conversion (#3519): when an RGB source omits colorimetry, tag it
+    // as sRGB on the postprocessor's sink pad so VA-API does not apply a bogus
+    // transfer-curve or primaries shift while converting RGB -> NV12.
+    static GstPadProbeReturn tagRgbColorimetry(GstPad*, GstPadProbeInfo*, gpointer);
+    // The same pad on an Intel chip, which reads BGRx wrong at about half of all widths (#4569).
+    static GstPadProbeReturn nameBgrxAsBgra(GstPad*, GstPadProbeInfo*, gpointer);
+    static constexpr auto bgrxProbes = GstPadProbeType(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM);
     // followCrop: sets the window crop from the frame's crop meta, on videocrop's sink pad.
     static GstPadProbeReturn applyCropMeta(GstPad*, GstPadProbeInfo*, gpointer);
-    struct CropFollow { GstElement* crop = nullptr; QRect applied; gint64 changes = 0; };
+    struct CropFollow { GstElement* crop = nullptr; bool findDrawn = false; QSize frame; QRect said, applied; gint64 changes = 0; };
     CropFollow cropFollow_;
     // Probes on a (new) source pad: frame stamping or the rate gate, and the EOS guard.
     void attachSourceProbes(GstElement* source, bool stamped, bool guardEos);
@@ -200,17 +245,29 @@ private:
     int sourceReopens_ = 0;
     // The last start failed because nothing answered on the session PipeWire socket (#1994).
     bool pipewireUnreachable_ = false;
+    // Set from stampFrame when the negotiated PipeWire buffer size disagrees with
+    // the predicted physical region size; checked by launch/launchAny/poll so we
+    // fail once with a clear error instead of retrying encoders.
+    std::atomic<bool> streamSizeMismatch_{false};
+    std::atomic<QSize> pictureSize_{};
+    // The size the encoder is to take, empty until it is known.
+    std::atomic<QSize> encodedSize_{};
     static Error pipewireUnreachable(const QStringList& attempts);
     // What each throttled relaunch attempt failed on.
     QStringList relaunchFailures_;
     // One adaptive-rate window a second while recording (not paused or stopping).
     void observeRate();
     // unthrottled: a PipeWire source asks the compositor for max_framerate 0/1 (see pipewireUnthrottledCaps).
+    // gpuConverter: GPU conversion element (vapostproc/vaapipostproc), or empty for CPU videoconvert.
     // failedElement names the element whose error ended a failed launch, when one did.
-    bool launch(const Options&, const QString& encoder, const QString& audioEncoder, bool unthrottled, QString& failure, QString* failedElement = nullptr);
-    // Tries every encoder (and PipeWire request) for these options.
+    bool launch(const Options&, const QString& encoder, const QString& audioEncoder, bool unthrottled, const QString& gpuConverter, QString& failure, QString* failedElement = nullptr);
+    QString resolveGpuConverter(const QString& encoder) const;
+    // Tries every encoder (and converter / PipeWire request) for these options.
     bool launchAny(const Options&, const QString& audioEncoder, QStringList& failures, bool* microphoneFailed);
     void poll();
+    void finishAfter(const Error&, const QString& failed);
+    // Sends EOS into each branch behind the named elements and reports once the file is closed, or stopDrainMs is over.
+    void drain(std::initializer_list<const char*> before, std::function<void(Error, qint64)> done);
     void tearDown();
     RecordingStorage storage() const;
     // The pipeline's running time now, or -1 before it has a clock.
@@ -233,18 +290,23 @@ private:
     std::atomic<gint64> dropped_{0};
     QString clockName_;
     gint64 frameDurationNs_ = 0;
-    QString encoder_, audioEncoder_, output_;
-    // The options of the running capture and whether its PipeWire stream was
-    // negotiated unthrottled: a compositor that refuses that request after the
-    // pipeline reached PLAYING fails the stream later, and the capture is then
-    // relaunched with the plain request as long as no frame has been encoded.
+    QString encoder_, converter_, audioEncoder_, output_;
+    // The options of the running capture and whether it started unthrottled or
+    // with GPU colour conversion: a compositor that refuses max_framerate 0/1
+    // or a GPU converter that refuses the negotiated format after PLAYING fails
+    // before any frame is encoded, and the capture relaunches with the fallback.
     Options options_;
     bool unthrottled_ = false;
-    bool relaunchThrottled();
+    bool gpuConvert_ = false;
+    bool allowGpuConvert_ = true;
+    bool droppedUnthrottledOnGpu_ = false;
+    // Test-only seam to inject a failing converter element without VA-API hardware.
+    QString gpuConverterOverride_;
+    bool relaunchFallback(bool dropGpu, bool dropUnthrottled);
     qint64 budget_ = 0;
     QElapsedTimer storageClock_;
     QJsonObject diskStop_;
-    bool stopping_ = false, budgetSignalled_ = false;
+    bool stopping_ = false, finishing_ = false, budgetSignalled_ = false;
     std::function<void(Error, qint64)> stopCallback_;
 };
 }

@@ -58,27 +58,36 @@ when it builds a rule, so they keep the old colours after a palette change.
 
 ## Following the desktop
 
-For `system`, `putgd-ui` (`src/ui/Appearance.*`) reads the desktop's
-preference from, in order:
+For `system`, `putgd-ui` and the resident (`src/ui/Appearance.*`) read the
+desktop's preference from, in order:
 
-1. Qt's style hints (`QStyleHints::colorScheme`, Qt 6.5 and later), when they
-   know the scheme.
-2. The XDG desktop portal's `org.freedesktop.appearance` `color-scheme`
-   (1 dark, 2 light). This is the path on Qt 6.4.2 (Mint 22.3), where Qt has no
-   style hint. Plasma's portal reports it.
-3. The portal's `org.gnome.desktop.interface` settings, which GNOME and
-   Cinnamon's XApp portal both serve: `color-scheme` (`prefer-dark`,
-   `prefer-light`), then the GTK theme's name (a name containing "dark" is
-   dark). GNOME's "default" and Cinnamon's portal (which reports no
-   preference) are decided here: on f44 `Adwaita` is light, on m74
-   `Mint-Y-Aqua` is light and `Mint-Y-Dark-Aqua` dark.
-4. Plasma's `kdeglobals` window colour (first in KDE's configuration cascade),
-   when the portal is missing.
+1. The XDG desktop portal's `org.freedesktop.appearance` `color-scheme`
+   (1 dark, 2 light). GNOME Dark Style, Plasma and Hyprland's portal report it,
+   ahead of Qt's style hint so `libqgtk3` reading GNOME's light `Adwaita` GTK
+   theme cannot override dark mode (#3761, #3821).
+2. The portal's `org.gnome.desktop.interface` `color-scheme` (`prefer-dark`,
+   `prefer-light`).
+3. Plasma's `kdeglobals` window colour (first in KDE's configuration cascade)
+   when running on KDE without a portal preference.
+4. On GNOME and Cinnamon (`XDG_CURRENT_DESKTOP` naming `GNOME`, `X-Cinnamon` or
+   `Cinnamon`, not `KDE`), the portal's `org.gnome.desktop.interface`
+   `gtk-theme` name (a name containing "dark" is dark). GNOME's `default` and
+   Cinnamon's XApp portal (which reports no preference) are decided here: on
+   f44 `Adwaita` is light, on m74 `Mint-Y-Aqua` is light and
+   `Mint-Y-Dark-Aqua` dark.
+5. Qt's style hints (`QStyleHints::colorScheme`, Qt 6.5 and later), when they
+   know the scheme. On Hyprland and other plain desktops, `qt6ct` or Kvantum
+   dark/light hints win here over an untouched `Adwaita` GTK theme when the
+   portal reports no preference.
+6. The portal's `org.gnome.desktop.interface` `gtk-theme` name as a final
+   fallback on other desktops when Qt has no hint (such as Qt 6.4.2 or a
+   non-GUI resident).
 
 When nothing says, put.gd stays dark. The portal is read once at start (at
 most 300 ms, so the first window has the right colours) and then through its
-`SettingChanged` signal; Qt's `colorSchemeChanged` and changes to
-`kdeglobals` are followed too.
+`SettingChanged` signal (received as `QDBusMessage` so Qt 6.4.2 delivers live
+updates too); Qt's `colorSchemeChanged` and changes to `kdeglobals` are
+followed too.
 
 ## Tokens
 
@@ -148,10 +157,23 @@ panel (or the reverse) keeps a visible icon. The resident
   both draw dark panels while their colour scheme is light.
 - Cinnamon: the desktop theme `org.cinnamon.theme name` (a name containing
   "dark" is dark).
+- Omarchy: the bar colour, by the rules of Omarchy's own bar: `background` under
+  `[bar]` in `~/.config/omarchy/shell.toml`, otherwise in the theme's
+  `shell.toml`. It is a colour or a name from the theme's `colors.toml`, such as
+  `foreground`; without one the bar has the theme's `background`. The theme is in
+  `~/.local/state/omarchy/current/theme`.
+- Hyprland without Omarchy: Waybar's `style.css`, from the folders where Waybar
+  looks for it. The background of `#tray` counts, or else that of
+  `window#waybar`, with colours from `@define-color` and `@import`. A bar that
+  lets more than half of the wallpaper through, a gradient and any other bar
+  count as dark. put.gd doesn't see a style sheet given with `--style`; it still
+  goes by the `style.css` in those folders
+  ([#3415](https://github.com/putgd/put.gd-desktop/issues/3415)).
 - Anything else: dark, the tint put.gd always used.
 
-It re-reads them when `~/.config` changes on Plasma and on the portal's
-`SettingChanged`. Cinnamon's XApp portal does not serve `org.cinnamon.theme`, so
+It re-reads them when `~/.config` changes on Plasma, when Omarchy's theme
+or the user's `shell.toml` changes, when Waybar's style sheet or a file it
+imports changes, and on the portal's `SettingChanged`. Cinnamon's XApp portal does not serve `org.cinnamon.theme`, so
 on Cinnamon the resident also follows dconf's change notice
 (`ca.desrt.dconf.Writer` `Notify`) for that schema: a desktop theme picked on its
 own (Themes, Advanced settings, Desktop) re-tints the tray too
@@ -160,8 +182,7 @@ own (Themes, Advanced settings, Desktop) re-tints the tray too
 is read with `gsettings`, which reads dconf's database under the resident's own
 `XDG_CONFIG_HOME`: a lab run with a private configuration home must share the
 session's `~/.config/dconf` for this, as the events recipe does. The resident's own session environment matters: it needs the
-session's `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS`. Lab tools that start it over SSH
-through `tools/lab/lab.py`'s `guest_session` take both from the desktop shell's
+session's `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS`. In a test container, take both from the desktop shell's
 environment (#243). Each stage of the work has its own tint (`Theme::trayTints`),
 each at least 3:1 on typical panels of its kind:
 
@@ -175,10 +196,16 @@ each at least 3:1 on typical panels of its kind:
 | Recording dot | `#F0524F` | `#C8302B` | the `live` token |
 
 The window palette has no blue, and its `success` green is too close to the idle
-glyph to read as finished at 16 px, so the tray keeps those two of its own. The
-menu glyphs use the idle tint. The resident's full diagnostics (`ui.snapshot`
-`diagnostics`, and diagnostics packages) report the choice as
-`trayTint {panel, source, color}`.
+glyph to read as finished at 16 px, so the tray keeps those two of its own.
+The resident's full diagnostics (`ui.snapshot` `diagnostics`, and diagnostics
+packages) report the choice as `trayTint {panel, source, color}`.
+
+The glyphs in the tray menu don't follow the panel. Under X11 the desktop draws
+that menu in a colour put.gd can't ask for, often light over a dark panel, so
+they have one mid grey, `#878783` (`Theme::trayMenuIcon`), at least 3:1 on light
+and on dark menus (#4452). A row that is off has a weaker one, because Plasma and
+GNOME dim only its words on a dark menu. The native tray menu, under Wayland and
+on Cinnamon, has no glyphs.
 
 The item publishes its glyph as `IconPixmap`. Ayatana's and Canonical's
 `indicator-application-service` (the tray of Ubuntu Budgie 26.04's default
@@ -290,11 +317,11 @@ scheduled from the click, not a measured start time. Such a row first waits for 
 when the host reports events (a close seen before, or an `opened` event for this menu), at most
 250 ms. It then waits out the rest of the compositor's fade of the closed menu, counted from the
 close, or from the click when no close came (a later close restarts it). The fade allowance is
-one 34 ms frame plus the visible part of the desktop's animation: 456 ms on KDE by default (`kwin-fadingpopups`, KWin's
+one 34 ms frame plus the visible part of the desktop's animation: 508 ms on KDE by default, until less than half a colour step is left (`kwin-fadingpopups`, KWin's
 fadingpopups time scaled by kdeglobals `AnimationDurationFactor`), 184 ms on GNOME
 (`gnome-popup-animation`), 34 ms on Cinnamon (`cinnamon-menu`: on Mint 22.3 its menu is gone within
 30 ms of the click, with or without menu effects), 34 ms when the fadingpopups effect or GNOME's
-`enable-animations` is off or KWin animations are instant, and 250 ms on desktops not measured. Hotkeys, the main window and session methods never take this wait. It is read-only: the counters only grow over the resident's life, `rows` includes
+`enable-animations` is off or KWin animations are instant, and 250 ms on desktops not measured. Hotkeys, the main window and session methods never take this wait. On KDE a live region chosen in the menu opens its selector at once, because the selector reads no pixels; only the picture, and a delayed capture's check for a locked screen, wait until the menu is gone (#3331). With "Screenshot first" it waits before it opens. A capture chosen in the main window waits on its own for that window and its menu to go, at least 200 ms and at most 3.9 s. On KDE that is the longer of two times: KWin's closing effect for windows (Scale or Fade, scaled by `AnimationDurationFactor`, plus one 34 ms frame), and what is left of the menu's fade above. On Plasma's Wayland session put.gd's own menus and tooltips leave nothing to fade: `src/ui/PopupBlank.*` draws them empty and waits up to 100 ms for the compositor to show that frame before they close, so only the window's time counts (#3293). A menu or tooltip whose empty frame wasn't confirmed keeps the whole wait, and so does any other popup, such as the list of a dropdown. It is read-only: the counters only grow over the resident's life, `rows` includes
 hidden rows (`visible: false`), and the same object goes into diagnostics packages. It records
 the dbusmenu calls and events hosts send, whatever caused them; it never opens the menu. The lab uses it to check the menu
 on trays that export nothing to AT-SPI.

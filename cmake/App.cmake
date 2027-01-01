@@ -1,10 +1,10 @@
 # The application library and the files it compiles in.
-add_library(putgd_app STATIC src/app/OperationService.cpp src/app/ErrorLog.cpp src/app/DestinationStatus.cpp src/app/OperationClipboard.cpp src/app/OperationImageCopy.cpp src/app/PageService.cpp src/app/UploadSlots.cpp src/app/ScrollCaptureService.cpp src/app/RecordingService.cpp src/app/RecordingHelperBackend.cpp src/app/HistoryService.cpp src/app/PreviewRecovery.cpp src/app/SetupService.cpp src/app/DestinationTestJournal.cpp src/app/LocalServer.cpp src/app/LocalIpc.cpp src/app/ResidentSession.cpp src/app/LoginStartup.cpp src/app/StorageLocations.cpp src/app/LogService.cpp src/app/DiagnosticsBundle.cpp src/app/UpdateService.cpp src/app/VersionCountService.cpp src/app/AppImageInstall.cpp src/app/CommandLineTools.cpp src/app/FileUploads.cpp src/app/FileManagerIntegration.cpp src/app/FileManagerWatch.cpp src/app/EncryptCheck.cpp src/app/FalseAlarmReports.cpp)
-target_link_libraries(putgd_app PRIVATE putgd_provider_exchange)
+add_library(putgd_app STATIC src/app/OperationService.cpp src/app/ErrorLog.cpp src/app/DestinationStatus.cpp src/app/OperationClipboard.cpp src/app/OperationImageCopy.cpp src/app/OperationPins.cpp src/app/PageService.cpp src/app/UploadSlots.cpp src/app/ScrollCaptureService.cpp src/app/RecordingService.cpp src/app/RecordingHelperBackend.cpp src/app/HistoryService.cpp src/app/PreviewRecovery.cpp src/app/SetupService.cpp src/app/DestinationTestJournal.cpp src/app/LocalServer.cpp src/app/LocalIpc.cpp src/app/ResidentSession.cpp src/app/AppImageHandover.cpp src/app/LoginStartup.cpp src/app/StorageLocations.cpp src/app/LogService.cpp src/app/DiagnosticsBundle.cpp src/app/UpdateService.cpp src/app/VersionCountService.cpp src/app/CommandLineTools.cpp src/app/FileUploads.cpp src/app/FileManagerIntegration.cpp src/app/FileManagerWatch.cpp src/app/AppImageWatch.cpp src/app/EncryptCheck.cpp src/app/FalseAlarmReports.cpp)
+target_link_libraries(putgd_app PRIVATE putgd_provider_exchange putgd_session_protocol)
 target_sources(putgd_app PRIVATE src/app/ShortenerClient.cpp src/app/ScrollHelperBackend.cpp src/app/HelperSupervisor.cpp)
 # Text recognition (#1428, #2364): the resident's interface to the putgd-ocr helper and PaddleOCR model lifecycle.
 target_sources(putgd_app PRIVATE src/app/TextService.cpp src/app/OcrModelService.cpp)
-target_link_libraries(putgd_app PUBLIC putgd_core PRIVATE putgd_credentials putgd_ui_control putgd_quick_redact putgd_encrypt_page ${CMAKE_DL_LIBS})
+target_link_libraries(putgd_app PUBLIC putgd_core PRIVATE putgd_appimage_install putgd_credentials putgd_ui_control putgd_quick_redact putgd_encrypt_page ${CMAKE_DL_LIBS})
 # The AppImage login script LoginStartup writes (#307), compiled in from its source.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/app/appimage-login-start.sh" putgd_login_start_script)
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/app/LoginStartScript.h"
@@ -38,8 +38,12 @@ foreach(template IN ITEMS FileManagerScript=src/app/file-manager-script.sh FileM
     FileManagerLauncherAf0b119=src/app/file-manager-legacy/file-manager-launcher-af0b119.sh
     # The launcher before it pruned an empty Folio plugin folder on cleanup.
     FileManagerLauncherFd2207f=src/app/file-manager-legacy/file-manager-launcher-fd2207f.sh
+    # The launcher before its cleanup took the commands and put.gd's notes along (#2939).
+    FileManagerLauncher02f31f5=src/app/file-manager-legacy/file-manager-launcher-02f31f5.sh
     # The AppImage discovery block before Gear Lever's canonical put.gd.appimage rename support (#2337).
-    LoginDiscoveryB15f47d=src/app/file-manager-legacy/login-discovery-b15f47d.sh)
+    LoginDiscoveryB15f47d=src/app/file-manager-legacy/login-discovery-b15f47d.sh
+    # The same block before it knew a browser's numbered copy (#3015).
+    LoginDiscovery7a26494=src/app/file-manager-legacy/login-discovery-7a26494.sh)
   string(REPLACE "=" ";" template "${template}")
   list(GET template 0 template_name)
   list(GET template 1 template_path)

@@ -2,8 +2,10 @@
 #include <sys/wait.h>
 #include "platform/ProcessStat.h"
 #include "RegionProcess.h"
+#include "core/ScreenReading.h"
 #include "platform/SessionLock.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QPointer>
@@ -12,6 +14,7 @@
 #include <utility>
 #include <unistd.h>
 #include <fcntl.h>
+#include "putgd/strings/core.h"
 #include "putgd/strings/platform.h"
 
 namespace putgd {
@@ -64,7 +67,7 @@ QJsonObject WaylandRegionProcess::diagnostics() const {
  return {{"active",busy()},{"processId",processId()},{"lastExit",lastExit_},{"cleanupRequired",cleanupRequired_},{"build",build()}};
 }
 void WaylandRegionProcess::closeFrozen() { if(frozenFd_>=0) ::close(frozenFd_); frozenFd_=-1; }
-void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function<void(QRectF,Error)> callback,QString outcome,const QList<CaptureFrame>& pixels,QJsonObject appearance) {
+void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function<void(QRectF,Error)> callback,QString outcome,const QList<CaptureFrame>& pixels,QJsonObject appearance,QString tool,std::shared_ptr<QJsonObject> reading,QJsonArray windows) {
  if(closing_) { callback({},unavailable("cancelled")); return; }
  if(busy()) { callback({},unavailable("busy_selecting")); return; }
  if(cleanupRequired_) { callback({},{"capture_cleanup_pending",putgd::strings::platform::failure::overlay_removal_unknown(),{}}); return; }
@@ -72,7 +75,11 @@ void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function
  if(error) { callback({},std::move(error)); return; }
  WaylandFrozenFrames frozen;
  if(!pixels.isEmpty()) { frozen=waylandFrozenFrames(frames,pixels,error); if(error) { callback({},std::move(error)); return; } }
+ tool_=tool;windows_=windows;reading_=std::move(reading);
  closeFrozen(); frozenFd_=frozen.fd;
+ // Screenshot first intentionally keeps the menu in the frozen frame so a
+ // person can select from that frame after closing the real menu.
+ checkingInputFocus_=checkInputFocus_&&pixels.isEmpty();
  frames_=frames; reply_=std::move(callback); result_={}; failure_={}; if(!pointerArmed_) pendingPointer_.clear(); pointerArmed_=false; pendingMove_.reset(); moveFlush_.stop();
  ready_=begun_=resultReceived_=accepted_=cancelling_=terminal_=teardownCertified_=stoppedAfterAccept_=false;
  nonce_=QUuid::createUuid().toString(QUuid::WithoutBraces); ++generation_;
@@ -114,8 +121,11 @@ void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function
   if(const auto early=child->readAllStandardError(); !early.isEmpty()) output_.append(early);
   if(launchStartTicks_.isEmpty()) { fail(unavailable("capture_start_failed")); return; }
   QJsonObject bootstrap{{"appearance",appearance},{"build",build()},{"nonce",nonce_},{"generation",QString::number(generation_)},{"layout",layout},{"outcome",outcome}};
+  if(!tool_.isEmpty())bootstrap["tool"]=tool_;
+  if(!windows_.isEmpty())bootstrap["windows"]=windows_;
   if(frozen.fd>=0) bootstrap["frozen"]=QJsonObject{{"fd",frozen.fd},{"frames",frozen.frames}};
   if(deferKeyboard_) bootstrap["deferKeyboard"]=true;
+  if(checkingInputFocus_) bootstrap["checkInputFocus"]=true;
   if(delay>0) bootstrap["delay"]=delay;
   // The child holds its own copy now.
   closeFrozen();
@@ -235,23 +245,36 @@ void WaylandRegionProcess::receive(const QString& type,const QJsonObject& payloa
  }
  if(type=="cancelled" || type=="error") {
   const auto code=payload["code"].toString();
-  const QStringList allowed{"cancelled","display_changed","region_unavailable","capture_geometry","capture_timeout","session_locked"};
+  const QStringList allowed{"cancelled","display_changed","region_unavailable","capture_geometry","capture_timeout","session_locked","region_input_held"};
   if(!ready_ || resultReceived_ || payload.size()!=3 || !allowed.contains(code) ||
+     (code=="region_input_held"&&(!begun_||!checkingInputFocus_)) ||
      (type=="cancelled")!=(code=="cancelled")) {
    fail(unavailable("capture_protocol")); return;
   }
   terminal_=teardownCertified_=true;
   // The countdown's last frame never reached the screen (#1363): nothing is captured.
-  if(!failure_) failure_=code=="session_locked"?countdownNotShown():unavailable(code);
+  if(!failure_) {
+   if(code=="session_locked") failure_=countdownNotShown();
+   else if(code=="region_input_held")
+    failure_={code,strings::platform::region_process::close_the_open_menu(),{{"stage","select"},{"check","input_focus"}}};
+   else failure_=unavailable(code);
+  }
   deadline_.stop(); if(!stopDeadline_.isActive()) stopDeadline_.start(2000); return;
  }
  if(type=="result") {
-  if(failure_ || !ready_ || !begun_ || resultReceived_ || payload.size()!=3 || !payload["rectangle"].isObject()) {
+  if(failure_ || !ready_ || !begun_ || resultReceived_ || payload.size()!=3) {
    fail(unavailable("capture_protocol")); return;
   }
-  Error error; const auto selection=waylandRegionRectangle(payload["rectangle"].toObject(),frames_,error);
-  if(error) { fail(std::move(error)); return; }
-  result_=selection; resultReceived_=true; teardownCertified_=true;
+  if(!tool_.isEmpty()){
+   const auto value=payload["reading"].toObject();
+   if(!reading_||!screen::valid(value,tool_)||(tool_=="window"&&!windows_.at(value["window"].toInt())[4].toBool())){fail(unavailable("capture_protocol"));return;}
+   *reading_=value;
+  }else{
+   if(!payload["rectangle"].isObject()){fail(unavailable("capture_protocol"));return;}
+   Error error;result_=waylandRegionRectangle(payload["rectangle"].toObject(),frames_,error);
+   if(error){fail(std::move(error));return;}
+  }
+  resultReceived_=true; teardownCertified_=true;
   QPointer<WaylandRegionProcess> guard(this);
   accepted_=control_->send("accept",{{"nonce",nonce_},{"generation",QString::number(generation_)}});
   if(!guard) return;
@@ -260,6 +283,7 @@ void WaylandRegionProcess::receive(const QString& type,const QJsonObject& payloa
  }
  fail(unavailable("capture_protocol"));
 }
+void WaylandRegionProcess::cancel(){cancel({"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});}
 void WaylandRegionProcess::cancel(Error error) {
  if(!busy() || cancelling_) return;
  cancelling_=true; if(!failure_) failure_=std::move(error);
@@ -291,6 +315,9 @@ void WaylandRegionProcess::finish(int code,QProcess::ExitStatus status) {
  if(output_.pid()>0) { output_.append(process_->readAllStandardError()); output_.finished(code,status,cancelling_||residentStop); }
  if(!failure_ && (!resultReceived_ || !accepted_ || (!residentStop && (status!=QProcess::NormalExit || code!=0))))
   failure_=unavailable(status==QProcess::CrashExit?"capture_crashed":"capture_protocol");
+ // #4571: the package was updated under this resident, so its new helper refused it and asks to restart.
+ if(failure_ && !ready_ && !cancelling_ && nativeUpgrade::replaced(QCoreApplication::applicationPid()))
+  failure_={"package_updated",putgd::strings::core::native_upgrade::restart(),{}};
  if(control_) control_->stop();
  auto* child=process_; child->disconnect(this); child->deleteLater();
  process_=nullptr; control_=nullptr; closeFrozen();

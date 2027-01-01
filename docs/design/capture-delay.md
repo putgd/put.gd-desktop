@@ -6,7 +6,7 @@ Each one is native on every desktop adapter; no portal picker stands in for any 
 | Addition | What it does | How it is started |
 | --- | --- | --- |
 | Capture monitor | Captures the monitor the pointer is on, at that monitor's native size | The `monitor` action: tray, **Capture monitor** on the main button when selected as the default or under its arrow otherwise, a hotkey (unbound by default), `action.invoke`, MCP `perform_action` |
-| Delayed capture | Waits 3, 5 or 10 seconds before a region, window, monitor or desktop capture, a repeat, Capture region & edit, Copy text from region or Copy image from region; scrolling capture and recording never wait | `delaySeconds` on `action.invoke`; the tray and the main window pass `preferences.captureDelaySeconds`, and so does a hotkey when `preferences.captureDelayShortcuts` is on |
+| Delayed capture | Waits 3, 5 or 10 seconds before a region, window, monitor or desktop capture, a repeat, Capture region & edit, Copy text from region, Copy image from region or Pin to screen; scrolling capture and recording never wait | `delaySeconds` on `action.invoke`; the tray and the main window pass `preferences.captureDelaySeconds`, and so does a hotkey when `preferences.captureDelayShortcuts` is on |
 | Repeat last region | Captures the rectangle of the last region capture again, with no selector | The `repeat` action: tray, the main capture button's ▾ menu (also on a right-click), a hotkey (unbound by default), `action.invoke`, MCP |
 
 ## Capture monitor
@@ -34,18 +34,24 @@ scaled: a 2560×1440 monitor at 150% gives a 2560×1440 image. Only that output 
 read. A pointer that is over no output (a gap in the layout) is refused with
 `capture_target`.
 
+labwc reports a pointer only while it is shown, and the app under it may hide it, as
+a video player does. With one monitor put.gd on Budgie doesn't ask and captures
+that monitor. With several, nothing says which one a hidden pointer is on. The capture
+is refused with `capture_target` and a message that says what to do, because a guess
+could save or upload the wrong monitor.
+
 ## Delayed capture
 
 `delaySeconds` is an option of the existing actions, not a new set of actions.
 `action.invoke` accepts `0` (immediate), `3`, `5` or `10` for `region`, `window`,
-`monitor`, `desktop`, `repeat`, `edit`, `text` and `copyimage`, and refuses anything else with
+`monitor`, `desktop`, `repeat`, `edit`, `text`, `copyimage` and `pin`, and refuses anything else with
 `invalid_request` before an operation exists. An `edit` is delayed as the capture it
 starts with is: its `source` must be `region` (the default), `window` or `desktop`.
 An edit of the clipboard or a file reads no screen, so a delay on one is refused.
 
 - **The tray and the main window** read `preferences.captureDelaySeconds` for the
   actions `Settings::delayableAction()` names: region, repeat, window, monitor,
-  desktop, edit, text and copyimage. The tray's **Capture delay** submenu and the main
+  desktop, edit, text, copyimage and pin. The tray's **Capture delay** submenu and the main
   window's **Capture delay** submenu under the main capture arrow offer the
   same choices of None, 3, 5 or 10 seconds. Both name the current choice
   ("Capture delay: 3 seconds"). Buttons that wait add "Waits 3
@@ -61,23 +67,23 @@ An edit of the clipboard or a file reads no screen, so a delay on one is refused
 - **Capture region & edit** waits like Capture region, from the tray, the
   header and (with the option above) its hotkey. The Edit image entries (the
   clipboard, a file) in the tray and the edit button's ▾ menu never wait.
-- **Copy text from region** and **Copy image from region** wait like Capture region. **Capture scrolling
+- **Copy text from region**, **Copy image from region** and **Pin to screen** wait like Capture region. **Capture scrolling
   region** and **Record screen** never wait.
 - **`action.invoke` and MCP `perform_action`** use the `delaySeconds` they are given
   and never read the preference.
 
-The operation is accepted and journalled first, so its ID is returned at once and
-`operation.cancel` (MCP `cancel_operation`) works for the whole delay. Copy image from
-region is the exception: it is kept in memory only and never journalled, and its ID and
-`operation.cancel` work the same way.
+The app returns an operation ID as soon as it accepts the request. You can use
+`operation.cancel` (MCP `cancel_operation`) throughout the delay. The app keeps
+Copy image from region and Pin to screen in memory and never writes either
+operation to the journal.
 
 ### Order
 
 | Capture | Order |
 | --- | --- |
-| Region, Capture region & edit, Copy text and Copy image from region, live selection | The area is chosen first, then the countdown runs, then the area is captured |
-| Region, Copy text and Copy image from region, screenshot first | The countdown runs first, then every monitor is frozen, then the area is chosen on the frozen frame |
-| Window | The countdown runs, then the window that is active at that moment is frozen and captured |
+| Region, Capture region & edit, Copy text, Copy image from region and Pin to screen, live selection | The area is chosen first, then the countdown runs, then the area is captured |
+| Region, Copy text, Copy image from region and Pin to screen, screenshot first | The countdown runs first, then every monitor is frozen, then the area is chosen on the frozen frame |
+| Window | The countdown runs, then the window that is active at that moment is frozen and captured. From the tray on Hyprland, the person then [clicks the window](../desktops/hyprland.md#capture) |
 | Monitor | The countdown runs, then the monitor under the pointer at that moment is captured |
 | Desktop, Repeat last region | The countdown runs, then the capture |
 
@@ -86,7 +92,8 @@ which is what the delay is for: open a menu, hover a button, hold a key.
 
 ### The countdown
 
-One pill at the top centre of a monitor: "Capturing in 3 · Click to cancel". It takes
+One pill at the top centre of the pointer's monitor, or after a region selection of the
+region's monitor: "Capturing in 3 · Click to cancel". It takes
 no keyboard focus and covers only itself, so the rest of the screen stays usable
 while it counts. A click on it cancels, and so does `operation.cancel`. A cancelled
 countdown captures nothing and the operation ends as `cancelled`.
@@ -102,10 +109,14 @@ any pixel is read:
 
 The residents on these desktops own no window, so the pill belongs to a capture
 helper. A countdown that is not followed by a region selection runs the helper in its
-countdown mode (`--countdown SECONDS SCHEME BUILD`): it shows the pill and exits `0`
+countdown mode (`--countdown SECONDS SCHEME BUILD [OUTPUT]`): it shows the pill and exits `0`
 when the delay ran out and the pill is gone, `10` when the pill was clicked, `11`
 when the compositor never presented the pill's last frame (see below), `5` when it is
-another build than the resident. It reads no pixels and takes no target. Once its
+another build than the resident. It reads no pixels and takes no target. `OUTPUT` names
+the monitor. On Plasma, Hyprland and Budgie a client can't know where the pointer is, and
+the compositor's own choice follows the active window (#2934), so with more than one
+monitor the resident first looks the pointer up as Capture monitor does. Without an answer
+within half a second the compositor chooses. Once its
 event loop ends the helper leaves with `_Exit`, skipping Qt's teardown: Qt Wayland's
 display teardown could wait forever on its event thread (seen with Qt 6.10, #1332),
 and the resident then killed the helper at its deadline and reported a cancelled or
@@ -185,7 +196,7 @@ checks ([GNOME](../desktops/gnome.md)).
 | `repeat_layout_changed` | Repeat last region after the monitor layout changed |
 | `session_locked` | The screen was locked when a capture delay ended, or the countdown was not on screen at that moment |
 | `delay_unavailable` | The desktop cannot show the countdown, or its helper failed |
-| `capture_target` | Capture monitor with the pointer over no monitor, or the desktop did not report the pointer |
+| `capture_target` | Capture monitor with the pointer over no monitor, or the desktop did not report the pointer, as on Budgie with several monitors while an app hides it |
 | `invalid_request` | `delaySeconds` other than 0, 3, 5 or 10, on an action that takes none, or on an edit of the clipboard or a file |
 
 ## Tests
@@ -194,10 +205,9 @@ checks ([GNOME](../desktops/gnome.md)).
   service against a fake adapter: a countdown that ends on a locked screen, or is
   cancelled during the lock query, reads no pixel.
 - `budgie_labwc_integration`: on a real headless labwc, the countdown's lock query
-  reports a real session lock through the visibility witness.
+  reports a real session lock through the visibility witness. Capture monitor takes the
+  only monitor while an app hides the pointer, and refuses with several.
 - `gnome_ui_ownership_contract`: a countdown that ends on a locked screen, or whose
   lock disables the extension, answers `session_locked`.
-- Ordering, validation, Repeat last region, Capture monitor, the countdown pill, the
-  tray and Settings controls and the MCP mapping are checked by desktop acceptance
-  only. Desktop acceptance, with a two-monitor run per desktop, is in the
-  [acceptance matrix](../testing/acceptance-matrix.md).
+- For current delay, cancellation and repeat checks, see the
+  [acceptance matrix](https://github.com/putgd/test-harness/blob/trunk/docs/testing/acceptance-matrix.md).

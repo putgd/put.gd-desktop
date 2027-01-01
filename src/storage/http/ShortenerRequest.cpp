@@ -1,6 +1,6 @@
 #include "ShortenerRequest.h"
 #include "HttpCommon.h"
-#include "RequestBody.h"
+#include "storage/worker/WorkerHttpBody.h"
 #include "core/BuildInfo.h"
 #include "core/Shorteners.h"
 #include "core/Operation.h"
@@ -18,6 +18,8 @@ namespace putgd::shorteners {
 namespace {
 namespace msg = strings::resident::shorteners;
 Result refused() { return {{}, {"shortener_refused", msg::refused(), {}}}; }
+// Answers 401 and 403: the key is wrong, or isn't allowed to do this.
+Result keyRefused() { return {{}, {"shortener_key_refused", msg::key_refused(), {}}}; }
 Result uncertain(bool test) {
     return test ? Result{{}, {"shortener_unreachable", msg::unreachable(), {}}}
                 : Result{{}, {"shortener_unknown", msg::unknown(), {}}, true};
@@ -122,7 +124,7 @@ Result runRequest(const QJsonObject& def, const QString& token, const QString& t
     if (!body.isEmpty()) req.setRawHeader("Content-Type", id == "yourls" ? "application/x-www-form-urlencoded" : "application/json");
     QNetworkAccessManager manager;
     // Even create.php (GET) changes state. Keep Qt from replaying it after a disconnect.
-    http::Body once(body, {}, 0, {});
+    worker::OneShotBody once(body, {}, 0, {});
     if (!once.open(QIODevice::ReadOnly)) return refused();
     req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     req.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
@@ -185,6 +187,7 @@ Result runRequest(const QJsonObject& def, const QString& token, const QString& t
     const auto json = doc.object();
     if (api.auth == Auth::None && json.contains("errorcode"))
         return json["errorcode"].toVariant().toInt() == 3 ? limited() : refused();
+    if (api.auth != Auth::None && (status == 401 || status == 403)) return keyRefused();
     const bool existing = id == "yourls" && json["statusCode"].toVariant().toInt() == 409 && !test;
     if (!existing && (status < 200 || status >= 300)) return refused();
     if (!existing && reply->error() != QNetworkReply::NoError) return uncertain(test);
@@ -204,7 +207,7 @@ Result runRequest(const QJsonObject& def, const QString& token, const QString& t
     const auto link = out[field].toString();
     const QUrl url(link, QUrl::StrictMode);
     if (link.size() > 4096 || !OperationItem::safePageLink(link) || url.authority().contains('@') ||
-        url.hasFragment() || (!token.isEmpty() && (QUrl::fromPercentEncoding(link.toUtf8()).contains(token, Qt::CaseInsensitive) || !http::storedValueIn(link, {{"token", token}}).isEmpty())) ||
+        url.hasFragment() || (!token.isEmpty() && (QUrl::fromPercentEncoding(link.toUtf8()).contains(token, Qt::CaseInsensitive) || !http::storedValueIn(link, {{http::secretKey(http::extraSecretsList(), "token"), token}}).isEmpty())) ||
         (api.auth == Auth::None && url.host() != QUrl(base).host())) return uncertain(test);
     QString identity;
     // Bitly returns 200 for a reused link. TinyURL must echo our fresh

@@ -1,6 +1,7 @@
 #pragma once
 #include "ui/RegionSelector.h"
 #include "ui/RegionSelection.h"
+#include <QAccessible>
 #include <QElapsedTimer>
 #include <algorithm>
 #include <QRegion>
@@ -10,13 +11,12 @@
 #include <thread>
 #include <xcb/xcb.h>
 #include <xcb/xcb_keysyms.h>
-#include "putgd/strings/platform.h"
 class QSocketNotifier;
 class QWindow;
 namespace putgd {
 // Capture-helper selector: native transparent drawables have no full-monitor
 // Qt backing stores. The resident's themed cursor is optional; Qt remains the fallback.
-class NativeRegionOverlay final:public RegionSelector {
+class NativeRegionOverlay final:public RegionSelector,private QAccessible::ActivationObserver {
  Q_OBJECT
 public:
  // frozen (#629): every frame carries the pixels captured before selection.
@@ -50,7 +50,8 @@ public:
  // Reports the exact cursor image shown once input is grabbed (the resident shows
  // it at the next press): pixels are ARGB as XFixes returns them.
  void setCursorObserver(std::function<void(int width,int height,int xhot,int yhot,const uint32_t* pixels)> observer);
- void cancel(Error error={"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}}) override;
+ void cancel();
+ void cancel(Error error) override;
  // Presentation statistics for lab logs (PUTGD_REGION_DEBUG_LOG) and tests.
  // Pointer motions while dragging are coalesced into presents: one flush of
  // every changed surface, at most one per display refresh. wait: from the
@@ -68,9 +69,10 @@ private:
  void describe();
  // Raises the focus events held back until the first outline frame.
  void startAccessibility();
+ void announce();
+ void accessibilityActiveChanged(bool active) override;
  void initializeSurfaces();
  void grabInput();
- xcb_window_t activeWindow(xcb_get_property_cookie_t)const;
  void observeCursor();
  // False once a button has ended the selection.
  bool button(bool press,int button,QPoint native);
@@ -129,8 +131,6 @@ private:
  QList<Surface> surfaces_;
  xcb_connection_t* connection_=nullptr;
  xcb_window_t root_=XCB_WINDOW_NONE;
- xcb_atom_t activeAtom_=XCB_ATOM_NONE;
- xcb_window_t initialActive_=XCB_WINDOW_NONE;
  xcb_cursor_t residentCursor_=XCB_CURSOR_NONE,handoffCursor_=XCB_CURSOR_NONE;
  std::function<void()> releasePointer_;
  std::function<void(int,int,int,int,const uint32_t*)> cursorObserver_;

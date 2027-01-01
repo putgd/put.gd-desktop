@@ -1,6 +1,7 @@
 #include "DestinationStatus.h"
 #include "OperationService.h"
 #include "core/DestinationCheck.h"
+#include "core/SaveFile.h"
 #include "core/Log.h"
 #include <QFile>
 #include <QFileInfo>
@@ -22,6 +23,11 @@ QSet<QString> ownedBy(const QString& id,const QJsonObject& profile) {
  if(profile["provider"]=="google-drive")owned.insert("putgd/gdrive/"+id);
  if(profile["provider"]=="dropbox")owned.insert("putgd/dropbox/"+id);
  if(profile["provider"]=="catbox")owned.insert("putgd/catbox/"+id);
+ if(profile["provider"]=="cloudflare-r2")owned.insert("putgd/r2/"+id);
+ if(profile["provider"]=="backblaze-b2")owned.insert("putgd/b2/"+id);
+ if(profile["provider"]=="nextcloud")owned.insert("putgd/nextcloud/"+id);
+ if(profile["provider"]=="webdav")owned.insert("putgd/webdav/"+id);
+ if(profile["provider"]=="custom-http")owned.insert("putgd/http/"+id);
  return owned;
 }
 QSet<QString> ownedEntries(const QHash<QString,QJsonObject>& profiles) {
@@ -46,7 +52,9 @@ bool validRecord(const QJsonObject& record,quint64* revision) {
 DestinationStatus::DestinationStatus(QString path,SettingsService& settings,QObject* parent)
  :QObject(parent),path_(std::move(path)),settings_(settings) {}
 void DestinationStatus::load() {
- records_.clear();encryptRecords_.clear();credentialRevisions_.clear();keychainEntries_.clear();
+ records_.clear();encryptRecords_.clear();credentialRevisions_.clear();
+ pendingCustomHttpBackfill_=false;
+ {std::lock_guard lock(keychainMutex_);keychainEntries_.clear();}
  QFile file(path_);
  // A file from before #1890 has no record of saved keychain entries: the entries of a destination
  // that stored credentials (a revision above 0 in that file) then count as saved, so a store of
@@ -55,21 +63,29 @@ void DestinationStatus::load() {
  // the entries count as saved for this run only.
  const auto upgrade=[this](bool persist,bool revisions){
   const auto profiles=settings_.snapshot().profiles;
-  for(auto it=profiles.cbegin();it!=profiles.cend();++it) {
-   const auto credentials=(*it)["credentials"].toObject();
-   if(revisions){if(credentialRevisions_.value(it.key())>0)keychainEntries_.unite(ownedBy(it.key(),*it));}
-   else if(credentials["mode"]=="keychain"&&!credentials["reference"].toString().isEmpty())keychainEntries_.insert(credentials["reference"].toString());
+  {
+   std::lock_guard lock(keychainMutex_);
+   for(auto it=profiles.cbegin();it!=profiles.cend();++it) {
+    const auto credentials=(*it)["credentials"].toObject();
+    if(revisions){if(credentialRevisions_.value(it.key())>0)keychainEntries_.unite(ownedBy(it.key(),*it));}
+    else if(credentials["mode"]=="keychain"&&!credentials["reference"].toString().isEmpty())keychainEntries_.insert(credentials["reference"].toString());
+   }
   }
   if(persist)save();
  };
- if(!file.exists()){upgrade(true,false);return;}
+ if(!file.exists()){
+  // A new install has no settings file either, so no earlier release imported anything into the keychain.
+  const auto validation=settings_.metadata()["validation"].toObject();
+  pendingCustomHttpBackfill_=!validation["ok"].toBool()&&validation["error"]["code"]!=QLatin1String("config_missing");
+  upgrade(true,false);return;
+ }
  if(!file.open(QIODevice::ReadOnly)||file.size()>maximumFileBytes){logging::warning(logSettings(),"Destination check records unreadable; starting without them",{});upgrade(false,false);return;}
  QJsonParseError parse;const auto document=QJsonDocument::fromJson(file.readAll(),&parse);
  if(parse.error!=QJsonParseError::NoError||!document.isObject()||document.object()["schemaVersion"]!=1){logging::warning(logSettings(),"Destination check records invalid; starting without them",{});upgrade(false,false);return;}
  const auto root=document.object();
  const auto revisions=root["credentialRevisions"].toObject();
  for(auto it=revisions.begin();it!=revisions.end();++it)if(quint64 revision=0;revisionValue(it.value(),&revision))credentialRevisions_.insert(it.key(),revision);
- for(const auto& entry:root["keychainEntries"].toArray())if(entry.isString()&&!entry.toString().isEmpty()&&entry.toString().size()<=256)keychainEntries_.insert(entry.toString());
+ {std::lock_guard lock(keychainMutex_);for(const auto& entry:root["keychainEntries"].toArray())if(entry.isString()&&!entry.toString().isEmpty()&&entry.toString().size()<=256)keychainEntries_.insert(entry.toString());}
  const auto destinations=root["destinations"].toObject();
  for(auto it=destinations.begin();it!=destinations.end();++it) {
   const auto value=it.value().toObject();quint64 revision=0;if(!validRecord(value,&revision))continue;
@@ -80,13 +96,51 @@ void DestinationStatus::load() {
   // #2079: a check counts only for the keys it ran with; one from another revision is dropped.
   quint64 revision=0;if(!revisionValue(value["credentialRevision"],&revision)||revision!=credentialRevisions_.value(it.key()))continue;
   if(value["passed"].isBool()&&value["fingerprint"].isString()&&value["fingerprint"].toString().size()==64)encryptRecords_.insert(it.key(),{value["passed"].toBool(),value["reason"].toString().left(300),value["fingerprint"].toString(),revision});}
- // After the records are read, so the upgrade's save keeps them.
+ // #4301: a Cloudflare R2 check recorded by every setting still holds while none of them changed.
+ // Saved now: the next change of link validity or a timeout would leave nothing to match it by.
+ const auto profiles=settings_.snapshot().profiles;bool renewed=false;
+ const auto renew=[&](auto& records){for(auto it=records.begin();it!=records.end();++it){
+  const auto profile=profiles.value(it.key());if(profile["provider"]!="cloudflare-r2"||it->fingerprint!=destinationcheck::allSettingsFingerprint(profile))continue;
+  it->fingerprint=destinationcheck::fingerprint(profile);renewed=true;}};
+ renew(records_);renew(encryptRecords_);
+ // #4620: earlier releases imported .sxcu uploaders into the keychain without recording
+ // putgd/http/<id> in keychainEntries. Backfill those once on an accepted config (without touching
+ // the keychain at startup); schemaVersion stays 1 for downgrade compatibility. If config validation
+ // failed on first start, keep pendingCustomHttpBackfill_ until SettingsService::accepted runs prune().
+ const bool needsBackfill=!root.contains("keychainEntries")||root["keychainEntriesVersion"].toInt()<2;
+ bool backfilled=false;
+ if(needsBackfill){pendingCustomHttpBackfill_=true;backfilled=backfillCustomHttp();}
+ // After the records are read, so the upgrade's save keeps them. One save for both: a file with
+ // keychainEntries never gets the pre-#1890 upgrade again, and keychainEntriesVersion >= 2 skips
+ // the one-time .sxcu backfill so newly added unsaved manual custom uploaders stay unmarked (#3969).
  if(!root.contains("keychainEntries"))upgrade(true,true);
+ else if(backfilled||renewed)save();
+}
+bool DestinationStatus::backfillCustomHttp() {
+ if(!pendingCustomHttpBackfill_||!settings_.metadata()["validation"].toObject()["ok"].toBool())return false;
+ const auto profiles=settings_.snapshot().profiles;
+ {
+  std::lock_guard lock(keychainMutex_);
+  for(auto it=profiles.cbegin();it!=profiles.cend();++it){
+   const auto& profile=*it;
+   if(profile["provider"]!=QLatin1String("custom-http"))continue;
+   const auto credentials=profile["credentials"].toObject();
+   const auto reference=credentials["reference"].toString();
+   // Only mark the exact entry name stable's .sxcu importer wrote; never claim a user-edited custom reference.
+   if(credentials["mode"]!=QLatin1String("keychain")||reference!=QLatin1String("putgd/http/")+it.key())continue;
+   if(usesCredentials_&&!usesCredentials_(profile))continue;
+   keychainEntries_.insert(reference);
+  }
+ }
+ pendingCustomHttpBackfill_=false;
+ return true;
 }
 void DestinationStatus::follow(OperationService& operations) {
  connect(&settings_,&SettingsService::accepted,this,[this]{prune();});
  connect(&operations,&OperationService::uploadStarting,this,&DestinationStatus::uploadStarting);
  connect(&operations,&OperationService::uploadSettled,this,&DestinationStatus::uploadSettled);
+ // The tray menu offers Capture region (encrypted) by these checks, and Omarchy doesn't ask before it shows the menu.
+ connect(this,&DestinationStatus::changed,&operations,&OperationService::observationsChanged);
 }
 bool DestinationStatus::sessionOnlyNow(const QString& id) const {
  const auto profiles=settings_.snapshot().profiles;const auto found=profiles.constFind(id);
@@ -108,15 +162,18 @@ void DestinationStatus::save() {
  }
  for(auto it=credentialRevisions_.cbegin();it!=credentialRevisions_.cend();++it)if(!sessionOnlyNow(it.key()))revisions.insert(it.key(),double(it.value()));
  // Always written, even empty: a file without it is one from before #1890.
- auto entries=QStringList(keychainEntries_.cbegin(),keychainEntries_.cend());entries.sort();
+ QStringList entries;
+ {std::lock_guard lock(keychainMutex_);entries=QStringList(keychainEntries_.cbegin(),keychainEntries_.cend());}
+ entries.sort();
  // A check made with session-only keys ends with the session, as the destination's own does.
  QJsonObject encrypts;for(auto it=encryptRecords_.cbegin();it!=encryptRecords_.cend();++it)if(!it->sessionOnly)encrypts.insert(it.key(),QJsonObject{{"passed",it->passed},{"reason",it->reason},{"fingerprint",it->fingerprint},{"credentialRevision",double(it->credentialRevision)}});
  QJsonObject root{{"schemaVersion",1},{"destinations",destinations},{"credentialRevisions",revisions},{"keychainEntries",QJsonArray::fromStringList(entries)},{"encryptChecks",encrypts}};
+ if(!pendingCustomHttpBackfill_)root["keychainEntriesVersion"]=2;
  const auto bytes=QJsonDocument(root).toJson(QJsonDocument::Compact);
  QDir().mkpath(QFileInfo(path_).absolutePath());
  QSaveFile file(path_);file.setDirectWriteFallback(false);
  // The record stays in memory when the write fails; the next change writes it again.
- if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)||file.write(bytes)!=bytes.size()||!file.commit())
+ if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)||file.write(bytes)!=bytes.size()||!putgd::commitSaved(file))
   logging::warning(logSettings(),"Cannot save destination check records",{});
 }
 bool DestinationStatus::current(const QString& profileId,const QString& fingerprint,quint64 revision) const {
@@ -142,9 +199,19 @@ void DestinationStatus::credentialsChanged(const QString& profileId) {
  {std::lock_guard lock(encryptMutex_);for(const auto& id:std::as_const(affected))encryptRecords_.remove(id);}
  save();emit changed();
 }
+bool DestinationStatus::keychainSaved(const QString& reference) const {
+ std::lock_guard lock(keychainMutex_);
+ return keychainEntries_.contains(reference);
+}
 void DestinationStatus::keychainWritten(const QString& reference) {
- if(reference.isEmpty()||reference.size()>256||keychainEntries_.contains(reference))return;
- keychainEntries_.insert(reference);save();
+ if(reference.isEmpty()||reference.size()>256)return;
+ {std::lock_guard lock(keychainMutex_);if(keychainEntries_.contains(reference))return;keychainEntries_.insert(reference);}
+ save();emit changed();
+}
+void DestinationStatus::keychainErased(const QString& reference) {
+ bool removed=false;
+ {std::lock_guard lock(keychainMutex_);removed=keychainEntries_.remove(reference);}
+ if(removed){save();emit changed();}
 }
 void DestinationStatus::testFinished(const QString& profileId,const QString& fingerprint,quint64 revision,const Error& error) {
  // A test held back before it reached the provider, such as during journal recovery, proves nothing.
@@ -182,18 +249,25 @@ void DestinationStatus::prune() {
  for(auto it=records_.begin();it!=records_.end();)if(!profiles.contains(it.key())){it=records_.erase(it);removed=true;}else ++it;
  {std::lock_guard lock(encryptMutex_);for(auto it=encryptRecords_.begin();it!=encryptRecords_.end();)if(!profiles.contains(it.key())){it=encryptRecords_.erase(it);removed=true;}else ++it;}
  for(auto it=credentialRevisions_.begin();it!=credentialRevisions_.end();)if(!profiles.contains(it.key())){it=credentialRevisions_.erase(it);removed=true;}else ++it;
+ const bool backfilled=backfillCustomHttp();
  const auto owned=ownedEntries(profiles);
- for(auto it=keychainEntries_.begin();it!=keychainEntries_.end();)if(!owned.contains(*it)){it=keychainEntries_.erase(it);removed=true;}else ++it;
- if(removed){save();emit changed();}
+ {std::lock_guard lock(keychainMutex_);for(auto it=keychainEntries_.begin();it!=keychainEntries_.end();)if(!owned.contains(*it)){it=keychainEntries_.erase(it);removed=true;}else ++it;}
+ if(removed||backfilled){save();emit changed();}
 }
 QJsonObject DestinationStatus::publicJson() const {
  QJsonObject out;
  const auto profiles=settings_.snapshot().profiles;
  for(auto it=profiles.cbegin();it!=profiles.cend();++it) {
+  const auto login=(*it)["credentials"].toObject();const bool savedLogin=login["mode"]=="keychain"&&keychainSaved(login["reference"].toString());
   const auto record=records_.constFind(it.key());
-  if(record==records_.cend()||record->credentialRevision!=credentialRevision(it.key())||record->fingerprint!=destinationcheck::fingerprint(*it)){out.insert(it.key(),QJsonObject{{"state","untested"},{"encrypt",encryptCheck(it.key())}});continue;}
-  QJsonObject value{{"state",record->state},{"source",record->source},{"fingerprint",record->fingerprint},{"encrypt",encryptCheck(it.key())}};
-  if(!record->errorCode.isEmpty())value["errorCode"]=record->errorCode;
+  QJsonObject value{{"state","untested"},{"savedLogin",savedLogin},{"encrypt",encryptCheck(it.key())}};
+  // A session destination names no entry. Where put.gd saved its login before, so that Settings names it again;
+  // Settings itself falls back to putgd/<id>.
+  if(login["mode"]=="session"&&!keychainSaved("putgd/"+it.key()))for(const auto& entry:ownedBy(it.key(),*it))if(keychainSaved(entry))value["savedEntry"]=entry;
+  if(record!=records_.cend()&&record->credentialRevision==credentialRevision(it.key())&&record->fingerprint==destinationcheck::fingerprint(*it)) {
+   value["state"]=record->state;value["source"]=record->source;value["fingerprint"]=record->fingerprint;
+   if(!record->errorCode.isEmpty())value["errorCode"]=record->errorCode;
+  }
   out.insert(it.key(),value);
  }
  return out;

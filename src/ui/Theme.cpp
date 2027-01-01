@@ -1,4 +1,5 @@
 #include "Theme.h"
+#include <QFile>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -36,6 +37,66 @@ const Palette light{
  QColor(0xEEEEEF),QColor(0x81818A),QColor(0xC8302B),
  QColor(0x202024),QColor(0x3A3A37),
 };
+// PrettyPink uses saturated raspberry and violet surfaces with gold links.
+const Palette hannahDark = [] {
+ auto p = dark;
+ p.well = QColor(0x180423);
+ p.bg = QColor(0x280733);
+ p.surface = QColor(0x3B0950);
+ p.surfaceRaised = QColor(0x501361);
+ p.selected = QColor(0x65145E);
+ p.border = QColor(0x92206D);
+ p.text = QColor(0xFFF2FE);
+ p.textSecondary = QColor(0xFFD0ED);
+ p.textMuted = QColor(0xE8AFDB);
+ p.textDisabled = QColor(0xD691CB);
+ p.accent = QColor(0xFF69DE);
+ p.accentHover = QColor(0xFF9DE8);
+ p.onAccent = QColor(0x34042A);
+ p.link = QColor(0xFFD777);
+ p.icon = p.text;
+ p.iconSecondary = QColor(0xBB73B4);
+ p.iconSelected = p.text;
+ p.iconSecondarySelected = p.iconSecondary;
+ p.controlOutline = QColor(0xDF7DD2);
+ p.borderStrong = p.controlOutline;
+ p.lead = p.surfaceRaised;
+ p.leadOutline = p.controlOutline;
+ p.primary = QColor(0xFF79DC);
+ p.primaryHover = QColor(0xFFB1ED);
+ return p;
+}();
+const Palette hannahLight = [] {
+ auto p = light;
+ p.well = QColor(0xF9BDEA);
+ p.bg = QColor(0xFFF0FD);
+ p.surface = QColor(0xFFDCF5);
+ p.surfaceRaised = QColor(0xFFE8FC);
+ p.selected = QColor(0xFFC0EF);
+ p.border = QColor(0xE568B4);
+ p.text = QColor(0x30072E);
+ p.textSecondary = QColor(0x55134F);
+ p.textMuted = QColor(0x6D235D);
+ p.textDisabled = QColor(0x8A4879);
+ p.accent = QColor(0xA00061);
+ p.accentHover = QColor(0x790055);
+ p.link = QColor(0x754300);
+ // Status text also appears on the saturated selected rows.
+ p.success = QColor(0x295C38);
+ p.warning = QColor(0x734517);
+ p.danger = QColor(0x90352F);
+ p.icon = QColor(0x31072F);
+ p.iconSecondary = QColor(0x964E85);
+ p.iconSelected = p.icon;
+ p.iconSecondarySelected = p.iconSecondary;
+ p.controlOutline = QColor(0x993C7D);
+ p.borderStrong = p.controlOutline;
+ p.lead = p.surfaceRaised;
+ p.leadOutline = p.controlOutline;
+ p.primary = QColor(0xAE0068);
+ p.primaryHover = QColor(0x840BAA);
+ return p;
+}();
 struct Token {const char* name;QColor Palette::* member;};
 constexpr Token table[]{
  {"well",&Palette::well},{"bg",&Palette::bg},{"surface",&Palette::surface},{"surfaceRaised",&Palette::surfaceRaised},{"selected",&Palette::selected},
@@ -55,10 +116,41 @@ QColor tokenColor(const QColor& color,const Palette& values){
 std::atomic<Scheme> active{Scheme::Dark};
 double channel(double c){return c<=0.03928?c/12.92:std::pow((c+0.055)/1.055,2.4);}
 double luminance(const QColor& c){return 0.2126*channel(c.redF())+0.7152*channel(c.greenF())+0.0722*channel(c.blueF());}
+Variant systemVariant(){
+#ifdef Q_OS_LINUX
+ for (const auto* path : {"/etc/os-release", "/usr/lib/os-release"}) {
+  QFile file(QString::fromLatin1(path));
+  if (file.open(QIODevice::ReadOnly)) {
+   const auto contents = file.read(64 * 1024);
+   return file.atEnd() ? variantForOsRelease(contents) : Variant::Silver;
+  }
+ }
+#endif
+ return Variant::Silver;
 }
-const Palette& palette(Scheme scheme){
+}
+Variant variantForOsRelease(const QByteArray& contents){
+ // os-release uses shell-style quoting. Parse the machine ID without evaluating the file.
+ auto variant = Variant::Silver;
+ for (auto line : contents.split('\n')) {
+  line = line.trimmed();
+  if (!line.startsWith("ID=")) continue;
+  auto value = line.mid(3);
+  if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') && value.front() == value.back())
+   value = value.mid(1, value.size() - 2);
+  variant = value == "hml" ? Variant::HannahMontana : Variant::Silver;
+ }
+ return variant;
+}
+const Palette& palette(Scheme scheme, Variant variant){
+ if (variant == Variant::HannahMontana) return scheme == Scheme::Light ? hannahLight : hannahDark;
  return scheme==Scheme::Light?light:dark;
 }
+Variant variant(){
+ static const auto detected = systemVariant();
+ return detected;
+}
+const Palette& palette(Scheme scheme){return palette(scheme, variant());}
 const Palette& current(){return palette(active.load());}
 Scheme scheme(){return active.load();}
 QColor preferencePage(){return current().bg;}

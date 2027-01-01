@@ -1,6 +1,7 @@
 #pragma once
 #include "CaptureStyle.h"
 #include "Error.h"
+#include "ResourceLimits.h"
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -21,26 +22,6 @@ struct ArchiveSettings {
     bool keepUploads = false;
     QString root;
     QHash<QString, QString> folders;
-};
-struct ResourceLimits {
-    // "No limit" for the artifact byte limits: put.gd applies none of its own up
-    // to the configuration's 1 TiB ceiling; free disk space and the destination's
-    // maximum object size still apply at import.
-    static constexpr qint64 unlimitedBytes = 1099511627776LL;
-    int maxFiles = 100;
-    int pendingOperations = 8;
-    // Files transferring at once across every operation (#28); a multipart file uses one.
-    int concurrentUploads = 3;
-    qint64 maxFileBytes = 2147483648LL;
-    qint64 maxBatchBytes = 2147483648LL;
-    qint64 pendingArtifactBytes = 2147483648LL;
-    qint64 pendingImageBytes = 67108864LL;
-    qint64 clipboardTextBytes = 16777216LL;
-    qint64 imagePixels = 100000000LL;
-    qint64 imageBytes = 536870912LL;
-    // Animated GIF/WebP exports: retained duration and output long edge.
-    qint64 recordingAnimationSeconds = 60;
-    int recordingAnimationEdge = 1280;
 };
 // naming.random* (Random names): a UUID, or a string of lowercase letters plus,
 // when chosen, capitals and digits.
@@ -87,6 +68,7 @@ struct Settings {
     bool scrollCaptureAutoScroll = false;
     QString mainCaptureAction = "region";
     QString regionSelectionMode = "live";
+    QString colorPickerFormat = "hex";
     // preferences.recordingFrameRate (#984): 30 (default) or 60 frames per
     // second for recordings that don't ask for a rate; the recorder may still
     // lower it while a recording runs when the machine can't keep up.
@@ -199,6 +181,7 @@ struct Settings {
     // Copy image from region (#2178): route-free like Copy text. The selected
     // region's PNG goes to the clipboard only: no file, upload or History entry.
     static QString imageCopyActionName();
+    static bool screenTool(const QString& action) { return action == "pickcolor" || action == "ruler"; }
     // Capture scrolling region & edit (#2183): in settings only its hotkey, on the edit route.
     // The tray, the Capture region & edit ▾ menu and that hotkey start a scrolling capture
     // that opens in the editor (`edit` with source `scroll`).
@@ -212,23 +195,23 @@ struct Settings {
     static QString albumImagesActionName();
     static QString shortenActionName();
     static QStringList extraShortcutActionNames();
-    // Settings → Hotkeys groups (Option A, 2026-12-03): Screen capture (10), Copy to clipboard (3),
+    // Settings → Hotkeys groups (Option A, 2026-12-03): Screen capture (11), Copy to clipboard (5),
     // Upload (3), Albums (2). Used by Settings → Hotkeys only; tray and action bar keep actionTable().
     struct HotkeyGroup { QString title; QStringList actions; };
     static const QList<HotkeyGroup>& hotkeyGroups();
-    // All 18 hotkey action IDs in Settings → Hotkeys order.
+    // All hotkey action IDs in Settings → Hotkeys order.
     static QStringList shortcutOrder();
     // One row per command the tray, the window's action bar, Settings → Hotkeys
     // and the output lists show: its action ID, full name, the bar's label
     // (empty when the bar has no button for it) and its group. The order is the
     // order every surface uses, in four groups (council 2026-12-02): Capture (region,
     // repeat, window, monitor, desktop, scroll), Edit/Record (edit, scrolledit,
-    // record), Copy (text, copyimage, shorten) and Upload/Make (clipboard, upload-files,
-    // album, album-images). The last three start no action and have no hotkey
-    // (hotkey false): they are tray rows and bar entries only, never in
+    // record), Copy (text, copyimage, shorten, pickcolor, ruler, pin) and Upload/Make (clipboard, upload-files,
+    // album, album-images). The last three start no action and have no hotkey:
+    // they are tray rows and bar entries only, never in
     // shortcutOrder(), invocableActionNames() or action.invoke. Each surface
     // filters and places from this table; none keeps its own list.
-    struct Command { QString action, label, barLabel; int group = 0; bool routed = true; bool hotkey = true; };
+    struct Command { QString action, label, barLabel; int group = 0; bool routed = true; };
     static const QList<Command>& actionTable();
     // The full name of an action ID ("Capture region"), empty for an unknown one.
     static QString actionLabel(const QString& action);

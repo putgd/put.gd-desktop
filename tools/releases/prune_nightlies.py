@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Keep five calendar nightlies and all repository/site/source dependencies.
 
+The drafts that a failed nightly left go too, once a newer nightly is public.
+
 Only GitHub release IDs are deleted; git refs are never mutated. Any unreadable
 protection input aborts the entire plan before a deletion can be attempted.
 Requires gh and zstd (for createrepo_c's primary.xml.zst).
@@ -20,6 +22,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
+from asset_upload import by_workflow
 from github_api import GitHub
 import repository_names
 from release_identity import parse_tag, parse_version
@@ -161,14 +164,17 @@ def repository_tags(get=fetch):
     return indexes
 
 
-def nightly(release):
+def nightly_key(tag):
     try:
-        identity = parse_tag(release['tag_name'])
+        identity = parse_tag(tag)
     except ValueError:
         return None
-    if (identity.channel == 'nightly' and not identity.legacy
-            and release['draft'] is False and release['prerelease'] is True):
-        return identity.key
+    return identity.key if identity.channel == 'nightly' and not identity.legacy else None
+
+
+def nightly(release):
+    if release['draft'] is False and release['prerelease'] is True:
+        return nightly_key(release['tag_name'])
     return None
 
 
@@ -255,6 +261,22 @@ def links(api, release, by_tag):
     return linked
 
 
+def abandoned(by_tag, newest):
+    """The nightly workflow's drafts that are older than the newest public nightly: their runs failed.
+
+    A newer draft may still be uploading, so it stays. So does a draft that a person made.
+    """
+    found = {}
+    for tag, release in by_tag.items():
+        installer = tag.removeprefix('sources-').removesuffix('-files')
+        key = nightly_key(installer)
+        if (by_workflow(release) and release['draft'] is True and release['prerelease'] is True
+                and key and key < newest and tag in (installer, source_tag(installer))):
+            found[tag] = installer
+    # Sources stay while their installers' release does.
+    return {tag for tag, installer in found.items() if installer in found or installer not in by_tag}
+
+
 def inventory(api):
     return [release for page in api.json('releases?per_page=100', paginate=True) for release in page]
 
@@ -275,10 +297,12 @@ def plan(api, releases, indexes, site):
         if site[channel] is not None:
             protected.add(site[channel]['tag'])
     candidates = {r['tag_name'] for r in nightlies} - newest - protected
-    # Never sweep orphan, stable, draft, legacy or unknown source releases.
+    # Never sweep public orphan, stable, legacy or unknown source releases.
     candidates |= {source_tag(tag) for tag in candidates
                    if source_tag(tag) in by_tag and by_tag[source_tag(tag)]['draft'] is False
                    and by_tag[source_tag(tag)]['prerelease'] is True}
+    if nightlies:
+        candidates |= abandoned(by_tag, nightly(nightlies[0])) - protected
     keep = set(by_tag) - candidates
     pending = list(keep)
     while pending:
@@ -291,7 +315,7 @@ def plan(api, releases, indexes, site):
             pending.append(dependency)
     deleted = set(by_tag) - keep
     # A linked installer can have become protected while walking manifests.
-    if any(tag.startswith('sources-') and tag[len('sources-'):-len('-files')] not in deleted for tag in deleted):
+    if any(tag.startswith('sources-') and tag[len('sources-'):-len('-files')] in keep for tag in deleted):
         raise ValueError('Cannot delete sources without deleting their installer')
     # Installers first; if a deletion fails, their sources remain intact.
     ordered = sorted(deleted, key=lambda tag: (tag.startswith('sources-'), tag))
@@ -317,7 +341,7 @@ def run(api, *, dry_run, get=fetch, output=None):
                     key: value for key, value in result.items() if key != 'dryRun'}):
             raise ValueError('Retention inputs changed; rerun to calculate a fresh plan')
         for item in result['delete']:
-            api.json('releases/' + str(item['releaseId']), method='DELETE')
+            api.delete_release(item['releaseId'])
             print('Deleted release only: ' + item['tag'], flush=True)
     return result
 

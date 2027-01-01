@@ -1,5 +1,5 @@
 #pragma once
-#include "app/OperationService.h"
+#include "app/JsonReply.h"
 #include "app/ErrorLog.h"
 #include "PanelTone.h"
 #include "TrayCalendar.h"
@@ -15,13 +15,14 @@
 #include <QJsonArray>
 #include <functional>
 #include <memory>
-#include "putgd/strings/tray.h"
 
 class QAction;
 class QMenu;
 class QSystemTrayIcon;
+class QDBusServiceWatcher;
 
 namespace putgd {
+class OperationService;
 #ifdef Q_OS_LINUX
 class NativeTray;
 struct NotificationAction;
@@ -43,14 +44,20 @@ public:
  void activate();
  void showSettings();
  void showHistory();
- void notifyFailure(const Error&);
+ // Kept in the error log too, unless the caller has `logged` it already.
+ void notifyFailure(const Error&, bool logged = false);
  // A destination rule's refusal (isRuleRefusal): "Upload didn't start", normal urgency, no diagnostics
  // and no failure badge; "Choose what happens" when Other uploads can fix it (image-only council 2026-12-08).
  void notifyRefusal(const Error&);
- static QString refusalTitle() { return putgd::strings::tray::tray_controller::upload_didnt_start(); }
- static QString chooseOtherUploadsLabel() { return putgd::strings::tray::tray_controller::choose_what_happens(); }
+ static QString refusalTitle();
+ static QString chooseOtherUploadsLabel();
  static constexpr const char* refusalCode = "upload_refused";
  static constexpr const char* chooseOtherUploadsKey = "choose-other-uploads";
+ static constexpr const char* saveDiagnosticsKey = "save-diagnostics";
+ static constexpr const char* showInFolderKey = "show-in-folder";
+ static constexpr const char* showRecoveredRecordingKey = "show-recovered-recording";
+ // The Show button of a recording waiting for review (#3156).
+ static constexpr const char* showRecordingKey = "show-recording";
  // Opens Destinations → that destination with its Other uploads "Go to" box focused, or Destinations
  // when it is gone. Never uploads or replays anything.
  void chooseOtherUploads(const QString& profileId);
@@ -59,6 +66,9 @@ public:
  // local copy was kept and what was copied (#152).
  static QString completionTitle(const QJsonObject& operation);
  static QString diagnosticsActionText(const QJsonObject& operation);
+ // The history ID of the first file these operations made, which a click on their notice shows in History (#4528);
+ // empty when they made none.
+ static QString firstHistoryItem(const QList<QJsonObject>& operations);
  static QString completionMessage(const QJsonObject& operation,bool hasLink);
  // The copy sentence of a finished upload ("4 links copied to clipboard.", its suppressed, partial, Markdown/HTML
  // and encrypted variants), empty when nothing is said about the clipboard.
@@ -89,6 +99,8 @@ public:
  // Capturing, Processing, Uploading, Complete instead of skipping a stage.
  static constexpr int stageDwellMs=250,completeMs=1500,failureMs=8000;
  void invokeShortcut(const QString&, const QString& activationToken = {});
+ // Where the desktop hands no permission with a press (X11): makes one for the window the person asks for (#3536).
+ void setActivationTokens(std::function<QString()> make, bool forViews = false) {makeActivationToken_=std::move(make);makeActivationTokenForViews_=forViews;}
  // Builds a diagnostics package for one operation (#122); main wires it to
  // DiagnosticsBundles. Failure notifications offer it when it is set.
  void setDiagnosticsSaver(std::function<void(const QString& operationId,JsonReply)> saver) {saveDiagnostics_=std::move(saver);}
@@ -104,8 +116,13 @@ public:
  void notifyFileManagerMenu(const QStringList& restartable);
  // A desktop setup step the user has to take (GNOME: log out once, or the reason).
  void notifyDesktopSetup(const QString& code, const QString& message);
+ // First close of the main window on a desktop with no tray (#3921).
+ void notifyNoTrayRunning();
  // A problem setting the menu up, e.g. COSMIC's action list could not be read.
  void notifyFileManagerProblem(const QString& message);
+ // AppImage handover deferred because work is in progress (#2976). Returns true when
+ // a desktop notification path is active to deliver the message.
+ bool notifyHandoverDeferred(const QString& title, const QString& message);
  // Quits a file manager FileManagerIntegration::restartScript knows; a PCManFM
  // drawing the desktop starts again in the background. False for other names.
  static bool restartFileManager(const QString& name);
@@ -125,14 +142,26 @@ public:
  // The StatusNotifier menu's host activity and rows (NativeTray::menuActivity()); {"native": false} for the Qt fallback tray.
  // Both carry "settle": the last wait of a capture chosen from the menu (TrayMenuSettle::state()).
  QJsonObject trayMenuState()const;
+ // Live notification IDs sent by this tray and not yet closed (for GNOME extension banner dismissal, #3763).
+ QList<uint> openNotificationIds() const;
+ // Before a scrolling capture; see NativeTray::closeNotifications.
+ int closeOwnNotifications(std::function<void()> gone,int plasmaPopupWindowMs);
+ // Fallback before a screen capture when the adapter does not hide banners itself (#3763):
+ // closes recent routine own notifications and invokes `ready` once they have faded out.
+ // Returns false immediately (zero overhead) when no recent routine banner is open or not applicable.
+ bool dismissOwnBannersForCapture(const QString& source, std::function<void()> ready);
+ // Starts closing recent routine own banners as soon as a hotkey or tray menu capture is
+ // triggered so the desktop's fade overlaps with monitor/selector setup (#3856, #3857).
+ void beginOwnBannerDismissal(const QString& source);
  // Opens the file manager with a saved package selected (FileManager1.ShowItems),
  // or its folder when no file manager answers. Only put.gd's own package names,
  // unless savedHere: diagnostics.bundle wrote that path in this resident (#223).
  static Error revealPackage(const QString& path,bool savedHere=false);
  // An http(s) link in the default browser by host::openLink, logged as target (#326).
- static void openLink(const QUrl& link,const QString& target,std::function<void(const QJsonObject&)> done={});
+ static void openLink(const QUrl& link,const QString& target,std::function<void(const QJsonObject&)> done={},const QString& activationToken={});
 
 signals:
+ void availabilityChanged(bool available);
  void availabilityResolved();
 
 private:
@@ -140,20 +169,24 @@ private:
  bool albumRefused();
  void invokeAction(const QString&, bool fromShortcut = false, const QJsonObject& options = {});
 #ifdef Q_OS_LINUX
- void openNotificationLink(const QUrl&);
+ void openNotificationLink(const QUrl&,const QString& activationToken);
  // The graphical resident's toast, sent without waiting for the server (#597).
  void showTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions);
- void askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, bool transient);
- void sendTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, bool transient);
- struct HeldTrayMessage { QString title,message; bool warning; QList<NotificationAction> actions; bool transient; };
+ void askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions);
+ void sendTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions);
+ struct HeldTrayMessage { QString title,message; bool warning; QList<NotificationAction> actions; };
  QList<HeldTrayMessage> heldTrayMessages_;
  void closeTrayNotification(uint id,int attempt=0);
  int trayMessagesInFlight_ = 0, trayClosesInFlight_ = 0;
  // Its buttons, by notification id: the server shows them and reports the click.
  QHash<uint,QHash<QString,QString>> trayActions_;
+ bool trayTakesActions_ = true; // GetCapabilities' "actions", asked with the name
+ QString trayServer_; // GetServerInformation's name, empty until asked and once that server is gone
+ QDBusServiceWatcher* trayServerWatcher_ = nullptr;
  bool trayBalloon_ = false;
  quint64 trayNoticeGeneration_ = 0;
  QList<uint> trayOpen_; // the newest few it sent, for closeOwnNotifications()
+ QHash<uint,QElapsedTimer> trayListed_; // when Plasma showed those that it keeps in its list, buttons and all
  bool trayActionsConnected_ = false, trayClosedConnected_ = false;
  QList<uint> trayKnownClosed_,trayClosingIds_;
  Q_SLOT void trayNotificationClosed(uint id,uint reason);
@@ -162,22 +195,38 @@ private:
 #endif
  QString lastShortcutError_;
  QElapsedTimer shortcutFeedbackClock_;
+#ifdef Q_OS_LINUX
+ bool bannerClosing_ = false;
+ quint64 bannerDismissGeneration_ = 0;
+ QElapsedTimer bannerClosedAt_;
+ closingfade::Fade bannerFade_;
+ QList<std::function<void()>> bannerWaiters_;
+#endif
  // The Show in folder button: a refusal is logged and said, never silent.
  void showSavedPackage(const QString& path);
+ void announceRecoveredRecordings(const QJsonArray& copies);
+ void showRecoveredRecording(const QString& path);
  // `code` names the notification in the log, which records each one (#250).
  // chooseProfile: a "Choose what happens" button (and click) that opens that destination's Other uploads.
- void notifyMessage(const QString& code, const QString& title, const QString& message, bool warning, const QUrl& link = {}, const QString& diagnosticsOperation = {}, const QString& revealPath = {}, const QString& diagnosticsLabel = {}, const QString& chooseProfile = {});
+ void notifyMessage(const QString& code, const QString& title, const QString& message, bool warning, const QUrl& link = {}, const QString& diagnosticsOperation = {}, const QString& revealPath = {}, const QString& diagnosticsLabel = {}, const QString& chooseProfile = {}, const QString& historyItem = {}, const QString& revealKey = {});
  quint64 notifications_ = 0;
  // A scroll capture reads the screen for seconds, and a notice of put.gd's own
  // on it ends up in the picture (#1376; seen on Plasma and GNOME). When one is
  // prepared, the notices put.gd has open are closed and the capture is held a
  // moment while they go; notices that come up while it runs are kept back
  // and shown when it has ended. Other applications' notices are not put.gd's to close.
- struct HeldNotice { QString code, title, message; bool warning = false; QUrl link; QString diagnosticsOperation, revealPath, diagnosticsLabel, chooseProfile; };
+ struct HeldNotice { QString code, title, message; bool warning = false; QUrl link; QString diagnosticsOperation, revealPath, diagnosticsLabel, chooseProfile, historyItem, revealKey; };
  QList<HeldNotice> heldNotices_;
+ QSet<QString> recoveredRecordingPaths_;
  QList<QStringList> heldFileManagerNotices_;
  QStringList heldSensitivePrompts_; // #1829: prompts announced while a scrolling capture holds notices
  void announceSensitivePrompt(const QString& id);
+ // #3156: the recording waiting for review was asked for and its window stayed behind another one (or came
+ // forward since). One notice at a time, gone once that recording is no longer waiting.
+ void announceRecordingReview(const QString& id, bool behind);
+ void closeRecordingReviewNotice();
+ bool recordingReviewNotice_ = false;
+ void showWaitingRecording(const QString& id, const QString& activationToken);
  QHash<QString,int> announcedSensitive_; // the last prompt number announced for each capture
  // Build note 1: the finished parts of a split request, by request id, until its last part ends.
  QHash<QString,QHash<QString,QJsonObject>> requestParts_;
@@ -190,8 +239,6 @@ private:
  // request's one notice.
  void collectSplitPart(const QJsonObject& operation);
  bool holdNotices_ = false;
- // `gone`: see NativeTray::closeNotifications.
- int closeOwnNotifications(std::function<void()> gone={});
  std::function<void(const QString&,JsonReply)> saveDiagnostics_;
  QPointer<ErrorLog> errorLog_;
  void logError(const QString& kind,const Error& error,const QString& subject={},const QString& action={});
@@ -229,7 +276,6 @@ private:
  // Unset until the first refresh, which tints for the panel.
  QColor iconColor_;
  PanelTone panel_;
- void retintMenu();
  int iconPercent_=-1;
  int iconRecording_=0;
  bool iconDone_=false;
@@ -244,12 +290,20 @@ private:
  // A row chosen in either tray's menu, with the host's activation token: work
  // that reads the screen waits for menuSettle_ first (#2081).
  void runMenuCommand(const QString& action,const QString& token);
- TrayMenuSettle menuSettle_;
+ // A child, so a test can find it and hold its fade.
+ TrayMenuSettle menuSettle_{this};
  void showView(const QString&);
+ // History, with this item selected if there is one (#4528).
+ void showHistoryItem(const QString& historyId);
+ QString effectiveActivationToken(const QString& token = {}, bool forView = false) const;
  OperationService& operations_;
  ViewOpener openView_;
  // The host's token while a native tray click is dispatched; empty otherwise.
  QString activationToken_;
+ // True only while dispatching a person's tray click, notification button or hotkey.
+ bool userInitiated_ = false;
+ bool makeActivationTokenForViews_ = false;
+ std::function<QString()> makeActivationToken_;
  std::function<void()> quit_;
  QSystemTrayIcon* tray_ = nullptr;
 #ifdef Q_OS_LINUX

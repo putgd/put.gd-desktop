@@ -3,8 +3,7 @@
 // Kept out of SettingsWindow.cpp; the form widgets live in GDrivePanel.
 #include "SettingsWindow.h"
 #include "GDrivePanel.h"
-#include "Ui.h"
-#include "platform/HostOpen.h"
+#include "OAuthSignInController.h"
 #include "storage/gdrive/GDriveCommon.h"
 #include <QApplication>
 #include <QComboBox>
@@ -12,110 +11,28 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QTimer>
 #include "putgd/strings/settings.h"
 
 namespace putgd {
+OAuthSignInController SettingsWindow::gdriveController() {
+    return {*this, gdrivePanel_, gdriveSignInSetup_, gdriveAdoptedSetup_,
+            gdriveCancelPending_, gdrive::authUrlAllowed};
+}
+
 void SettingsWindow::gdriveSignInEvent(const QString& setupId, const QUrl& url) {
-    if (!gdrivePanel_ || providerType_->currentData().toString() != gdrive::providerId) return;
-    QJsonObject job;
-    for (const auto& value : std::as_const(setupJobs_))
-        if (value.toObject()["setupId"] == setupId) job = value.toObject();
-    if (job["kind"] != QLatin1String("connectAccount") || job["profileId"] != profileId_->text()) return;
-    if (gdriveSignInSetup_.isEmpty()) {
-        gdriveSignInSetup_ = setupId;
-        gdriveAdoptedSetup_ = setupId;
-        if (gdrivePanel_->signIn() == GDrivePanel::SignIn::Idle)
-            gdrivePanel_->setSignIn(GDrivePanel::SignIn::Starting);
-    }
-    if (setupId != gdriveSignInSetup_ || url.isEmpty() ||
-        gdrivePanel_->signIn() == GDrivePanel::SignIn::Waiting ||
-        gdrivePanel_->signIn() == GDrivePanel::SignIn::BrowserFailed)
-        return;
-    const auto settings = gdrivePanel_->settings();
-    if (!gdrive::authUrlAllowed(url, settings)) return;
-    gdrivePanel_->setSignIn(GDrivePanel::SignIn::Waiting, url);
-    if (gdriveAdoptedSetup_ != setupId) openGDriveBrowser();
-    emit viewStateChanged();
+    if (destinationsBuilt_ && gdrivePanel_ && providerType_->currentData().toString() == gdrive::providerId)
+        gdriveController().receive(setupId, url);
 }
 
-void SettingsWindow::openGDriveBrowser() {
-    if (!gdrivePanel_ || !gdrivePanel_->signInUrl().isValid()) return;
-    const auto settings = gdrivePanel_->settings();
-    if (!gdrive::authUrlAllowed(gdrivePanel_->signInUrl(), settings)) return;
-    const auto id = gdriveSignInSetup_;
-    host::openLink(gdrivePanel_->signInUrl(), [guard = QPointer<SettingsWindow>(this), id](const QJsonObject& result) {
-        if (!guard || guard->gdriveSignInSetup_ != id ||
-            guard->gdrivePanel_->signIn() == GDrivePanel::SignIn::Idle)
-            return;
-        guard->gdrivePanel_->setSignIn(result["opened"].toBool()
-                                           ? GDrivePanel::SignIn::Waiting
-                                           : GDrivePanel::SignIn::BrowserFailed);
-        emit guard->viewStateChanged();
-    });
-}
-
-void SettingsWindow::cancelGDriveSignIn() {
-    if (gdriveSignInSetup_.isEmpty()) {
-        if (gdrivePanel_->signIn() != GDrivePanel::SignIn::Idle) gdriveCancelPending_ = true;
-        gdrivePanel_->setSignIn(GDrivePanel::SignIn::Idle);
-        emit viewStateChanged();
-        return;
-    }
-    settings_.request("setup.cancel", {{"id", gdriveSignInSetup_}}, this, [this](Error e, QJsonObject) {
-        if (e) status(e);
-    });
-}
+void SettingsWindow::openGDriveBrowser() { gdriveController().openBrowser(); }
+void SettingsWindow::cancelGDriveSignIn() { gdriveController().cancel(); }
 
 void SettingsWindow::revokeGDriveBeforeRemoving(const QString& profileId) {
-    const auto proceed = [guard = QPointer<SettingsWindow>(this), profileId](bool confirmed, bool sharedPreserved) {
-        if (!guard) return;
-        const int index = guard->profile_->findData(profileId);
-        if (index < 0) return;
-        if (guard->profile_->currentIndex() != index) guard->profile_->setCurrentIndex(index);
-        if (guard->profileId_->text() != profileId) return;
-        guard->gdriveRemoving_ = profileId;
-        if (auto* remove = guard->findControl<QPushButton*>("removeDestination")) remove->click();
-        if (!confirmed && !sharedPreserved) {
-            guard->setupFeedback(putgd::strings::settings::settings_gdrive::removed_locally_but_couldnt_confirm());
-        }
-    };
-    setupFeedback(putgd::strings::settings::settings_gdrive::signing_out_of_google_drive());
-    settings_.request("setup.signOut",
-                      {{"profileId", profileId}, {"expectedRevision", settings_.revision()}, {"input", QJsonObject{{"eraseAll", true}}}},
-                      this, [this, proceed](Error e, QJsonObject data) {
-        if (e) { proceed(false, false); return; }
-        const auto id = data["setupId"].toString();
-        QPointer<QTimer> timer = new QTimer(this);
-        auto polls = std::make_shared<int>(0);
-        auto inFlight = std::make_shared<bool>(false);
-        connect(timer, &QTimer::timeout, this, [this, timer, id, polls, inFlight, proceed] {
-            if (*inFlight || !timer) return;
-            if (++*polls > 400) { timer->stop(); timer->deleteLater(); proceed(false, false); return; }
-            *inFlight = true;
-            settings_.request("setup.inspect", {{"id", id}}, this, [this, timer, inFlight, proceed](Error e, QJsonObject job) {
-                *inFlight = false;
-                if (!timer || !timer->isActive()) return;
-                if (!e && job["state"] == QLatin1String("running")) return;
-                timer->stop();
-                timer->deleteLater();
-                const auto res = job["result"].toObject();
-                const bool confirmed = !e && job["state"] == QLatin1String("completed") && res["revoked"].toBool();
-                const bool sharedPreserved = res["sharedGrantPreserved"].toBool();
-                if (!e && res["credentialReferenceDetached"].toBool()) {
-                    settings_.refreshSnapshot([proceed, confirmed, sharedPreserved](Error) {
-                        proceed(confirmed, sharedPreserved);
-                    });
-                    return;
-                }
-                proceed(confirmed, sharedPreserved);
-            });
-        });
-        timer->start(300);
-    });
+    revokeOAuthBeforeRemoving(profileId, gdriveRemoving_,
+        putgd::strings::settings::settings_gdrive::signing_out_of_google_drive(),
+        putgd::strings::settings::settings_gdrive::removed_locally_but_couldnt_confirm());
 }
 
 bool SettingsWindow::gdriveSetupFinished(const QJsonObject& job, const QJsonObject& data, const Error& error, bool currentTest) {
@@ -128,7 +45,7 @@ bool SettingsWindow::gdriveSetupFinished(const QJsonObject& job, const QJsonObje
     const auto provider = index >= 0 ? profiles[index].toObject()["provider"].toString() : QString();
     if (provider != gdrive::providerId) return false;
 
-    const bool shown = profileId == profileId_->text() && providerType_->currentData().toString() == gdrive::providerId;
+    const bool shown = destinationsBuilt_ && gdrivePanel_ && profileId == profileId_->text() && providerType_->currentData().toString() == gdrive::providerId;
     const auto result = data["result"].toObject();
 
     const auto applySettings = [&](const QJsonObject& updated) -> bool {
@@ -243,7 +160,11 @@ bool SettingsWindow::gdriveSetupFinished(const QJsonObject& job, const QJsonObje
     }
 
     if (kind == QLatin1String("signOut")) {
-        if (error) { status(error); return true; }
+        if (error) {
+            refreshCredentialHint();     // the login isn't loaded any more, so Unlock has to show
+            status(error);
+            return true;
+        }
         if (result["credentialReferenceDetached"].toBool()) {
             settings_.refreshSnapshot();
             if (shown) {
@@ -300,6 +221,7 @@ void SettingsWindow::gdriveCommand(const QJsonObject& params, std::function<void
         reply({QStringLiteral("ui_view_closed"), putgd::strings::settings::destination::open_first(), {}}, {});
         return;
     }
+    ensureDestinations();
     if (QApplication::activeModalWidget()) { reply(unavailable, {}); return; }
 
     if (action == QLatin1String("add")) {

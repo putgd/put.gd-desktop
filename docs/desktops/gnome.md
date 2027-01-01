@@ -70,7 +70,10 @@ existing entry keeps its exact text. Only sessions on a GNOME version the extens
 current. If the Shell already knows the extension (a package installed before the
 last login), appending activates it immediately, with no logout.
 A deliberate off switch stays off: an entry in `disabled-extensions`
-(`gnome-extensions disable`, the Extensions app) is respected and reported.
+(`gnome-extensions disable`, the Extensions app) is respected and reported. GNOME takes the
+UUID out of `enabled-extensions` before it adds it to `disabled-extensions`. So once the
+resident has talked to the extension, it never adds the UUID again. If the UUID
+is then missing from `enabled-extensions`, the extension was turned off.
 
 **One state.** `capabilities.source.helper.setup`, the `desktop.setup` and
 `desktop.setup.recheck` session methods, `putgd-cli` and the MCP helper report the
@@ -82,8 +85,11 @@ means a new login will load the staged version. A failed installation or a disab
 extension keeps its own recovery step. If a settings read fails after staging,
 the connected extension already proves it is enabled.
 
-The resident rechecks at start, when the Shell's bus owner changes, and on
-`desktop.setup.recheck`. Every `gsettings` call runs with the `HOME`, `XDG_CONFIG_HOME`,
+The resident rechecks at start, when the Shell's bus owner changes, when the extension
+comes or goes, and on `desktop.setup.recheck`. It also rechecks when dconf reports that
+GNOME saved one of its extension settings, unless the extension is connected and setup is
+`ready`. This recheck is needed because the extension goes away before GNOME has saved that it
+was turned off. Each time it is turned off gets a notification. Every `gsettings` call runs with the `HOME`, `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, `XDG_RUNTIME_DIR`, `XDG_DATA_DIRS`, `XDG_CONFIG_DIRS` and `DCONF_PROFILE` of
 the running dconf-service (unset where it has none). put.gd starts `ca.desrt.dconf` on the
 session bus and takes its unique owner's PID and UID (the same user's only). It then reads
@@ -133,12 +139,8 @@ GNOME has no tray of its own. Ubuntu enables its AppIndicator extension by defau
 Fedora a user installs and enables `gnome-shell-extension-appindicator`
 (`appindicatorsupport@rgcjonas.gmail.com`) to get put.gd's tray icon and menu, and logs out and
 back in once so the Shell loads it. Without a tray host, quit from the main window's menu
-(**☰ → Quit put.gd**). The nightly's Fedora GNOME guest installs the extension, restarts the
-session, enables it and waits for a registered tray host before put.gd starts
-([how](../lab/remote-builders.md#what-the-nightly-check-runs)). The physical f44 builder keeps the
-extension enabled, and by default its desktop lock is granted only while a tray host is
-serving, unless the run tests the no-tray path on purpose
-([GNOME rows run with a tray host](../lab/remote-builders.md#gnome-rows-run-with-a-tray-host)).
+(**☰ → Quit put.gd**). In Kubernetes tests, verify the tray host is registered
+before starting the app. Check the no-tray case separately.
 
 ## Modal dialogs
 
@@ -180,10 +182,10 @@ until the pointer leaves and returns. Once bound, updates use native signals rat
 actor-missing setup retries are bounded. Lock, owner changes and disable cancel
 reads and remove only the companion's own label/signals/timers.
 
-The existing `gjs -m tests/desktop/test_gnome_ownership.mjs
+The existing `gjs -m tests/native/test_gnome_ownership.mjs
 integrations/gnome/extension.js` suite adds synthetic tooltip ownership,
 updates, ambiguity, bounds and lifecycle contracts. They prove no graphical
-hover behavior. The [current Proton package receipt](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-15-proton-p4-p6-acceptance.md) records
+hover behavior. The [2026-10-15 Proton package receipt](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-15-proton-p4-p6-acceptance.md) records
 visible active/idle companion text, the existing icon, native Activity/paste and
 product-family post-use memory at `a5112bc` on a fresh GNOME session. It does not
 certify every menu/lock/disable/actor-replacement case or the Shell heap. An
@@ -198,9 +200,8 @@ was recorded in [the historical live-S3 campaign](../evidence/live-s3-memory/sou
 later bounded current-main check in
 [issue #4](https://github.com/putgd/put.gd-desktop/issues/4#issuecomment-6152173663).
 Those receipts identify the actual tested versions and cases; they do not mark
-every scenario in `tests/desktop/gnome.yaml` complete. Full display geometry,
-helper/package lifecycle and release acceptance remain separate gates in
-[verification](../testing/verification.md).
+every scenario complete. See [verification](https://github.com/putgd/test-harness/blob/trunk/docs/testing/verification.md) for the
+scope of desktop, helper and package evidence.
 
 ## Bridge contract
 
@@ -346,6 +347,29 @@ has the remembered preference on starts without rings. The route is
 all four targets have them; see
 [Microphone and click highlights](../design/recording/microphone-and-clicks.md).
 
+**Clearing the recording frame during screenshots (`screenClearVersion: 1`, extension version 36, #4564 / #4580).**
+When a recording is active and the loaded extension advertises `screenClearVersion: 1`
+in `Hello`, `Acquire` on non-clipboard, non-window captures passes `clearScreen: true`
+in its limits JSON. Before calling `screenshot_stage_to_content()` (for a frozen
+screenshot-first region) or `screenshot_area()` (for desktop, monitor, repeat, or live
+region captures), the extension emits the unicast signal `ScreenWanted(id)` to the
+resident and waits up to 250 ms (`SCREEN_CLEAR_WAIT_MS`) for `ScreenClear(id)` or
+request cancellation. On `ScreenWanted`, the resident clears both the recording
+helper's control bar (`overlay {clear: true}`) and the Shell frame via
+`SetRecordingFrameClear(true)` in parallel under a 250 ms cap, then answers
+`ScreenClear(id)`. `SetRecordingFrameClear(true)` hides the dimming and ring actors
+while leaving a scrolling capture's 1×1 beat pixel visible, waits up to one stage
+`after-paint` (capped at 100 ms) when visible actors were hidden, and starts a 3000 ms
+safety timer (`FRAME_CLEAR_LIMIT_MS`) that restores the frame if the resident stops
+answering. Once the screenshot call settles (including on cancellation or error),
+`Acquire` emits the unicast signal `ScreenRead(id)`, and the resident restores both
+the helper's bar and the frame via `SetRecordingFrameClear(false)` once the last
+active screenshot finishes. `HideRecordingFrame`, a screen lock, resident disconnect,
+and `disable()` cancel the safety timer and clear the frame state. With extension
+version 35 or older still loaded until the next login, `screenClearVersion` is absent
+(reported as `0`), `clearScreen` is not sent, and `clearFrame()` is an immediate
+no-op so captures continue to work without error.
+
 ## Scrolling capture
 
 Since #1515 a capture waits for you to scroll and injects nothing; the RemoteDesktop wheel
@@ -368,9 +392,11 @@ wait for a still mouse, the helper asks the resident for the watch
 no handler on the stage's events) and sends every new position with `CLOCK_MONOTONIC`
 milliseconds. The resident passes each to the helper (`pointer {at, t}`). The helper keeps the last
 16 pointer targets and their send times. It compares each report with the most recent target
-at the time the Shell saw the pointer (#2635). A wheel visit can reach the helper after the
-pointer has returned to rest. That delay alone does not pause auto-scroll. Moving the mouse
-back to the wheel point after the return does pause it.
+at the time the Shell saw the pointer (#2635), and with the targets before it until the pointer
+has been seen at a newer one: a target is noted before Mutter has moved the pointer there
+([#3338](https://github.com/putgd/put.gd-desktop/issues/3338)). A wheel visit can reach the helper
+after the pointer has returned to rest. That delay alone does not pause auto-scroll. Moving the mouse
+back to the wheel point after the return has been seen does pause it.
 
 The helper also recognizes its rest on the bar. Any other position pauses auto-scroll on
 the first motion. The helper can undo a move that overtook the hand once. The watch ends

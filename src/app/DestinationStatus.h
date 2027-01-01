@@ -22,7 +22,7 @@ public:
  DestinationStatus(QString path,SettingsService&,QObject* parent=nullptr);
  // Reads the file. A missing, unreadable or invalid file starts empty.
  void load();
- // Follows uploads and forgets removed destinations from then on.
+ // Follows uploads, forgets removed destinations and passes on each change from then on.
  void follow(OperationService& operations);
  // Whether a destination keeps keys (SetupService::storesKeys, and a custom uploader with secret
  // values). A session-mode destination that does is kept in memory only, so after a restart it is
@@ -48,8 +48,9 @@ public:
  // Keychain entries put.gd saved credentials to successfully (#1890), kept across restarts and
  // apart from the revisions above: a store that keeps one secret trusts "not found" only for an
  // entry put.gd never wrote. Forgotten once no destination names the entry.
- bool keychainSaved(const QString& reference) const {return keychainEntries_.contains(reference);}
+ bool keychainSaved(const QString& reference) const;
  void keychainWritten(const QString& reference);
+ void keychainErased(const QString& reference);
  // Encrypted links (#2079): the Test check of whether this destination serves an encrypted page
  // as a page (text/html, inline, the exact bytes). Tied to the connection fingerprint
  // like a test; the Encrypted links setting and per-upload Encrypt are available only while it
@@ -78,6 +79,7 @@ private:
  // error code.
  struct Attempt {quint64 credentialRevision=0;QSet<QString> uploaded;QHash<QString,QString> errors;};
  bool current(const QString& profileId,const QString& fingerprint,quint64 revision) const;
+ bool backfillCustomHttp();
  void put(const QString& profileId,Record record);
  void save();
  QString path_;
@@ -88,6 +90,8 @@ private:
  mutable std::mutex encryptMutex_;
  QHash<QString,quint64> credentialRevisions_;
  QSet<QString> keychainEntries_;
+ mutable std::mutex keychainMutex_;
+ bool pendingCustomHttpBackfill_=false;
  QHash<QString,Attempt> attempts_;
  std::function<bool(const QJsonObject&)> usesCredentials_;
  std::function<bool(const QString&,const QJsonObject&)> holdsSessionSecret_;

@@ -11,16 +11,13 @@
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
-#ifdef Q_OS_LINUX
 #include <dlfcn.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#endif
 namespace putgd {
 namespace {
-#ifdef Q_OS_LINUX
 // The sd-login calls used here are libsystemd's stable public ABI; elogind
 // ships the same API under its own name.
 class SdLoginSessions final:public LoginSessions {
@@ -82,16 +79,6 @@ bool running(const LocalPeer& peer) {
  const auto line=stat.readAll();const auto fields=line.mid(line.lastIndexOf(')')+1).split(' ');
  return fields.size()>20&&fields[20].toULongLong()==peer.start&&fields[1]!="Z"&&fields[1]!="X";
 }
-#else
-class SdLoginSessions final:public LoginSessions {
-public:
- bool available()const override {return false;}
- QString sessionOf(qint64)const override {return {};}
- LoginSessionState state(const QString& id)const override {return {id,true,{},{}};}
- int monitor() override {return -1;}
- void flush() override {}
-};
-#endif
 }
 std::unique_ptr<LoginSessions> LoginSessions::system() {return std::make_unique<SdLoginSessions>();}
 bool graphicalSessionType(const QString& type) {return type=="x11"||type=="wayland"||type=="mir";}
@@ -107,7 +94,6 @@ ResidentSession residentSession(const LoginSessions& sessions,qint64 residentPid
  return {false,"live_session",session};
 }
 Retirement retireResident(const QString& socketPath,const LocalPeer& peer,int quitMs,int terminateMs) {
-#ifdef Q_OS_LINUX
  if(!peer.connected||peer.pid<=0||peer.pid==QCoreApplication::applicationPid()||peer.uid!=::getuid()||!peer.start||!running(peer))return {};
  // A pidfd keeps every signal on this process even if its PID is reused.
  int pidfd=-1;
@@ -145,9 +131,6 @@ Retirement retireResident(const QString& socketPath,const LocalPeer& peer,int qu
  if(exited(terminateMs))return {true,"terminated"};
  send(SIGKILL);
  if(exited(2000))return {true,"killed"};
-#else
- Q_UNUSED(socketPath);Q_UNUSED(peer);Q_UNUSED(quitMs);Q_UNUSED(terminateMs);
-#endif
  return {};
 }
 SessionWatch::SessionWatch(std::unique_ptr<LoginSessions> sessions,qint64 pid,QObject* parent):QObject(parent),sessions_(std::move(sessions)) {

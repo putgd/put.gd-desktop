@@ -10,7 +10,7 @@ public:
  explicit DataControlClipboard(QObject* parent=nullptr);
  ~DataControlClipboard() override;
  xkb_keymap* keyboardMap()const; // Borrowed, main-thread only; invalidated by keyboardChanged.
- bool available()const;quint64 revision()const;QJsonObject status()const;
+ bool available()const;bool reconnectActive()const;quint64 revision()const;QJsonObject status()const;
  void acquire(const ResourceLimits&,std::function<void(PayloadResult)>,quint64 expectedRevision);
  void copy(const CopyPayload&,std::function<void(Error)>);
  std::optional<quint64> lastCopyRevision()const;

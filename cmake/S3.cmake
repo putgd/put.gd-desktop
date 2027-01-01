@@ -2,10 +2,6 @@
 # The resident facade and credential cache carry no SDK link requirement.
 add_library(putgd_s3_wire STATIC src/storage/s3/S3WorkerProtocol.cpp src/storage/s3/IpAddress.cpp src/storage/s3/PublicUrl.cpp src/storage/s3/R2Settings.cpp)
 target_link_libraries(putgd_s3_wire PUBLIC putgd_core)
-# Non-Linux uses QHostAddress; the Linux resident keeps its native parser.
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_link_libraries(putgd_s3_wire PRIVATE Qt6::Network)
-endif()
 # Cloudflare R2 (#1678) is its own destination type over the S3 provider.
 add_library(putgd_s3 STATIC src/storage/s3/S3Provider.cpp src/storage/s3/S3Module.cpp src/storage/s3/R2Provider.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -32,8 +28,8 @@ foreach(s3_contract_file src/storage/s3/S3Driver.h src/storage/s3/S3Driver.cpp
     src/storage/s3/SdkRuntime.cpp src/storage/s3/TlsCompatibility.h src/storage/s3/TlsCompatibility.cpp src/storage/s3/PublicUrl.h src/storage/s3/PublicUrl.cpp
     src/storage/s3/R2Settings.h src/storage/s3/R2Settings.cpp
     src/core/StorageProvider.h src/core/StorageReceipt.h src/core/ArtifactStore.h
-    src/core/BuildInfo.h src/core/Settings.h src/core/CaptureStyle.h src/ipc/UiControl.h
-    src/core/Error.h src/core/Recovery.h src/core/ClipboardPayload.h src/secrets/CredentialStore.h cmake/dependency-lock.json)
+    src/core/BuildInfo.h src/core/Settings.h src/core/ResourceLimits.h src/core/CaptureStyle.h src/ipc/UiControl.h
+    src/core/Error.h src/core/Recovery.h src/core/Recovery.cpp src/core/ClipboardPayload.h src/secrets/CredentialStore.h cmake/dependency-lock.json)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${s3_contract_file}")
   file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${s3_contract_file}" s3_contract_hash)
   string(APPEND s3_contract "${s3_contract_hash}")

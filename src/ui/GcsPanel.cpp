@@ -17,9 +17,6 @@ namespace putgd {
 using Ui::Space;
 using Ui::space;
 
-QString GcsPanel::provider() { return gcs::providerId; }
-QJsonObject GcsPanel::defaultSettings() { return gcs::defaults(); }
-
 GcsPanel::GcsPanel(QWidget* parent) : QWidget(parent) {
     setObjectName(QStringLiteral("gcsPanel"));
     hide();

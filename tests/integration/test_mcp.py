@@ -30,6 +30,130 @@ def synthetic_png() -> bytes:
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_session_actions(self):
+        # Session contracts, not implementation branches. settings.save uses patch_configuration
+        # for edits. Development imports, errors.record and raw credential entry/reveal are
+        # deliberately outside MCP. editor.encrypt is covered by the editor encryption action.
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True, 'result': {'synthetic': True}})
+        server = create_server(adapter)
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        destination = {'profile_id': 'test', 'expected_revision': 'rev'}
+        profile = {'profileId': 'test', 'expectedRevision': 'rev'}
+        confirmed = {'confirm': True}
+        shortcut = {'action': 'region'}
+        entry = {'id': 'sample'}
+        bubble_tool = entry | {'action': 'tool', 'tool': 'bubble'}
+        bubble = entry | {'commands': [{'op': 'add', 'shape': {'kind': 'bubble', 'text': 'Here', 'at': [40, 25], 'tail': [20, 90]}}]}
+        lens = entry | {'action': 'magnifier', 'zoom': 4, 'style': 'rectangle'}
+        document = {'document': {'schemaVersion': 1}}
+        for method, tool, arguments, params in [
+            ('ui.show', 'show_window', {'view': 'settings'}, {'view': 'settings'}),
+            ('ui.show', 'show_window', {'view': 'uploadFiles', 'encrypt': True}, {'view': 'uploadFiles', 'encrypt': True}),
+            ('ui.show', 'show_window', {'view': 'otherUploads', 'profile_id': 'test'}, {'view': 'otherUploads', 'profileId': 'test'}),
+            ('ui.quit', 'quit_app', confirmed, {}),
+            ('operation.recent', 'recent_operations', {}, {}),
+            ('editor.view', 'drive_editor', bubble_tool, bubble_tool),
+            ('editor.apply', 'edit_image', bubble, bubble),
+            ('editor.view', 'drive_editor', lens, lens),
+            ('scroll.capabilities', 'scroll_capabilities', {}, {}),
+            ('settings.validate', 'validate_configuration', document, document),
+            ('shortcuts.check', 'check_shortcuts', {}, {}),
+            ('shortcuts.restore', 'restore_shortcut', shortcut | confirmed, shortcut),
+            ('shortcuts.clear', 'clear_shortcut', shortcut | confirmed, shortcut),
+            ('history.copyImage', 'copy_history_image', entry, entry),
+            ('history.unlockCredentials', 'unlock_history_credentials', entry, entry),
+            ('history.clear', 'clear_history', confirmed, {}),
+            ('cache.clear', 'clear_cache', confirmed, {}),
+            ('setup.unlockCredentials', 'unlock_destination_credentials', destination, profile),
+            ('setup.unlockEncryptPassphrase', 'unlock_encrypt_passphrase', destination, profile),
+            ('setup.forgetCredentials', 'forget_destination_credentials', destination | confirmed, profile),
+            ('setup.inspectAccount', 'inspect_destination_account', destination, profile),
+            ('setup.inspectAccount', 'inspect_destination_account', destination | {'passive': True}, profile | {'passive': True}),
+            ('setup.signOut', 'sign_out_destination', destination, profile),
+            ('setup.signOut', 'sign_out_destination', destination | confirmed | {'local_only': False, 'erase_all': True},
+             profile | {'input': {'localOnly': False, 'eraseAll': True}}),
+            ('setup.createFolder', 'create_destination_folder', destination, profile | {'input': {'name': 'folder'}}),
+            *[('setup.createFolder', 'create_destination_folder', destination | {'name': 'sample', field: value},
+               profile | {'input': {'name': 'sample', key: value}})
+              for field, key, value in [('path', 'path', '/sample'), ('parent_id', 'parentId', 'root'), ('parent_path', 'parentPath', '')]],
+        ]:
+            with self.subTest(method=method, tool=tool):
+                adapter.call.reset_mock()
+                if 'confirm' in arguments:
+                    self.assertTrue(tools[tool].annotations.destructive_hint)
+                    await server.call_tool(tool, arguments | {'confirm': False})
+                    adapter.call.assert_not_awaited()
+                reply = await server.call_tool(tool, arguments)
+                self.assertEqual(reply.structured_content, adapter.call.return_value)
+                options = {'timeout': 315} if method == 'history.unlockCredentials' else {}
+                adapter.call.assert_awaited_once_with(method, params, **options)
+
+    async def test_reject_invalid_session_actions_before_calling_cli(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock()
+        server = create_server(adapter)
+        destination = {'profile_id': 'test', 'expected_revision': 'rev'}
+        for tool, args in [
+            ('quit_app', {}), ('clear_history', {'confirm': 1}), ('forget_destination_credentials', destination),
+            ('show_window', {'view': 'wrong'}), ('show_window', {'view': 'settings', 'encrypt': False}),
+            ('show_window', {'view': 'otherUploads'}), ('show_window', {'view': 'errors', 'profile_id': 'test'}),
+            ('clear_shortcut', {'action': 'wrong', 'confirm': True}),
+            ('drive_editor', {'id': 'sample', 'action': 'magnifier', 'zoom': 9}),
+            ('drive_editor', {'id': 'sample', 'action': 'magnifier', 'style': 'blur'}),
+            ('validate_configuration', {'document': {'nested': {'password': 'synthetic'}}}),
+            ('sign_out_destination', destination | {'erase_all': True}),
+            ('create_destination_folder', destination | {'path': '/test', 'parent_id': 'root'}),
+            ('create_destination_folder', destination | {'parent_path': 'é' * 513}),
+            ('create_destination_folder', destination | {'name': '🙂' * 128}),
+        ]:
+            reply = await server.call_tool(tool, args)
+            self.assertEqual(reply.structured_content['error']['code'], 'invalid_request', tool)
+        adapter.call.assert_not_awaited()
+
+    async def test_screen_tools_use_the_selection_action(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        server = create_server(adapter)
+        for name in ('pickcolor', 'ruler'):
+            adapter.call = AsyncMock(return_value={'ok': True, 'result': {'operationId': 'synthetic'}})
+            await server.call_tool('perform_action', {'action': name})
+            adapter.call.assert_awaited_once_with('action.invoke', {'action': name})
+
+    async def test_refresh_proton_folders(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True, 'result': {'setupId': 'synthetic'}})
+        server = create_server(adapter)
+        await server.call_tool('refresh_proton_folders', {'profile_id': '', 'expected_revision': 'revision'})
+        adapter.call.assert_not_awaited()
+        await server.call_tool('refresh_proton_folders', {'profile_id': 'proton', 'expected_revision': 'revision'})
+        adapter.call.assert_awaited_once_with('setup.inspectAccount', {'profileId': 'proton', 'expectedRevision': 'revision'})
+
+    async def test_pin_sources_and_controls(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True})
+        server = create_server(adapter)
+        for params in [{'action': 'closeAll', 'id': 'one'}, {'action': 'copy'},
+                       {'action': 'set', 'id': 'one', 'x': 28},
+                       {'action': 'set', 'id': 'one', 'opacity': 0}]:
+            await server.call_tool('manage_pins', params)
+        await server.call_tool('perform_action', {'action': 'pin', 'encrypt': True})
+        adapter.call.assert_not_awaited()
+        await server.call_tool('perform_action', {'action': 'pin', 'delay_seconds': 3})
+        adapter.call.assert_awaited_once_with('action.invoke', {'action': 'pin', 'delaySeconds': 3})
+        for action, method, values in [
+                ('list', 'pin.list', {}), ('closeAll', 'pin.closeAll', {}),
+                ('history', 'history.pin', {'id': 'one'}), ('editor', 'editor.pin', {'id': 'two'}),
+                ('copy', 'pin.copy', {'id': 'one'}), ('close', 'pin.close', {'id': 'two'}),
+                ('set', 'pin.set', {'id': 'one', 'x': -300, 'y': 40, 'opacity': 70, 'zoom': 120})]:
+            adapter.call.reset_mock()
+            await server.call_tool('manage_pins', {'action': action, **values})
+            adapter.call.assert_awaited_once_with(method, values)
+
     async def test_history_preview_consent(self):
         from unittest.mock import AsyncMock
         adapter = CliAdapter('/does/not/exist')
@@ -66,12 +190,64 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             await server.call_tool('drive_recording_review', dict(args, action='updateAnnotation', annotation=patch))
         adapter.call.assert_not_awaited()
 
+    async def test_safe_fields_and_aliases(self):
+        from unittest.mock import AsyncMock
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True, 'result': {}})
+        server = create_server(adapter)
+        for name, args, field, reason in [
+            ('perform_action', {'action': 123}, 'action', 'invalid_type'),
+            ('perform_action', {'action': 'region', 'delay_seconds': '3'}, 'delay_seconds', 'invalid_type'),
+            ('manage_pins', {'action': 'move', 'x': 10}, 'action', 'invalid_value'),
+            ('manage_pins', {'action': 'list', 'x': 10}, 'x', 'unexpected_field'),
+            ('create_diagnostics_bundle', {'copy_link': True}, 'copy_link', 'invalid_value'),
+            ('drive_recording_review', {'action': 'placeMask', 'id': 'sample'}, None, 'missing'),
+            ('drive_recording_review', {'action': 'timelineHeight', 'id': 'sample'}, None, 'missing'),
+            ('perform_action', {'action': 'ruler', 'delay_seconds': 3}, 'delay_seconds', 'invalid_value'),
+            ('copy_history_image', {}, 'id', 'missing'),
+            ('copy_history_image', {'id': 'test', 'private-key': 'private-value'}, None, 'unexpected_field'),
+            ('upload_files', {'paths': [123]}, 'paths', 'invalid_type'),
+            ('patch_configuration', {'patch': {'token': 'private-value'}, 'expected_revision': 'r'}, 'patch', 'invalid_value'),
+            ('drive_history', {'action': 'setFilter', 'key': 'private-key', 'value': 'true'}, 'key', 'invalid_value'),
+            ('drive_page_composer', {'action': 'move', 'from_index': 0, 'to_index': -1}, 'to_index', 'invalid_value'),
+            ('drive_recording_review', {'action': 'seek', 'id': 'test'}, 'time_us', 'missing'),
+            ('drive_gcs_destination', {'action': 'set', 'field': 'private-key', 'value': '123'}, 'field', 'invalid_value'),
+        ]:
+            reply = await server.call_tool(name, args)
+            envelope = reply.structured_content or json.loads(reply.content[0].text)
+            expected = {'reason': reason}
+            if field:
+                expected['field'] = field
+            self.assertIn('error', envelope, name)
+            self.assertEqual(envelope['error']['details'], expected, name)
+            self.assertNotIn('private-', str(reply))
+        for provider in ('gdrive', 'dropbox'):
+            for field in ('connectTimeoutSeconds', 'requestTimeoutSeconds'):
+                reply = await server.call_tool(f'drive_{provider}_destination', {'action': 'set', 'field': field, 'value': '12'})
+                self.assertEqual(reply.structured_content['error']['details']['field'], 'field')
+        adapter.call.assert_not_awaited()
+        for key in ('includeCanceled', 'includeCancelled'):
+            for params in ({'action': 'setFilter', 'value': 'true'}, {'action': 'removeFilter'}):
+                adapter.call.reset_mock()
+                await server.call_tool('drive_history', params | {'key': key})
+                adapter.call.assert_awaited_once_with('ui.history', params | {'key': 'includeCanceled'})
+        for provider in ('r2', 'gcs'):
+            for field in ('connectTimeout', 'requestTimeout'):
+                for suffix in ('Ms', 'Seconds'):
+                    adapter.call.reset_mock()
+                    await server.call_tool(f'drive_{provider}_destination', {'action': 'set', 'field': field + suffix, 'value': '12'})
+                    adapter.call.assert_awaited_once_with(f'ui.{provider}Destination', {'action': 'set', 'field': field + 'Ms', 'value': '12'})
+        adapter.call.reset_mock()
+        await server.call_tool('drive_settings_page', {'action': 'unsaved', 'for_action': 'region', 'screen': True, 'open': True})
+        adapter.call.assert_awaited_once_with('ui.settingsPage', {'action': 'unsaved', 'forAction': 'region', 'screen': True, 'open': True})
+
     async def test_invalid_input_never_spawns_cli(self):
         # What an agent must never get through: an action outside the list, a secret
         # written through a configuration patch, a delete without its acknowledgement,
         # an update from an image of its choosing.
         adapter = CliAdapter('/does/not/exist')
         server = create_server(adapter)
+        schemas = {tool.name: tool.input_schema for tool in await server.list_tools()}
         for name, args in [
             ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['email']}, {'op': 'undo'}]}),
             # #1618: terms and patterns need the list category, stay inside their limits, and never carry a line break.
@@ -93,10 +269,14 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['username']}]}),
             ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['email', 'phone', 'ip', 'card', 'key', 'name', 'list', 'email']}]}),
             ('perform_action', {'action': 'shell'}),
+            ('perform_action', {'action': 'pickcolor', 'encrypt': True}),
+            ('perform_action', {'action': 'ruler', 'delay_seconds': 3}),
             # #2180: only the three link formats.
             ('copy_history_link', {'id': 'synthetic-entry', 'format': 'bbcode'}),
             ('copy_history_links', {'ids': ['synthetic-entry'], 'format': 'Markdown'}),
             ('delete_history_uploads', {'ids': [], 'acknowledgement': ''}),
+            ('delete_history_files', {'ids': []}),
+            ('delete_history_files', {'ids': ['synthetic-entry'], 'acknowledgement': ''}),
             ('setup_shortener', {'action': 'test', 'shortener_id': 's', 'expected_revision': 'r', 'definition': {'id': 's', 'token': 'inline'}}),
             ('perform_action', {'action': 'shorten', 'encrypt': True}),
             ('perform_action', {'action': 'shorten', 'delay_seconds': 3}),
@@ -189,6 +369,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ('drive_settings_page', {'action': 'show'}),
             ('drive_settings_page', {'action': 'inspect', 'page': 'Save & share'}),
             ('drive_settings_page', {'action': 'select', 'page': 'Output'}),
+            ('drive_settings_page', {'action': 'unsaved', 'page': 'General'}),
+            ('drive_settings_page', {'action': 'inspect', 'open': True}),
             ('drive_hotkeys', {'action': 'set', 'hotkey_action': 'album', 'shortcut': ''}),
             ('drive_hotkeys', {'action': 'set', 'hotkey_action': 'album', 'shortcut': '\U0001f600' * 65}),
             ('drive_hotkeys', {'action': 'inspect', 'hotkey_action': None}),
@@ -233,6 +415,18 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             result = await server.call_tool(name, args)
             envelope = result.structured_content or json.loads(result.content[0].text)
             self.assertEqual(envelope['error']['code'], 'invalid_request', name)
+            details = envelope['error']['details']
+            self.assertTrue(details['reason'], name)
+            if 'field' in details:
+                self.assertIn(details['field'], schemas[name]['properties'], name)
+
+    def test_insert_image_is_a_single_local_edit(self):
+        paste = {'op': 'insertImage', 'source': 'clipboard'}
+        self.assertTrue(safe_commands([paste]))
+        self.assertTrue(safe_commands([{'op': 'insertImage', 'source': 'file', 'path': '/tmp/layer.png'}]))
+        self.assertFalse(safe_commands([paste, {'op': 'undo'}]))
+        self.assertFalse(safe_commands([dict(paste, path='/tmp/layer.png')]))
+        self.assertFalse(safe_commands([{'op': 'insertImage', 'source': 'file', 'path': 'layer.png'}]))
 
     def test_redact_terms_and_patterns_follow_the_shared_table(self):
         # #1618: the editor's validation table (tests/fixtures/text/redact-validation.json) feeds the same inputs
@@ -263,11 +457,445 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock, patch
         process = AsyncMock()
         process.communicate.return_value = (b'{}', b'')
-        with patch('asyncio.create_subprocess_exec', return_value=process) as start:
+        with patch.dict(os.environ, {'XDG_RUNTIME_DIR': ''}), \
+                patch('asyncio.create_subprocess_exec', return_value=process) as start:
             await CliAdapter().call('share.inspect', {'link': 'synthetic-secret-opaque'})
         self.assertIn('--params-stdin', start.call_args.args)
         self.assertNotIn('synthetic-secret-opaque', repr(start.call_args.args))
         self.assertIn(b'synthetic-secret-opaque', process.communicate.call_args.args[0])
+
+    async def test_direct_unix_socket_happy_path_and_xdg_discovery(self):
+        from unittest.mock import patch
+        received: list[dict] = []
+
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            line = await reader.readline()
+            req = json.loads(line)
+            received.append(req)
+            reply = {
+                'schemaVersion': 1,
+                'requestId': req['requestId'],
+                'ok': True,
+                'result': {'echoMethod': req['method'], 'echoParams': req['params']},
+                'error': {'code': '', 'message': '', 'details': {}},
+            }
+            writer.write(json.dumps(reply, separators=(',', ':')).encode('utf-8') + b'\n')
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
+            runtime = Path(tmp) / 'rt'
+            runtime.mkdir(mode=0o700)
+            sock_dir = runtime / 'putgd'
+            sock_dir.mkdir(mode=0o700)
+            sock_path = str(sock_dir / 'session.sock')
+            server = await asyncio.start_unix_server(handle, path=sock_path)
+            try:
+                with patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+                    explicit = CliAdapter('/usr/bin/putgd-cli', sock_path)
+                    reply = await explicit.call('settings.get', {'key': 'synthetic'})
+                    self.assertTrue(reply['ok'], reply)
+                    self.assertEqual(reply['result'], {'echoMethod': 'settings.get', 'echoParams': {'key': 'synthetic'}})
+                    self.assertEqual(received[-1]['schemaVersion'], 1)
+                    self.assertEqual(received[-1]['session'], sock_path)
+
+                    with patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(runtime)}):
+                        discovered = CliAdapter('putgd-cli')
+                        reply2 = await discovered.call('capabilities', {})
+                        self.assertTrue(reply2['ok'], reply2)
+                        self.assertEqual(received[-1]['session'], sock_path)
+                        self.assertEqual(received[-1]['method'], 'capabilities')
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    async def test_direct_unix_socket_errors_and_recovery(self):
+        from unittest.mock import patch
+        import socket as std_socket
+
+        with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
+            missing_sock = str(Path(tmp) / 'missing.sock')
+            adapter = CliAdapter('putgd-cli', missing_sock, timeout=1.0)
+            with patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+                # Resident not running (missing socket path).
+                missing = await adapter.call('settings.get', {})
+                self.assertFalse(missing['ok'])
+                self.assertEqual(missing['error']['code'], 'session_unavailable')
+                self.assertEqual(missing['error']['details'], {})
+
+                # Path longer than Linux 107-byte AF_UNIX limit.
+                too_long = await CliAdapter('putgd-cli', '/' + 'a' * 120).call('settings.get', {})
+                self.assertEqual(too_long['error']['code'], 'session_unavailable')
+                self.assertEqual(too_long['error']['details'], {})
+
+                # Request exceeding 1 MiB refused before connect.
+                huge = await adapter.call('settings.validate', {'blob': 'x' * (1024 * 1024)})
+                self.assertEqual(huge['error']['code'], 'request_too_large')
+                self.assertEqual(huge['error']['details'], {})
+
+                # Stale socket (ECONNREFUSED).
+                stale_sock = str(Path(tmp) / 'stale.sock')
+                s = std_socket.socket(std_socket.AF_UNIX, std_socket.SOCK_STREAM)
+                s.bind(stale_sock)
+                s.close()
+                refused = await CliAdapter('putgd-cli', stale_sock).call('settings.get', {})
+                self.assertEqual(refused['error']['code'], 'session_unavailable')
+                self.assertEqual(refused['error']['details'], {})
+
+                # Mode-switching mock Unix server for mid-reply drop, invalid JSON, wrong ID,
+                # trailing bytes, oversized response, timeout, and recovery after restart.
+                mode = {'kind': 'drop'}
+                sock_path = str(Path(tmp) / 'live.sock')
+
+                async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+                    line = await reader.readline()
+                    req = json.loads(line)
+                    kind = mode['kind']
+                    try:
+                        if kind == 'drop':
+                            writer.write(b'{"schemaVersion":1,"ok":true')
+                            await writer.drain()
+                        elif kind == 'invalid_json':
+                            writer.write(b'not-json\n')
+                            await writer.drain()
+                        elif kind == 'wrong_id':
+                            bad = {'schemaVersion': 1, 'requestId': 'other-id', 'ok': True, 'result': {},
+                                   'error': {'code': '', 'message': '', 'details': {}}}
+                            writer.write(json.dumps(bad).encode('utf-8') + b'\n')
+                            await writer.drain()
+                        elif kind == 'trailing':
+                            good = {'schemaVersion': 1, 'requestId': req['requestId'], 'ok': True, 'result': {},
+                                    'error': {'code': '', 'message': '', 'details': {}}}
+                            writer.write(json.dumps(good).encode('utf-8') + b'\nextra')
+                            await writer.drain()
+                        elif kind == 'oversized':
+                            chunk = b'a' * 65536
+                            for _ in range(257):
+                                writer.write(chunk)
+                                await writer.drain()
+                        elif kind == 'hang':
+                            await asyncio.sleep(5)
+                        elif kind == 'ok':
+                            good = {'schemaVersion': 1, 'requestId': req['requestId'], 'ok': True,
+                                    'result': {'recovered': True},
+                                    'error': {'code': '', 'message': '', 'details': {}}}
+                            writer.write(json.dumps(good).encode('utf-8') + b'\n')
+                            await writer.drain()
+                    except (OSError, asyncio.CancelledError):
+                        pass
+                    finally:
+                        writer.close()
+
+                srv = await asyncio.start_unix_server(handle, path=sock_path)
+                live = CliAdapter('putgd-cli', sock_path, timeout=0.25)
+                try:
+                    for kind, expected_code in [
+                        ('drop', 'transport_failed'),
+                        ('invalid_json', 'invalid_response'),
+                        ('wrong_id', 'invalid_response'),
+                        ('trailing', 'invalid_response'),
+                        ('oversized', 'response_too_large'),
+                    ]:
+                        mode['kind'] = kind
+                        res = await live.call('settings.get', {})
+                        self.assertFalse(res['ok'], (kind, res))
+                        self.assertEqual(res['error']['code'], expected_code, (kind, res))
+                        self.assertTrue(res['error']['details'].get('outcomeUnknown'), (kind, res))
+
+                    mode['kind'] = 'hang'
+                    timed_out = await live.call('settings.get', {})
+                    self.assertEqual(timed_out['error']['code'], 'cli_timeout', timed_out)
+                    self.assertTrue(timed_out['error']['details'].get('outcomeUnknown'), timed_out)
+                finally:
+                    srv.close()
+                    await srv.wait_closed()
+
+                # Server gone -> clean session_unavailable.
+                Path(sock_path).unlink(missing_ok=True)
+                gone = await live.call('settings.get', {})
+                self.assertEqual(gone['error']['code'], 'session_unavailable')
+
+                # Server restarts at same path -> immediate recovery on next call.
+                mode['kind'] = 'ok'
+                srv2 = await asyncio.start_unix_server(handle, path=sock_path)
+                try:
+                    ok = await live.call('settings.get', {})
+                    self.assertTrue(ok['ok'], ok)
+                    self.assertEqual(ok['result'], {'recovered': True})
+                finally:
+                    srv2.close()
+                    await srv2.wait_closed()
+
+    async def test_cli_fallback_for_cli_only_flags_and_custom_cli(self):
+        from unittest.mock import AsyncMock, patch
+
+        async def noop(_r, writer):
+            writer.close()
+
+        with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
+            sock_path = str(Path(tmp) / 'session.sock')
+            srv = await asyncio.start_unix_server(noop, path=sock_path)
+            try:
+                def make_proc():
+                    proc = AsyncMock()
+                    proc.returncode = 0
+                    proc.communicate.return_value = (b'{}', b'')
+                    return proc
+
+                # Custom non-putgd-cli binary always runs subprocess even when socket exists.
+                with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
+                    await CliAdapter('/tmp/fake-cli', sock_path).call('settings.get', {})
+                    self.assertEqual(start.call_count, 1)
+
+                # direct_socket=False forces CLI subprocess.
+                with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
+                    await CliAdapter('putgd-cli', sock_path, direct_socket=False).call('settings.get', {})
+                    self.assertEqual(start.call_count, 1)
+
+                # Relative --socket path falls back to putgd-cli instead of resolving relative to CWD.
+                with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
+                    await CliAdapter('putgd-cli', 'relative/session.sock').call('settings.get', {})
+                    self.assertEqual(start.call_count, 1)
+                    self.assertIn('relative/session.sock', start.call_args.args)
+
+                # CLI-only flags (--key-file, --credentials-file) and local-only methods fall back to CLI.
+                for method, params, expected_flag in [
+                    ('setup.storeShortenerKey', {'profileId': 's', 'expectedRevision': 'r', 'keyFile': '/tmp/k'}, '--key-file'),
+                    ('setup.testShortener', {'profileId': 's', 'expectedRevision': 'r', 'keyFile': '/tmp/k'}, '--key-file'),
+                    ('setup.testDestination', {'profileId': 'p', 'expectedRevision': 'r', 'credentialsFile': '/tmp/c'}, '--credentials-file'),
+                    ('errors.record', {'code': 'x'}, '--params-stdin'),
+                    ('setup.storeCredentials', {'profileId': 'p'}, '--params-stdin'),
+                ]:
+                    with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
+                        await CliAdapter('putgd-cli', sock_path).call(method, params)
+                        self.assertEqual(start.call_count, 1, method)
+                        self.assertIn(expected_flag, start.call_args.args, method)
+            finally:
+                srv.close()
+                await srv.wait_closed()
+
+    async def test_cached_validators_avoid_repeated_list_tools_and_enforce_strict_schema(self):
+        from unittest.mock import AsyncMock, patch
+        from mcp.server import MCPServer
+
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'schemaVersion': 1, 'requestId': 'r1', 'ok': True, 'result': {}, 'error': {'code': '', 'message': '', 'details': {}}})
+        server = create_server(adapter)
+
+        original_list_tools = MCPServer.list_tools
+        calls = 0
+
+        async def counting_list_tools(self_server):
+            nonlocal calls
+            calls += 1
+            return await original_list_tools(self_server)
+
+        with patch.object(MCPServer, 'list_tools', counting_list_tools):
+            for _ in range(5):
+                res = await server.call_tool('get_desktop_setup', {})
+                self.assertTrue(res.structured_content['ok'])
+            # Strict validation still rejects unknown properties, wrong types, and missing required fields.
+            extra = await server.call_tool('get_desktop_setup', {'unexpected': True})
+            self.assertEqual(extra.structured_content['error']['code'], 'invalid_request')
+            self.assertEqual(extra.structured_content['error']['details'], {'reason': 'unexpected_field'})
+            bad_type = await server.call_tool('get_text_status', {'verify': 'yes'})
+            self.assertEqual(bad_type.structured_content['error']['code'], 'invalid_request')
+            self.assertEqual(bad_type.structured_content['error']['details'], {'reason': 'invalid_type', 'field': 'verify'})
+            missing = await server.call_tool('get_error', {})
+            self.assertEqual(missing.structured_content['error']['code'], 'invalid_request')
+            self.assertEqual(missing.structured_content['error']['details'], {'reason': 'missing', 'field': 'id'})
+
+        self.assertEqual(calls, 1)
+        self.assertEqual(adapter.call.await_count, 5)
+
+    async def test_cached_validators_use_best_match_on_multiple_errors(self):
+        from unittest.mock import AsyncMock
+
+        adapter = CliAdapter('/does/not/exist')
+        adapter.call = AsyncMock(return_value={'ok': True})
+        server = create_server(adapter)
+
+        # Wrong type + unexpected extra field -> best_match selects root additionalProperties error.
+        both_extra = await server.call_tool('get_error', {'id': 5, 'extra': 1})
+        self.assertEqual(both_extra.structured_content['error']['code'], 'invalid_request')
+        self.assertEqual(both_extra.structured_content['error']['details'], {'reason': 'unexpected_field'})
+
+        # Wrong type + missing required field -> best_match selects root required error.
+        both_missing = await server.call_tool('act_on_error', {'id': 5})
+        self.assertEqual(both_missing.structured_content['error']['code'], 'invalid_request')
+        self.assertEqual(both_missing.structured_content['error']['details'], {'reason': 'missing', 'field': 'action'})
+        adapter.call.assert_not_awaited()
+
+    async def test_direct_unix_socket_retries_eagain_on_connect(self):
+        import errno
+        import socket as std_socket
+        from unittest.mock import patch
+
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            req = json.loads(await reader.readline())
+            reply = {
+                'schemaVersion': 1,
+                'requestId': req['requestId'],
+                'ok': True,
+                'result': {'retried': True},
+                'error': {'code': '', 'message': '', 'details': {}},
+            }
+            writer.write(json.dumps(reply, separators=(',', ':')).encode('utf-8') + b'\n')
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
+            sock_path = str(Path(tmp) / 'session.sock')
+            srv = await asyncio.start_unix_server(handle, path=sock_path)
+            try:
+                real_socket = std_socket.socket
+                attempts = 0
+
+                class FlakyUnixSocket(real_socket):
+                    def connect(self, address):
+                        nonlocal attempts
+                        attempts += 1
+                        if attempts <= 2:
+                            raise BlockingIOError(errno.EAGAIN, 'backlog full')
+                        return super().connect(address)
+
+                with patch('share_mcp.server.socket.socket', FlakyUnixSocket), \
+                        patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+                    res = await CliAdapter('putgd-cli', sock_path).call('settings.get', {})
+                    self.assertTrue(res['ok'], res)
+                    self.assertEqual(res['result'], {'retried': True})
+                    self.assertEqual(attempts, 3)
+
+                # Persistent EAGAIN until outer timeout -> cli_timeout without outcomeUnknown (nothing sent).
+                class AlwaysBusyUnixSocket(real_socket):
+                    def connect(self, address):
+                        raise BlockingIOError(errno.EAGAIN, 'backlog full')
+
+                with patch('share_mcp.server.socket.socket', AlwaysBusyUnixSocket), \
+                        patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+                    res_to = await CliAdapter('putgd-cli', sock_path, timeout=0.06).call('settings.get', {})
+                    self.assertFalse(res_to['ok'])
+                    self.assertEqual(res_to['error']['code'], 'cli_timeout', res_to)
+                    self.assertEqual(res_to['error']['details'], {}, res_to)
+            finally:
+                srv.close()
+                await srv.wait_closed()
+
+    def test_reply_deadlines_match_session_protocol_cpp(self):
+        import re
+        from share_mcp.server import (
+            RECORDING_COMMAND_METHODS,
+            SESSION_REPLY_DEADLINES_SECONDS,
+            _reply_deadline_seconds,
+        )
+
+        repo = Path(__file__).resolve().parents[2]
+        header = (repo / 'src/client/SessionProtocol.h').read_text(encoding='utf-8')
+        source = (repo / 'src/client/SessionProtocol.cpp').read_text(encoding='utf-8')
+
+        constants: dict[str, int] = {}
+        for decl in re.findall(r'inline constexpr int ([^;]+);', header):
+            for name, value in re.findall(r'([A-Za-z0-9_]+)\s*=\s*(\d+)', decl):
+                constants[name] = int(value)
+        m_tm = re.search(r'constexpr int transportMarginMs\s*=\s*(\d+);', source)
+        self.assertIsNotNone(m_tm)
+        constants['transportMarginMs'] = int(m_tm.group(1))
+        constants['margin'] = 0  # Client::Cli
+
+        body_match = re.search(r'int deadlineMs\(const QString& method, Client client\)\s*\{(.*?)\n\}', source, re.S)
+        self.assertIsNotNone(body_match)
+        body = body_match.group(1)
+
+        def eval_expr(expr: str) -> float:
+            total = 0
+            for token in expr.split('+'):
+                token = token.strip()
+                total += int(token) if token.isdigit() else constants[token]
+            return total / 1000.0
+
+        rec_block_match = re.search(r'if \(method\.startsWith\("recording\."\)\)\s*\{(.*?)\}', body, re.S)
+        self.assertIsNotNone(rec_block_match)
+        expected_recording = set(re.findall(r'method == "([^"]+)"', rec_block_match.group(1)))
+        m_rec_ret = re.search(r'return ([^;]+);', rec_block_match.group(1))
+        self.assertIsNotNone(m_rec_ret)
+        rec_seconds = eval_expr(m_rec_ret.group(1))
+
+        top_level_body = body[:rec_block_match.start()] + body[rec_block_match.end():]
+        expected_explicit: dict[str, float] = {}
+        for line in top_level_body.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith('if ('):
+                continue
+            if 'method.startsWith("scroll.")' in stripped:
+                m_ret = re.search(r'return ([^;]+);', stripped)
+                self.assertEqual(_reply_deadline_seconds('scroll.custom'), eval_expr(m_ret.group(1)))
+                continue
+            methods = re.findall(r'method == "([^"]+)"', stripped)
+            if not methods:
+                continue
+            m_ret = re.search(r'return ([^;]+);', stripped)
+            self.assertIsNotNone(m_ret, stripped)
+            seconds = eval_expr(m_ret.group(1))
+            for method in methods:
+                expected_explicit[method] = seconds
+
+        self.assertEqual(set(SESSION_REPLY_DEADLINES_SECONDS), set(expected_explicit))
+        for method, expected in expected_explicit.items():
+            self.assertEqual(_reply_deadline_seconds(method), expected, method)
+        self.assertEqual(set(RECORDING_COMMAND_METHODS), expected_recording)
+        for method in expected_recording:
+            self.assertEqual(_reply_deadline_seconds(method), rec_seconds, method)
+        self.assertEqual(_reply_deadline_seconds('recording.export'), constants['defaultDeadlineMs'] / 1000.0)
+        self.assertEqual(_reply_deadline_seconds('settings.get'), constants['defaultDeadlineMs'] / 1000.0)
+
+    async def test_inspect_reuses_embedded_capabilities_and_falls_back_when_absent(self):
+        from unittest.mock import AsyncMock
+
+        def ok_env(req_id: str, result: dict) -> dict:
+            return {'schemaVersion': 1, 'requestId': req_id, 'ok': True, 'result': result,
+                    'error': {'code': '', 'message': '', 'details': {}}}
+
+        adapter = CliAdapter('/does/not/exist')
+        calls: list[str] = []
+
+        async def fake_call(method: str, params: dict, timeout=None):
+            calls.append(method)
+            if method == 'diagnostics':
+                return ok_env('diag-1', {'schemaVersion': 1, 'capabilities': {'routes': {'region': True}}})
+            if method == 'settings.get':
+                return ok_env('cfg-1', {'document': {}, 'metadata': {'observedRevision': 'r1'}})
+            raise AssertionError(f'Unexpected method: {method}')
+
+        adapter.call = AsyncMock(side_effect=fake_call)
+        server = create_server(adapter)
+        res = (await server.call_tool('inspect', {})).structured_content
+        self.assertTrue(res['ok'], res)
+        self.assertEqual(res['requestId'], 'cfg-1')
+        self.assertEqual(set(calls), {'diagnostics', 'settings.get'})
+        self.assertEqual(res['result']['capabilities']['result'], {'routes': {'region': True}})
+        self.assertEqual(res['result']['diagnostics']['requestId'], 'diag-1')
+        self.assertEqual(res['result']['configuration']['requestId'], 'cfg-1')
+
+        # Fallback when diagnostics lacks embedded capabilities.
+        calls.clear()
+
+        async def fake_call_no_caps(method: str, params: dict, timeout=None):
+            calls.append(method)
+            if method == 'diagnostics':
+                return ok_env('diag-2', {'schemaVersion': 1})
+            if method == 'settings.get':
+                return ok_env('cfg-2', {'document': {}})
+            if method == 'capabilities':
+                return ok_env('cap-2', {'routes': {'window': True}})
+            raise AssertionError(f'Unexpected method: {method}')
+
+        adapter.call = AsyncMock(side_effect=fake_call_no_caps)
+        res2 = (await server.call_tool('inspect', {})).structured_content
+        self.assertTrue(res2['ok'], res2)
+        self.assertEqual(calls[-1], 'capabilities')
+        self.assertEqual(res2['result']['capabilities']['result'], {'routes': {'window': True}})
 
 
 class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
@@ -343,6 +971,29 @@ class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
                 found.append(str(path.relative_to(self.root)))
         return found
 
+    async def test_inspect_over_direct_socket_matches_resident_state(self):
+        from unittest.mock import patch
+        adapter = CliAdapter(self.cli, self.socket)
+        server = create_server(adapter)
+        with patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
+            inspected = (await server.call_tool('inspect', {})).structured_content
+            direct_caps = await adapter.call('capabilities', {})
+            direct_settings = await adapter.call('settings.get', {})
+        self.assertTrue(inspected['ok'], inspected)
+        self.assertTrue(direct_caps['ok'], direct_caps)
+        self.assertTrue(direct_settings['ok'], direct_settings)
+        self.assertEqual(set(inspected['result']), {'capabilities', 'diagnostics', 'configuration'})
+        self.assertEqual(inspected['requestId'], inspected['result']['configuration']['requestId'])
+        self.assertEqual(inspected['result']['diagnostics']['result']['schemaVersion'], 1)
+        self.assertEqual(inspected['result']['capabilities']['result'],
+                         inspected['result']['diagnostics']['result']['capabilities'])
+        self.assertEqual(set(inspected['result']['capabilities']['result']), set(direct_caps['result']))
+        self.assertTrue({'source', 'providers', 'routes', 'editor', 'scroll', 'recording', 'text'}
+                        <= set(inspected['result']['capabilities']['result']))
+        self.assertEqual(inspected['result']['configuration']['result'], direct_settings['result'])
+        self.assertIn('document', inspected['result']['configuration']['result'])
+        self.assertIn('observedRevision', inspected['result']['configuration']['result']['metadata'])
+
     async def test_shortener_draft_uses_a_private_file_without_saving_or_creating_a_link(self):
         adapter = CliAdapter(self.cli, self.socket)
         server = create_server(adapter)
@@ -374,6 +1025,76 @@ class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
         after = (await adapter.call('settings.get', {}))['result']
         self.assertEqual(after['document'], before['document'])
         self.assertNotIn('sample', after['shortenerStatus'])
+        self.assertEqual(self.files_with_token(), [])
+
+    async def test_destination_uses_credentials_file_without_saving(self):
+        adapter = CliAdapter(self.cli, self.socket)
+        server = create_server(adapter)
+        before = (await adapter.call('settings.get', {}))['result']
+        rev = before['metadata']['acceptedRevision']
+        profile = {
+            'id': 'ephemeral-http', 'label': 'Ephemeral HTTP', 'provider': 'custom-http',
+            'settings': {
+                'requestMethod': 'POST', 'requestUrl': self.base + '/upload/json', 'body': 'multipart',
+                'allowInsecureHttp': False, 'secrets': [],
+                'fileFormName': 'file', 'headers': [{'name': 'Authorization', 'secret': True}],
+                'parameters': [], 'arguments': [], 'data': '', 'dataSecret': False, 'accepts': ['image', 'text', 'file'],
+                'connectTimeoutMs': 10000, 'requestTimeoutMs': 60000,
+                'responseUrl': '{json:files[0].url}', 'thumbnailUrl': '', 'deletionUrl': '{json:files[0].delete}', 'errorMessage': ''
+            },
+            'credentials': {'mode': 'keychain', 'reference': 'putgd/http/ephemeral-http'}
+        }
+        patched = (await server.call_tool('patch_configuration', {
+            'patch': {'profiles': list(before['document']['profiles']) + [profile]},
+            'expected_revision': rev
+        })).structured_content
+        self.assertTrue(patched['ok'], patched)
+        rev = (await adapter.call('settings.get', {}))['result']['metadata']['acceptedRevision']
+
+        # A brand-new destination never reports locked=True.
+        hint = (await server.call_tool('get_destination_credentials', {
+            'profile_id': 'ephemeral-http', 'expected_revision': rev
+        })).structured_content
+        self.assertTrue(hint['ok'], hint)
+        self.assertFalse(hint['result']['available'])
+        self.assertFalse(hint['result']['locked'])
+
+        # Relative path is refused by schema/validation; world-readable file is refused by CLI.
+        bad_rel = (await server.call_tool('test_destination', {
+            'profile_id': 'ephemeral-http', 'expected_revision': rev, 'credentials_file': 'relative.json'
+        })).structured_content
+        self.assertEqual(bad_rel['error']['code'], 'invalid_request')
+
+        cred_file = self.root / 'dest-test-creds.json'
+        cred_file.write_text(json.dumps({'values': {'headers/Authorization': 'Bearer ' + self.TOKEN}}))
+        cred_file.chmod(0o644)
+        bad_perm = (await server.call_tool('test_destination', {
+            'profile_id': 'ephemeral-http', 'expected_revision': rev, 'credentials_file': str(cred_file)
+        })).structured_content
+        self.assertEqual(bad_perm['error']['code'], 'credentials_file')
+
+        cred_file.chmod(0o600)
+        started = (await server.call_tool('test_destination', {
+            'profile_id': 'ephemeral-http', 'expected_revision': rev, 'credentials_file': str(cred_file)
+        })).structured_content
+        cred_file.unlink()
+        self.assertTrue(started['ok'], started)
+        for _ in range(100):
+            job = (await server.call_tool('get_setup_job', {'id': started['result']['setupId']})).structured_content['result']
+            if job['state'] != 'running':
+                break
+            await asyncio.sleep(.1)
+        self.assertEqual(job['state'], 'completed', job)
+        self.assertTrue(job['result'].get('ephemeralCredentials'))
+        self.assertEqual(job['result']['uploadStatus'], 'uploaded')
+        self.assertEqual(job['result']['cleanupStatus'], 'removed')
+        self.assertNotIn(self.TOKEN, json.dumps(job))
+        self.assertEqual(self.stored(), [])
+        # Credentials were never saved and never written to disk.
+        after_hint = (await server.call_tool('get_destination_credentials', {
+            'profile_id': 'ephemeral-http', 'expected_revision': rev
+        })).structured_content
+        self.assertFalse(after_hint['result']['available'])
         self.assertEqual(self.files_with_token(), [])
 
     async def test_annotation_defaults_round_trips_through_the_resident(self):
@@ -560,6 +1281,14 @@ class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
                 removed = await until('get_history_entry', {'id': record['id']}, lambda result: result['remoteStatus'] == 'removed')
                 self.assertEqual(removed['result']['remoteStatus'], 'removed', removed)
                 self.assertEqual(self.fetch(link)[0], 404)
+                # Gone online, it's now only here: Delete… lists what goes, and nothing goes without that list.
+                listed = await call('delete_history_files', {'ids': [record['id']]})
+                self.assertEqual([target['historyId'] for target in listed['result']['targets']], [record['id']])
+                refused = await call('delete_history_files', {'ids': [record['id']], 'acknowledgement': 'f' * 64})
+                self.assertEqual(refused['error']['code'], 'delete_confirmation_changed')
+                deleted = await call('delete_history_files', {'ids': [record['id']], 'acknowledgement': listed['result']['acknowledgement']})
+                self.assertEqual(deleted['result']['removed'], 1, deleted)
+                self.assertEqual((await call('get_history_entry', {'id': record['id']}))['error']['code'], 'history_not_found')
 
                 # A reply lost after the file was stored: unknown, never resent on its own,
                 # and the explicit retry leaves a second copy, as History says it may.

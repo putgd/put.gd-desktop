@@ -344,14 +344,17 @@ public:
   return std::max({floor, layout()->totalMinimumSize().height(), layout()->totalHeightForWidth(w)});
  }
 
+ void syncMinimumHeight() {
+  if (!layout()) return;
+  const int h = heightForWidth(placedWidth(this, sizeHint().width()));
+  if (minimumHeight() != h) setMinimumHeight(h);
+ }
+
 protected:
  bool event(QEvent* e) override {
   const bool handled = QWidget::event(e);
   if (e->type() == QEvent::Resize && widthChanged && static_cast<QResizeEvent*>(e)->oldSize().width() != width()) widthChanged();
-  if (layout() && (e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest || e->type() == QEvent::Show)) {
-   const int h = heightForWidth(placedWidth(this, sizeHint().width()));
-   if (minimumHeight() != h) setMinimumHeight(h);
-  }
+  if (layout() && (e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest || e->type() == QEvent::Show)) syncMinimumHeight();
   return handled;
  }
 };
@@ -394,7 +397,6 @@ public:
 
  QPushButton* restoreButton() const { return restore_; }
  QLabel* textLabel() const { return text_; }
- QLabel* glyphLabel() const { return glyph_; }
  QString tone() const { return tone_; }
 
  void setContent(const QString& text, const QString& tone, const QString& restoreLabel) {
@@ -588,7 +590,6 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
  auto* statusNote = new BindingNoteWidget(this);
  statusSlot_ = statusNote;
  statusSlot_->setObjectName("shortcutStatusSlot");
- statusGlyph_ = statusNote->glyphLabel();
  statusText_ = statusNote->textLabel();
  statusText_->setObjectName("shortcutStatus");
  statusAction_ = statusNote->restoreButton();
@@ -880,6 +881,26 @@ bool ShortcutEditor::wholePageUnavailable() const {
  return status_.contains("available") && !status_["available"].toBool();
 }
 
+bool ShortcutEditor::captureAvailable() const {
+ const auto source = capabilities_.value(QLatin1String("source")).toObject();
+ const auto capture = source.value(QLatin1String("capture")).toObject();
+ bool reported = false;
+ const auto check = [&](const QJsonValue& value) {
+  const auto state = value.isObject() ? value.toObject().value(QLatin1String("available")) : value;
+  if (!state.isBool()) return false;
+  reported = true;
+  return state.toBool();
+ };
+ if (!capture.isEmpty()) {
+  for (auto it = capture.constBegin(); it != capture.constEnd(); ++it)
+   if (check(it.value())) return true;
+ } else {
+  for (const auto& kind : {QLatin1String("region"), QLatin1String("window"), QLatin1String("desktop"), QLatin1String("monitor"), QLatin1String("text"), QLatin1String("copyimage"), QLatin1String("pickcolor"), QLatin1String("ruler"), QLatin1String("pin")})
+   if (check(source.value(kind))) return true;
+ }
+ return !reported;
+}
+
 QString ShortcutEditor::holderProse() const {
  const auto h = holderKey();
  if (h == QLatin1String("kde")) return putgd::strings::settings::shortcut_editor::kde_holds_keys();
@@ -1043,7 +1064,6 @@ ShortcutEditor::RowPresentation ShortcutEditor::computeRow(const QString& action
    p.attentionDanger = true;
   } else {
    p.state = QStringLiteral("pending");
-   p.activePending = true;
    if (userEditPending_.contains(action)) {
     p.bindingNote = putgd::strings::settings::shortcut_editor::waiting_for_desktop();
     p.bindingTone = QStringLiteral("muted");
@@ -1206,7 +1226,6 @@ ShortcutEditor::RowPresentation ShortcutEditor::computeRow(const QString& action
    p.attentionDanger = true;
   } else {
    p.state = QStringLiteral("pending");
-   p.activePending = true;
    if (userEditPending_.contains(action)) {
     p.bindingNote = putgd::strings::settings::shortcut_editor::waiting_for_desktop();
     p.bindingTone = QStringLiteral("muted");
@@ -1460,12 +1479,14 @@ void ShortcutEditor::refreshAll() {
                               : putgd::strings::settings::shortcut_editor::portal_refused(err);
    bannerAction = putgd::strings::settings::shortcut_editor::check_again();
   } else {
-   bannerText = putgd::strings::settings::shortcut_editor::desktop_doesnt_let_apps_hotkeys();
+   bannerText = captureAvailable()
+    ? putgd::strings::settings::shortcut_editor::desktop_doesnt_let_apps_hotkeys()
+    : putgd::strings::settings::shortcut_editor::desktop_doesnt_let_apps_hotkeys_no_capture();
    bannerAction = QString{};
   }
   unavailableBanner_->setTone(Ui::Banner::Tone::Warning);
   unavailableBanner_->setText(bannerText);
-  unavailableBanner_->setAction(checking_ && !bannerAction.isEmpty() ? QStringLiteral("Checking\u2026") : bannerAction);
+  unavailableBanner_->setAction(checking_ && !bannerAction.isEmpty() ? putgd::strings::settings::shortcut_editor::checking() : bannerAction);
   unavailableBanner_->show();
   holder_->hide();
   statusSlot_->hide();
@@ -1488,7 +1509,7 @@ void ShortcutEditor::refreshAll() {
   const bool wasActionFocused = statusAction_->hasFocus();
   if (checking_) {
    statusAction_->setAccessibleDescription(putgd::strings::settings::shortcut_editor::checking_desktop_hotkeys());
-   statusNote->setContent(QStringLiteral("Checking\u2026"), QStringLiteral("muted"), QStringLiteral("Checking\u2026"));
+   statusNote->setContent(putgd::strings::settings::shortcut_editor::checking_desktop_hotkeys_status(), QStringLiteral("muted"), {});
   } else if (!checkError_.isEmpty()) {
    statusAction_->setAccessibleDescription(putgd::strings::settings::shortcut_editor::recheck_registered_desktop_hotkeys());
    statusNote->setContent(checkError_, QStringLiteral("danger"), putgd::strings::settings::shortcut_editor::check_again());
@@ -1549,9 +1570,7 @@ void ShortcutEditor::updateWidthsAndStacking() {
  int shared = floorW;
 
  const QFont sansFont = Ui::font(Ui::Type::body);
- auto monoMed = Ui::monoFont(Ui::Type::technical);
- monoMed.setWeight(QFont::Medium);
- const QFontMetricsF sansFm(sansFont), monoFm(monoMed);
+ const QFontMetricsF sansFm(sansFont);
  const int pad = 2 * space(Space::m) + 2;
 
  shared = qMax(shared, int(std::ceil(sansFm.horizontalAdvance(putgd::strings::settings::shortcut_editor::not_set()))) + pad);
@@ -1587,6 +1606,9 @@ void ShortcutEditor::updateWidthsAndStacking() {
    if (auto* ctrl = qobject_cast<QHBoxLayout*>(r->controlGroup->layout())) ctrl->setStretch(0, 0);
   }
   applyStacking(r);
+  // Seed each row's minimumHeight before Show so QFormLayout reports real section heights
+  // on CardColumns' first two-column placement when Hotkeys is built lazily (#4622).
+  static_cast<HotkeyRow*>(r->wrapper)->syncMinimumHeight();
  }
 }
 
@@ -1616,8 +1638,9 @@ void ShortcutEditor::applyStacking(Row* r) {
 void ShortcutEditor::announce(const QString& message) {
  if (message.isEmpty()) return;
  announcer_->setAccessibleName(message);
- QAccessibleEvent event(announcer_, QAccessible::Alert);
- QAccessible::updateAccessibility(&event);
+ // Each is about something just done, so the same words are said again.
+ Ui::announceShown(announcer_, {});
+ Ui::announceShown(announcer_, message);
 }
 
 void ShortcutEditor::settlePendingResumes(const Error& error) {
@@ -1792,7 +1815,7 @@ void ShortcutEditor::clearRow(const QString& action, bool focusRow, std::functio
  QElapsedTimer t;
  t.start();
  pendingSince_.insert(action, t);
- pendingAnnouncement_ = {action, {}, true, false, clearEditGen};
+ pendingAnnouncement_ = {action, {}, true, clearEditGen};
 
  if (!wasEmpty) {
   r->bridge->clear();
@@ -1872,6 +1895,9 @@ void ShortcutEditor::triggerCheck(std::function<void(Error)> done) {
     guard->checkError_ = putgd::strings::settings::shortcut_editor::check_hotkeys_failed(error.message);
     guard->refreshAll();
     guard->announce(guard->checkError_);
+    if (guard->checkHadFocus_ && guard->statusSlot_->isVisible() && !guard->statusAction_->isHidden()) {
+     guard->statusAction_->setFocus(Qt::OtherFocusReason);
+    }
     if (done) done(error);
     return;
    }
@@ -1899,11 +1925,15 @@ void ShortcutEditor::triggerCheck(std::function<void(Error)> done) {
      guard->announce(putgd::strings::settings::shortcut_editor::still_not_updated(afterCount));
     }
    }
-   if (guard->checkHadFocus_ && !guard->statusSlot_->isVisible() && !guard->unavailableBanner_->isVisible()) {
-    for (const auto& action : Settings::shortcutOrder()) {
-     if (auto* r = guard->rows_.value(action); r && r->keyButton->isEnabled()) {
-      r->keyButton->setFocus(Qt::OtherFocusReason);
-      break;
+   if (guard->checkHadFocus_) {
+    if (guard->statusSlot_->isVisible() && !guard->statusAction_->isHidden()) {
+     guard->statusAction_->setFocus(Qt::OtherFocusReason);
+    } else if (!guard->statusSlot_->isVisible() && !guard->unavailableBanner_->isVisible()) {
+     for (const auto& action : Settings::shortcutOrder()) {
+      if (auto* r = guard->rows_.value(action); r && r->keyButton->isEnabled()) {
+       r->keyButton->setFocus(Qt::OtherFocusReason);
+       break;
+      }
      }
     }
    }
@@ -1963,7 +1993,7 @@ void ShortcutEditor::triggerRestore(const QString& action, std::function<void(Er
  QElapsedTimer t;
  t.start();
  pendingSince_.insert(action, t);
- pendingAnnouncement_ = {action, target, false, true, editGen};
+ pendingAnnouncement_ = {action, target, false, editGen};
 
  QPointer<ShortcutEditor> guard(this);
  restoreAction_(action, [guard, action, target, editGen, done = std::move(done)](Error error, QJsonObject shortcuts) mutable {
@@ -2153,7 +2183,7 @@ bool ShortcutEditor::eventFilter(QObject* object, QEvent* event) {
    auto* row = rows_.value(action);
    if (row && row->bridge->text() != text) {
     const auto editGen = ++row->editGeneration;
-    pendingAnnouncement_ = {action, text, false, false, editGen};
+    pendingAnnouncement_ = {action, text, false, editGen};
     recordingActionNeedsRestore_ = false;
     recordingActionRestoreTarget_.clear();
     finishRecording(false);
@@ -2161,7 +2191,7 @@ bool ShortcutEditor::eventFilter(QObject* object, QEvent* event) {
     row->keyButton->setFocus(Qt::OtherFocusReason);
    } else if (row) {
     const auto editGen = ++row->editGeneration;
-    pendingAnnouncement_ = {action, text, false, false, editGen};
+    pendingAnnouncement_ = {action, text, false, editGen};
     // Wait for recording resume to finish before restoring or rechecking on KDE/Budgie (Sol A3).
     std::function<void(Error)> followUp;
     if (needsExplicitRestore && restoreAction_) {
@@ -2315,7 +2345,7 @@ void ShortcutEditor::setHotkeyFromAgent(const QString& action, const QString& po
   QElapsedTimer t;
   t.start();
   pendingSince_.insert(action, t);
-  pendingAnnouncement_ = {action, canonical, false, false, editGen};
+  pendingAnnouncement_ = {action, canonical, false, editGen};
   bridge->setText(canonical);
   refreshAll();
   if (reply) reply({}, true);
@@ -2327,7 +2357,7 @@ void ShortcutEditor::setHotkeyFromAgent(const QString& action, const QString& po
  QElapsedTimer t;
  t.start();
  pendingSince_.insert(action, t);
- pendingAnnouncement_ = {action, canonical, false, false, editGen};
+ pendingAnnouncement_ = {action, canonical, false, editGen};
  auto finishSameKey = [guard = QPointer<ShortcutEditor>(this), action, editGen, needsExplicitRestore, restoreTarget, reply = std::move(reply)](Error resumeErr) mutable {
   if (!guard || !guard->rows_.contains(action)) {
    if (reply) reply(resumeErr ? resumeErr : Error{"ui_view_closed", putgd::strings::settings::hotkey::settings_closed(), {}}, false);

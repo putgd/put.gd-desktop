@@ -72,6 +72,43 @@ COMMITTED = '2026-10-21T23:30:00-0500'
 TAG = 'v26.1022.1'
 
 
+class BundledSources(unittest.TestCase):
+    def test_verify_in_archive_order_even_when_the_catalog_comes_last(self):
+        from complete_source_fixture import add_inventory, write_source
+        sources = collect.appimage_complete_sources
+        image = add_inventory({'build': {'gitCommit': 'c' * 40, 'version': TAG[1:]},
+                               'artifact': {'file': 'fixture.AppImage', 'sha256': 'a' * 64}})
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            receipt = write_source(directory, image)
+            path = directory / receipt['file']
+            # Looking up a member by name first decompresses the entire archive.
+            with patch.object(tarfile.TarFile, 'getmember', side_effect=AssertionError('member lookup')), \
+                    patch.object(tarfile.TarFile, 'getmembers', side_effect=AssertionError('archive scan')):
+                self.assertEqual(sources.verify(directory, receipt, image), path)
+            with tarfile.open(path) as packed:
+                entries = [(member.name, packed.extractfile(member).read()) for member in packed]
+            name, data = entries[0]
+            self.assertTrue(name.endswith('/source.tar'))
+            for changed, error in (
+                    ([(name, b'x' * len(data)), *entries[1:]], 'differs from catalog'),
+                    (entries[1:], 'missing from catalog'),
+                    ([entry for entry in entries if entry[0] != 'SOURCES.json'], 'catalog differs from receipt'),
+                    (entries + [('extra/file', data)], 'differs from catalog'),
+                    (entries + [entries[0]], 'Unsafe source archive member'),
+                    (entries + [('../source', data)], 'Unsafe source archive member')):
+                with self.subTest(error=error):
+                    with tarfile.open(path, 'w:gz') as packed:
+                        for filename, content in changed:
+                            info = tarfile.TarInfo(filename)
+                            info.size = len(content)
+                            packed.addfile(info, io.BytesIO(content))
+                    # Even a matching outer receipt cannot excuse a bad member.
+                    receipt.update(sha256=sources.sha256(path), bytes=path.stat().st_size)
+                    with self.assertRaisesRegex(ValueError, error):
+                        sources.verify(directory, receipt, image)
+
+
 class ReleaseCollection(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='pgrel-')
@@ -157,6 +194,8 @@ class ReleaseCollection(unittest.TestCase):
         self.source_result = {'passed': True, 'archive': self.source_receipt['artifact'], 'compiledBuild': compiled,
                               'rebuiltProton': {'sha256': catalog['helperSha256'], 'bundledSha256': catalog['helperSha256']},
                               'identityMatchedPrograms': ['putgd', 'putgd-cli', 'putgd-ui', 'putgd-capture', 'putgd-s3-worker', 'putgd-b2-worker', 'putgd-http-worker', 'putgd-webdav-worker', 'putgd-sftp-worker', 'putgd-gcs-worker', 'putgd-gdrive-worker', 'putgd-dropbox-worker', 'putgd-uguu-worker', 'putgd-catbox-worker', 'putgd-imgur-worker', 'putgd-ocr']}
+        directory = self.inputs / 'release-source-build'
+        directory.mkdir(exist_ok=True)
         (directory / 'source-build-results.json').write_text(json.dumps(self.source_result))
         proton_sources.prepare(self.proton_catalog, self.inputs / 'proton-sources', bundle)
         self.stage_debug_symbols(identity)
@@ -301,8 +340,11 @@ class ReleaseCollection(unittest.TestCase):
             (compile_dir / name).write_bytes(name.encode())
         output = build / 'artifact'
         stage(build, output, 'native')
-        self.assertEqual({p.name for p in output.iterdir()}, {'source-archive.json',
-            'putgd-26.1022.1-source.tar.gz', 'source-build-results.json', 'source-build-parameters.json', 'source-build.log'})
+        self.assertEqual({p.name for p in output.iterdir()}, {'source-archive.json', 'putgd-26.1022.1-source.tar.gz'})
+        output = build / 'source-build-artifact'
+        stage(build, output, 'source-build')
+        self.assertEqual({p.name for p in output.iterdir()},
+                         {'source-build-results.json', 'source-build-parameters.json', 'source-build.log'})
         self.assertEqual((output / 'source-build-results.json').read_bytes(), b'results.json')
 
     def test_corresponding_source_parts_and_exact_catalog_are_public(self):
@@ -362,7 +404,7 @@ class ReleaseCollection(unittest.TestCase):
             self.assertFalse(self.output.exists())
 
     def test_missing_or_mismatched_rebuilt_proton_rejected_before_output(self):
-        path = self.inputs / 'release-native-ubuntu24.04/source-build-results.json'
+        path = self.inputs / 'release-source-build/source-build-results.json'
         for index, rebuilt in enumerate((None, {'sha256': '0' * 64, 'bundledSha256': 'a' * 64},
                         {'sha256': 'a' * 64, 'bundledSha256': '0' * 64})):
             with self.subTest(rebuilt=rebuilt):
@@ -386,13 +428,13 @@ class ReleaseCollection(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_missing_source_build_receipt_rejected_before_output(self):
-        (self.inputs / 'release-native-ubuntu24.04/source-build-results.json').unlink()
+        (self.inputs / 'release-source-build/source-build-results.json').unlink()
         with self.assertRaises(FileNotFoundError):
             self.run_collection()
         self.assertFalse(self.output.exists())
 
     def test_failed_other_commit_or_missing_helper_source_build_rejected(self):
-        path = self.inputs / 'release-native-ubuntu24.04/source-build-results.json'
+        path = self.inputs / 'release-source-build/source-build-results.json'
         for changed in ({'passed': False}, {'archive': {**self.source_receipt['artifact'], 'sha256': '0' * 64}}, {'compiledBuild': {**self.source_result['compiledBuild'], 'gitCommit': '0' * 40}},
                         {'identityMatchedPrograms': ['putgd']}):
             with self.subTest(changed=changed):
@@ -403,7 +445,7 @@ class ReleaseCollection(unittest.TestCase):
 
 
     def test_source_build_with_unknown_program_rejected(self):
-        path = self.inputs / 'release-native-ubuntu24.04/source-build-results.json'
+        path = self.inputs / 'release-source-build/source-build-results.json'
         programs = self.source_result['identityMatchedPrograms'] + ['putgd-unknown']
         path.write_text(json.dumps({**self.source_result, 'identityMatchedPrograms': programs}))
         with self.assertRaisesRegex(ValueError, 'successful production build'):
@@ -515,11 +557,28 @@ class ReleaseCollection(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_stable_installer_collection_requires_exact_source_rebuild(self):
-        (self.inputs / 'release-native-ubuntu24.04/source-build-results.json').unlink()
+        (self.inputs / 'release-source-build/source-build-results.json').unlink()
         with patch.object(collect, 'verify', return_value=self.release):
             with self.assertRaises(FileNotFoundError):
                 collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
         self.assertFalse(self.output.exists())
+
+    def test_nightly_installer_collection_requires_exact_source_rebuild(self):
+        tag, _ = self.nightly_inputs()
+        (self.inputs / 'release-source-build/source-build-results.json').unlink()
+        with patch.object(collect, 'verify', return_value=self.release):
+            with self.assertRaises(FileNotFoundError):
+                collect.collect(self.root, self.inputs, self.output, tag, installers_only=True)
+        self.assertFalse(self.output.exists())
+
+    def test_release_audit_finds_the_build_receipt_beside_the_source(self):
+        # audit_assets.py puts both in one folder and names no other.
+        directory = self.inputs / 'release-native-ubuntu24.04'
+        _, _, build = collect.verified_source(directory, self.release, require_build=False)
+        self.assertIsNone(build)
+        (self.inputs / 'release-source-build/source-build-results.json').rename(directory / 'source-build-results.json')
+        _, _, build = collect.verified_source(directory, self.release)
+        self.assertEqual(build, self.source_result)
 
     def nightly_inputs(self):
         # U1 covers exact Git-tag verification; this fixture starts at its verified
@@ -542,6 +601,8 @@ class ReleaseCollection(unittest.TestCase):
         self.source_receipt = create_archive(self.root, archive, receipt['build'])
         (directory / 'source-archive.json').write_text(json.dumps(self.source_receipt))
         self.source_result['archive'] = self.source_receipt['artifact']
+        directory = self.inputs / 'release-source-build'
+        directory.mkdir(exist_ok=True)
         (directory / 'source-build-results.json').write_text(json.dumps(self.source_result))
         return tag, archive
 
@@ -584,7 +645,7 @@ class ReleaseCollection(unittest.TestCase):
 
     def test_nightly_failed_source_compile_and_mixed_package_source_reject_before_output(self):
         tag, _ = self.nightly_inputs()
-        receipt_path = self.inputs / 'release-native-ubuntu24.04/source-build-results.json'
+        receipt_path = self.inputs / 'release-source-build/source-build-results.json'
         receipt_path.write_text(json.dumps({**self.source_result, 'passed': False}))
         with patch.object(collect, 'verify', return_value=self.release):
             with self.assertRaisesRegex(ValueError, 'successful production build'):

@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/ScreenTool.h"
 #include "platform/Geometry.h"
 #include "ui/RegionSelection.h"
 #include <QObject>
@@ -6,7 +7,6 @@
 #include <QSet>
 #include <thread>
 #include <functional>
-#include "putgd/strings/platform.h"
 class QWindow;
 class QScreen;
 struct wl_callback;
@@ -32,8 +32,12 @@ public:
  // frozen: frames carry the pixels captured before selection (#629), shown as
  // the backdrop; otherwise the layer surfaces are transparent over the live desktop.
  explicit LayerShellRegionOverlay(QList<CaptureFrame>,QObject* parent=nullptr,bool recording=false,QString outcome={},bool frozen=false);
+ void setTool(const QString& mode,const QJsonArray& windows={}){tool_.start(mode,QCursor::pos(),windows);}
+ QJsonObject reading() const {return tool_.reading();}
  ~LayerShellRegionOverlay() override;
- void start();void cancel(Error={"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});
+ void start();
+ void cancel();
+ void cancel(Error);
  // The first font metrics populate Qt's whole font database. This does it on a
  // worker; until it ends, surfaces map and draw the outline without the hint and
  // size pills, which follow. Call once after QApplication; join before it ends.
@@ -41,11 +45,13 @@ public:
  [[nodiscard]] static std::thread preloadFonts(std::thread fontconfig={});
  // Completes the selection with a logical rectangle, as a drag would (agent control).
  void select(const QRectF& logical);
- // A drag seen before these surfaces took input (kind: press, move or release; layout coordinates).
+ // The pointer seen before these surfaces took input (kind: enter, press, move or release; layout coordinates).
  void relayPointer(const QString& kind,QPointF logical);
  // Before start(): map without the keyboard, then accept it on demand once drawn
  // (Hyprland releases every held button when a surface takes it while mapping).
  void setDeferKeyboard(bool defer){deferKeyboard_=defer;}
+ // Wait for this live selector to receive input focus before showing its hint.
+ void setCheckInputFocus(bool check){awaitingInputFocus_=check;}
  // Takes the keyboard outright and handles the key that asked for it.
  void takeKeyboard(int qtKey,int qtModifiers);
 signals:
@@ -56,13 +62,18 @@ private:
  void accept();
  bool eventFilter(QObject*,QEvent*) override;
  class Surface;void press(QPointF);void move(QPointF);void release(QPointF);void finish();void dismiss();void surfacePainted(const void*);void acceptKeyboardOnDemand();QSet<const void*> drawn_;bool shown_=false,deferKeyboard_=false,keyboardTaken_=false;QSet<QWindow*> awaitingMapped_;
- int keyboardScreen_=-1;
- QList<CaptureFrame> frames_;QString outcome_;QList<Surface*> surfaces_;QRectF selection_;QPointF anchor_;bool dragging_=false,finished_=false,clearing_=false,dismissing_=false;QSet<QWindow*> awaitingFrames_;
+ // The monitor the pointer is on when the selector opens, for the hint and for
+ // Enter without a selection. A press or a key that came first already chose one.
+ void pointerEntered(int screen);
+ int keyboardScreen_=-1;bool screenChosen_=false;
+ QList<CaptureFrame> frames_;QList<bool> explicitScale_;ScreenTool tool_{frames_};QString outcome_;QList<Surface*> surfaces_;QRectF selection_;QPointF anchor_;bool dragging_=false,finished_=false,clearing_=false,dismissing_=false;QSet<QWindow*> awaitingFrames_;
  bool recording_=false,frozen_=false;
  int hintScreen_=0;
  RegionPaintStats stats_;bool logged_=false;
  void repaint();
  void fontsLoaded();
+ void inputReceived();
+ bool awaitingInputFocus_=false;
  RegionHintFade hint_{[this]{repaint();}};
  wl_callback* dismissal_=nullptr;
 };

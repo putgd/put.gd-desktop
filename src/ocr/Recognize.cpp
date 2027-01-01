@@ -1,5 +1,6 @@
 #include "Recognize.h"
 #include "CodeReader.h"
+#include "PlainLetters.h"
 #include "RecognitionBackend.h"
 #include "Script.h"
 #include <QElapsedTimer>
@@ -881,6 +882,8 @@ public:
   out.recognition.parts = taskCount;
   out.recognition.threads = 1 + extraEngines;
   out.recognition.panels = int(panelList.size());
+  if (panelList.size() > 1)
+   for (const auto& p : std::as_const(panelList)) out.copyPanels.append(p.rect);
   out.recognition.engineTasks.fill(0, 1 + extraEngines);
   for (const auto& outcome : std::as_const(outcomes)) if (outcome.done && outcome.engine <= extraEngines) ++out.recognition.engineTasks[outcome.engine];
 
@@ -1315,7 +1318,9 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
  // Codes first, from the full image; their areas are filled in every band copy.
  QElapsedTimer stage;
  stage.start();
- result.recognition.codes = readCodes(image);
+ // The search gets half the time at most, so that there is some left for the text.
+ bool codesCut = false;
+ result.recognition.codes = readCodes(image, options.budgetMs > 0 ? start + std::chrono::milliseconds(options.budgetMs / 2) : std::chrono::steady_clock::time_point::max(), codesCut);
  QList<Quad> areas;
  for (const auto& code : std::as_const(result.recognition.codes)) areas.append(code.quad);
  result.timings.codesMs = stage.elapsed();
@@ -1388,7 +1393,7 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
  const auto codes = std::move(result.recognition.codes);
  result.recognition = std::move(backendOut.recognition);
  result.recognition.codes = std::move(codes);
- result.truncated = backendOut.truncated;
+ result.truncated = backendOut.truncated || codesCut;
  result.used = std::move(backendOut.used);
  result.skipped = std::move(backendOut.skipped);
  result.dataFiles = std::move(backendOut.dataFiles);
@@ -1416,7 +1421,32 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
    if (!w.emoji && w.confidence < backendOut.minCopyConfidence) w.kept = false;
   }
  }
- result.text = copiedText(result.recognition, &result.lineTops);
+ // #2852: PaddleOCR reads a screen in rows across its columns. Tesseract already has panel bounds
+ // and needs only the wide-table correction. Do both on a copy so the candidates keep engine order.
+ const bool enginePanelOrder = !backendOut.copyPanels.isEmpty();
+ // #3812: plain characters PaddleOCR read as signs or accented letters. Only the copied text and its words change:
+ // Quick redact and the check before uploading go on with the candidates as the engine read them.
+ Recognition copied = result.recognition;
+ if (activeBackend->name() == QLatin1String("paddle") &&
+     restorePlainLetters(copied.words, image, [&] { return options.budgetMs > 0 && total.elapsed() >= options.budgetMs; }) > 0) {
+  result.ordered = copied.words;
+ }
+ QList<QRect> columns = std::move(backendOut.copyPanels);
+ if (options.panels && activeBackend->name() == QLatin1String("paddle") && result.recognition.panels == 1 &&
+     !result.recognition.lines.isEmpty() && qint64(image.width) * image.height >= options.limits.largeInputPixels) {
+  QList<int> heights;
+  for (const auto& line : std::as_const(result.recognition.lines)) heights.append(line.rect.height());
+  std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+  columns = panels(image, areas, heights[heights.size() / 2]);
+ }
+ if (columns.size() > 1 && (!enginePanelOrder || !backendOut.truncated)) {
+  const auto order = enginePanelOrder ? CopyOrder::TablesOnly : CopyOrder::PanelsAndTables;
+  auto ordered = inPanelOrder(copied, columns, image, order);
+  result.text = copiedText(ordered, &result.lineTops, &result.lineSides);
+  if (!ordered.words.isSharedWith(copied.words)) result.ordered = std::move(ordered.words);
+ } else {
+  result.text = copiedText(copied, &result.lineTops, &result.lineSides);
+ }
 
  // Quick-redact-only rereads join after copiedText() so they never enter the
  // copied text (kept=false, reread=true).
@@ -1449,6 +1479,7 @@ TextResult toTextResult(const JobResult& job, const JobOptions& options) {
  TextResult out;
  out.text = job.text;
  out.lineTops = job.lineTops;
+ if (!job.recognition.codes.isEmpty()) out.lineSides = job.lineSides;
  out.truncated = job.truncated;
  out.banded = job.recognition.banded;
  out.languagesUsed = job.used;
@@ -1472,9 +1503,13 @@ TextResult toTextResult(const JobResult& job, const JobOptions& options) {
  // follow the first read's words, and truncated means the first pass (#1929).
  QList<TextWord> rereads;
  for (const auto& w : job.recognition.words) {
-  if (options.words && w.kept) out.words.append(word(w));
   if (options.candidates && !w.reread) out.candidates.append(word(w));
   if (options.candidates && w.reread && w.text.toUtf8().size() <= textjob::maximumWordBytes) rereads.append(word(w));
+ }
+ if (options.words) {
+  for (const auto& w : job.ordered.isEmpty() ? job.recognition.words : job.ordered) {
+   if (w.kept) out.words.append(word(w));
+  }
  }
  for (const auto& c : job.recognition.codes) {
   TextCode code;
@@ -1492,7 +1527,10 @@ TextResult toTextResult(const JobResult& job, const JobOptions& options) {
   encoding.candidates = options.candidates;
   // Only into a result the bounds left whole: one they cut is truncated already,
   // and rereads added to it could cost first-read candidates when it is cut again.
-  const auto encoded = textjob::encodeResult(out, encoding);
+  // A search for codes that ran out of time (#2876) cut nothing here.
+  TextResult whole = out;
+  whole.truncated = false;
+  const auto encoded = textjob::encodeResult(whole, encoding);
   qint64 room = QJsonDocument::fromJson(encoded).object().value(QStringLiteral("truncated")).toBool(true) ? 0 : textjob::maximumOutputBytes - encoded.size();
   for (const auto& w : std::as_const(rereads)) {
    const qint64 bytes = QJsonDocument(textjob::wordsJson({w})).toJson(QJsonDocument::Compact).size() - 1;

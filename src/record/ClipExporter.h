@@ -34,14 +34,28 @@ struct ExportRequest {
     RecordingConfig config;
     qint64 durationUs = 0;
     QSize canvas;
+    bool softwareOnly = false;  // leave the graphics card out
+    // Test-only: the first encoder stands in for a graphics card that refuses
+    // the picture with this number, counted from 0.
+    int simulatedCardRefusesAt = -1;
+#ifdef PUTGD_TESTING_HOOKS
+    // Test-only: exercise the colorspace filter's fallback paths to scale.
+    bool simulateColorspaceMissing = false;
+    bool simulateColorspaceGraphFailure = false;
+#endif
 };
 struct ExportResult {
     qint64 bytes = 0, durationUs = 0;  // durationUs: the output's (kept) length
     int frames = 0;
     QString videoEncoder, audioEncoder;
     QSize size;
+#ifdef PUTGD_TESTING_HOOKS
+    bool usedColorspaceFilter = false;
+#endif
 };
-// progress runs 0..1 over the output (kept) duration.
+// progress runs 0..1 over the output (kept) duration. A graphics card that takes
+// no picture at all is left out and the export starts over in software. A failed
+// export leaves no output file.
 Error exportClip(const ExportRequest&, ExportResult&, const std::atomic_bool& cancelled, const std::function<void(double)>& progress = {});
 // One decoded frame at clip time with the masks active at that time or at the
 // frame's own time applied (as the export covers it), scaled so the long edge

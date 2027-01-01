@@ -1,13 +1,11 @@
 #include "GDrivePanel.h"
 #include "FileDialog.h"
-#include "PreferenceRows.h"
 #include "Ui.h"
 #include "storage/gdrive/GDriveCommon.h"
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -15,7 +13,6 @@
 #include <QRadioButton>
 #include <QSignalBlocker>
 #include <QStandardPaths>
-#include <QVBoxLayout>
 #include "putgd/strings/core.h"
 #include "putgd/strings/settings.h"
 
@@ -30,7 +27,7 @@ using Ui::space;
 QString GDrivePanel::provider() { return gdrive::providerId; }
 QJsonObject GDrivePanel::defaultSettings() { return gdrive::defaults(); }
 
-GDrivePanel::GDrivePanel(QWidget* parent) : QWidget(parent) {
+GDrivePanel::GDrivePanel(QWidget* parent) : OAuthFolderPanel(parent) {
     setObjectName(QStringLiteral("gdriveDestinationEditor"));
     hide();
 }
@@ -43,125 +40,31 @@ void GDrivePanel::build(const RowBuilder& row, const RowBuilder& credentialRow) 
     if (built_) return;
     built_ = true;
 
-    auto* page = new QVBoxLayout(this);
-    page->setContentsMargins(0, 0, 0, 0);
-    page->setSpacing(space(Space::xxl));
-
-    // Account card: Google OAuth2 browser sign-in (RFC 8252 loopback + PKCE).
-    accountForm_ = PreferenceRows::card(
-        page, putgd::strings::settings::gdrive_panel::account(),
-        putgd::strings::settings::gdrive_panel::sign_in_with_google_to());
-    accountForm_->parentWidget()->setObjectName(QStringLiteral("gdriveAccountSection"));
-
-    auto* accountBox = new QWidget(this);
-    accountBox->setObjectName(QStringLiteral("gdriveAccount"));
-    auto* accountColumn = new QVBoxLayout(accountBox);
-    accountColumn->setContentsMargins(0, 0, 0, 0);
-    accountColumn->setSpacing(space(Space::s));
-
-    accountStatus_ = new QLabel(putgd::strings::settings::gdrive_panel::signed_out(), accountBox);
-    accountStatus_->setObjectName(QStringLiteral("gdriveAccountStatus"));
-    accountStatus_->setWordWrap(true);
-    accountStatus_->setTextFormat(Qt::PlainText);
-    accountStatus_->setAccessibleName(putgd::strings::settings::gdrive_panel::google_account());
-    accountStatus_->setProperty("uiStatus", true);
-    accountStatus_->setProperty("preferenceNote", true);
-    Ui::role(accountStatus_, "secondary");
-    accountColumn->addWidget(accountStatus_);
-
-    clientRequirementHint_ = new QLabel(
-        putgd::strings::settings::gdrive_panel::add_a_google_oauth_desktop(),
-        accountBox);
-    clientRequirementHint_->setObjectName(QStringLiteral("gdriveClientRequiredHint"));
-    clientRequirementHint_->setWordWrap(true);
-    clientRequirementHint_->setTextFormat(Qt::PlainText);
-    clientRequirementHint_->setProperty("preferenceNote", true);
-    Ui::role(clientRequirementHint_, "muted");
-    accountColumn->addWidget(clientRequirementHint_);
-
-    auto* buttons = new QHBoxLayout;
-    buttons->setSpacing(space(Space::s));
-    signInButton_ = new QPushButton(putgd::strings::settings::gdrive_panel::sign_in_with_google(), accountBox);
-    signInButton_->setObjectName(QStringLiteral("gdriveSignIn"));
-    Ui::role(signInButton_, "primary");
-    cancelSignIn_ = new QPushButton(putgd::strings::settings::gdrive_panel::cancel_sign_in(), accountBox);
-    cancelSignIn_->setObjectName(QStringLiteral("gdriveCancelSignIn"));
-    retryBrowser_ = new QPushButton(putgd::strings::settings::gdrive_panel::open_browser_again(), accountBox);
-    retryBrowser_->setObjectName(QStringLiteral("gdriveRetryBrowser"));
-    signOutButton_ = new QPushButton(putgd::strings::settings::gdrive_panel::sign_out(), accountBox);
-    signOutButton_->setObjectName(QStringLiteral("gdriveSignOut"));
-    for (auto* button : {signInButton_, cancelSignIn_, retryBrowser_, signOutButton_}) {
-        button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-        buttons->addWidget(button);
-    }
-    buttons->addStretch(1);
-    accountColumn->addLayout(buttons);
-
-    customClientToggle_ = new QPushButton(putgd::strings::settings::gdrive_panel::use_your_own_oauth_client(), accountBox);
-    customClientToggle_->setObjectName(QStringLiteral("gdriveUseCustomClient"));
-    customClientToggle_->setFlat(true);
-    customClientToggle_->setCheckable(true);
-    customClientToggle_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    accountColumn->addWidget(customClientToggle_, 0, Qt::AlignLeft);
-
-    auto* scopeNote = new QLabel(
-        putgd::strings::settings::gdrive_panel::sign_in_opens_google_in(),
-        accountBox);
-    scopeNote->setObjectName(QStringLiteral("gdriveScopeNote"));
-    scopeNote->setWordWrap(true);
-    scopeNote->setTextFormat(Qt::PlainText);
-    scopeNote->setProperty("preferenceNote", true);
-    Ui::role(scopeNote, "muted");
-    accountColumn->addWidget(scopeNote);
-
-    row(accountForm_, putgd::strings::settings::gdrive_panel::google_account(), accountBox, {});
-
-    connect(signInButton_, &QPushButton::clicked, this, &GDrivePanel::signInRequested);
-    connect(cancelSignIn_, &QPushButton::clicked, this, &GDrivePanel::cancelSignInRequested);
-    connect(retryBrowser_, &QPushButton::clicked, this, &GDrivePanel::browserRequested);
-    connect(signOutButton_, &QPushButton::clicked, this, &GDrivePanel::signOutRequested);
-    connect(customClientToggle_, &QPushButton::toggled, this, [this](bool shown) {
-        customClientShown_ = shown;
-        sync();
-        emit customClientToggled(shown);
-    });
-
-    // Where files go card: folder picker + Refresh + New folder…
-    folderForm_ = PreferenceRows::card(page, putgd::strings::settings::gdrive_panel::where_files_go());
-    folderForm_->parentWidget()->setObjectName(QStringLiteral("gdriveFolderSection"));
-
-    auto* folderBox = new QWidget(this);
-    folderBox->setObjectName(QStringLiteral("gdriveFolderPickerBox"));
-    auto* folderLine = new QHBoxLayout(folderBox);
-    folderLine->setContentsMargins(0, 0, 0, 0);
-    folderLine->setSpacing(space(Space::s));
-
-    folderCombo_ = Ui::choiceBox(folderBox);
-    folderCombo_->setObjectName(QStringLiteral("gdriveFolder"));
-    folderCombo_->setAccessibleName(putgd::strings::settings::gdrive_panel::upload_folder());
-    folderLine->addWidget(folderCombo_, 1);
-
-    refreshFolders_ = new QPushButton(folderBox);
-    refreshFolders_->setObjectName(QStringLiteral("gdriveRefreshFolders"));
-    refreshFolders_->setAccessibleName(putgd::strings::settings::gdrive_panel::refresh_folders());
-    refreshFolders_->setIcon(Ui::icon("refresh"));
-    refreshFolders_->setFixedSize(Ui::scaled(36), Ui::scaled(36));
-    refreshFolders_->setProperty("uiIconBase", QSize(20, 20));
-    refreshFolders_->setIconSize(QSize(Ui::scaled(20), Ui::scaled(20)));
-    refreshFolders_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    refreshFolders_->setToolTip(putgd::strings::settings::gdrive_panel::reload_google_drive_folders_accessible());
-    folderLine->addWidget(refreshFolders_);
-
-    createFolder_ = new QPushButton(putgd::strings::settings::gdrive_panel::folder(), folderBox);
-    createFolder_->setObjectName(QStringLiteral("gdriveCreateFolder"));
-    createFolder_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    createFolder_->setToolTip(putgd::strings::settings::gdrive_panel::create_a_folder_in_google());
-    folderLine->addWidget(createFolder_);
-
-    auto* folderRow = row(folderForm_, putgd::strings::settings::gdrive_panel::upload_folder(), folderBox,
-                          putgd::strings::settings::gdrive_panel::shows_my_drive_root_folders());
-    folderRow->setProperty("preferenceStacked", true);
-
+    namespace labels = putgd::strings::settings::gdrive_panel;
+    buildCards(row, QStringLiteral("gdrive"), {
+        .account = labels::account(),
+        .accountHint = labels::sign_in_with_google_to(),
+        .signedOut = labels::signed_out(),
+        .clientRequired = labels::add_a_google_oauth_desktop(),
+        .signIn = labels::sign_in_with_google(),
+        .cancelSignIn = labels::cancel_sign_in(),
+        .openBrowserAgain = labels::open_browser_again(),
+        .signOut = labels::sign_out(),
+        .customClient = labels::use_your_own_oauth_client(),
+        .scopeNote = labels::sign_in_opens_google_in(),
+        .accountLabel = labels::google_account(),
+        .folderSection = labels::where_files_go(),
+        .uploadFolder = labels::upload_folder(),
+        .refreshFolders = labels::refresh_folders(),
+        .refreshHint = labels::reload_google_drive_folders_accessible(),
+        .newFolder = labels::folder(),
+        .newFolderHint = labels::create_a_folder_in_google(),
+        .folderHint = labels::shows_my_drive_root_folders(),
+        .links = labels::links(),
+        .shareLink = labels::create_a_share_link(),
+        .keepPrivate = labels::keep_upload_only(),
+        .shareHint = labels::anyone_with_the_link_can(),
+        .privateHint = labels::no_share_link_is_created()});
     connect(folderCombo_, &QComboBox::activated, this, [this](int idx) {
         if (loading_ || idx < 0) return;
         folderId_ = folderCombo_->itemData(idx).toString();
@@ -169,48 +72,6 @@ void GDrivePanel::build(const RowBuilder& row, const RowBuilder& credentialRow) 
         sync();
         emit edited(QStringLiteral("folderId"));
     });
-    connect(refreshFolders_, &QPushButton::clicked, this, &GDrivePanel::refreshFoldersRequested);
-    connect(createFolder_, &QPushButton::clicked, this, &GDrivePanel::createFolderRequested);
-
-    // Links card: Share link vs Keep private (upload only), matching Proton Drive.
-    linksForm_ = PreferenceRows::card(page, putgd::strings::settings::gdrive_panel::links());
-    linksForm_->parentWidget()->setObjectName(QStringLiteral("gdriveLinksSection"));
-
-    shareRadio_ = new QRadioButton(putgd::strings::settings::gdrive_panel::create_a_share_link(), this);
-    shareRadio_->setObjectName(QStringLiteral("gdriveCreateShareLink"));
-    privateRadio_ = new QRadioButton(putgd::strings::settings::gdrive_panel::keep_upload_only(), this);
-    privateRadio_->setObjectName(QStringLiteral("gdriveKeepPrivate"));
-
-    linksForm_->addRow(PreferenceRows::radio(
-        shareRadio_,
-        putgd::strings::settings::gdrive_panel::anyone_with_the_link_can(),
-        {}));
-    linksForm_->addRow(PreferenceRows::radio(
-        privateRadio_,
-        putgd::strings::settings::gdrive_panel::no_share_link_is_created(),
-        {}));
-
-    connect(shareRadio_, &QRadioButton::clicked, this, [this] {
-        if (loading_) return;
-        shareByDefault_ = true;
-        sync();
-        emit edited(QStringLiteral("shareByDefault"));
-    });
-    connect(privateRadio_, &QRadioButton::clicked, this, [this] {
-        if (loading_) return;
-        shareByDefault_ = false;
-        sync();
-        emit edited(QStringLiteral("shareByDefault"));
-    });
-
-    notice_ = new QLabel(this);
-    notice_->setObjectName(QStringLiteral("gdriveNotice"));
-    notice_->setWordWrap(true);
-    notice_->setTextFormat(Qt::PlainText);
-    notice_->setProperty("uiStatus", true);
-    Ui::role(notice_, "secondary");
-    page->addWidget(notice_);
-    notice_->hide();
 
     // Credentials card row: Google OAuth Desktop client JSON (masked input + Import JSON file… + Clear).
     auto* clientBox = new QWidget(this);
@@ -301,19 +162,9 @@ QJsonObject GDrivePanel::settings() const {
     return s;
 }
 
-void GDrivePanel::setSignIn(SignIn state, const QUrl& url) {
-    signIn_ = state;
-    if (state == SignIn::Idle) signInUrl_.clear();
-    else if (url.isValid()) signInUrl_ = url;
-    sync();
-}
-
-void GDrivePanel::setFolders(const QJsonArray& folders, const QString& selectFolderId, const QString& selectFolderName) {
+void GDrivePanel::setFolders(const QJsonArray& folders) {
     folders_ = folders;
-    if (!selectFolderId.isEmpty()) {
-        folderId_ = selectFolderId;
-        folderName_ = selectFolderName;
-    } else if (!folderId_.isEmpty() && folderId_ != gdrive::rootFolderId) {
+    if (!folderId_.isEmpty() && folderId_ != gdrive::rootFolderId) {
         // Refresh cached display name if the folder was renamed in Google Drive.
         for (const auto& val : folders_) {
             const auto obj = val.toObject();
@@ -358,17 +209,6 @@ bool GDrivePanel::setFolderById(const QString& id) {
     return true;
 }
 
-void GDrivePanel::setShareByDefault(bool share) {
-    shareByDefault_ = share;
-    sync();
-}
-
-void GDrivePanel::setAllowLoopbackEndpoints(bool allow) {
-    if (allowLoopback_ == allow) return;
-    allowLoopback_ = allow;
-    validateClientInput();
-}
-
 void GDrivePanel::setStored(bool clientStored, bool sessionStored, bool known) {
     clientStored_ = clientStored;
     sessionStored_ = sessionStored;
@@ -377,16 +217,6 @@ void GDrivePanel::setStored(bool clientStored, bool sessionStored, bool known) {
         clientJsonInput_->setPlaceholderText(clientStored
             ? putgd::strings::settings::gdrive_panel::paste_import_a_desktop_oauth()
             : putgd::strings::settings::gdrive_panel::paste_desktop_oauth_client_json());
-    }
-    sync();
-}
-
-void GDrivePanel::setCustomClientShown(bool shown) {
-    if (!built_) return;
-    customClientShown_ = shown;
-    if (customClientToggle_ && customClientToggle_->isChecked() != shown) {
-        const QSignalBlocker block(customClientToggle_);
-        customClientToggle_->setChecked(shown);
     }
     sync();
 }
@@ -557,18 +387,6 @@ void GDrivePanel::clearTypedSecrets() {
     }
     loading_ = prev;
     sync();
-}
-
-void GDrivePanel::setBusy(bool busy) {
-    busy_ = busy;
-    sync();
-}
-
-void GDrivePanel::setNotice(const QString& text, bool warning) {
-    if (!built_) return;
-    notice_->setText(text);
-    notice_->setVisible(!text.isEmpty());
-    Ui::role(notice_, warning ? "warning" : "secondary");
 }
 
 QString GDrivePanel::testLabel() const {

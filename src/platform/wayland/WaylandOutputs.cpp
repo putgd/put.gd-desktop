@@ -77,7 +77,7 @@ struct WaylandOutputs::Impl:QObject {
  bool dispatching=false,lossPending=false,closing=false;
  explicit Impl(WaylandOutputs& q):q(q){
   reconnect.setInterval(1000);connect(&reconnect,&QTimer::timeout,this,[this]{if(!display)open();});
-  if(!qobject_cast<QGuiApplication*>(QCoreApplication::instance())&&waylandCoreSessionEnvironment()){open();reconnect.start();}
+  if(!qobject_cast<QGuiApplication*>(QCoreApplication::instance())&&waylandCoreSessionEnvironment())open();
   else error=putgd::strings::platform::wayland_outputs::native_output_discovery_is_reserved();
  }
  ~Impl() override{closing=true;reconnect.stop();reset();}
@@ -235,7 +235,8 @@ struct WaylandOutputs::Impl:QObject {
  void open(){
   if(closing||display)return;
   display=wl_display_connect(nullptr);
-  if(!display){publish(putgd::strings::platform::wayland_outputs::cannot_connect_to_the_wayland());return;}
+  if(!display){if(!closing&&!reconnect.isActive())reconnect.start();publish(putgd::strings::platform::wayland_outputs::cannot_connect_to_the_wayland());return;}
+  reconnect.stop();
   registry=wl_display_get_registry(display);static const wl_registry_listener listener={global,removed};wl_registry_add_listener(registry,&listener,this);
   const auto fd=wl_display_get_fd(display);readNotifier=new QSocketNotifier(fd,QSocketNotifier::Read,this);writeNotifier=new QSocketNotifier(fd,QSocketNotifier::Write,this);writeNotifier->setEnabled(false);
   connect(readNotifier,&QSocketNotifier::activated,this,[this]{events();});connect(writeNotifier,&QSocketNotifier::activated,this,[this]{flush();});
@@ -266,7 +267,7 @@ struct WaylandOutputs::Impl:QObject {
  }
  void lost(){
   if(dispatching){if(!lossPending){lossPending=true;QTimer::singleShot(0,this,[this]{lossPending=false;lost();});}return;}
-  reset();++epoch;publish();
+  reset();++epoch;if(!closing&&!reconnect.isActive())reconnect.start();publish();
  }
 };
 WaylandOutputs::WaylandOutputs(QObject* parent):QObject(parent),d_(std::make_unique<Impl>(*this)){}
@@ -274,4 +275,5 @@ WaylandOutputs::~WaylandOutputs()=default;
 QList<CaptureFrame> WaylandOutputs::layout()const{d_->events();return d_->current;}
 quint64 WaylandOutputs::revision()const{d_->events();return d_->epoch;}
 QJsonObject WaylandOutputs::status()const{d_->events();return {{"available",!d_->current.isEmpty()},{"protocol","wl-output+xdg-output"},{"protocol_version",int(d_->managerVersion)},{"outputs",d_->current.size()},{"revision",qint64(d_->epoch)},{"error",d_->error}};}
+bool WaylandOutputs::reconnectActive()const{return d_->reconnect.isActive();}
 }

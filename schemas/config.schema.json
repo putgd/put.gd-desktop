@@ -558,6 +558,12 @@
           },
           "description": "Copy text from region: a hotkey only. It copies the text and QR codes in a selected region and stores nothing, so it has no destination, archive or naming. Optional; when absent it has no hotkey."
         },
+        "pin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {"shortcut": {"type": "string", "maxLength": 128}}
+        },
         "copyimage": {
           "type": "object",
           "additionalProperties": false,
@@ -569,6 +575,18 @@
             }
           },
           "description": "Copy image from region: a hotkey only. It copies a selected region's PNG to the clipboard and stores nothing, so it has no destination, archive or naming. Optional; when absent it has no hotkey."
+        },
+        "pickcolor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {"shortcut": {"type": "string", "maxLength": 128}}
+        },
+        "ruler": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {"shortcut": {"type": "string", "maxLength": 128}}
         },
         "scrolledit": {
           "type": "object",
@@ -1491,6 +1509,7 @@
           "default": "region",
           "description": "The main capture button in the Silver window header. Each action keeps its own output settings."
         },
+        "colorPickerFormat": {"enum": ["hex", "rgb", "hsl"], "default": "hex"},
         "regionSelectionMode": {
           "enum": [
             "live",

@@ -49,8 +49,6 @@ public:
  void restoreHotkeyFromAgent(const QString& action, std::function<void(Error)> reply);
  void checkFromAgent(std::function<void(Error)> reply);
 
- QLabel* statusLabel() const { return holder_; }
- QPushButton* refreshButton() const { return statusAction_; }
  const QHash<QString, QLineEdit*>& editors() const { return editors_; }
 
 protected:
@@ -62,7 +60,6 @@ private:
   QString action;
   QString key;
   bool clear = false;
-  bool restore = false;
   quint64 editGeneration = 0;
  };
  struct RowPresentation {
@@ -86,7 +83,6 @@ private:
   bool attentionCanFire = false;
   bool attentionDanger = false;
   bool pendingPast2s = false;
-  bool activePending = false;
  };
 
  void startRecording(const QString& action);
@@ -105,11 +101,11 @@ private:
  QString holderKey() const;
  QString holderProse() const;
  bool wholePageUnavailable() const;
+ bool captureAvailable() const;
  QString findDuplicateAction(const QString& excludingAction, const QString& portable) const;
 
  QLabel* holder_ = nullptr;
  QWidget* statusSlot_ = nullptr;
- QLabel* statusGlyph_ = nullptr;
  QLabel* statusText_ = nullptr;
  QPushButton* statusAction_ = nullptr;
  Ui::Banner* unavailableBanner_ = nullptr;

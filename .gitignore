@@ -5,11 +5,17 @@ __pycache__/
 *.pyc
 .venv/
 *.user
-credentials.txt
 
 # Local credentials and user-provided installation media must never be committed.
 credentials.txt
 *.iso
+
+# Local files left by the retired NixOS guest builder.
+/tools/lab/nixos66/**/secrets/
+/tools/lab/nixos66/**/out/
+/tools/lab/nixos66/**/result
+/tools/lab/nixos66/target/flake.lock
+/tools/lab/nixos66/target/vms/flake.lock
 
 # Local measured optimization checkpoints.
 /.context/

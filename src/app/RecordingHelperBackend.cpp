@@ -1,4 +1,5 @@
 #include "RecordingHelperBackend.h"
+#include "OneShotProcess.h"
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -7,8 +8,12 @@
 namespace putgd {
 namespace {
 QJsonObject unavailable(const QString& reason) {
-    return {{"available", false}, {"reason", reason}, {"targets", QJsonArray{}}, {"formats", QJsonArray{}}, {"codecs", QJsonObject{}},
+    QJsonObject out{{"available", false}, {"reason", reason}, {"targets", QJsonArray{}}, {"formats", QJsonArray{}}, {"codecs", QJsonObject{}},
         {"audio", QJsonObject{{"system", false}, {"microphone", false}}}, {"overlayExclusion", QJsonObject{}}};
+    // Probe timeouts and failures are not proof that this installation lacks recording (#3607).
+    if (reason == "recording_probe_timeout") out["message"] = putgd::strings::resident::recording_helper_backend::probe_timed_out();
+    else if (reason == "recording_probe_failed" || reason == "recording_probe_invalid") out["message"] = putgd::strings::resident::recording_helper_backend::probe_failed();
+    return out;
 }
 bool validCapabilities(const QJsonObject& o) {
     return o["available"].isBool() && o["targets"].isArray() && o["formats"].isArray() && o["codecs"].isObject() && o["audio"].isObject() && (o["available"].toBool() || o["reason"].isString());
@@ -57,12 +62,15 @@ HelperPolicy policy() {
 QString defaultPath(QString path) { return path.isEmpty() ? QCoreApplication::applicationDirPath() + "/putgd-record" : path; }
 }
 
-RecordingHelperBackend::RecordingHelperBackend(QString helperPath, QObject* parent) : QObject(parent), helper_(policy(), defaultPath(std::move(helperPath))) {}
+RecordingHelperBackend::RecordingHelperBackend(QString helperPath, QObject* parent) : QObject(parent), helper_(policy(), defaultPath(std::move(helperPath))) {
+    helper_.setStartupMs(recording::helperStartupMs);
+    helper_.setProbeMs(recording::helperProbeMs);
+}
 void RecordingHelperBackend::setTimeouts(int startupMs, int commandMs, int prepareMs, int exportMs) { helper_.setStartupMs(startupMs); commandMs_ = commandMs; prepareMs_ = prepareMs; exportMs_ = exportMs; }
 void RecordingHelperBackend::microphones(const QString& device, Reply reply) {
     const QJsonObject none{{"available", false}, {"reason", "microphone_probe_failed"}, {"message", putgd::strings::resident::recording_helper_backend::the_microphone_list_could_not()}, {"devices", QJsonArray{}}, {"defaultIsMonitor", false}};
     if (!helper_.executable()) { reply({}, none); return; }
-    auto* process = new QProcess(this);
+    auto* process = new OneShotProcess(this, probeLimit);
     auto* deadline = new QTimer(process);
     deadline->setSingleShot(true);
     auto answered = std::make_shared<bool>(false);
@@ -70,7 +78,7 @@ void RecordingHelperBackend::microphones(const QString& device, Reply reply) {
         if (std::exchange(*answered, true)) return;
         QJsonObject result = none;
         if (ok) {
-            const auto document = QJsonDocument::fromJson(process->readAllStandardOutput().left(probeLimit));
+            const auto document = QJsonDocument::fromJson(process->reply());
             if (document.isObject() && document.object()["available"].isBool() && document.object()["devices"].isArray()) result = document.object();
         }
         process->deleteLater();
@@ -82,7 +90,6 @@ void RecordingHelperBackend::microphones(const QString& device, Reply reply) {
     QStringList arguments{"--microphones"};
     if (!device.isEmpty()) arguments.append(device);
     deadline->start(helper_.startupMs());
-    process->setProcessChannelMode(QProcess::SeparateChannels);
     process->start(helper_.helperPath(), arguments, QIODevice::ReadOnly);
 }
 void RecordingHelperBackend::prepare(const QString& id, const RecordingTarget& target, const RecordingConfig& config, const QString& staging, Reply reply, const QJsonObject& reviewOptions) {
@@ -99,7 +106,7 @@ void RecordingHelperBackend::preview(const QString& id, const RecordingEdit& edi
     helper_.command(id, "preview", {{"edit", edit.toJson()}, {"config", config.toJson()}, {"time", double(timeUs)}, {"maxEdge", maxEdge}}, commandMs_, std::move(reply));
 }
 void RecordingHelperBackend::exportClip(const QString& id, const RecordingEdit& edit, const RecordingConfig& config, const QString& outputPath, Reply reply) {
-    helper_.command(id, "export", {{"edit", edit.toJson()}, {"config", config.toJson()}, {"output", outputPath}}, exportMs_, std::move(reply));
+    helper_.command(id, "export", {{"edit", edit.toJson()}, {"config", config.toJson()}, {"output", outputPath}}, exportMs_, std::move(reply), QStringLiteral("exportFraction"));
 }
 void RecordingHelperBackend::setEdit(const QString& id, const RecordingEdit& edit, const RecordingConfig& config, const QJsonObject& limits, const QJsonObject& answer) {
     // Fire and forget: a helper that is not running, or not this session's, ignores it.

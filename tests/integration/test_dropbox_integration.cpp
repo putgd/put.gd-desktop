@@ -241,22 +241,16 @@ void seedSession(CredentialStore& store, MockDropboxServer& srv, const Destinati
                  const QString& appKey = QStringLiteral("test-dropbox-app-key"), bool expired = false) {
     const auto tok = srv.control({{"seed_session", QJsonObject{
         {"client_id", appKey}, {"account_id", dest.settings["accountId"].toString()}, {"expired", expired}}}});
-    OAuthSession s;
-    s.refreshToken = tok["refresh_token"].toString();
-    s.accessToken = expired ? tok["access_token"].toString() : tok["access_token"].toString();
-    s.expiresAt = expired ? (QDateTime::currentSecsSinceEpoch() - 60)
-                          : (QDateTime::currentSecsSinceEpoch() + 14400);
-    s.appKey = appKey;
-    s.tokenUri = tokenUriFor(dest.settings);
-    s.revokeUri = revokeUriFor(dest.settings);
-    s.accountId = dest.settings["accountId"].toString();
-    s.accountName = QStringLiteral("Alex Synthetic");
-    s.accountEmail = QStringLiteral("alex@example.test");
-    s.apiOrigin = canonicalApiUrl(dest.settings);
-
+    // Load a saved version 1 login independently of the current serializer.
+    const QJsonObject session{
+        {"schemaVersion", 1}, {"refreshToken", tok["refresh_token"]}, {"accessToken", tok["access_token"]},
+        {"expiresAt", double(QDateTime::currentSecsSinceEpoch() + (expired ? -60 : 14400))},
+        {"appKey", appKey}, {"tokenUri", tokenUriFor(dest.settings)}, {"revokeUri", revokeUriFor(dest.settings)},
+        {"accountId", dest.settings["accountId"].toString()}, {"accountName", QStringLiteral("Alex Synthetic")},
+        {"accountEmail", QStringLiteral("alex@example.test")}, {"apiOrigin", canonicalApiUrl(dest.settings)}};
     Credentials creds;
-    creds.values.insert(appKeyKey(), appKey);
-    creds.values.insert(oauthSessionKey(), serializeOAuthSession(s));
+    creds.values.insert(QStringLiteral("appKey"), appKey);
+    creds.values.insert(QStringLiteral("oauthSessionJson"), QString::fromUtf8(QJsonDocument(session).toJson(QJsonDocument::Compact)));
     if (dest.credentialReference["mode"].toString() == QLatin1String("session")) {
         store.setSession(dest.profileId, creds);
     } else {

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -16,7 +17,8 @@ import prune_nightlies as prune
 
 def release(tag, number=1, **extra):
     return {'id': number, 'tag_name': tag, 'draft': False, 'prerelease': True,
-            'published_at': f'2026-10-31T01:{number:02}:00Z', 'assets': [], **extra}
+            'published_at': f'2026-10-31T01:{number:02}:00Z', 'assets': [],
+            'author': {'login': 'github-actions[bot]'}, **extra}
 
 
 class API:
@@ -33,6 +35,9 @@ class API:
             return None
         assert path == 'releases?per_page=100' and kwargs['paginate']
         return [copy.deepcopy(self.releases[:4]), copy.deepcopy(self.releases[4:])]
+
+    def delete_release(self, release_id):
+        self.mutations.append((f'releases/{release_id}', 'DELETE'))
 
     def asset_bytes(self, asset_id):
         return self.data[asset_id]
@@ -76,6 +81,46 @@ class Retention(unittest.TestCase):
         self.releases.append(release('v26.1031.99-nightly', 40, draft=True))
         self.releases.append(release('v26.1031.100-nightly', 41, prerelease=False))
         self.assertEqual(self.deleted(), {'v26.1031.1-nightly', 'v26.1031.2-nightly'})
+
+    def test_the_next_nightly_removes_both_drafts_of_a_failed_one(self):
+        failed = 'v26.1031.6-nightly'
+        self.releases[5]['draft'] = True  # number 6 failed, 7 is public
+        self.releases.insert(0, release('v26.1030.1-nightly', 0))
+        # Both releases are drafts, and the installers' manifest links a file the sources never got.
+        source = release(prune.source_tag(failed), 20, draft=True)
+        self.releases.append(source)
+        self.api.delivery(self.releases[6], source)
+        source['assets'] = []
+        self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', failed, source['tag_name']})
+        # The sources were already public: only the draft goes.
+        source['draft'] = False
+        self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', failed})
+        # Only the sources' draft exists.
+        source['draft'] = True
+        self.releases.remove(self.releases[6])
+        self.assertEqual(self.deleted(), {'v26.1030.1-nightly', 'v26.1031.1-nightly', source['tag_name']})
+
+    def test_a_draft_that_a_person_made_stays(self):
+        self.releases += [release('v26.1030.5-nightly', 20, draft=True, author={'login': 'someone'}),
+                          release(prune.source_tag('v26.1030.6-nightly'), 21, draft=True, author=None)]
+        # The workflow's sources stay with the installers' draft that a person made.
+        self.releases.append(release(prune.source_tag('v26.1030.5-nightly'), 22, draft=True))
+        self.api.delivery(self.releases[-3], self.releases[-1])
+        self.assertEqual(self.deleted(), {'v26.1031.1-nightly', 'v26.1031.2-nightly'})
+
+    def test_drafts_that_are_newer_stable_or_beside_a_public_nightly_stay(self):
+        self.releases += [release('v26.1031.8-nightly', 20, draft=True),
+                          release(prune.source_tag('v26.1031.8-nightly'), 21, draft=True),
+                          release('v26.1030.5', 22, draft=True, prerelease=False),
+                          release(prune.source_tag('v26.1030.5'), 23, draft=True)]
+        for installer, source in (self.releases[-4:-2], self.releases[-2:]):
+            self.api.delivery(installer, source)
+        self.assertEqual(self.deleted(), {'v26.1031.1-nightly', 'v26.1031.2-nightly'})
+        beside = release(prune.source_tag('v26.1031.7-nightly'), 24, draft=True)
+        self.releases.append(beside)
+        self.api.delivery(self.releases[6], beside)
+        with self.assertRaisesRegex(ValueError, 'no public release'):
+            self.plan()
 
     def test_package_repositories_and_site_protect_older_versions_and_pairs(self):
         for number in (1, 2):
@@ -165,19 +210,16 @@ class Retention(unittest.TestCase):
 
     def test_failed_installer_deletion_leaves_its_sources_untouched(self):
         self.releases.append(release(prune.source_tag(self.releases[0]['tag_name']), 10))
-        original = self.api.json
         attempted = []
-        def fail(path, **kwargs):
-            if kwargs.get('method'):
-                attempted.append(path)
-                raise OSError('deletion failed')
-            return original(path, **kwargs)
+        def fail(release_id):
+            attempted.append(release_id)
+            raise OSError('deletion failed')
         with patch.object(prune, 'repository_tags', return_value={}), \
-                patch.object(self.api, 'json', side_effect=fail), patch('sys.stdout', new=io.StringIO()):
+                patch.object(self.api, 'delete_release', side_effect=fail), patch('sys.stdout', new=io.StringIO()):
             with self.assertRaises(OSError):
                 prune.run(self.api, dry_run=False, get=lambda _: json.dumps(self.site).encode())
         # The installer is deleted first; its failure stops before any source release.
-        self.assertEqual(attempted, ['releases/1'])
+        self.assertEqual(attempted, [1])
         self.assertFalse(self.api.mutations)
 
     def test_concurrent_release_asset_change_aborts_before_deletion(self):
@@ -195,6 +237,52 @@ class Retention(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'inputs changed'):
                 prune.run(self.api, dry_run=False, get=lambda _: json.dumps(self.site).encode())
         self.assertFalse(self.api.mutations)
+
+
+class Delete(unittest.TestCase):
+    """One release is deleted through a stand-in for gh, which gives these replies in turn."""
+    EMPTY = subprocess.CalledProcessError(1, 'gh', stderr='unexpected end of JSON input\n')
+    GONE = subprocess.CalledProcessError(1, 'gh', stderr='gh: Not Found (HTTP 404)\n')
+    BUSY = subprocess.CalledProcessError(1, 'gh', stderr='gh: Bad Gateway (HTTP 502)\n')
+    SLOW = subprocess.TimeoutExpired('gh', 60)
+
+    def delete(self, *replies):
+        pauses = []
+        api = prune.GitHub('owner/repo', sleep=pauses.append, clock=lambda: 0)
+        with patch.object(subprocess, 'check_output', side_effect=replies) as gh, patch('sys.stderr', new=io.StringIO()):
+            try:
+                api.delete_release(7)
+            finally:
+                self.assertEqual({tuple(call.args[0]) for call in gh.call_args_list},
+                                 {('gh', 'api', 'repos/owner/repo/releases/7', '--method', 'DELETE')})
+                for call in gh.call_args_list:  # without stderr no status is seen, and a 404 looks like a failure
+                    self.assertEqual((call.kwargs['stderr'], call.kwargs['timeout']), (subprocess.PIPE, 60))
+                self.assertEqual(gh.call_count, len(replies))
+                self.assertEqual(len(pauses), len(replies) - 1)
+
+    def test_a_lost_or_failed_reply_is_tried_again(self):
+        for reply in (self.EMPTY, self.BUSY, self.SLOW):
+            with self.subTest(reply=str(reply)):
+                self.delete(reply, '')
+                self.delete(reply, reply, reply, '')
+
+    def test_a_release_that_is_already_gone_counts_as_deleted(self):
+        self.delete(self.GONE)
+        self.delete(self.EMPTY, self.GONE)  # the first attempt worked, and only its reply was lost
+
+    def test_a_deletion_that_keeps_failing_or_is_refused_still_fails(self):
+        for reply in (self.EMPTY, self.BUSY):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.delete(*[reply] * 4)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.delete(subprocess.CalledProcessError(1, 'gh', stderr='gh: Resource not accessible (HTTP 403)\n'))
+
+    def test_only_a_release_id_is_accepted(self):
+        with patch.object(subprocess, 'check_output') as gh:
+            for value in (None, True, 0, -7, '7', '7/assets', ''):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    prune.GitHub('owner/repo').delete_release(value)
+            gh.assert_not_called()
 
 
 class Repositories(unittest.TestCase):
@@ -266,16 +354,56 @@ class Repositories(unittest.TestCase):
 
 class Workflow(unittest.TestCase):
     def test_pruning_runs_only_after_successful_publication_with_existing_write_token(self):
-        text = (Path(__file__).resolve().parents[2] / '.github/workflows/nightly.yml').read_text()
-        publish = text.split('\n  publish:\n')[1].split('\n  surface-map:\n')[0]
+        text = (Path(__file__).resolve().parents[2] / '.github/workflows/nightly-publish.yml').read_text()
+        publish = text.split('\n  publish:\n')[1]
         self.assertLess(publish.index('publish.py --tag'), publish.index('prune_nightlies.py'))
         self.assertIn('GH_TOKEN: ${{ github.token }}', publish)
         self.assertIn('contents: write', publish)
         step = publish.split('- name: Prune older nightly')[1].split('- name: Retain nightly')[0]
         self.assertNotIn('if: always()', step)
         self.assertNotIn('--dry-run', step)
-        self.assertIn('zstd', step)
+        self.assertLess(step.index('bash tools/ci/ensure-zstd.sh'),
+                        step.index('python3 tools/releases/prune_nightlies.py'))
         self.assertIn('if: always()', publish.split('- name: Retain nightly retention plan')[1])
+
+    def test_retention_reuses_only_patched_working_zstd(self):
+        # Use dpkg's real version comparison. Simulate the packages, codec and
+        # installer so even a failed repair cannot change the test environment.
+        probe = r"""
+            state=$1
+            after=$2
+            dpkg-query() {
+              case "$state:${!#}" in
+                missing:zstd:*) return 1 ;;
+                removed:libzstd1:*) echo 'config-files 1.5.5+dfsg2-2ubuntu0.1' ;;
+                old:zstd:*|old-lib:libzstd1:*) echo 'installed 1.5.5+dfsg2-2build1.1' ;;
+                newer:*) echo 'installed 1.5.5+dfsg2-2ubuntu0.2' ;;
+                *) echo 'installed 1.5.5+dfsg2-2ubuntu0.1' ;;
+              esac
+            }
+            zstd() {
+              if [[ "$*" == '-q -d -c' && $state == broken ]]; then
+                cat >/dev/null
+                echo wrong
+              else
+                cat
+              fi
+            }
+            sudo() {
+              echo "$*"
+              state=$after
+            }
+            source tools/ci/ensure-zstd.sh
+        """
+        install = 'bash tools/ci/install-packages.sh --no-install-recommends zstd libzstd1'
+        for state, after in [('patched', 'patched'), ('newer', 'newer'), ('old', 'patched'),
+                             ('old-lib', 'patched'), ('missing', 'patched'), ('broken', 'patched'),
+                             ('removed', 'patched'), ('old', 'old'), ('broken', 'broken')]:
+            with self.subTest(state=state, after=after):
+                result = subprocess.run(['bash', '-c', probe, 'test', state, after],
+                                        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
+                self.assertEqual(result.stdout.splitlines(), [] if state in ('patched', 'newer') else [install])
+                self.assertEqual(result.returncode, 1 if after in ('broken', 'old') else 0, result.stderr)
 
 
 if __name__ == '__main__':

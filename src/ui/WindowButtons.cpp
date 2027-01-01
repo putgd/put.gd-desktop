@@ -1,5 +1,6 @@
 #include "WindowButtons.h"
 #include "ChildProcess.h"
+#include "core/HostEnvironment.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QSettings>
@@ -46,7 +47,8 @@ WindowButtonLayout WindowButtons::fromKWin(const QString& path) {
                   characters(settings.value(QStringLiteral("ButtonsOnRight"), "IAX").toString()), true);
 }
 WindowButtons& WindowButtons::instance() {
-    static auto* source = new WindowButtons(qEnvironmentVariable("XDG_CURRENT_DESKTOP"), QStandardPaths::writableLocation(QStandardPaths::ConfigLocation), QCoreApplication::instance());
+    // The image editor clears XDG_CURRENT_DESKTOP for Qt's generic theme; the host's value still names the desktop (#4306).
+    static auto* source = new WindowButtons(host::environment().value(QStringLiteral("XDG_CURRENT_DESKTOP")), QStandardPaths::writableLocation(QStandardPaths::ConfigLocation), QCoreApplication::instance());
     return *source;
 }
 WindowButtons::WindowButtons(const QString& desktop, const QString& configDirectory, QObject* parent) : QObject(parent) {
@@ -87,8 +89,13 @@ void WindowButtons::readKWin() {
     if (!watcher_.files().contains(kwinPath_)) watcher_.addPath(kwinPath_);
 }
 void WindowButtons::monitorSettings() {
-    const auto program = QStandardPaths::findExecutable(QStringLiteral("gsettings"));
+#ifdef Q_OS_LINUX
+    // Both commands need the host GLib and dconf backend, even inside the AppImage.
+    const auto environment = host::environment();
+    const auto program = host::findProgram(QStringLiteral("gsettings"), environment);
     if (program.isEmpty()) return;
+    query_.setProcessEnvironment(environment);
+    monitor_.setProcessEnvironment(environment);
     connect(&query_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         if (!monitorChanged_ && code == 0 && status == QProcess::NormalExit) setLayout(fromGSettings(QString::fromUtf8(query_.readAllStandardOutput())));
     });
@@ -110,5 +117,6 @@ void WindowButtons::monitorSettings() {
     query_.start(program, {QStringLiteral("get"), schema_, QStringLiteral("button-layout")});
     // A broken settings service must never stall window construction.
     QTimer::singleShot(2000, &query_, [this] { if (query_.state() != QProcess::NotRunning) query_.kill(); });
+#endif
 }
 }

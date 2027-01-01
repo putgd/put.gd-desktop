@@ -69,20 +69,45 @@ if [ "${1-}" = --cli ]; then
     shift
     exec "$appdir/usr/bin/putgd-cli" "$@"
 fi
-host_has_library() {
+host_cache_has_va() {
     for tool in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
         if command -v "$tool" >/dev/null 2>&1; then
-            "$tool" -p 2>/dev/null | awk -v want="$1" '$1 == want && /x86-64/ { found = 1 } END { exit !found }'
+            "$tool" -p 2>/dev/null |
+                awk '/x86-64/ {
+                         if ($1 == "libva.so.2") va = 1
+                         if ($1 == "libva-drm.so.2") drm = 1
+                     }
+                     END { exit !(va && drm) }'
             return
         fi
     done
     return 1
 }
+recorder_resolves_va() {
+    [ -x "$appdir/usr/bin/putgd-record" ] || return 1
+    # Ask the recorder's ELF interpreter, including nix-ld if in use.
+    # glibc lists the dependencies without starting the recorder.
+    LD_LIBRARY_PATH="$1" LD_TRACE_LOADED_OBJECTS=1 "$appdir/usr/bin/putgd-record" 2>/dev/null |
+        awk '$2 == "=>" && $3 != "not" {
+                 if ($1 == "libva.so.2") va = 1
+                 if ($1 == "libva-drm.so.2") drm = 1
+             }
+             END { exit !(va && drm) }'
+}
 # libva must match the host's VA drivers, so screen recording uses the host's;
 # the bundled copy is added only on a host without one. putgd-record confines
 # its bundled GStreamer to the image itself, so nothing else inherits that.
-if [ -d "$appdir/usr/lib/putgd-host-fallback" ] && ! host_has_library libva.so.2; then
-    LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$appdir/usr/lib/putgd-host-fallback"
+if [ -d "$appdir/usr/lib/putgd-host-fallback" ] &&
+   ! host_cache_has_va && ! recorder_resolves_va "$LD_LIBRARY_PATH"; then
+    # NixOS can expose the VA pair with its graphics drivers outside nix-ld's
+    # search path. Keep the image and the user's existing library paths first.
+    graphics_lib=/run/opengl-driver/lib
+    if [ -f "$graphics_lib/libva.so.2" ] && [ -f "$graphics_lib/libva-drm.so.2" ] &&
+       recorder_resolves_va "$LD_LIBRARY_PATH:$graphics_lib"; then
+        LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$graphics_lib"
+    else
+        LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$appdir/usr/lib/putgd-host-fallback"
+    fi
 fi
 # Identity queries are headless; they need no host desktop registration.
 if [ "$#" -eq 1 ]; then
@@ -171,11 +196,38 @@ host_has_entry() {
 # windowed helpers' app IDs while this mount runs, unless the host has them
 # (a DEB/RPM install, or another running launch). `ln` publishes the complete
 # entry and fails rather than replace one that appeared meanwhile.
+#
+# GNOME Shell can keep the icon path of an earlier start, and the mount has a
+# new name at every start (#2909). So the entry names a copy that stays in place.
+# Whatever goes wrong with the copy, the mounted file still serves this start.
+window_icon() {
+    mounted=$appdir/usr/share/icons/hicolor/scalable/apps/putgd.svg
+    [ -f "$mounted" ] || return 0
+    case ${XDG_CACHE_HOME:-} in
+        /*) kept=$XDG_CACHE_HOME/putgd/putgd.svg ;;
+        *) kept=${HOME:+$HOME/.cache/putgd/putgd.svg} ;;
+    esac
+    if (
+        case $kept in /*) ;; *) exit 1 ;; esac
+        [ -f "$kept" ] && cmp -s -- "$mounted" "$kept" && exit 0
+        [ -d "$kept" ] && exit 1
+        mkdir -p -- "${kept%/*}" || exit 1
+        # Renamed into place, so another launch never reads half a file.
+        copy=$(mktemp "${kept%/*}/.putgd-icon-XXXXXXXX") || exit 1
+        cat -- "$mounted" >"$copy" && mv -f -- "$copy" "$kept" && exit 0
+        rm -f -- "$copy"
+        exit 1
+    ) 2>/dev/null; then
+        printf '%s' "$kept"
+    else
+        printf '%s' "$mounted"
+    fi
+}
 icon_entry() {
     [ -x "$appdir/usr/bin/$1" ] || return 0
     host_has_entry "$1.desktop" && return 0
-    icon=$appdir/usr/share/icons/hicolor/scalable/apps/putgd.svg
-    [ -f "$icon" ] || return 0
+    icon=$(window_icon)
+    [ -n "$icon" ] || return 0
     target=${APPIMAGE:-"$appdir/AppRun"}
     case $icon$target in
         *'
@@ -248,16 +300,58 @@ if [ -n "$kde" ]; then
         fi
     fi
 fi
-# Without host entries to remove, avoid a supervisor.
-if [ -z "$permission_entry$ui_icon_entry$record_icon_entry" ]; then
+entry_is_appimage_owned() {
+    [ -f "$applications/$1.desktop" ] && [ -n "$(entry_owner "$applications/$1.desktop")" ]
+}
+refresh_icons() {
+    remove_stale_entries
+    added=
+    if [ -z "$ui_icon_entry" ]; then
+        ui_icon_entry=$(icon_entry putgd-ui put.gd)
+        added=$added$ui_icon_entry
+    fi
+    if [ -z "$record_icon_entry" ]; then
+        record_icon_entry=$(icon_entry putgd-record "$(putgd_str packaging.app_run.screen_recorder)")
+        added=$added$record_icon_entry
+    fi
+    if [ -n "$kde" ] && [ -n "$added" ]; then
+        host_cache || :
+    fi
+}
+keep_supervisor=
+if [ -n "$graphical" ] && [ -n "$owner" ]; then
+    if entry_is_appimage_owned putgd-ui || entry_is_appimage_owned putgd-record; then
+        keep_supervisor=1
+    fi
+fi
+# Without host entries to remove (and no running AppImage icon entries we may
+# take over via handover), avoid a supervisor.
+if [ -z "$permission_entry$ui_icon_entry$record_icon_entry$keep_supervisor" ]; then
     exec "$appdir/usr/bin/putgd-launcher" "$@"
+fi
+if [ -n "$owner" ]; then
+    export PUTGD_APPRUN_PID="$$"
+    export PUTGD_APPRUN_START="${owner#* }"
 fi
 # Waiting keeps the mount and its host entries alive; forward termination
 # to this exact child, then remove only the entries created by this launch.
+refresh_needed=0
+trap 'refresh_needed=1' USR1
 "$appdir/usr/bin/putgd-launcher" "$@" &
 child=$!
 trap 'kill -TERM "$child" 2>/dev/null || :; wait "$child" || :; exit 143' TERM HUP
 trap 'kill -TERM "$child" 2>/dev/null || :; wait "$child" || :; exit 130' INT
 status=0
-wait "$child" || status=$?
+while :; do
+    status=0
+    wait "$child" || status=$?
+    if [ "$refresh_needed" = 1 ]; then
+        refresh_needed=0
+        refresh_icons
+        if [ "$status" -ge 128 ] && kill -0 "$child" 2>/dev/null; then
+            continue
+        fi
+    fi
+    break
+done
 exit "$status"

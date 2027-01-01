@@ -12,8 +12,9 @@ Part of [Screen recording](../recording.md).
   happens across a gap between frames, is in
   [Kept spans, cuts and frame gaps](capture-and-export.md#kept-spans-cuts-and-frame-gaps).
 - The output canvas is fixed when the recording starts (`canvas: [w, h]`);
-  masks use canvas pixels. A topology change during recording ends it with a
-  helper failure rather than moving the canvas.
+  masks use canvas pixels. When a display change during recording
+  leaves nothing of the chosen region to record, the recording ends and the clip so
+  far opens in review with `stopReason: error`; the canvas never moves.
 - `edit` holds one contiguous trim (`trimStart`, `trimEnd` or null for the clip
   end), up to 64 `cuts` `{id, start, end}` and up to 64 timed overlays in `masks`. Covers use `{id, kind: blur|solid,
   rect: [x,y,w,h], start, end, strength}`. Masks and cuts are stored in source time.
@@ -128,12 +129,13 @@ All methods go through `putgd-cli` unchanged. `id` is the recording ID.
 | --- | --- | --- |
 | `recording.capabilities` | | availability and reason, `windowList`, optional `windowListError`, GNOME interactive `regionSelection {available, error?}`, target kinds, `maskKinds`, `annotationKinds`, formats, codecs per format, `audio {system, microphone, microphoneDevice \| microphoneReason, microphoneMessage}` (the microphone as the sound server offers it at that moment), `clickHighlights {available, route, drawnBy, targets, reason?, message?}`, `active` recording ID, limits, `timeUnit`; no capture, no device opened, no prompt |
 | `recording.microphones` | `{device?}` | the inputs a recording can narrate from, `devices [{id, label, default}]` (never an output's monitor), `defaultIsMonitor`, and for `device` (omitted: `preferences.recordingMicrophoneDevice`, else the system default input) `available` with `device {id, label}`, or `reason` and `message`; see [Microphone](microphone-and-clicks.md#device). Asks the sound server; opens no device |
+| `recording.recovered` | | the recordings put.gd kept since it started: `folder`, `files` (how many files the folder holds, older ones too), `recordings [{id, path, fileName, bytes, created, original, moved}]` and `message`, the notice's text. See [Kept recordings](#kept-recordings) |
 | `recording.windows` | | KDE Plasma, GNOME Wayland and Budgie (labwc 0.20+, Magpie on Mir 2.29+; ext toplevel identifiers, `rect` empty): the windows a `window` target can follow, `windows [{identity, title, appId, rect, active, minimized}]` and `activeExcluded` (the focused window is put.gd's own); put.gd's windows are never listed. `recording_unsupported` elsewhere, `helper_outdated` when an older GNOME extension lacks window listing ([Window recordings](wayland.md#window-recordings)); no capture, no prompt |
 | `recording.prepare` | `target {kind: monitor\|desktop\|region\|window, identity?, rect?}`, `format mp4\|webm\|gif\|webp`, `codec?`, `fps? (1–60; omitted: preferences.recordingFrameRate)`, `adaptiveFps? (boolean, default true)`, `audio? {system?, microphone?, microphoneDevice?}`, `clickHighlights? (boolean, default false)`, `maxEdge?` | durable intent, then ready bounds/controls and any OS consent; replies at once with `state: preparing`; poll `inspect` for `ready`. A region without `rect` opens the desktop's selector (Escape cancels; `inspect` shows `selecting: true`); the chosen bounds appear in `inspect` as `target.rect`, and `overlayExcluded` / `overlayPlacement` say whether the control bar stayed out of the recorded pixels. Refused with `disk_space_insufficient` (details `freeBytes`, `reserveBytes` for the system reserve, `reservedBytes` for uploads in progress, `availableBytes`, `requiredBytes`, `shortfallBytes`, `hint`) before anything is accepted when free disk above both reservations can't hold three 64 MiB budgets (#213) |
 | `recording.select` | `{id, rect: [x, y, w, h]}` | completes an open region selector with that rectangle as a drag would (X11 root pixels, logical desktop pixels on Wayland); `recording_state` when no selector is open |
 | `recording.start` / `pause` / `resume` / `stop` | `{id}` | acknowledged once the backend reached the state; a duplicate of the in-flight command returns the current state, a different one is `recording_busy`; an acknowledged user `stop` returns `durationUs` and `stopReason: user` and enters `reviewing`, including when stopped through CLI, MCP or the toggle hotkey. A `stop` that arrives after the helper stopped on its own (its budget) answers with the existing `reviewing` state and preserves `stopReason: budget` and `stopDetails`, like a duplicate stop |
 | `recording.cancel` | `{id}` | discards the clip; the operation ends `cancelled` |
-| `recording.inspect` | `{id}` | state, pending command, `selecting`, target, config, canvas, `durationUs`, `retainedUs`, edit, progress (`frameRate`, optional `frameRateReduced`, `framesDelivered`, `framesCaptured`; `exportFraction` while exporting; see [Frame rate](#frame-rate); `audioSources`, `recordingMicrophone`, `microphoneLost` and `clickHighlightsError`: see [Microphone and click highlights](microphone-and-clicks.md#what-a-session-reports)), `overlayExcluded`, `overlayPlacement`, `lastExport`, `window {identity, title, appId, rect}` for a window the resident resolved, `stopReason` (`user`, `budget`, `target_closed` when the recorded window closed, `source_lost` when its stream could not be reopened) once the capture stopped, and after a budget stop `stopDetails` (`reason` `disk_space` or `max_file_bytes`, `message`, `hint`, `budgetBytes`, `maxFileBytes`, `durationUs`, and for the disk `freeBytes`, `reserveBytes`, `availableBytes`; see [Capture and export engine](capture-and-export.md#capture-and-export-engine-x11)), error; an ended session is `recording_unavailable` and its operation holds the outcome |
+| `recording.inspect` | `{id}` | state, pending command, `selecting`, target, config, canvas, `durationUs`, `retainedUs`, edit, progress (`frameRate`, optional `frameRateReduced`, `framesDelivered`, `framesCaptured`; `exportFraction` while exporting; see [Frame rate](#frame-rate); `audioSources`, `recordingMicrophone`, `microphoneLost` and `clickHighlightsError`: see [Microphone and click highlights](microphone-and-clicks.md#what-a-session-reports)), `overlayExcluded`, `overlayPlacement`, `lastExport`, `window {identity, title, appId, rect}` for a window the resident resolved, `stopReason` (`user`, `budget`, `target_closed` when the recorded window closed or the desktop ended screen sharing, `source_lost` when its stream could not be reopened, `error` when the capture failed and what was recorded was kept) once the capture stopped, after an `error` stop `stopDetails` (`reason` `encoder_failed`, `source_failed`, `disk_space` or `capture_failed`, `message`, `durationUs`, `cause`), when the display went away or a window's stream was lost `stopDetails` (`reason` `display_gone` or `source_failed`, `message`, `durationUs`; none when the recorded window closed), and after a budget stop `stopDetails` (`reason` `disk_space` or `max_file_bytes`, `message`, `hint`, `budgetBytes`, `maxFileBytes`, `durationUs`, and for the disk `freeBytes`, `reserveBytes`, `availableBytes`; see [Capture and export engine](capture-and-export.md#capture-and-export-engine-x11)), error; an ended session is `recording_unavailable` and its operation holds the outcome |
 | `recording.audio` | `{id, microphone?, system?}` (at least one) | the ready bar's audio toggles, set as a click sets them, while the session is `ready`; answers like `inspect`. `recording_unsupported` with the reason when no microphone can be opened, `recording_state` from Record on. See [Microphone and click highlights](microphone-and-clicks.md#what-a-session-reports) |
 | `recording.raise` / `recording.overlay` | `{id}` / `{id, visible}` | overlay control; a hidden bar stays hidden through state changes until `raise` (a full-screen clip without the handle); the recording indicator stays visible |
 | `recording.edit` | `{id, revision, commands[1–100]}` | atomic `setTrim {start, end\|null}`, `resetTrim`, `addMask {mask}`, `updateMask {maskId, mask}`, `removeMask {maskId}`, `addCut {start, end}`, `updateCut {cutId, start, end}`, `removeCut {cutId}`, `undo`, `redo`. `undo` and `redo` are sent alone and take no fields; with nothing to step they are `recording_history_empty`. More than 64 cuts is `invalid_request`, an unknown `cutId` is `recording_cut_unknown`, and a cut that leaves no frame is `recording_cut_empty` (see [the edit model](#time-geometry-and-the-edit-model)). The answer is the session as `inspect` shows it, with `edit.cuts`, `edit.canUndo` and `edit.canRedo` |
@@ -147,10 +149,60 @@ reply, that reply returns the current finalized session, including an export
 already in progress. It preserves the clip duration, stop details, edit model
 and current state. A subsequent `stop` while still reviewing returns that review.
 
+### Kept recordings
+
+A clip that nobody saved, uploaded or discarded is moved to
+`recovered-recordings/` in put.gd's data folder as `recording-<date>-<time>.mkv`
+(the folder `0700`, the file `0600`). Unfinished copies from **Save a copy** go
+to the same folder.
+
+| What ended the recording | When the notice comes |
+| --- | --- |
+| Quit or logout, during the recording or in the review | at the next start |
+| A crash of put.gd | at the next start |
+| The recording helper stopped, crashed or was ended because it didn't answer | at once |
+| An upload that ended before put.gd had stored its own copy | at once |
+
+If put.gd itself ends within 10 seconds of a notice that came at once, the next
+start gives it again. At a logout the helper can go a moment before put.gd, and
+nobody sees a notice on a desktop that is closing.
+
+At a logout KDE Plasma asks every window to close and waits two minutes for one
+that refuses. While Plasma's `org.kde.Shutdown` service runs, the review closes
+without its discard question (#4609). If the logout is called off, the review
+is back within about a second.
+
+- The file is the clip as it was captured. Blurs, covers, cuts and every other
+  edit from the review are missing, and the notice says so.
+- A clip that was still being written plays up to about a second before the
+  end. Its header holds no length, so some players show none.
+- The file is moved, never copied. If the folder can't be written, the file
+  stays at `recording/<id>/recording.mkv`, the notice names that path and every
+  start tries again.
+- A recording that is saved, uploaded or waiting as an unfinished copy isn't
+  kept a second time. **Discard** and `recording.cancel` delete it. A recording
+  without a single picture leaves nothing.
+- In `recording.recovered`, an entry for such a clip has `original: true` and
+  `moved`: `false` when it couldn't be moved and is still at `path`. An
+  unfinished copy from **Save a copy** has `destination` instead of these two,
+  and contains the edits. `message` is about the original clips only, and empty
+  when there are none.
+- When the recording itself failed, for example because the helper stopped, the
+  operation's `error.details` holds the same entry as `recovered` and the
+  notice's text as `recoveredMessage`. An upload that failed before put.gd had
+  its own copy, and a recording interrupted by a quit, a logout or a crash,
+  don't have them; `recording.recovered` does.
+- With notifications off there is no notice; `recording.recovered` (MCP
+  `list_recovered_recordings`) still answers.
+- put.gd never deletes anything from the folder. While it holds a file, **Manage**
+  in History has the entry **Open recovered recordings**.
+
 ### Exports
 
-An export can run for minutes: the helper allows 600 s, and a 60 s GIF or a
-long H.265 clip on a busy machine takes well over the CLI's 15 s wait. So
+An export can run for minutes: the helper allows 300 s without progress
+(renewed whenever `exportFraction` rises, so an advancing export has no fixed
+wall-clock ceiling), and a 60 s GIF or a long H.265 clip on a busy machine
+takes well over the CLI's 15 s wait. So
 `saveCopy` and `upload` check the request first (state, path and `overwrite`,
 the revision, the animation limits) and refuse it at once, or reply as soon as
 the export starts, like `prepare`. The reply is the session as `inspect` shows
@@ -185,7 +237,8 @@ missing image-copy global or a failed connection, named in the message; `inspect
 later commands on a recording that has ended return it with no reason),
 `disk_space_insufficient`, `recording_disk_full` (capture could not be finalized),
 `recording_unsupported`, `recording_active`, `recording_state`,
-`recording_busy`, `recording_stale`, `recording_config` (the upload's output no longer
+`recording_target_closed` (the recorded window closed, or the desktop ended
+screen sharing, before recording started), `recording_busy`, `recording_stale`, `recording_config` (the upload's output no longer
 matches the window's), `recording_mask_unknown`,
 `recording_cut_unknown` (no cut has that `cutId`), `recording_cut_empty` (the cuts
 and trim would leave less than one frame), `recording_history_empty` (nothing to
@@ -241,7 +294,7 @@ Queue leaks and late grabs step 60 → 30 → 15; other explicit rates halve to 
 30 fps below that floor. Each reduction restarts the warm-up. The rate never
 rises during the recording. X11 gates frames after the source; PipeWire changes
 the cadence lock's period, retaining its configured-frame tolerance.
-`videorate` follows `videoconvert`, so repeated frames are not converted again.
+`videorate` follows the colour converter (`vapostproc` or `videoconvert`), so repeated frames are not converted again.
 After a reduction its repeats (the buffers it flags `GAP`) stop before the
 encoder, which encodes only the kept frames with variable-rate timestamps
 ([#1045](https://github.com/putgd/put.gd-desktop/issues/1045)). The caps
@@ -283,5 +336,5 @@ environment, and `PUTGD_RECORD_ENCODE_REPEATS=on` keeps encoding the repeats
 after a reduction. `PUTGD_RECORD_DEBUG_LOG` includes one `rate window:` line per
 second with delivered/leaked counts and machine/recorder CPU shares, plus
 `rate lowered …` when it changes and `repeats: N skipped before the encoder`
-when the capture ends. Use synthetic content and the desktop lock
-when running the [fluidity harness](../../lab/remote-builders.md).
+when the capture ends. Use synthetic content in a disposable container for
+[recording checks](https://github.com/putgd/lab/blob/main/docs/bug-checks.md).

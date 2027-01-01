@@ -6,6 +6,7 @@
 #include "platform/wayland/WaylandCaptureAdapter.h"
 #include <QJsonArray>
 #include <QElapsedTimer>
+#include <QRegion>
 #include <QTimer>
 namespace putgd {
 // Hyprland sessions (Omarchy and others), in the Core route only. Pixels come
@@ -45,7 +46,18 @@ public:
  // The hl.permission rule that lets this executable capture.
  static QString permissionRule(const QString& executable,const QString& type=QStringLiteral("screencopy"));
  static Error permissionError();
+ // The windows a person can see, front to back, from j/clients and j/monitors.
+ // own() windows stay in the list without their stableId: they cover others but
+ // can't be chosen.
+ static QList<QJsonObject> windowsInFront(const QJsonArray& clients,const QJsonArray& monitors,QRegion screens,const std::function<bool(const QJsonObject&)>& own);
 private:
+ using WindowReply=std::function<void(QImage,Error)>;
+ // Has the toplevel mapping confirm a j/clients or j/activewindow entry.
+ void confirmWindow(const QJsonObject& window,std::function<void(QJsonObject,Error)> reply);
+ std::function<void(QJsonObject,Error)> readWindow(const ResourceLimits&,quint64 generation,WindowReply);
+ // Outlines the window under the pointer on the frozen screens and captures the
+ // clicked one. A single window needs no click.
+ void chooseWindow(const ResourceLimits&,quint64 generation,WindowReply);
  void captureActiveWindow(const ResourceLimits&,quint64 generation,std::function<void(QImage,Error)> complete) override;
  void probePointer(const QList<CaptureFrame>& frozen,std::function<void(QRectF,Error)> reply) override;
  // A denied client gets a transparent frame of the right size, never an error.

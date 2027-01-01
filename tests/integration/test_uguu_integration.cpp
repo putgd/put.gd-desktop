@@ -1,6 +1,7 @@
 // Uguu: the production provider and putgd-uguu-worker against the scripted loopback Uguu
 // server. Synthetic payloads only.
 #include "fixtures/FileHostUpload.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include "fixtures/Waits.h"
 #include "storage/uguu/UguuProvider.h"
@@ -19,12 +20,12 @@ public:
     UguuProvider uguu;
     QString base;
     UguuFixture() {
-        process.start("python3", {UGUU_FIXTURE_PATH});
-        if (!process.waitForStarted() || !process.waitForReadyRead()) qFatal("fixture failed to start");
-        base = "http://127.0.0.1:" + QString::fromUtf8(process.readLine()).trimmed();
+        const auto port = test::startFixtureServer(process, {UGUU_FIXTURE_PATH});
+        if (port.isEmpty()) qFatal("fixture failed to start");
+        base = "http://127.0.0.1:" + QString::fromUtf8(port);
         reset();
     }
-    ~UguuFixture() { process.terminate(); process.waitForFinished(); }
+    ~UguuFixture() { test::stopFixtureServer(process); }
     QJsonObject settings(const QJsonObject& extra = {}) const {
         auto s = uguu::defaults();
         s["server"] = base;

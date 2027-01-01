@@ -123,14 +123,12 @@ int main(int argc, char** argv) {
         widest = qMax(widest.load(), record["lanes"].toInt());
         slowestPartMs = qMax(slowestPartMs.load(), record["elapsedMs"].toInteger());
     };
-    std::atomic<qint64> sent{0};
     std::atomic_bool stopped{false};
     // Wall time from the cancellation to the provider's result (#203).
     QElapsedTimer cancelClock;
     std::atomic<qint64> cancelledAtBytes{0};
     Sampler sampler;
     request.progress = [&](const UploadProgress& value) {
-        if (value.bytesTransferred) sent = *value.bytesTransferred;
         // cancel: stop after a third; interrupt: kill the worker there instead, as a crash would.
         if ((mode == "cancel" || mode == "interrupt") && value.phase == "uploading" && *value.bytesTransferred > artifact.bytes / 3 && !stopped.exchange(true)) {
             if (mode == "cancel") {
@@ -162,7 +160,7 @@ int main(int argc, char** argv) {
         // Retry with the journal, as History's Retry would after a crash.
         request.resume = journal.last();
         request.cancellation = std::make_shared<std::atomic_bool>(false);
-        request.progress = [&](const UploadProgress& value) { if (value.bytesTransferred) sent = *value.bytesTransferred; };
+        request.progress = {};
         clock.restart();
         sampler.start();
         result = await<UploadResult>([&](auto done) { provider.upload(request, done); });

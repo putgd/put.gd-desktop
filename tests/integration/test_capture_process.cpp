@@ -63,6 +63,20 @@ private slots:
   putgd::test::settle(30);
   PUTGD_TRY_COMPARE(count,1);
  }
+ // #4497: during a recording the helper reads the screen once put.gd's frame and controls are off it. They come back
+ // when it has, and also when the capture is cancelled in the middle.
+ void aRecordingsFrameIsOffTheScreenWhileTheHelperReads(){
+  for(const bool cancelled:{false,true}){
+   if(cancelled)qputenv("PUTGD_TEST_CAPTURE_MODE","waiting");
+   putgd::CaptureProcessController controller(PUTGD_CAPTURE_FIXTURE);std::function<void(std::shared_ptr<void>)> read;int restores=0,count=0;putgd::Error error;
+   controller.setClearScreen([]{return true;},[&](std::function<void(std::shared_ptr<void>)> next){read=std::move(next);});
+   controller.start(snapshot(),{},[&](putgd::PayloadResult result){error=result.error;++count;});
+   PUTGD_TRY_VERIFY(read!=nullptr);PUTGD_VERIFY_STEADY(count==0,100);
+   std::exchange(read,{})(std::shared_ptr<void>(&restores,[](void* counter){++*static_cast<int*>(counter);}));QCOMPARE(restores,0);
+   if(cancelled)controller.cancel();
+   PUTGD_TRY_COMPARE(restores,1);PUTGD_TRY_COMPARE(count,1);QCOMPARE(error.code,cancelled?QString("cancelled"):QString());QCOMPARE(restores,1);
+  }
+ }
  void destructionCancelsOutstandingCallbackExactlyOnce(){
   qputenv("PUTGD_TEST_CAPTURE_MODE","waiting");
   auto controller=std::make_unique<putgd::CaptureProcessController>(PUTGD_CAPTURE_FIXTURE);

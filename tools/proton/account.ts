@@ -88,6 +88,8 @@ export class SharedAccountReads implements JsonReads {
     onTransfer: ((host: string) => void) | undefined;
     // Called when a request that creates a share is made.
     onShareCreate: (() => void) | undefined;
+    // Called when an upload sends its revision commit request (after all blocks finished).
+    onCommit: (() => void) | undefined;
     private onLinkCreate: (() => void) | undefined;
     private linkSent: ReturnType<typeof setTimeout> | undefined;
     constructor(private readonly inner: JsonReads) {}
@@ -110,6 +112,9 @@ export class SharedAccountReads implements JsonReads {
         // A file small enough for one request travels as that request's body.
         if (options.body !== undefined && options.json === undefined && options.method !== 'GET') this.transfer(options.url);
         if (options.method === 'POST' && this.onShareCreate && /\/drive\/volumes\/[^/]+\/shares$/.test(new URL(options.url).pathname)) this.onShareCreate();
+        if (options.method === 'PUT' && this.onCommit && /\/drive\/v2\/volumes\/[^/]+\/files\/[^/]+\/revisions\/[^/]+$/.test(new URL(options.url).pathname)) {
+            try { this.onCommit(); } catch { /* Never part of the commit request. */ }
+        }
         if (options.method === 'POST' && this.onLinkCreate && /\/drive\/shares\/[^/]+\/urls$/.test(new URL(options.url).pathname)) this.onLinkCreate();
         const path = options.method === 'GET' ? new URL(options.url).pathname : '';
         const myFiles = path.endsWith('/drive/v2/shares/my-files');
@@ -679,6 +684,18 @@ export async function openAccount(request: JsonObject) {
         // A new link's password verifier needs the SRP modulus: read it beside the share's creation.
         modulusAhead: () => ahead(account.accountApi, 'modulus') };
 }
+// How long removing a destination waits for Proton to end the session. The login goes either way.
+export const SIGN_OUT_WAIT_MS = 20000;
+// Ends the session at Proton and says whether it is over there. `Child` limits it to put.gd's own
+// session: without it Proton may also end the browser session the sign-in came from.
+export async function endProtonSession(account: { auth: { isLoggedIn(): boolean }; apiClient: ApiClient }): Promise<boolean> {
+    if (!account.auth.isLoggedIn()) return false;
+    apiFetch?.settle();
+    const response = await account.apiClient.authenticatedRequest.delete(`${account.apiClient.baseUrlWithProtocol}/auth/v4`,
+        { searchParams: { Child: 1 }, throwHttpErrors: false, signal: AbortSignal.timeout(SIGN_OUT_WAIT_MS) });
+    // Proton refusing to refresh the session means that it had ended already.
+    return response.ok || !account.auth.isLoggedIn();
+}
 // A Drive client for the account. Uploads use their publication's client identity, so a
 // retry may replace its own unfinished draft and nobody else's.
 export async function openClient(opened: Awaited<ReturnType<typeof openAccount>>, request: JsonObject) {
@@ -696,6 +713,8 @@ export async function openClient(opened: Awaited<ReturnType<typeof openAccount>>
         fresh: <R>(read: () => Promise<R>, signal?: AbortSignal) => entities.fresh(read, signal), warm: opened.warm, modulusAhead: opened.modulusAhead,
         // Hears of each request that carries a file's bytes, with the host it goes to.
         watchTransfers: (seen?: (host: string) => void) => { http.onTransfer = seen; },
+        // Hears when the SDK sends the revision commit request after all blocks have uploaded.
+        watchCommit: (seen?: () => void) => { http.onCommit = seen; },
         // Starts the next link's password work (see LinkAhead and linkPreparation).
         prepareLink: () => preparation.start(drawLinkPassword),
         // While a link is being made, its share's session key is wrapped beside the share's request.

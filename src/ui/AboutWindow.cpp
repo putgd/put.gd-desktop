@@ -2,7 +2,7 @@
 #include "Theme.h"
 #include "Ui.h"
 #include "Fonts.h"
-#include "platform/HostOpen.h"
+#include "ui/OpenLink.h"
 #include <QApplication>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -33,8 +33,39 @@
 #include <QWindow>
 #include "putgd/strings/ui.h"
 
+static void initializeAboutArtwork() { Q_INIT_RESOURCE(about_artwork); }
+
 namespace putgd {
 namespace {
+QLabel* hannahMontanaPortrait(QWidget* parent) {
+ if (Theme::variant() != Theme::Variant::HannahMontana) return nullptr;
+ initializeAboutArtwork();
+ const QPixmap photo(QStringLiteral(":/about/hannah-montana.jpg"));
+ if (photo.isNull()) return nullptr;
+
+ const int height = Ui::scaled(96);
+ const QSize size = photo.size().scaled(Ui::scaled(64), height, Qt::KeepAspectRatio);
+ const qreal scale = parent->devicePixelRatioF();
+ QPixmap framed(size * scale);
+ framed.setDevicePixelRatio(scale);
+ framed.fill(Qt::transparent);
+ {
+  QPainter painter(&framed);
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setRenderHint(QPainter::SmoothPixmapTransform);
+  const QRectF bounds{QPointF(), QSizeF(size)};
+  painter.setClipPath(Ui::roundedClip(&painter, bounds, Ui::Metric::radius));
+  painter.drawPixmap(bounds, photo, QRectF(photo.rect()));
+ }
+ auto* portrait = new QLabel(parent);
+ portrait->setObjectName("hannahMontanaPortrait");
+ portrait->setAccessibleName(strings::ui::about_window::hannah_montana_photo());
+ portrait->setToolTip(strings::ui::about_window::hannah_montana_photo());
+ portrait->setFixedSize(size);
+ portrait->setPixmap(framed);
+ return portrait;
+}
+
 // Selectable facts keep original copy text while their display follows the grid width.
 class BuildValue final:public QTextEdit {
 public:
@@ -119,6 +150,7 @@ AboutWindow::AboutWindow(const QJsonObject& residentBuild,QWidget* parent):QDial
    ? strings::ui::about_window::nix_revision(residentBuild["gitCommit"].toString().left(12))
    : residentBuild["version"].toString().section('-',0,0).section('+',0,0);
  auto* version=Ui::label(label,"binding",identity);version->setObjectName("aboutVersion");version->setToolTip(residentBuild["version"].toString());version->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);version->setMinimumHeight(version->fontMetrics().height());column->addWidget(version);
+ if (auto* portrait = hannahMontanaPortrait(content)) row->addWidget(portrait, 0, Qt::AlignVCenter);
  auto* body=new QWidget(this);body->setObjectName("aboutBody");auto* bodyColumn=new QVBoxLayout(body);const int margin=Ui::space(Ui::Space::xl);bodyColumn->setContentsMargins(margin,Ui::space(Ui::Space::m),margin,margin);bodyColumn->setSpacing(Ui::space(Ui::Space::s));root->addWidget(body);
  // The disclosure and its copy action share a line above the facts they belong to.
  auto* detailsRow=new QWidget(body);detailsRow->setObjectName("aboutDetailsRow");auto* detailsLine=new QHBoxLayout(detailsRow);detailsLine->setContentsMargins(0,0,0,0);detailsLine->setSpacing(Ui::space(Ui::Space::s));bodyColumn->addWidget(detailsRow);
@@ -127,18 +159,19 @@ AboutWindow::AboutWindow(const QJsonObject& residentBuild,QWidget* parent):QDial
  // Expanded facts: a two-column key/value card, values wrapping anywhere.
  auto* details=new Ui::Surface("surface",{},nullptr);details->setObjectName("aboutBuildDetails");details->setProperty("preferenceCard",true);auto* facts=new QGridLayout(details);const int factInset=Ui::space(Ui::Space::m);facts->setContentsMargins(factInset,factInset,factInset,factInset);facts->setHorizontalSpacing(Ui::space(Ui::Space::m));facts->setVerticalSpacing(Ui::space(Ui::Space::s));facts->setColumnStretch(1,1);
  const auto add=[&](const QString& label,const QString& value,const QString& object){auto* key=Ui::label(label,"meta",details);key->setObjectName(object+"Caption");const bool unknown=value.isEmpty()||value.compare("unknown",Qt::CaseInsensitive)==0;const auto described=value.isNull()?putgd::strings::ui::about_window::unknown():value;const bool hash=object=="buildCommit"||object=="build_gitTree";auto* text=new BuildValue(unknown?putgd::strings::ui::about_window::unknown():hash?value.left(12):value,object=="build_packageVersion");text->setToolTip(described);text->setAccessibleDescription(described);text->setParent(details);text->setObjectName(object);Ui::role(text,!unknown&&hash?"mono":"secondary");text->viewport()->setAutoFillBackground(false);text->setAccessibleName(label);const int row=facts->rowCount();facts->addWidget(key,row,0,Qt::AlignLeft|Qt::AlignTop);facts->addWidget(text,row,1);};
- auto* fullVersion=new BuildValue(residentBuild["version"].toString());fullVersion->setParent(this);fullVersion->setObjectName("buildVersion");fullVersion->hide();add(putgd::strings::ui::about_window::commit(),residentBuild["gitCommit"].toString(residentBuild["commit"].toString()),"buildCommit");add(putgd::strings::ui::about_window::build_state(),residentBuild["dirty"].isBool()?(residentBuild["dirty"].toBool()?putgd::strings::ui::about_window::modified_source_tree():putgd::strings::ui::about_window::clean_source_tree()):QString(),"buildState");for(auto it=residentBuild.begin();it!=residentBuild.end();++it){if(QStringList{"version","gitCommit","commit","dirty"}.contains(it.key()))continue;const auto value=it.value();const auto text=value.isObject()?QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact)):value.isArray()?QString::fromUtf8(QJsonDocument(value.toArray()).toJson(QJsonDocument::Compact)):value.toVariant().toString();add(caption(it.key()),text,"build_"+it.key());}
+ add(putgd::strings::ui::about_window::commit(),residentBuild["gitCommit"].toString(residentBuild["commit"].toString()),"buildCommit");add(putgd::strings::ui::about_window::build_state(),residentBuild["dirty"].isBool()?(residentBuild["dirty"].toBool()?putgd::strings::ui::about_window::modified_source_tree():putgd::strings::ui::about_window::clean_source_tree()):QString(),"buildState");for(auto it=residentBuild.begin();it!=residentBuild.end();++it){if(QStringList{"version","gitCommit","commit","dirty"}.contains(it.key()))continue;const auto value=it.value();const auto text=value.isObject()?QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact)):value.isArray()?QString::fromUtf8(QJsonDocument(value.toArray()).toJson(QJsonDocument::Compact)):value.toVariant().toString();add(caption(it.key()),text,"build_"+it.key());}
  auto* scroll=new BuildFacts(details,body);bodyColumn->addWidget(scroll);scroll->hide();
  auto* browser=new Ui::BrowserFeedback(body);browser->setObjectName("aboutWebsiteFeedback");bodyColumn->addWidget(browser);browser->installEventFilter(this);
  auto* buttons=new QWidget(body);buttons->setObjectName("aboutActions");auto* actions=new QHBoxLayout(buttons);actions->setContentsMargins(0,0,0,0);actions->setSpacing(Ui::space(Ui::Space::s));bodyColumn->addWidget(buttons);
- auto* website=new QPushButton(Ui::icon("open-external"),putgd::strings::ui::about_window::put_gd_website(),buttons);website->setObjectName("putgdWebsite");website->setAutoDefault(false);Ui::role(website,"link");website->setProperty("uiFlush",true);actions->addWidget(website);connect(website,&QPushButton::clicked,this,[browser]{const QUrl url("https://put.gd");host::openLink(url,browser->opening(url));});actions->addStretch();
+ auto* website=new QPushButton(Ui::icon("open-external"),putgd::strings::ui::about_window::put_gd_website(),buttons);website->setObjectName("putgdWebsite");website->setAutoDefault(false);Ui::role(website,"link");website->setProperty("uiFlush",true);actions->addWidget(website);connect(website,&QPushButton::clicked,this,[browser]{const QUrl url("https://put.gd");Ui::openLink(url,browser->opening(url));});actions->addStretch();
  auto* close=new QPushButton(putgd::strings::ui::about_window::close(),buttons);close->setObjectName("closeAbout");Ui::role(close,"lead");close->setDefault(true);actions->addWidget(close);connect(close,&QPushButton::clicked,this,&QDialog::accept);
  header->chromeAfter(close);
  connect(toggle,&QToolButton::toggled,this,[this,scroll,copy](bool expanded){scroll->setVisible(expanded);copy->setVisible(expanded);fitHeight();});
 }
 // Grow to the content, up to a readable maximum inside the screen; the facts scroll only beyond it.
 int AboutWindow::maximumFitHeight()const{const auto* display=screen()?screen():QGuiApplication::primaryScreen();const int screenRoom=display?display->availableGeometry().height()-2*Ui::space(Ui::Space::xl):Ui::scaled(600);return qMin(Ui::scaled(600),screenRoom);}
-void AboutWindow::showEvent(QShowEvent* event){fitHeight();QDialog::showEvent(event);}
+// Build details is first in the tab order, and on some desktops Return presses the focused button instead of Close (#3183).
+void AboutWindow::showEvent(QShowEvent* event){fitHeight();if(!event->spontaneous())findChild<QPushButton*>("closeAbout")->setFocus();QDialog::showEvent(event);}
 // A failed browser open reports back later; the fixed-height window makes room for it.
 bool AboutWindow::eventFilter(QObject* watched,QEvent* event){if(event->type()==QEvent::Show||event->type()==QEvent::Hide)QTimer::singleShot(0,this,[this]{if(isVisible())fitHeight();});return QDialog::eventFilter(watched,event);}
 void AboutWindow::fitHeight(){layout()->setSizeConstraint(QLayout::SetNoConstraint);setMinimumHeight(0);setMaximumHeight(maximumFitHeight());auto* facts=findChild<QScrollArea*>("aboutBuildScroll");

@@ -1,9 +1,10 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
 #include "secrets/CredentialStore.h"
 #include "DestinationStatus.h"
 #include <QQueue>
 #include <QSet>
+#include <QThreadPool>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -51,9 +52,11 @@ public:
  void revealCredentialSecret(const QString& profileId,const QString& expectedRevision,JsonReply);
  // Once per resident: starts an unlock job for each saved S3 keychain profile
  // that is not cached, unless the preference is off. The desktop keyring may
- // show its own unlock prompt. Returns the started setup IDs.
- QStringList unlockSavedCredentials();
+ // show its own unlock prompt: the first job runs alone, and when the keychain is
+ // still locked after it, the rest are left for this start (#3136).
+ void unlockSavedCredentials();
  QJsonObject shortenerStatus() const;
+ QJsonObject destinationCredentials() const;
  // Whether that startup read has run and every job it started has ended. A
  // file-manager upload waits for it (#1105): a resident started for one would
  // otherwise reach the destination before its saved credentials are read.
@@ -62,6 +65,8 @@ public:
  // them. ui.snapshot carries it so an open Destinations page asks for its key
  // hint again when the startup unlock ends after the page opened (#600).
  quint64 credentialGeneration() const {return credentialGeneration_;}
+ // Whether any destination test, sign-in or credential setup job is running (#2976).
+ bool busy() const {return !active_.isEmpty();}
 signals:
  void changed(const QString& setupId);
 private:
@@ -70,8 +75,13 @@ private:
  bool startupUnlocking_=false;
  quint64 credentialGeneration_=0;
  QSet<QString> startupUnlocks_;
+ // The startup read that runs before the others.
+ QString firstStartupUnlock_;
+ void startStartupReads();
  struct CompletionContext {std::mutex mutex;SetupService* owner=nullptr;};
  void finish(const QString& id,Error,QJsonObject result={});
+ // Whether another destination names this keychain entry too.
+ bool entryUsedElsewhere(const QString& profileId,const QString& name) const;
  SettingsService& settings_;
  CredentialStore& credentials_;
  DestinationTester tester_;
@@ -82,16 +92,25 @@ private:
  CredentialBinding credentialBinding_;
  DestinationStatus* status_=nullptr;
  // A running Test's connection fingerprint and credential revision when it started.
- struct TestStart {QString fingerprint;quint64 credentialRevision=0;};
+ struct TestStart {QString fingerprint;quint64 credentialRevision=0;bool ephemeral=false;};
  QHash<QString,TestStart> testStarts_;
+ QSet<QString> ephemeralTests_;
  bool usesCredentialStore(const QJsonObject& profile) const;
  QHash<QString,QJsonObject> jobs_;
  QHash<QString,QJsonObject> shortenerTests_;
  QHash<QString,QString> shortenerStates_;
+ // A shortener checked before it was saved, without its name, and which key was used. Only a hash of the key is kept, with
+ // a salt of its own.
+ struct ShortenerDraft {QJsonObject definition;QByteArray salt,key;};
+ QHash<QString,ShortenerDraft> shortenerDrafts_; // by setup ID, while the check runs
+ // The last one that passed, until it is saved. Saved exactly like that, the shortener counts as tested (#4501).
+ ShortenerDraft passedDraft_;
+ void usePassedDraft();
  QQueue<QString> completed_;
  QSet<QString> active_;
  QHash<QString,QString> entrySlots_;  // setup ID → the keychain entry its store holds
  QHash<QString,std::shared_ptr<std::atomic_bool>> cancellations_; // by job ID
  std::shared_ptr<CompletionContext> completion_;
+ QThreadPool shortenerChecks_;
 };
 }

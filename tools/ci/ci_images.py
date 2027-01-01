@@ -17,6 +17,7 @@ back to; that tag is `missing`, and CI builds it before its jobs start. `plan`
 writes the `images` (profile -> image), `missing` and `stale` step outputs.
 """
 import argparse
+import concurrent.futures
 import datetime
 import hashlib
 import json
@@ -84,25 +85,28 @@ def exists(image):
     return result.returncode == 0
 
 
-def plan(registry, period, check, root=ROOT):
+def plan(registry, period, check, root=ROOT, *, profiles=None):
     """(images, missing, stale): the image each profile's jobs run, the profiles that have no usable
     image and must be built first, and those running an earlier week's image of the same inputs."""
     config = load(root / 'tools/ci/images/profiles.json')
-    images, missing, stale = {}, [], []
-    for name in config['profiles']:
+
+    def find(name):
         current = f'{registry}:{tag(config, name, period, root)}'
-        images[name] = current
         if not check or exists(current):
-            continue
+            return current, 'current'
         for weeks in range(1, FALLBACK_WEEKS + 1):
             older = f'{registry}:{tag(config, name, earlier(period, weeks), root)}'
             if exists(older):
-                images[name] = older
-                stale.append(name)
-                break
-        else:
-            missing.append(name)
-    return images, missing, stale
+                return older, 'stale'
+        return current, 'missing'
+
+    names = list(config['profiles'] if profiles is None else profiles)
+    # Every build and test waits for the answers, and the registry takes most of a second for each.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
+        found = dict(zip(names, pool.map(find, names)))
+    return ({name: image for name, (image, _) in found.items()},
+            [name for name, (_, state) in found.items() if state == 'missing'],
+            [name for name, (_, state) in found.items() if state == 'stale'])
 
 
 def context(config, name, directory, root=ROOT):

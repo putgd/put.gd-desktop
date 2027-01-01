@@ -1,11 +1,17 @@
 #include "platform/gnome/GnomeAdapter.h"
 #include "platform/gnome/GnomeProtocol.h"
 #include "platform/gnome/GnomeExtensionSetup.h"
+#include "putgd/strings/platform.h"
+#include <QDBusContext>
+#include <QDBusMessage>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QFile>
 #include "fixtures/Waits.h"
 
@@ -13,22 +19,35 @@ using namespace putgd;
 
 // Runs on an isolated bus without activation. A successful acquisition reaches
 // the selector, which returns Escape instead of reading the screen.
-class Shell final : public QObject {
+class Shell final : public QObject, protected QDBusContext {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.putgd.Gnome50")
 public:
     QJsonObject hello, preview, acquisition, bindings;
-    QString prepared;
+    QString prepared, preparedId;
+    QList<bool> frameClears;
+    QStringList screenClears;
+    bool deferAcquire = false;
+    QDBusMessage pendingAcquire;
     static QString json(const QJsonObject& value) {
         return QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact));
     }
 public slots:
     QString Hello() { return json(hello); }
     QString SetUiProcess(uint) { return "{}"; }
+    QString SetRecordingFrameClear(bool clear) {
+        frameClears.append(clear);
+        return json({{"clear", clear}});
+    }
+    QString ScreenClear(const QString& id) {
+        screenClears.append(id);
+        return "{}";
+    }
     QString Bind(const QString& request) {
         bindings = QJsonDocument::fromJson(request.toUtf8()).object();
         QJsonObject result;
         for (const auto& key : bindings.keys()) {
+            if (key == "pin" && hello["extensionVersion"].toInt() < 34) continue;
             if (key == "copyimage" && hello["extensionVersion"].toInt() < 26) continue;
             result[key] = QJsonObject{{"bound", !bindings[key].toObject()["accelerator"].toString().isEmpty()}};
         }
@@ -36,6 +55,7 @@ public slots:
     }
     QString Prepare(const QString& id, const QString& action) {
         prepared = action;
+        preparedId = id;
         return json({{"requestId", id}, {"version", 1}});
     }
     QString Preview(const QString&, const QString& options) {
@@ -44,6 +64,11 @@ public slots:
     }
     QString Acquire(const QString&, const QString& options) {
         acquisition = QJsonDocument::fromJson(options.toUtf8()).object();
+        if (deferAcquire) {
+            setDelayedReply(true);
+            pendingAcquire = message();
+            return {};
+        }
         return json({{"error", QJsonObject{{"code", "cancelled"}}}});
     }
     QString Release(const QString&) { return "{}"; }
@@ -54,9 +79,10 @@ class Extensions final : public QObject {
     Q_CLASSINFO("D-Bus Interface", "org.gnome.Shell.Extensions")
     Q_PROPERTY(QString ShellVersion READ version)
 public:
+    int state = 1;
     QString version() const { return "50.1"; }
 public slots:
-    QVariantMap GetExtensionInfo(const QString&) { return {{"version", 25}, {"state", 1}}; }
+    QVariantMap GetExtensionInfo(const QString&) { return {{"version", 25}, {"state", state}}; }
 };
 
 class UpgradeTest final : public QObject {
@@ -64,6 +90,11 @@ class UpgradeTest final : public QObject {
     Shell shell;
     Extensions extensions;
     QTemporaryDir data;
+    // What the stand-in gsettings below reads.
+    bool setting(const QString& key, const QByteArray& value) {
+        QFile file(data.filePath(key));
+        return file.open(QIODevice::WriteOnly) && file.write(value + "\n") > 0;
+    }
 private slots:
     void initTestCase() {
         qputenv("XDG_CURRENT_DESKTOP", "GNOME");
@@ -129,6 +160,15 @@ private slots:
         QVERIFY(capabilities["window"].toObject()["available"].toBool());
         QVERIFY(capabilities["desktop"].toObject()["available"].toBool());
         QCOMPARE(capabilities["monitor"].toObject()["available"].toBool(), capture == 2);
+        if (capture != 2) {
+            const auto monitorError = capabilities["monitor"].toObject()["error"].toObject();
+            QCOMPARE(monitorError["code"].toString(), failure);
+            if (failure == "helper_outdated") {
+                QVERIFY(monitorError["details"].toObject()["loginRequired"].toBool());
+                QVERIFY(monitorError["message"].toString().startsWith(strings::platform::gnome_extension_setup::the_put_gd_gnome_shell()));
+                QVERIFY(monitorError["message"].toString().contains(strings::platform::gnome_adapter::update_for_monitor_capture()));
+            }
+        }
         QVERIFY(adapter.selectsRegions());
         QVERIFY(adapter.clickCapability()["available"].toBool());
         const QJsonObject appearance{{"tokens", QJsonObject{{"accent", "#102030"}}}};
@@ -149,6 +189,12 @@ private slots:
                     QCOMPARE(result.toJson(), advertised["error"].toObject());
                     QCOMPARE(result.details["loaded"].toInt(), loaded);
                     QCOMPARE(result.details["packaged"].toInt(), gnome::extensionVersion);
+                    if (failure == "helper_outdated") {
+                        QVERIFY(result.details["loginRequired"].toBool());
+                        QVERIFY(result.message.startsWith(strings::platform::gnome_extension_setup::the_put_gd_gnome_shell()));
+                    } else {
+                        QVERIFY(!result.details.contains("loginRequired"));
+                    }
                     QVERIFY(shell.prepared.isEmpty());
                     QVERIFY(shell.preview.isEmpty() && shell.acquisition.isEmpty());
                     continue;
@@ -163,6 +209,25 @@ private slots:
             }
         }
         QVERIFY(notices.isEmpty());
+    }
+    void pinNeedsPlacementSupport_data() {
+        QTest::addColumn<bool>("supportsPin");
+        QTest::newRow("screen tools only") << false;
+        QTest::newRow("pin placement") << true;
+    }
+    void pinNeedsPlacementSupport() {
+        QFETCH(bool, supportsPin);
+        shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", gnome::extensionVersion},
+                       {"captureVersion", 2}, {"previewVersion", 1}, {"recordingVersion", 3}, {"uiProcessVersion", 1}};
+        if (supportsPin) shell.hello["pinVersion"] = 1;
+        GnomeAdapter adapter;
+        PUTGD_TRY_VERIFY(adapter.capabilities()["helper"].toObject()["available"].toBool());
+        QCOMPARE(adapter.capabilities()["capture"].toObject()["pin"].toObject()["available"].toBool(), supportsPin);
+        adapter.bindShortcuts({{"region", "Ctrl+Shift+R"}, {"pin", "Ctrl+Shift+I"}});
+        auto bindings = [&] { return adapter.capabilities()["shortcuts"].toObject()["bindings"].toObject(); };
+        PUTGD_TRY_VERIFY(bindings()["region"].toObject()["bound"].toBool());
+        QCOMPARE(bindings()["pin"].toObject()["bound"].toBool(), supportsPin);
+        QCOMPARE(!shell.bindings["pin"].toObject()["accelerator"].toString().isEmpty(), supportsPin);
     }
     void incompatibleRecordingProtocol() {
         shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", 25},
@@ -188,6 +253,20 @@ private slots:
         adapter.selectRegion([&](Error error, QJsonObject) { result = error; });
         QCOMPARE(result.toJson(), adapter.regionError().toJson());
     }
+    void outdatedWithoutLoginRequired() {
+        const auto savedDirs = qgetenv("XDG_DATA_DIRS");
+        const auto restoreDirs = qScopeGuard([&] { qputenv("XDG_DATA_DIRS", savedDirs); });
+        qputenv("XDG_DATA_DIRS", data.filePath("empty").toUtf8());
+        shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", 25},
+                       {"captureVersion", 1}, {"previewVersion", 1}, {"recordingVersion", 3}, {"uiProcessVersion", 1}};
+        GnomeAdapter adapter;
+        PUTGD_TRY_VERIFY(adapter.capabilities()["helper"].toObject()["available"].toBool());
+        PUTGD_TRY_VERIFY(adapter.desktopSetup()["state"].toString() != QString("checking"));
+        QVERIFY(adapter.desktopSetup()["state"].toString() != QString("login_required"));
+        const auto monitorError = adapter.capabilities()["capture"].toObject()["monitor"].toObject()["error"].toObject();
+        QCOMPARE(monitorError["code"].toString(), QString("helper_outdated"));
+        QVERIFY(!monitorError["details"].toObject().contains("loginRequired"));
+    }
     void setupRecovery() {
         const gnome::SetupStatus login{"login_required", "gnome_login_required", "first login", {}};
         QCOMPARE(gnome::reportedSetup(login, false, 0, 28).code, login.code);
@@ -206,20 +285,26 @@ private slots:
         QTest::addColumn<int>("state");
         QTest::addColumn<QJsonArray>("declared");
         QTest::addColumn<QString>("expected");
-        QTest::newRow("50 active") << QString("50.6") << 1 << QJsonArray{"50", "51"} << QString("ready");
-        QTest::newRow("51 active") << QString("51.2") << 1 << QJsonArray{"50", "51"} << QString("ready");
-        QTest::newRow("51 after update") << QString("51.2") << 4 << QJsonArray{"50", "51"} << QString("login_required");
-        QTest::newRow("51 old copy") << QString("51.2") << 4 << QJsonArray{"50"} << QString("extension_error");
-        QTest::newRow("51 not loaded yet") << QString("51.2") << -1 << QJsonArray{"50", "51"} << QString("login_required");
-        QTest::newRow("51 not loaded, old copy") << QString("51.2") << -1 << QJsonArray{"50"} << QString("extension_error");
-        QTest::newRow("49") << QString("49.3") << 1 << QJsonArray{"49"} << QString("unsupported_shell");
-        QTest::newRow("unknown future") << QString("99.0") << 1 << QJsonArray{"99"} << QString("unsupported_shell");
+        QTest::addColumn<int>("loadingFor");
+        QTest::addColumn<QString>("error");
+        QTest::newRow("50 active") << QString("50.6") << 1 << QJsonArray{"50", "51"} << QString("ready") << 0 << QString();
+        QTest::newRow("51 active") << QString("51.2") << 1 << QJsonArray{"50", "51"} << QString("ready") << 0 << QString();
+        QTest::newRow("51 after update") << QString("51.2") << 4 << QJsonArray{"50", "51"} << QString("login_required") << 0 << QString();
+        QTest::newRow("51 old copy") << QString("51.2") << 4 << QJsonArray{"50"} << QString("extension_error") << 0 << QString();
+        QTest::newRow("51 not loaded yet") << QString("51.2") << -1 << QJsonArray{"50", "51"} << QString("login_required") << 0 << QString();
+        QTest::newRow("51 not loaded, old copy") << QString("51.2") << -1 << QJsonArray{"50"} << QString("extension_error") << 0 << QString();
+        QTest::newRow("49") << QString("49.3") << 1 << QJsonArray{"49"} << QString("unsupported_shell") << 0 << QString();
+        QTest::newRow("unknown future") << QString("99.0") << 1 << QJsonArray{"99"} << QString("unsupported_shell") << 0 << QString();
+        QTest::newRow("active after loading") << QString("50.6") << 1 << QJsonArray{"50", "51"} << QString("ready") << 5 << QString();
+        QTest::newRow("fails after loading") << QString("50.6") << 3 << QJsonArray{"50", "51"} << QString("extension_error") << 5 << QString("SyntaxError");
     }
     void setupShellVersions() {
         QFETCH(QString, shell);
         QFETCH(int, state);
         QFETCH(QJsonArray, declared);
         QFETCH(QString, expected);
+        QFETCH(int, loadingFor);
+        QFETCH(QString, error);
         QTemporaryDir system;
         QVERIFY(system.isValid());
         const auto path = system.filePath("gnome-shell/extensions/putgd@put.gd");
@@ -234,9 +319,11 @@ private slots:
         in.packagedVersion = gnome::extensionVersion;
         in.settingsConfirmed = true;
         // state -1: the Shell doesn't know the extension yet (installed after this login).
+        // loadingFor: how many looks find it still loading, which the Shell calls an error without a text (#2879).
         in.shell = [&] {
-            return gnome::ShellFacts{shell, state < 0 ? QJsonObject{}
-                                                      : QJsonObject{{"version", gnome::extensionVersion}, {"state", state}}};
+            QJsonObject extension{{"version", gnome::extensionVersion}, {"state", state}, {"error", error}};
+            if (loadingFor-- > 0) extension = {{"version", gnome::extensionVersion}, {"state", 3}, {"error", ""}};
+            return gnome::ShellFacts{shell, state < 0 ? QJsonObject{} : extension};
         };
         in.gsettings = [](const QProcessEnvironment&, const QStringList& args) {
             const auto key = args.value(2);
@@ -246,7 +333,336 @@ private slots:
         };
         const auto result = gnome::runExtensionSetup(in);
         QCOMPARE(result.state, expected);
+        QVERIFY(result.message.contains(error));
         QCOMPARE(gnome::supportedShellMajor(shell.split('.').first().toInt()), expected != "unsupported_shell");
+    }
+    void bannerDismissCapabilityAndOwnNotificationIds() {
+        // Older extension (no bannerDismissVersion): hidesOwnBanners is false and ownNotificationIds is not sent.
+        shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", 31},
+                       {"captureVersion", 2}, {"previewVersion", 1}, {"recordingVersion", 3}, {"uiProcessVersion", 1}};
+        {
+            GnomeAdapter adapter;
+            adapter.setOwnNotificationIdsProvider([] { return QList<uint>{42u, 99u}; });
+            PUTGD_TRY_VERIFY(adapter.capabilities()["helper"].toObject()["available"].toBool());
+            // Let the background setup probe finish before ~GnomeAdapter() joins its worker thread:
+            // that probe calls org.gnome.Shell on this process's main thread.
+            PUTGD_TRY_COMPARE(adapter.desktopSetup()["state"].toString(), QString("login_required"));
+            QVERIFY(!adapter.hidesOwnBanners());
+            QCOMPARE(adapter.capabilities()["helper"].toObject()["bannerDismissVersion"].toInt(), 0);
+            shell.preview = shell.acquisition = {};
+            Error err;
+            adapter.acquire("region", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            QVERIFY(!shell.preview.contains("ownNotificationIds"));
+            QVERIFY(!shell.acquisition.contains("ownNotificationIds"));
+        }
+
+        // Current extension (bannerDismissVersion: 1): hidesOwnBanners is true and ownNotificationIds is forwarded
+        // for screen captures (region/desktop) but not for window captures.
+        shell.hello["extensionVersion"] = gnome::extensionVersion;
+        shell.hello["bannerDismissVersion"] = 1;
+        {
+            GnomeAdapter adapter;
+            adapter.setOwnNotificationIdsProvider([] { return QList<uint>{42u, 99u}; });
+            PUTGD_TRY_VERIFY(adapter.capabilities()["helper"].toObject()["available"].toBool());
+            PUTGD_TRY_COMPARE(adapter.desktopSetup()["state"].toString(), QString("ready"));
+            QVERIFY(adapter.hidesOwnBanners());
+            QCOMPARE(adapter.capabilities()["helper"].toObject()["bannerDismissVersion"].toInt(), 1);
+            shell.preview = shell.acquisition = {};
+            Error err;
+            adapter.acquire("region", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            QCOMPARE(shell.preview["ownNotificationIds"].toArray(), (QJsonArray{42, 99}));
+            QCOMPARE(shell.acquisition["ownNotificationIds"].toArray(), (QJsonArray{42, 99}));
+
+            shell.acquisition = {};
+            err = {};
+            adapter.acquire("desktop", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            QCOMPARE(shell.acquisition["ownNotificationIds"].toArray(), (QJsonArray{42, 99}));
+
+            shell.acquisition = {};
+            err = {};
+            adapter.acquire("window", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            QVERIFY(!shell.acquisition.contains("ownNotificationIds"));
+        }
+    }
+    void screenClearProtocolAndOlderExtensionCompatibility() {
+        // Run a dedicated mock Shell on its own thread + D-Bus connection so blocking sync("Prepare")
+        // calls, delayed async Acquire replies, and ScreenWanted/ScreenRead signals all go through dbus-daemon.
+        const QString path = "/org/gnome/Shell/Extensions/Putgd";
+        auto mainBus = QDBusConnection::sessionBus();
+        QVERIFY(mainBus.unregisterService("org.gnome.Shell"));
+        mainBus.unregisterObject(path);
+        mainBus.unregisterObject("/org/gnome/Shell");
+
+        struct RemoteShell final {
+            QThread thread;
+            Shell* shell = nullptr;
+            Extensions* extensions = nullptr;
+            QDBusConnection bus{QStringLiteral("screen-clear-shell")};
+        } remote;
+        const auto restoreMainShell = qScopeGuard([&] {
+            if (remote.thread.isRunning()) {
+                QMetaObject::invokeMethod(remote.shell, [&] {
+                    remote.bus.unregisterService("org.gnome.Shell");
+                    remote.bus.unregisterObject(path);
+                    remote.bus.unregisterObject("/org/gnome/Shell");
+                    QDBusConnection::disconnectFromBus("screen-clear-shell");
+                    delete remote.shell;
+                    delete remote.extensions;
+                    remote.shell = nullptr;
+                    remote.extensions = nullptr;
+                    remote.thread.quit();
+                }, Qt::BlockingQueuedConnection);
+                remote.thread.wait();
+            }
+            QVERIFY(mainBus.registerObject("/org/gnome/Shell", &extensions,
+                                           QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllProperties));
+            QVERIFY(mainBus.registerObject(path, &shell, QDBusConnection::ExportAllSlots));
+            QVERIFY(mainBus.registerService("org.gnome.Shell"));
+        });
+        QSemaphore ready;
+        bool started = false;
+        QObject::connect(&remote.thread, &QThread::started, &remote.thread, [&] {
+            remote.shell = new Shell();
+            remote.extensions = new Extensions();
+            remote.bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "screen-clear-shell");
+            started = remote.bus.isConnected()
+                && remote.bus.registerObject("/org/gnome/Shell", remote.extensions,
+                                             QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllProperties)
+                && remote.bus.registerObject(path, remote.shell, QDBusConnection::ExportAllSlots)
+                && remote.bus.registerService("org.gnome.Shell");
+            ready.release();
+        }, Qt::DirectConnection);
+        remote.thread.start();
+        QVERIFY(ready.tryAcquire(1, 5000));
+        QVERIFY(started);
+        auto onRemote = [&](auto fn) {
+            QMetaObject::invokeMethod(remote.shell, std::move(fn), Qt::BlockingQueuedConnection);
+        };
+        auto emitSignal = [&](const QString& name, const QString& id) {
+            bool ok = false;
+            onRemote([&] {
+                auto msg = QDBusMessage::createSignal(path, "org.putgd.Gnome50", name);
+                msg.setArguments({id});
+                ok = remote.bus.send(msg);
+            });
+            return ok;
+        };
+
+        // 1. Older loaded extension (no screenClearVersion): never sends clearScreen or calls SetRecordingFrameClear.
+        onRemote([&] {
+            remote.shell->hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", 35},
+                                   {"captureVersion", 2}, {"previewVersion", 1}, {"recordingVersion", 3}, {"uiProcessVersion", 1}};
+            remote.shell->frameClears.clear();
+            remote.shell->screenClears.clear();
+        });
+        {
+            GnomeAdapter adapter;
+            adapter.setScreenClearing({[] { return true; }, [](std::function<void()> read) { read(); }, [] { return std::function<void()>([] {}); }});
+            PUTGD_TRY_VERIFY(adapter.capabilities()["helper"].toObject()["available"].toBool());
+            PUTGD_TRY_COMPARE(adapter.desktopSetup()["state"].toString(), QString("login_required"));
+            QVERIFY(!adapter.supportsScreenClear());
+            QCOMPARE(adapter.capabilities()["helper"].toObject()["screenClearVersion"].toInt(), 0);
+            bool clearReplied = false;
+            adapter.clearFrame(true, [&](Error e, QJsonObject) { QVERIFY(!e); clearReplied = true; });
+            QVERIFY(clearReplied);
+            QList<bool> clears;
+            onRemote([&] { clears = remote.shell->frameClears; remote.shell->acquisition = {}; });
+            QVERIFY(clears.isEmpty());
+            Error err;
+            adapter.acquire("desktop", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            QJsonObject acq;
+            onRemote([&] { acq = remote.shell->acquisition; });
+            QVERIFY(!acq.contains("clearScreen"));
+        }
+
+        // 2. Current extension (screenClearVersion: 1): coordinates ScreenWanted/ScreenClear/ScreenRead and restores on cancel/error.
+        onRemote([&] {
+            remote.shell->hello["extensionVersion"] = gnome::extensionVersion;
+            remote.shell->hello["screenClearVersion"] = 1;
+            remote.shell->frameClears.clear();
+            remote.shell->screenClears.clear();
+        });
+        {
+            GnomeAdapter adapter;
+            bool recordingDraws = false;
+            int holds = 0, restores = 0;
+            adapter.setScreenClearing({
+                [&] { return recordingDraws; },
+                [&](std::function<void()> read) {
+                    adapter.clearFrame(true, [read = std::move(read)](Error, QJsonObject) { read(); });
+                },
+                [&] {
+                    ++holds;
+                    return [&adapter, &restores] {
+                        ++restores;
+                        adapter.clearFrame(false, [](Error, QJsonObject) {});
+                    };
+                },
+            });
+            PUTGD_TRY_VERIFY(adapter.capabilities()["helper"].toObject()["available"].toBool());
+            PUTGD_TRY_COMPARE(adapter.desktopSetup()["state"].toString(), QString("ready"));
+            QVERIFY(adapter.supportsScreenClear());
+            QCOMPARE(adapter.capabilities()["helper"].toObject()["screenClearVersion"].toInt(), 1);
+
+            // Without a recording active, clearScreen is not sent.
+            onRemote([&] { remote.shell->acquisition = {}; });
+            Error err;
+            adapter.acquire("desktop", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            QJsonObject acq;
+            onRemote([&] { acq = remote.shell->acquisition; });
+            QVERIFY(!acq.contains("clearScreen"));
+
+            // With a recording active, window capture still omits clearScreen; desktop sets it.
+            recordingDraws = true;
+            onRemote([&] { remote.shell->acquisition = {}; });
+            err = {};
+            adapter.acquire("window", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+            onRemote([&] { acq = remote.shell->acquisition; });
+            QVERIFY(!acq.contains("clearScreen"));
+
+            // Full ScreenWanted -> SetRecordingFrameClear(true) -> ScreenClear -> ScreenRead -> SetRecordingFrameClear(false) flow.
+            onRemote([&] {
+                remote.shell->deferAcquire = true;
+                remote.shell->acquisition = {};
+                remote.shell->preparedId.clear();
+            });
+            err = {};
+            adapter.acquire("desktop", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_VERIFY(([&] { QJsonObject a; onRemote([&] { a = remote.shell->acquisition; }); return !a.isEmpty(); }()));
+            QString id;
+            onRemote([&] { acq = remote.shell->acquisition; id = remote.shell->preparedId; });
+            QCOMPARE(acq["clearScreen"].toBool(), true);
+            QVERIFY(emitSignal("ScreenWanted", id));
+            PUTGD_TRY_COMPARE(([&] { QStringList s; onRemote([&] { s = remote.shell->screenClears; }); return s; }()), QStringList{id});
+            QCOMPARE(holds, 1);
+            QCOMPARE(restores, 0);
+            QList<bool> fclears;
+            onRemote([&] { fclears = remote.shell->frameClears; });
+            QCOMPARE(fclears, QList<bool>{true});
+            QVERIFY(emitSignal("ScreenRead", id));
+            PUTGD_TRY_COMPARE(restores, 1);
+            PUTGD_TRY_COMPARE(([&] { QList<bool> f; onRemote([&] { f = remote.shell->frameClears; }); return f; }()), (QList<bool>{true, false}));
+            onRemote([&] { remote.bus.send(remote.shell->pendingAcquire.createReply(Shell::json({{"error", QJsonObject{{"code", "cancelled"}}}}))); });
+            PUTGD_TRY_COMPARE(err.code, QString("cancelled"));
+
+            // Cancelled screenshot while held still restores even without ScreenRead.
+            onRemote([&] {
+                remote.shell->frameClears.clear();
+                remote.shell->screenClears.clear();
+                remote.shell->acquisition = {};
+                remote.shell->preparedId.clear();
+            });
+            err = {};
+            adapter.acquire("monitor", {}, [&](PayloadResult r) { err = r.error; });
+            PUTGD_TRY_VERIFY(([&] { QJsonObject a; onRemote([&] { a = remote.shell->acquisition; }); return !a.isEmpty(); }()));
+            QString id2;
+            onRemote([&] { acq = remote.shell->acquisition; id2 = remote.shell->preparedId; });
+            QCOMPARE(acq["clearScreen"].toBool(), true);
+            QVERIFY(emitSignal("ScreenWanted", id2));
+            PUTGD_TRY_COMPARE(([&] { QStringList s; onRemote([&] { s = remote.shell->screenClears; }); return s; }()), QStringList{id2});
+            QCOMPARE(holds, 2);
+            QCOMPARE(restores, 1);
+            adapter.cancelAcquisition();
+            PUTGD_TRY_COMPARE(restores, 2);
+            PUTGD_TRY_COMPARE(([&] { QList<bool> f; onRemote([&] { f = remote.shell->frameClears; }); return f; }()), (QList<bool>{true, false}));
+            QCOMPARE(err.code, QString("cancelled"));
+            onRemote([&] {
+                remote.bus.send(remote.shell->pendingAcquire.createReply(Shell::json({{"error", QJsonObject{{"code", "cancelled"}}}})));
+                remote.shell->deferAcquire = false;
+            });
+        }
+    }
+    // The Shell unloads the extension first and saves its two lists after that, one by one (#4252).
+    void turnedOffExtensionStaysOff_data() {
+        QTest::addColumn<bool>("wasActive");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<int>("writes");
+        QTest::newRow("never set up") << false << QString("ready") << 1;
+        QTest::newRow("turned off while put.gd runs") << true << QString("disabled_by_user") << 0;
+    }
+    void turnedOffExtensionStaysOff() {
+        QFETCH(bool, wasActive);
+        QFETCH(QString, expected);
+        QFETCH(int, writes);
+        gnome::SetupInputs in;
+        in.dataHome = data.filePath("user");
+        in.dataDirs = {data.path()};
+        in.packagedVersion = gnome::extensionVersion;
+        in.settingsConfirmed = true;
+        in.wasActive = wasActive;
+        in.shell = [] { return gnome::ShellFacts{"50.1", {{"version", gnome::extensionVersion}, {"state", 1}}}; };
+        int written = 0;
+        // In neither list: already gone from enabled-extensions, not yet in disabled-extensions.
+        in.gsettings = [&](const QProcessEnvironment&, const QStringList& args) {
+            written += args.value(0) == "set";
+            const auto key = args.value(2);
+            return gnome::ProcessResult{true, 0, key == "disable-user-extensions" ? "false" : key == "enabled-extensions" && args.value(0) == "writable" ? "true" : "@as []", {}};
+        };
+        QCOMPARE(gnome::runExtensionSetup(in).state, expected);
+        QCOMPARE(written, writes);
+    }
+    void turnedOffIsNoticedOnceTheSettingsAreSaved_data() {
+        QTest::addColumn<int>("loaded");
+        QTest::addColumn<QString>("on");
+        QTest::newRow("current") << gnome::extensionVersion << QString("ready");
+        QTest::newRow("older one until the next login") << 25 << QString("login_required");
+    }
+    void turnedOffIsNoticedOnceTheSettingsAreSaved() {
+        QFETCH(int, loaded);
+        QFETCH(QString, on);
+        const QString path = "/org/gnome/Shell/Extensions/Putgd";
+        auto bus = QDBusConnection::sessionBus();
+        QFile program(data.filePath("gsettings"));
+        QVERIFY(program.open(QIODevice::WriteOnly));
+        program.write("#!/bin/sh\nread -r line < \"${0%/*}/$3\" && printf '%s\\n' \"$line\"\n");
+        program.close();
+        QVERIFY(program.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        shell.hello = {{"version", 1}, {"shellMajor", 50}, {"extensionVersion", loaded},
+                       {"captureVersion", 2}, {"previewVersion", 1}, {"recordingVersion", 3}, {"uiProcessVersion", 1}};
+        QVERIFY(setting("disable-user-extensions", "false"));
+        QVERIFY(setting("enabled-extensions", "['putgd@put.gd']"));
+        QVERIFY(setting("disabled-extensions", "@as []"));
+        GnomeAdapter adapter;
+        QSignalSpy notices(&adapter, &GnomeAdapter::setupNotice);
+        const auto state = [&] { return adapter.desktopSetup()["state"].toString(); };
+        const auto changed = [&] { return bus.send(QDBusMessage::createSignal(path, "org.putgd.Gnome50", "CapabilitiesChanged")); };
+        const auto saved = [&](const QString& key) {
+            auto message = QDBusMessage::createSignal("/ca/desrt/dconf/Writer/user", "ca.desrt.dconf.Writer", "Notify");
+            message.setArguments({"/org/gnome/shell/" + key, QStringList{QString()}, "tag"});
+            return bus.send(message);
+        };
+        PUTGD_TRY_COMPARE(state(), on);
+        for (int time = 1; time <= 2; ++time) {
+            // The first look still finds the lists as they were.
+            bus.unregisterObject(path);
+            extensions.state = 2;
+            QVERIFY(changed());
+            PUTGD_TRY_COMPARE(state(), QString("checking"));
+            PUTGD_TRY_VERIFY(!adapter.desktopSetup()["message"].toString().isEmpty());
+            QCOMPARE(notices.size(), time - 1);
+            QVERIFY(setting("enabled-extensions", "@as []"));
+            QVERIFY(setting("disabled-extensions", "['putgd@put.gd']"));
+            QVERIFY(saved("disabled-extensions"));
+            PUTGD_TRY_COMPARE(state(), QString("disabled_by_user"));
+            QCOMPARE(notices.size(), time);
+            QCOMPARE(notices.last().first().toString(), QString("gnome_extension_disabled"));
+            // Turned on again.
+            QVERIFY(setting("enabled-extensions", "['putgd@put.gd']"));
+            QVERIFY(setting("disabled-extensions", "@as []"));
+            extensions.state = 1;
+            QVERIFY(bus.registerObject(path, &shell, QDBusConnection::ExportAllSlots));
+            QVERIFY(changed());
+            PUTGD_TRY_COMPARE(state(), on);
+        }
+        QCOMPARE(notices.size(), 2);
+        QVERIFY(program.remove());
     }
     void missing() {
         QVERIFY(QDBusConnection::sessionBus().unregisterService("org.gnome.Shell"));

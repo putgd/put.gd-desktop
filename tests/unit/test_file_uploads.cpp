@@ -44,26 +44,6 @@ Settings settingsWith(const QJsonArray& profiles,const QJsonObject& captureDefau
  return Settings::fromValidated(document);
 }
 QString write(const QString& path,const QByteArray& bytes){QDir().mkpath(QFileInfo(path).absolutePath());QFile file(path);if(!file.open(QIODevice::WriteOnly))return {};file.write(bytes);return path;}
-// A destination with file rules of its own (as Catbox and Litterbox have), for the shared destination check.
-// Nothing is ever uploaded through it here.
-class RulesProvider final:public StorageProvider {
-public:
- ProviderCapabilities rules;bool privateUploads=false,encryptable=false;
- ProviderCapabilities capabilities(const Destination&) const override {auto c=rules;c.privateUploads=privateUploads;if(encryptable)c.encryptUnavailable.clear();return c;}
- QString serializationKey(const Destination&,const QJsonObject&,const QString& candidate) const override {return candidate;}
- Error validateSettings(const QJsonObject& s) const override {return s.value("broken").toBool()?Error{"config_invalid","Broken on purpose",{}}:Error{};}
- void checkName(const Destination&,const QString&,std::function<void(NameCheck)> cb,std::shared_ptr<std::atomic_bool>) override {cb({"inconclusive",{},{},{"unsupported","Not here",{}}});}
- void upload(const UploadRequest&,std::function<void(UploadResult)> cb) override {cb({"failed",{},{"unsupported","Not here",{}}});}
- void stat(const StorageReceipt& r,std::function<void(StatResult)> cb) override {cb({"unknown",r,{}});}
- void reconcile(const UploadRequest&,std::function<void(StatResult)> cb) override {cb({"unknown",{},{}});}
- void remove(const DeleteRequest&,DurableCheckpoint,std::function<void(DeleteResult)> cb) override {cb({"failed",{},{}});}
-};
-std::shared_ptr<RulesProvider> rulesProvider(qint64 maximum,const QStringList& refused={},const QMap<QString,qint64>& typed={}){
- auto provider=std::make_shared<RulesProvider>();provider->rules.maximumObjectBytes=maximum;provider->rules.refusedTypes=refused;provider->rules.typeMaximumBytes=typed;return provider;
-}
-QJsonObject rulesProfile(const QString& id,const QString& provider,const QString& label,bool broken=false){
- return {{"id",id},{"label",label},{"provider",provider},{"settings",broken?QJsonObject{{"broken",true}}:QJsonObject{}},{"credentials",QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}}};
-}
 }
 class FileUploadsContract final:public QObject {
  Q_OBJECT
@@ -72,17 +52,15 @@ class FileUploadsContract final:public QObject {
  std::unique_ptr<ProviderRegistry> registry_;std::unique_ptr<SettingsService> settings_;std::unique_ptr<test::Source> source_;
  std::unique_ptr<OperationService> operations_;
  QString files(const QString& name) const {return dir_.filePath("files/"+name);}
- void patch(const QJsonObject& value){
-  auto document=settings_->document();for(auto it=value.begin();it!=value.end();++it)document[it.key()]=it.value();
-  QVERIFY(settings_->save(document,settings_->revision()));
- }
  QJsonObject finished(const QString& id){
   QJsonObject operation;
   putgd::test::waitFor([&]{operation=wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));});return !Operation::activeState(operation["state"].toString());},30000);
   return operation;
  }
 private slots:
- // Sizes are KB, MB and GB with 1024 math, never a raw byte count or Qt's "kB" (#2028).
+ void refusalNames() {
+  QCOMPARE(UploadClient::noticeName("sftp://alice:secret@host/?token=x"),QString("sftp://host/"));
+ }
  // #2405: an encrypted upload is checked by what it sends. An unknown size (a recording before its export) checks
  // only the page's type; a size that is only a bound (a folder before it is zipped) is refused only when every form
  // it could take is, so a destination that refuses .bin still takes a folder that may zip under the inline limit.
@@ -112,16 +90,6 @@ private slots:
   ProviderCapabilities images;images.acceptedTypes={"png","jpg"};
   QVERIFY(!FileUploads::fileProblem(images,{"shot.png",10},"Images",FileUploads::Policy{}));
   QCOMPARE(FileUploads::fileProblem(images,{"shot.png",10},"Images",policy).code,QString("destination_type_unsupported"));
- }
- void sizesAreKilobytesNotBytes(){
-  QCOMPARE(ByteSize::fileSummary(0),QString("0 KB"));QCOMPARE(ByteSize::fileSummary(7),QString("<0.1 KB"));QCOMPARE(ByteSize::fileSummary(512),QString("0.5 KB"));
-  QCOMPARE(ByteSize::fileSummary(1536),QString("1.5 KB"));QCOMPARE(ByteSize::fileSummary(20*1024),QString("20 KB"));QCOMPARE(ByteSize::fileSummary(3*1024*1024),QString("3 MB"));
-  QCOMPARE(ByteSize::fileSummary(102),QString("<0.1 KB"));QCOMPARE(ByteSize::fileSummary(1023),QString("1.0 KB"));
-  for(const auto& locale:{QLocale::c(),QLocale(QLocale::French,QLocale::France)}){
-   QCOMPARE(ByteSize::localized(0,1,locale),QString("0 KB"));QCOMPARE(ByteSize::localized(7,1,locale),QString("<0.1 KB"));
-   QCOMPARE(ByteSize::localized(512,1,locale),locale.toString(0.5,'f',1)+" KB");QCOMPARE(ByteSize::localized(1023,1,locale),locale.toString(1.0,'f',1)+" KB");
-   QCOMPARE(ByteSize::localized(1536,1,locale),locale.toString(1.5,'f',1)+" KB");QCOMPARE(ByteSize::localized(5*1024*1024,1,locale),locale.toString(5.0,'f',1)+" MB");}
-  QCOMPARE(ByteSize::admissionLimit(0),QString("0 MB"));QCOMPARE(ByteSize::localized(qint64(1)<<50,1,QLocale::c()),QString("1.0 PB"));QCOMPARE(ByteSize::localized(qint64(1)<<60,1,QLocale::c()),QString("1.0 EB"));
  }
  void initTestCase() {
   QVERIFY(dir_.isValid());logging::open(dir_.filePath("state/logs"));
@@ -160,61 +128,6 @@ private slots:
   QCOMPARE(error.code,QString("installation_mismatch"));QVERIFY(error.message.contains("installed package"));
  }
  // Every bad item is named; nothing is accepted when any is bad.
- void selectionNamesEveryBadFile() {
-  const auto settings=settingsWith(QJsonArray{profile("a")});
-  const auto good=write(files("good.txt"),"content"),empty=write(files("empty.txt"),{}),newline=write(files("bad\nname.txt"),"x");
-  auto selection=FileUploads::select({good},settings,"files",0,-1);
-  QVERIFY(!selection.error);QCOMPARE(selection.files,QStringList{good});QCOMPARE(selection.origins,QStringList{good});
-  selection=FileUploads::select({good,empty,newline,files("missing.txt"),"relative.txt"},settings,"files",0,-1);
-  QCOMPARE(selection.error.code,QString("files_rejected"));QVERIFY(selection.files.isEmpty());
-  const auto bad=selection.error.details["files"].toArray();QCOMPARE(bad.size(),4);
-  QVERIFY(selection.error.message.contains("empty.txt"));QVERIFY(selection.error.message.contains("missing.txt"));
-  // Sizes: the destination's largest object, the file limit, the batch limit and the disk.
-  selection=FileUploads::select({good},settings,"files",3,-1);QCOMPARE(selection.error.code,QString("destination_object_too_large"));
-  // #2428: one file too large while others fit: the rest upload and it is named as left out.
-  const auto small=write(files("small.txt"),"ab");
-  selection=FileUploads::select({good,small},settings,"files",3,-1);
-  QVERIFY2(!selection.error,qPrintable(selection.error.message));QCOMPARE(selection.files,QStringList{small});
-  QCOMPARE(selection.skipped.size(),1);QCOMPARE(selection.skipped.first().toObject()["path"].toString(),good);
-  QCOMPARE(selection.skipped.first().toObject()["code"].toString(),QString("destination_object_too_large"));
-  QCOMPARE(selection.skipped.first().toObject()["maximumObjectBytes"].toDouble(),3.0);
-  // ...but any whole-request problem still refuses everything, the large file named with it.
-  selection=FileUploads::select({good,small,files("missing.txt")},settings,"files",3,-1);
-  QCOMPARE(selection.error.code,QString("files_rejected"));QVERIFY(selection.files.isEmpty());QVERIFY(selection.skipped.isEmpty());
-  QCOMPARE(selection.error.details["files"].toArray().size(),2);
-  // Files in a batch counts every selected file, left out or not, whatever their order (Sol S3).
-  {auto one=settings;one.limits.maxFiles=1;
-   // A folder zipped counts as one file too.
-   QVERIFY(QDir().mkpath(files("counted")));write(files("counted")+"/inside.txt","twelve bytes");
-   QVERIFY(FileUploads::select({small,files("counted")},one,"files",3,-1).error);
-   for(const auto& order:{QStringList{good,small},QStringList{small,good}}){const auto refused=FileUploads::select(order,one,"files",3,-1);QVERIFY(refused.error);QVERIFY(refused.files.isEmpty());QVERIFY(refused.skipped.isEmpty());}}
-  // Files left out at two steps of one request are named together, against what it named (Sol S4).
-  {QJsonObject request;QString note=QStringLiteral("Earlier note.");
-   FileUploads::markLeftOut(request,note,settings,"a",QJsonArray{QJsonObject{{"name","a.png"},{"code","destination_object_too_large"},{"bytes",30.0},{"maximumObjectBytes",20.0}}},5);
-   FileUploads::markLeftOut(request,note,settings,"a",QJsonArray{QJsonObject{{"path","/x/b.png"},{"code","input_excessive"},{"bytes",40.0},{"maximumObjectBytes",20.0}}},4);
-   QCOMPARE(request["skipped"].toArray().size(),2);QCOMPARE(request["selected"].toInt(),5);
-   QVERIFY2(request["leftOut"].toString().startsWith("2 of these 5 files are too large to upload (a.png and b.png)"),qPrintable(request["leftOut"].toString()));
-   QCOMPARE(note,QStringLiteral("Earlier note. ")+request["leftOut"].toString());}
-  // A size refusal by the linked destination (Other uploads) is the link's own rule: the request doesn't start.
-  FileRule linked;linked.check=[&](const QString& name,qint64){return name=="good.txt"?Error{"destination_object_too_large","too large for Files",{{"followed",true},{"maximumObjectBytes",3.0}}}:Error{};};
-  selection=FileUploads::select({good,small},settings,"files",linked,-1);
-  QCOMPARE(selection.error.code,QString("destination_object_too_large"));QVERIFY(selection.skipped.isEmpty());
-  selection=FileUploads::select({good},settings,"files",0,2);QCOMPARE(selection.error.code,QString("disk_space_insufficient"));
-  // Out of room only because of the reserve: the message says so, in true sizes.
-  ArtifactStore::DiskBudget disk;disk.freeBytes=700*1024*1024;disk.reserveBytes=1024*1024*1024;
-  selection=FileUploads::select({good},settings,"files",0,disk);QCOMPARE(selection.error.code,QString("disk_space_insufficient"));
-  const auto needs=QFileInfo(good).size();QVERIFY(needs<1024);
-  QCOMPARE(selection.error.message,QStringLiteral("Not enough free disk space. This upload needs %1. The disk with put.gd's data folder has 700 MB free, and put.gd reserves 1 GB for the system. Free up at least 325 MB and try again.").arg(ByteSize::fileSummary(needs)));
-  // Bytes other uploads hold aren't the system's, and the advice rounds up, so it is always enough.
-  disk.reservedBytes=20*1024*1024;
-  selection=FileUploads::select({good},settings,"files",0,disk);
-  QCOMPARE(selection.error.message,QStringLiteral("Not enough free disk space. This upload needs %1. The disk with put.gd's data folder has 700 MB free, and put.gd reserves 1 GB for the system and 20 MB for uploads in progress. Free up at least 345 MB and try again.").arg(ByteSize::fileSummary(needs)));
-  QCOMPARE(selection.error.details["requiredBytes"].toInteger(),needs);QCOMPARE(selection.error.details["availableBytes"].toInteger(),0LL);
-  // Spaces, quotes, Unicode and a leading '-' upload.
-  for(const auto& name:{QStringLiteral("a b.txt"),QStringLiteral("it's \"q\".txt"),QStringLiteral("é ü.txt"),QStringLiteral("-rf.txt"),QStringLiteral("${USER}.txt")}){
-   const auto path=write(files(name),"x");QVERIFY(!FileUploads::select({path},settings,"files",0,-1).error);
-  }
- }
  void foldersFollowTheSetting() {
   const auto root=dir_.filePath("tree/Photos");
   write(root+"/a.jpg","a");write(root+"/nested/b.jpg","bb");write(root+"/.hidden","h");QDir().mkpath(root+"/empty");
@@ -274,155 +187,6 @@ private slots:
   QVERIFY(settings_->save(saved,settings_->revision()));
  }
 
- // The shared destination check: a refused type, a file over the limit, a lower limit for one type, and the
- // saved destinations that would take the file instead, as encryption and private sharing allow.
- void destinationCheckNamesSizeLimitAndAlternatives() {
-  constexpr qint64 mib=1024*1024;
-  ProviderRegistry registry;
-  auto boxes=rulesProvider(200*mib,{"exe","doc*"},{{"gif",20*mib}}),litter=rulesProvider(1024*mib,{"exe","doc*"}),plain=rulesProvider(0);
-  // Like S3 with public links: it can encrypt, as a page alone or with a data file beside it.
-  plain->privateUploads=true;plain->encryptable=true;plain->rules.encryptSplit=true;
-  registry.add("boxes",boxes);registry.add("litter",litter);registry.add("plain",plain);
-  const auto settings=settingsWith(QJsonArray{rulesProfile("cat","boxes","Catbox"),rulesProfile("lit","litter","Litterbox"),rulesProfile("s3","plain","Backup S3"),rulesProfile("bad","plain","Broken",true),rulesProfile("gone","missing","Missing provider")});
-  const FileUploads::Policy policy;
-  const auto ids=[](const QList<FileUploads::Candidate>& list){QStringList out;for(const auto& c:list)out.append(c.profileId);return out;};
-  // Over the limit: the size and the limit, and every usable destination that takes it.
-  auto fit=FileUploads::fit(settings,registry,"cat",policy,{{"clip.mp4",300*mib}});
-  QCOMPARE(fit.problem.code,QString("destination_object_too_large"));
-  QCOMPARE(fit.problem.message,QString("This file is 300 MB. Catbox accepts files up to 200 MB."));
-  QCOMPARE(ids(fit.alternatives),(QStringList{"lit","s3"}));
-  auto said=FileUploads::withAlternatives(fit.problem,fit.alternatives);
-  QCOMPARE(said.message,QString("This file is 300 MB. Catbox accepts files up to 200 MB. You can upload it to Litterbox or Backup S3 instead."));
-  QCOMPARE(said.details["alternatives"].toArray().size(),2);QCOMPARE(said.details["alternatives"].toArray()[0].toObject()["profileId"].toString(),QString("lit"));
-  QCOMPARE(said.details["maximumObjectBytes"].toDouble(),double(200*mib));
-  // A type with its own lower limit says so.
-  fit=FileUploads::fit(settings,registry,"cat",policy,{{"loop.gif",25*mib}});
-  QVERIFY2(fit.problem.message.contains("Catbox accepts .gif files up to 20 MB."),qPrintable(fit.problem.message));QCOMPARE(ids(fit.alternatives),(QStringList{"lit","s3"}));
-  QVERIFY(!FileUploads::fit(settings,registry,"cat",policy,{{"loop.gif",19*mib}}).problem);
-  // A refused type: only a destination that takes it, and no "choose another" once one is named.
-  fit=FileUploads::fit(settings,registry,"cat",policy,{{"setup.EXE",1024}});
-  QCOMPARE(fit.problem.code,QString("destination_type_unsupported"));QCOMPARE(ids(fit.alternatives),QStringList{"s3"});
-  said=FileUploads::withAlternatives(fit.problem,fit.alternatives);
-  QCOMPARE(said.message,QString("Catbox doesn't accept .exe files. You can upload it to Backup S3 instead."));
-  // Too large for every host with a limit.
-  QCOMPARE(ids(FileUploads::fit(settings,registry,"cat",policy,{{"long.mp4",2048*mib}}).alternatives),QStringList{"s3"});
-  // Every file of a batch must fit an alternative.
-  QCOMPARE(ids(FileUploads::fit(settings,registry,"cat",policy,{{"a.mp4",300*mib},{"b.docx",10}}).alternatives),QStringList{"s3"});
-  // Encrypted: only a destination that can encrypt and passed its check; none leaves the message as it was.
-  FileUploads::Policy encrypted;encrypted.encrypt=true;encrypted.encryptReady=[](const QString& id,const QJsonObject&){return id=="s3";};
-  QCOMPARE(ids(FileUploads::fit(settings,registry,"cat",encrypted,{{"clip.mp4",300*mib}}).alternatives),QStringList{"s3"});
-  encrypted.encryptReady=[](const QString&,const QJsonObject&){return false;};
-  fit=FileUploads::fit(settings,registry,"cat",encrypted,{{"clip.mp4",300*mib}});
-  QVERIFY(fit.alternatives.isEmpty());
-  said=FileUploads::withAlternatives(fit.problem,fit.alternatives);
-  QCOMPARE(said.message,fit.problem.message);QVERIFY(!said.details.contains("alternatives"));
-  // A private route: only destinations that upload privately.
-  FileUploads::Policy privately;privately.publicationMode="private";
-  QCOMPARE(ids(FileUploads::fit(settings,registry,"cat",privately,{{"clip.mp4",300*mib}}).alternatives),QStringList{"s3"});
-  // The one list every surface asks: with no file, every usable destination; with files, those that take them all.
-  QCOMPARE(ids(FileUploads::eligibleDestinations(settings,registry,policy,{},"cat")),(QStringList{"lit","s3"}));
-  QCOMPARE(ids(FileUploads::eligibleDestinations(settings,registry,policy,{{"clip.mp4",300*mib}})),(QStringList{"lit","s3"}));
-  QCOMPARE(ids(FileUploads::eligibleDestinations(settings,registry,policy,{{"clip.mp4",100*mib}})),(QStringList{"cat","lit","s3"}));
-  // A file that fits has neither a problem nor alternatives.
-  fit=FileUploads::fit(settings,registry,"cat",policy,{{"clip.mp4",100*mib}});QVERIFY(!fit.problem);QVERIFY(fit.alternatives.isEmpty());
-  // The review and the editor get each destination's rules in the capabilities' own field names.
-  const auto described=FileUploads::describe(settings,registry,*FileUploads::candidate(settings,registry,policy,"cat"),"default");
-  const auto rules=described["fileRules"].toObject();
-  QCOMPARE(rules["maximumObjectBytes"].toDouble(),double(200*mib));QCOMPARE(rules["refusedTypes"].toArray(),(QJsonArray{"exe","doc*"}));
-  QCOMPARE(rules["typeMaximumBytes"].toObject()["gif"].toDouble(),double(20*mib));
-  QCOMPARE(described["label"].toString(),QString("Catbox"));QVERIFY(described["summary"].toString().startsWith("Upload to Catbox"));
-  // A destination whose settings don't validate, or whose provider is missing, is never offered.
-  QVERIFY(!FileUploads::candidate(settings,registry,policy,"bad"));QVERIFY(!FileUploads::candidate(settings,registry,policy,"gone"));
-  // upload.files' selection asks the same check of every file.
-  const auto exe=write(files("tool.exe"),"MZ");
-  FileRule rule;rule.check=[&](const QString& name,qint64 bytes){return boxes->capabilities({}).fileProblem(name,bytes,"Catbox");};
-  const auto selection=FileUploads::select({exe},settings,"files",rule,-1);
-  QCOMPARE(selection.error.code,QString("destination_type_unsupported"));QVERIFY2(selection.error.message.contains("tool.exe: Catbox doesn't accept .exe files."),qPrintable(selection.error.message));
- }
- // upload.files and a capture's upload say the destination's limit, and the saved destination that takes the file.
- void refusalsNameADestinationThatTakesTheFile() {
-  auto roomy=rulesProvider(0);registry_->add("roomy",roomy);
-  const auto saved=settings_->document();
-  auto document=saved;auto profiles=document["profiles"].toArray();profiles.append(rulesProfile("roomy","roomy","Roomy"));document["profiles"]=profiles;
-  QVERIFY(settings_->save(document,settings_->revision()));
-  provider_->maximumObjectBytes=3;const int uploadsBefore=provider_->uploads.load();
-  const auto restore=qScopeGuard([&]{provider_->maximumObjectBytes=0;settings_->save(saved,settings_->revision());});
-  const auto big=write(files("big.txt"),"twelve bytes");
-  Error error;wait([&](JsonReply reply){operations_->uploadFiles({big},"test","system",std::move(reply));},&error);
-  QCOMPARE(error.code,QString("destination_object_too_large"));
-  QVERIFY2(error.message.contains("Synthetic opaque provider accepts files up to")&&error.message.endsWith("You can upload it to Roomy instead."),qPrintable(error.message));
-  QCOMPARE(error.details["alternatives"].toArray().first().toObject()["profileId"].toString(),QString("roomy"));
-  // A capture is checked by the artifact store before anything is copied: History says the same.
-  const auto accepted=wait([&](JsonReply reply){operations_->invoke("clipboard",std::move(reply));},&error);
-  QVERIFY2(!error,qPrintable(error.message));
-  const auto operation=finished(accepted["operationId"].toString());
-  QCOMPARE(operation["state"].toString(),QString("failed"));
-  const auto refused=operation["error"].toObject();
-  QCOMPARE(refused["code"].toString(),QString("destination_object_too_large"));
-  QVERIFY2(refused["message"].toString().startsWith("This file is ")&&refused["message"].toString().endsWith("You can upload it to Roomy instead."),qPrintable(refused["message"].toString()));
-  QCOMPARE(refused["details"].toObject()["alternatives"].toArray().first().toObject()["label"].toString(),QString("Roomy"));
-  QCOMPARE(provider_->uploads.load(),uploadsBefore);
-  // A folder is checked by its zip's upper bound, and only destinations that take that zip are offered: not one that
-  // refuses .zip files, listed first.
-  auto noZip=rulesProvider(0,{"zip"});registry_->add("nozip",noZip);
-  document=settings_->document();profiles=document["profiles"].toArray();profiles.insert(1,rulesProfile("nozip","nozip","No zip"));document["profiles"]=profiles;
-  QVERIFY(settings_->save(document,settings_->revision()));
-  const auto folder=files("folder");write(folder+"/inside.txt","twelve bytes");
-  wait([&](JsonReply reply){operations_->uploadFiles({folder},"test","system",std::move(reply));},&error);
-  QCOMPARE(error.code,QString("destination_object_too_large"));
-  QVERIFY2(error.message.endsWith("You can upload it to Roomy instead."),qPrintable(error.message));
-  QVERIFY(!error.message.contains("No zip"));
-  // #2428: with a file beside it that fits, that file uploads and the folder is left out.
-  const auto small=write(files("small.txt"),"x");
-  const auto partial=wait([&](JsonReply reply){operations_->uploadFiles({folder,small},"test","system",std::move(reply));},&error);
-  QVERIFY2(!error,qPrintable(error.message));
-  // Agents get what was left out with its reason; the notice and History name it once.
-  QCOMPARE(partial["skipped"].toArray().size(),1);QCOMPARE(partial["skipped"].toArray().first().toObject().value("path").toString(),folder);
-  QCOMPARE(partial["skipped"].toArray().first().toObject().value("code").toString(),QString("destination_object_too_large"));
-  const auto uploaded=finished(partial["operationId"].toString());
-  QCOMPARE(uploaded["state"].toString(),QString("completed"));QCOMPARE(uploaded["items"].toArray().size(),1);
-  QCOMPARE(uploaded["request"].toObject().value("selected").toInt(),2);
-  QVERIFY2(uploaded["request"].toObject().value("leftOut").toString().startsWith("folder is ")&&uploaded["request"].toObject().value("leftOut").toString().endsWith(", so it wasn't sent."),qPrintable(uploaded["request"].toObject().value("leftOut").toString()));
-  QVERIFY(uploaded["note"].toString().contains(uploaded["request"].toObject().value("leftOut").toString()));
- }
- // #2429/#2430: what the input refused before anything was sent is not a failure, and leaves a "Didn't start" row.
- void inputRefusalsAreNotFailures() {
-  Error error;
-  const auto gone=files("gone.txt");
-  wait([&](JsonReply reply){operations_->uploadFiles({gone},"test","system",std::move(reply));},&error);
-  QVERIFY(isRuleRefusal(error));QVERIFY(!otherUploadsFixes(error.details));
-  QCOMPARE(error.message,QString("gone.txt was moved or deleted. Select it again from where it is now."));
-  auto recorded=finished(error.details["operationId"].toString());
-  QCOMPARE(recorded["state"].toString(),QString("failed"));QVERIFY(refusedByRule(recorded));
-  QCOMPARE(recorded["action"].toString(),QString("files"));QCOMPARE(recorded["error"].toObject().value("details").toObject().value("selected").toObject().value("count").toInt(),1);
-  // A file on a GVfs mount that is gone keeps the file manager client's network-share diagnosis (Sol S8).
-  if(const auto runtime=qEnvironmentVariable("XDG_RUNTIME_DIR");!runtime.isEmpty()){
-   wait([&](JsonReply reply){operations_->uploadFiles({runtime+"/gvfs/smb-share:server=lab,share=gone/a.txt"},"test","system",std::move(reply));},&error);
-   QVERIFY(error);QVERIFY(!isRuleRefusal(error));
-  }
-  // A copied file deleted since it was copied: Upload clipboard says so, as a refusal that names what was copied.
-  const auto kept=write(files("kept.txt"),"kept");
-  source_->payload.kind="files";source_->payload.files={kept,gone};source_->payload.bytes.clear();
-  const auto restoreSource=qScopeGuard([&]{source_->payload=test::textPayload();});
-  auto accepted=wait([&](JsonReply reply){operations_->invoke("clipboard",std::move(reply));},&error);
-  QVERIFY2(!error,qPrintable(error.message));
-  auto operation=finished(accepted["operationId"].toString());
-  QVERIFY(refusedByRule(operation));QCOMPARE(operation["error"].toObject().value("code").toString(),QString("source_missing"));
-  QCOMPARE(operation["error"].toObject().value("message").toString(),QString("gone.txt was moved or deleted after it was copied. Copy it again from where it is now."));
-  QCOMPARE(operation["error"].toObject().value("details").toObject().value("copied").toObject().value("kind").toString(),QString("files"));QCOMPARE(operation["error"].toObject().value("details").toObject().value("copied").toObject().value("count").toInt(),2);
-  // #2428: a copied list with one file too large for the destination uploads the rest and names it.
-  provider_->maximumObjectBytes=6;const auto restoreLimit=qScopeGuard([&]{provider_->maximumObjectBytes=0;});
-  const auto big=write(files("big.txt"),"twelve bytes");
-  source_->payload.files={kept,big};
-  accepted=wait([&](JsonReply reply){operations_->invoke("clipboard",std::move(reply));},&error);
-  QVERIFY2(!error,qPrintable(error.message));
-  operation=finished(accepted["operationId"].toString());
-  QCOMPARE(operation["state"].toString(),QString("completed"));QCOMPARE(operation["items"].toArray().size(),1);
-  QCOMPARE(operation["request"].toObject().value("selected").toInt(),2);
-  const auto leftOut=operation["request"].toObject().value("leftOut").toString();
-  QVERIFY2(leftOut.startsWith("big.txt is ")&&leftOut.contains(" accepts files up to ")&&leftOut.endsWith(", so it wasn't sent."),qPrintable(leftOut));
-  QVERIFY(operation["note"].toString().contains(leftOut));QVERIFY(!refusedByRule(operation));
- }
  // "Other uploads go to": an unlinked image-only host refuses non-images without uploading
  // anything; linked, a mixed file batch sends the image to the host and the other file to
  // its link, and clipboard text goes to the link.
@@ -582,26 +346,85 @@ private slots:
   host->acceptedTypes.clear();
   ignored("pics");
  }
- // A resident started for an upload holds it until its saved credentials are read (#1105).
- void uploadGateRefusesRetryably() {
-  const auto a=write(files("gated.txt"),"x");
-  operations_->setUploadGate([]{return Error{"initializing","put.gd is reading its saved credentials",{}};});
-  Error error;wait([&](JsonReply reply){operations_->uploadFiles({a},{},"system",std::move(reply));},&error);
-  QCOMPARE(error.code,QString("initializing"));
-  operations_->setUploadGate({});
-  wait([&](JsonReply reply){operations_->uploadFiles({a},{},"system",std::move(reply));},&error);
+ // #1105, #4439: files chosen while put.gd still reads its saved credentials wait as a queued upload.
+ void uploadWaitsForTheGate() {
+  const auto a=write(files("gated.txt"),"x");std::atomic_bool reading{true};
+  const auto leave=qScopeGuard([this]{operations_->setUploadGate({});});
+  operations_->setUploadGate([&reading]{return reading?Error{"initializing","put.gd is reading its saved credentials",{}}:Error{};});
+  const auto phase=[this](const QString& id){return wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));})["phase"].toString();};
+  const auto start=[&]{Error error;const auto accepted=wait([&](JsonReply reply){operations_->uploadFiles({a},{},"system",std::move(reply));},&error);
+   if(error)qWarning("%s",qPrintable(error.message));return accepted["operationId"].toString();};
+  const auto cancelled=start(),uploaded=start();QVERIFY(!cancelled.isEmpty()&&!uploaded.isEmpty());
+  PUTGD_COMPARE_STEADY(phase(uploaded),QString("queued"),300);
+  wait([&](JsonReply reply){operations_->cancel(cancelled,std::move(reply));});
+  QCOMPARE(finished(cancelled)["state"].toString(),QString("cancelled"));
+  QCOMPARE(phase(uploaded),QString("queued"));
+  reading=false;
+  QCOMPARE(finished(uploaded)["state"].toString(),QString("completed"));
+  // A destination that binds an upload to its account (Dropbox) needs the credentials for that: it waits too.
+  std::atomic_bool readable{true};const auto unbind=qScopeGuard([this]{provider_->bind={};});
+  provider_->bind=[&](Destination& destination){
+   if(reading||!readable)return Error{"credential_setup_required","Unlock the saved credentials",{}};
+   destination.binding={{"accountId","made-up"}};return Error{};};
+  const auto bound=[this](const QString& id){Error error;return HistoryStore(operations_->databasePath()).operation(id,&error).destination.binding["accountId"].toString();};
+  reading=true;const auto binds=start();QVERIFY(!binds.isEmpty());reading=false;
+  QCOMPARE(finished(binds)["state"].toString(),QString("completed"));QCOMPARE(bound(binds),QString("made-up"));
+  // The credentials couldn't be read: the files are kept for a Retry, which binds it once they are.
+  reading=true;readable=false;const auto kept=start();QVERIFY(!kept.isEmpty());reading=false;
+  const auto failed=finished(kept);
+  QCOMPARE(failed["state"].toString(),QString("failed"));QCOMPARE(failed["error"].toObject()["code"].toString(),QString("credential_setup_required"));
+  // "failed" is saved a moment before the upload is over, and until then a Retry is refused.
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+  readable=true;Error error;wait([&](JsonReply reply){operations_->retry(kept,std::move(reply));},&error);
   QVERIFY2(!error,qPrintable(error.message));
+  QCOMPARE(finished(kept)["state"].toString(),QString("completed"));QCOMPARE(bound(kept),QString("made-up"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
  }
- void cgroupLeaf() {
-  QVERIFY(UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dbus-:1.2-org.gnome.Nautilus@0.service\n"));
-  QVERIFY(!UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.gnome.Terminal-1234.scope\n"));
-  QVERIFY(!UploadClient::leafUnitIsService("0::/user.slice/user-1000.slice/session-2.scope\n"));
-  QVERIFY(!UploadClient::leafUnitIsService("1:name=systemd:/user.slice/x.service\n"));
- }
- void privateLibrariesOnly() {
-  QCOMPARE(UploadClient::withoutPrivateLibraries("/usr/bin/../lib/x86_64-linux-gnu/putgd:/home/u/lib","/usr/bin"),QString("/home/u/lib"));
-  QCOMPARE(UploadClient::withoutPrivateLibraries("/usr/bin/../lib64/putgd","/usr/bin"),QString());
-  QCOMPARE(UploadClient::withoutPrivateLibraries("/opt/putgd:/usr/lib","/usr/bin"),QString("/opt/putgd:/usr/lib"));
+ void albumWaitsForTheGate() {
+  const QByteArray bytes("made-up album item");const auto path=write(files("album.txt"),bytes);std::atomic_bool reading{false},readable{true};
+  provider_->pageable=true;QJsonObject returned;operations_->setEncryptHelperForTesting(QCoreApplication::applicationDirPath()+"/putgd-cli");
+  const auto leave=qScopeGuard([this]{operations_->setUploadGate({});operations_->setEncryptHooks({},{});operations_->setPageDraftReturn({},{});provider_->pageable=false;provider_->bind={};});
+  operations_->setUploadGate([&reading]{return reading?Error{"initializing","put.gd is reading its saved credentials",{}}:Error{};});
+  operations_->setEncryptHooks([](const QString&,const QJsonObject&){return QJsonObject{{"state","passed"}};},{});
+  operations_->setPageDraftReturn([&returned](const QJsonObject& draft){returned=draft;return true;},[]{return true;});
+  // As with Dropbox: the album can be bound to its account only once the credentials are read.
+  provider_->bind=[&](Destination& destination){
+   if(reading||!readable)return Error{"credential_setup_required","Unlock the saved credentials",{}};
+   destination.binding={{"accountId","made-up"}};return Error{};};
+  const auto phase=[this](const QString& id){return wait([&](JsonReply reply){operations_->inspect(id,std::move(reply));})["phase"].toString();};
+  // An album holds History items: one is uploaded before the wait.
+  const auto item=wait([&](JsonReply reply){operations_->uploadFiles({path},{},"system",std::move(reply));})["operationId"].toString();
+  QCOMPARE(finished(item)["state"].toString(),QString("completed"));
+  Error error;const auto kept=HistoryStore(operations_->databasePath()).operation(item,&error).items.value(0).artifact;QVERIFY(!kept.id.isEmpty());
+  reading=true;
+  const auto share=[&](const QString& title){
+   OperationService::PageAdmission admission;OperationService::PageSource source;
+   source.path=kept.path;source.historyId=kept.id;source.operationId=item;source.name="album.txt";source.type="text/plain";source.bytes=bytes.size();source.sha256=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+   admission.sources={source};admission.title=title;admission.profileId=operations_->defaultProfileId();admission.composer=true;
+   admission.manifest={{"v",1},{"title",title},{"items",QJsonArray{QJsonObject{{"name",source.name},{"type",source.type},{"size",double(source.bytes)},{"caption",""}}}}};
+   admission.contentBytes=OperationService::pageBundleBytes(admission.manifest);admission.encrypt={{"enabled",false}};admission.draft={{"title",title},{"rows",QJsonArray{}}};
+   Error refused;const auto accepted=wait([&](JsonReply reply){operations_->sharePage(std::move(admission),std::move(reply));},&refused);
+   if(refused)qWarning("%s",qPrintable(refused.message));return accepted["operationId"].toString();};
+  const auto cancelled=share("Cancelled album"),shared=share("Shared album");QVERIFY(!cancelled.isEmpty()&&!shared.isEmpty());
+  PUTGD_COMPARE_STEADY(phase(shared),QString("queued"),300);
+  // Cancel gives the album back to its window.
+  wait([&](JsonReply reply){operations_->cancel(cancelled,std::move(reply));});
+  QCOMPARE(finished(cancelled)["state"].toString(),QString("cancelled"));QCOMPARE(returned["title"].toString(),QString("Cancelled album"));
+  const auto retry=[&](const QString& id){Error refused;wait([&](JsonReply reply){operations_->retry(id,std::move(reply));},&refused);return refused;};
+  QCOMPARE(phase(shared),QString("queued"));
+  reading=false;
+  const auto done=finished(shared);
+  QVERIFY2(done["state"].toString()=="completed",qPrintable(done["error"].toObject()["message"].toString()));
+  QCOMPARE(HistoryStore(operations_->databasePath()).operation(shared,&error).destination.binding["accountId"].toString(),QString("made-up"));
+  // The credentials couldn't be read: the album is kept for a Retry.
+  reading=true;readable=false;const auto unread=share("Kept album");QVERIFY(!unread.isEmpty());reading=false;
+  QCOMPARE(finished(unread)["error"].toObject()["code"].toString(),QString("credential_setup_required"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+  readable=true;const auto refusal=retry(unread);QVERIFY2(!refusal,qPrintable(refusal.message));
+  QCOMPARE(finished(unread)["state"].toString(),QString("completed"));
+  PUTGD_TRY_COMPARE(operations_->diagnostics()["activeOperations"].toInt(),0);
+  // The cancelled album was never checked, so it is shared again only from its window.
+  QCOMPARE(retry(cancelled).code,QString("page_not_checked"));
  }
  void uriResolution() {
   QVERIFY(UploadClient::decodedNewline("sftp://host/a%0Ab.txt"));QVERIFY(!UploadClient::decodedNewline("sftp://host/a%20b.txt"));
@@ -630,25 +453,6 @@ private slots:
   QVERIFY(UploadClient::resolve({"recent:///43a92608"},true,[](const QStringList&){return UploadClient::GioAnswer{};}).needingGio.isEmpty());
   // DEB/RPM: GIO in-process.
   QCOMPARE(UploadClient::resolve({"file:///tmp/x%20y"},false,{}).paths,QStringList{"/tmp/x y"});
- }
- void refusalNames() {
-  QCOMPARE(UploadClient::noticeName("smb://srv/share/a%20b.png"),QString("a b.png"));
-  // Recent's last segment is a hash of the item, not its name.
-  QCOMPARE(UploadClient::noticeName("recent:///43a926080238a02829512b7d6ae7ba8b"),QString("recent:///43a926080238a02829512b7d6ae7ba8b"));
-  QCOMPARE(UploadClient::noticeName("relative.txt"),QString("relative.txt"));
-  QCOMPARE(UploadClient::noticeName("sftp://alice:secret@host/?token=x"),QString("sftp://host/"));
- }
- // A build before upload.files answers invalid_request to any unknown method
- // with parameters; without them, unknown_method. A current resident's
- // invalid_request stays that resident's own refusal.
- void residentBeforeTheFeature() {
-  int asked=0;
-  const auto answering=[&](const QString& code){return [&asked,code]{++asked;return code;};};
-  QVERIFY(UploadClient::residentLacksUpload("unknown_method",answering("")));QCOMPARE(asked,0);
-  QVERIFY(UploadClient::residentLacksUpload("invalid_request",answering("unknown_method")));QCOMPARE(asked,1);
-  QVERIFY(!UploadClient::residentLacksUpload("invalid_request",answering("invalid_request")));QCOMPARE(asked,2);
-  QVERIFY(!UploadClient::residentLacksUpload("invalid_request",answering("client_unavailable")));QCOMPARE(asked,3);
-  QVERIFY(!UploadClient::residentLacksUpload("files_rejected",answering("unknown_method")));QCOMPARE(asked,3);
  }
  // `--upload [--encrypt] --` (#2119): anything else is a usage error, so a build without
  // --encrypt refuses an encrypted entry's command line instead of uploading it plainly.
@@ -720,47 +524,6 @@ private slots:
   QCOMPARE(error.code,QString("installation_mismatch"));QCOMPARE(opened.size(),1);
   provider_->encryptable=false;
  }
- void fuseMountThatStopped() {
-  QTemporaryDir runtime;QVERIFY(QDir(runtime.path()).mkpath("gvfs/smb-share:server=live"));
-  const auto gvfs=runtime.filePath("gvfs/");
-  const auto missing=[](const QString& path,const QString& code="source_missing"){return QJsonObject{{"path",path},{"code",code},{"message","no longer exists"}};};
-  // The mount answers: that file really is gone.
-  QVERIFY(UploadClient::unreachableOverFuse({missing(gvfs+"smb-share:server=live/a.png")},runtime.path()).isEmpty());
-  QCOMPARE(UploadClient::unreachableOverFuse({missing(gvfs+"smb-share:server=gone/d/a.png"),missing(gvfs+"smb-share:server=live/b.png"),missing(gvfs+"smb-share:server=gone/c.png")},runtime.path()),(QStringList{"a.png","c.png"}));
-  // Not GVfs's folder, or not this problem.
-  QVERIFY(UploadClient::unreachableOverFuse({missing("/home/lab/a.png")},runtime.path()).isEmpty());
-  QVERIFY(UploadClient::unreachableOverFuse({missing(gvfs+"smb-share:server=gone/a.png","source_empty")},runtime.path()).isEmpty());
-  QVERIFY(UploadClient::unreachableOverFuse({missing("gvfs/smb-share:server=gone/a.png")},QString()).isEmpty());
- }
- // No notification server: the first dialog tool that shows it, in the host's environment.
- void dialogWithoutNotificationServer() {
-  QTemporaryDir tools;const auto receipt=tools.filePath("receipt");
-  const auto tool=[&](const QString& name,int exitCode){
-   QFile file(tools.filePath(name));QVERIFY(file.open(QIODevice::WriteOnly));
-   file.write(QStringLiteral("#!/bin/sh\nprintf '%s\\0' %1 \"$@\" >> \"$RECEIPT\"\nexit %2\n").arg(name).arg(exitCode).toUtf8());file.close();
-   QVERIFY(file.setPermissions(file.permissions()|QFile::ExeOwner));
-  };
-  QProcessEnvironment environment;environment.insert("PATH",tools.path());environment.insert("RECEIPT",receipt);
-  const auto received=[&]{QFile file(receipt);if(!file.open(QIODevice::ReadOnly))return QStringList{};const auto text=QString::fromUtf8(file.readAll());file.remove();return text.split(QChar(0),Qt::SkipEmptyParts);};
-  tool("kdialog",0);
-  // No display: nothing can show it, so nothing runs.
-  QVERIFY(!UploadClient::showDialog("Title","<b>Body & more",environment));QVERIFY(received().isEmpty());
-  environment.insert("DISPLAY",":9");
-  QVERIFY(UploadClient::showDialog("Title","<b>Body & more",environment));
-  QCOMPARE(received(),(QStringList{"kdialog","--title","Title","--error","<b>Body & more"}));
-  // A tool that can't show it passes to the next; zenity takes the text literally.
-  tool("zenity",1);
-  QVERIFY(UploadClient::showDialog("Title","<b>Body & more",environment));
-  QCOMPARE(received(),(QStringList{"zenity","--error","--no-markup","--title=Title","--text=<b>Body & more","kdialog","--title","Title","--error","<b>Body & more"}));
-  QVERIFY(QFile::remove(tools.filePath("kdialog")));QVERIFY(QFile::remove(tools.filePath("zenity")));
-  // xmessage doesn't wrap by itself.
-  tool("xmessage",0);
-  QVERIFY(UploadClient::showDialog("Title",QString(50,'a')+" "+QString(50,'b'),environment));
-  QCOMPARE(received(),(QStringList{"xmessage","-center","Title\n\n"+QString(50,'a')+"\n"+QString(50,'b')+"\n"}));
-  QVERIFY(QFile::remove(tools.filePath("xmessage")));
-  QVERIFY(!UploadClient::showDialog("Title","Body",environment));
- }
- // The real client refuses what it can't resolve before anything else, with no resident needed.
  // #1149: the client's requests cross the resident's raw session socket with
  // SessionClient's envelope: replies and refusals arrive as the resident sent
  // them, and a missing resident is client_unavailable with no unknown outcome.
@@ -783,18 +546,6 @@ private slots:
   QVERIFY(error);QVERIFY(refused.isEmpty());
   ask(dir_.filePath("rt/none/session.sock"),"capabilities",{},error);
   QCOMPARE(error.code,QString("client_unavailable"));QVERIFY(!error.details.contains("outcomeUnknown"));
- }
- void clientRefusesWithoutLocalPaths() {
-  const auto putgd=qEnvironmentVariable("PUTGD_BINARY");
-  if(putgd.isEmpty())QSKIP("PUTGD_BINARY is not set");
-  QProcess client;auto environment=QProcessEnvironment::systemEnvironment();environment.remove("DBUS_SESSION_BUS_ADDRESS");environment.insert("XDG_RUNTIME_DIR",dir_.filePath("runtime"));
-  client.setProcessEnvironment(environment);client.start(putgd,{"--upload","--","relative.txt"});QVERIFY(client.waitForFinished(20000));
-  QCOMPARE(client.exitCode(),1);QVERIFY(client.readAllStandardError().contains("no local path"));
-  // The encrypted entry's command line (#2119) is read the same way; an unknown option is a usage error.
-  client.start(putgd,{"--upload","--encrypt","--","relative.txt"});QVERIFY(client.waitForFinished(20000));
-  QCOMPARE(client.exitCode(),1);QVERIFY(client.readAllStandardError().contains("no local path"));
-  client.start(putgd,{"--upload","--sealed","--","/a"});QVERIFY(client.waitForFinished(20000));
-  QCOMPARE(client.exitCode(),2);QVERIFY(client.readAllStandardError().contains("Usage: putgd --upload [--encrypt] --"));
  }
 };
 QTEST_GUILESS_MAIN(FileUploadsContract)

@@ -3,7 +3,6 @@
 #include <QQueue>
 #include <QDeadlineTimer>
 #include <climits>
-#ifdef Q_OS_LINUX
 #include <QSocketNotifier>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -13,10 +12,6 @@
 #include <cerrno>
 #include <cstring>
 #include <algorithm>
-#else
-#include <QLocalServer>
-#include <QLocalSocket>
-#endif
 namespace putgd {
 namespace {
 constexpr int activationDeadlineMs=15000;
@@ -35,7 +30,6 @@ void incompleteFrame(QByteArray& response,QString& errorCode,const QDeadlineTime
  }
 }
 }
-#ifdef Q_OS_LINUX
 namespace {
 bool waitSocket(int fd,short events,QDeadlineTimer& deadline) {
  for(;;) {
@@ -129,11 +123,12 @@ LocalActivation activateLocalSession(const QString& path,const QByteArray& reque
  ::close(fd);
  return result;
 }
-LocalExchange exchangeLocalSession(const QString& path,const QByteArray& request,int deadlineMs,qsizetype maximumResponse) {
+LocalExchange exchangeLocalSession(const QString& path,const QByteArray& request,int deadlineMs,qsizetype maximumResponse,const std::function<bool(const LocalPeer&)>& admit) {
  QDeadlineTimer deadline(deadlineMs);
  LocalSessionState state;
  const int fd=connectSocket(path,deadlineMs,state);
  if(fd<0)return {};
+ if(admit&&!admit(peerOf(fd))){::close(fd);return {};}
  LocalExchange result;result.connected=true;
  exchange(fd,request,deadline,maximumResponse,result.sent,result.response,result.errorCode);
  ::close(fd);
@@ -269,64 +264,8 @@ bool LocalIpcServer::listen(const QString& path) {
  connect(state_->notifier,&QSocketNotifier::activated,this,[this]{state_->accept();});
  return true;
 }
+void LocalIpcServer::setAccepting(bool enabled){if(state_->notifier)state_->notifier->setEnabled(enabled);}
 QString LocalIpcServer::fullServerName()const{return state_->path;}
 LocalIpcConnection* LocalIpcServer::nextPendingConnection(){return state_->pending.isEmpty()?nullptr:state_->pending.dequeue();}
 bool LocalIpcServer::removeServer(const QString& path){return ::unlink(QFile::encodeName(path).constData())==0;}
-#else
-LocalSessionState probeLocalSession(const QString& path,int timeoutMs) {
- QLocalSocket socket;socket.connectToServer(path);if(socket.waitForConnected(timeoutMs))return LocalSessionState::Connected;
- return socket.error()==QLocalSocket::ServerNotFoundError||socket.error()==QLocalSocket::ConnectionRefusedError?LocalSessionState::Absent:LocalSessionState::Unavailable;
-}
-quint64 processStartTime(qint64) {return 0;}
-namespace {
-void exchange(QLocalSocket& socket,const QByteArray& request,QDeadlineTimer& deadline,qsizetype limit,bool& sent,QByteArray& response,QString& errorCode) {
- bool written=socket.write(request)==request.size();
- while(written&&socket.bytesToWrite()>0&&!deadline.hasExpired())written=socket.waitForBytesWritten(int(deadline.remainingTime()));
- sent=written&&socket.bytesToWrite()==0;
- if(sent) {
-  while(!deadline.hasExpired()) {
-   response+=socket.read(limit+1-response.size());
-   if(frameComplete(response,errorCode,limit))break;
-   if(socket.state()==QLocalSocket::UnconnectedState||!socket.waitForReadyRead(int(deadline.remainingTime())))break;
-  }
- }
- incompleteFrame(response,errorCode,deadline);
-}
-}
-LocalActivation activateLocalSession(const QString& path,const QByteArray& request,const std::function<bool(const LocalPeer&)>& admit) {
- QDeadlineTimer deadline(activationDeadlineMs);
- QLocalSocket socket;socket.setReadBufferSize(maximumActivationResponse+1);socket.connectToServer(path);
- if(!socket.waitForConnected(200))return {};
- LocalActivation result;result.connected=true;result.peer.connected=true;
- if(admit&&!admit(result.peer)){result.refused=true;return result;}
- if(request.isEmpty())return result;
- bool sent=false;exchange(socket,request,deadline,maximumActivationResponse,sent,result.response,result.errorCode);
- return result;
-}
-LocalExchange exchangeLocalSession(const QString& path,const QByteArray& request,int deadlineMs,qsizetype maximumResponse) {
- QDeadlineTimer deadline(deadlineMs);
- QLocalSocket socket;socket.setReadBufferSize(maximumResponse+1);socket.connectToServer(path);
- if(!socket.waitForConnected(deadlineMs))return {};
- LocalExchange result;result.connected=true;
- exchange(socket,request,deadline,maximumResponse,result.sent,result.response,result.errorCode);
- return result;
-}
-struct LocalIpcConnection::State {QLocalSocket* socket;explicit State(QLocalSocket* value):socket(value){}};
-LocalIpcConnection::LocalIpcConnection(qintptr handle,QObject* parent):QObject(parent),state_(std::make_unique<State>(reinterpret_cast<QLocalSocket*>(handle))) {
- state_->socket->setParent(this);connect(state_->socket,&QLocalSocket::readyRead,this,&LocalIpcConnection::readyRead);connect(state_->socket,&QLocalSocket::disconnected,this,&LocalIpcConnection::disconnected);
-}
-LocalIpcConnection::~LocalIpcConnection()=default;
-void LocalIpcConnection::setReadBufferSize(qsizetype size){state_->socket->setReadBufferSize(size);}
-QByteArray LocalIpcConnection::readAll(){return state_->socket->readAll();}
-void LocalIpcConnection::stopReading(){QObject::disconnect(state_->socket,&QLocalSocket::readyRead,this,&LocalIpcConnection::readyRead);}
-void LocalIpcConnection::sendAndClose(QByteArray bytes){state_->socket->write(bytes);state_->socket->disconnectFromServer();}
-void LocalIpcConnection::disconnectFromServer(){state_->socket->disconnectFromServer();}
-struct LocalIpcServer::State {QLocalServer server;};
-LocalIpcServer::LocalIpcServer(QObject* parent):QObject(parent),state_(std::make_unique<State>()) {state_->server.setSocketOptions(QLocalServer::UserAccessOption);connect(&state_->server,&QLocalServer::newConnection,this,&LocalIpcServer::newConnection);}
-LocalIpcServer::~LocalIpcServer()=default;
-bool LocalIpcServer::listen(const QString& path){return state_->server.listen(path);}
-QString LocalIpcServer::fullServerName()const{return state_->server.fullServerName();}
-LocalIpcConnection* LocalIpcServer::nextPendingConnection(){auto* socket=state_->server.nextPendingConnection();return socket?new LocalIpcConnection(reinterpret_cast<qintptr>(socket),this):nullptr;}
-bool LocalIpcServer::removeServer(const QString& path){return QLocalServer::removeServer(path);}
-#endif
 }

@@ -1,12 +1,8 @@
 #include "fixtures/U2Fixtures.h"
 #include "app/LocalServer.h"
 #include "app/SetupService.h"
-#include "app/DestinationStatus.h"
-#include "core/DestinationCheck.h"
-#include "core/BuildInfo.h"
-#include <QLocalSocket>
-#include <QElapsedTimer>
 #include <QSignalSpy>
+#include <tuple>
 #include "fixtures/Waits.h"
 using namespace putgd;
 using namespace putgd::test;
@@ -32,13 +28,6 @@ class UiEndpointsTest : public QObject {
  };
  static void request(LocalServer& server,const QString& method,const QJsonObject& params,JsonReply reply) {
   server.dispatch({{"schemaVersion",1},{"requestId","ui-endpoint-test"},{"session",server.socketPath()},{"method",method},{"params",params}},std::move(reply));
- }
- static QJsonObject wire(LocalServer& server,const QString& method,const QJsonObject& params) {
-  QLocalSocket socket;socket.connectToServer(server.socketPath());if(!socket.waitForConnected(1000))return {};
-  socket.write(QJsonDocument(QJsonObject{{"schemaVersion",1},{"requestId","wire-setup-test"},{"session",server.socketPath()},{"method",method},{"params",params}}).toJson(QJsonDocument::Compact)+'\n');
-  QElapsedTimer timer;timer.start();QByteArray response;
-  while(timer.elapsed()<putgd::test::scaled(3000)&&!response.contains('\n')){QCoreApplication::processEvents();response+=socket.readAll();putgd::test::settle(1);}
-  return QJsonDocument::fromJson(response).object();
  }
 private slots:
  void previewRequestsRequireExplicitConsent(){
@@ -133,6 +122,189 @@ private slots:
   };
   Error error;for(const auto& [method,params]:invalid){request(f.server,method,params,[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("invalid_request"));}
   setup.reset();request(f.server,"setup.inspect",{{"id","missing"}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("setup_unavailable"));
+ }
+ void emptyCredentialFieldsAreRejectedBeforeStartingAStoreJob() {
+  struct StoreProbe final:CredentialStore {
+   int saves=0;
+   void save(const QString&,const QJsonObject&,Credentials,std::function<void(Error)> done) override {
+    ++saves;done({});
+   }
+  } credentials;
+  Fixture f;
+  auto doc=Settings::developmentTemplate();
+  auto profile=doc["profiles"].toArray().first().toObject();
+  profile["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};
+  QJsonArray profiles{profile};
+  for(const auto* provider:{"cloudflare-r2","backblaze-b2","nextcloud","webdav"}) {
+   auto other=profile;
+   other["id"]=provider;
+   other["provider"]=provider;
+   other["settings"]=QJsonObject{};
+   profiles.append(other);
+  }
+  doc["profiles"]=profiles;
+  SettingsService settings(f.root.filePath("destinations.json"),[](const QString&,const QJsonObject&){return Error{};});
+  QVERIFY(settings.save(doc,{}));
+  SetupService setup(settings,credentials,{});
+  QSignalSpy changed(&setup,&SetupService::changed);
+  const auto revision=settings.revision();
+  const auto s3=profile["id"].toString();
+  const QList<std::tuple<QString,QString,QString,QString>> cases{
+   {s3,{},{},"Enter the Access key ID and Secret access key."},
+   {s3,{},"synthetic-secret","Enter the Access key ID."},
+   {s3,"synthetic-access",{},"Enter the Secret access key."},
+   {"cloudflare-r2",{},"synthetic-secret","Enter the Access key ID."},
+   {"backblaze-b2",{},{},"Enter the Application key ID and Application key."},
+   {"nextcloud",{},"synthetic-password","Enter the Login name."},
+   {"webdav","synthetic-user",{},"Enter the Password."},
+  };
+  for(const auto& [id,access,secret,message]:cases) {
+   bool replied=false;
+   setup.start("storeCredentials",id,revision,{{"accessKey",access},{"secretKey",secret},{"sessionToken",QString()}},
+    [&](Error error,QJsonObject result){
+     replied=true;
+     QCOMPARE(error.code,QString("credential_fields_missing"));
+     QCOMPARE(error.message,message);
+     QVERIFY(!ErrorLog::userFacing(error));
+     QVERIFY(result.isEmpty());
+    });
+   QVERIFY(replied);
+  }
+  QCOMPARE(changed.count(),0);
+  QCOMPARE(credentials.saves,0);
+  QCOMPARE(settings.revision(),revision);
+ }
+ // #3125: an upload refused because the credentials are locked has no receipt. The Error log's Unlock saved
+ // credentials loads the ones of its destination, and its Retry upload then works. An uploaded file's entry still
+ // unlocks what the file's receipt names.
+ void errorLogUnlocksTheDestinationOfARefusedUpload() {
+  struct Keychain final:CredentialStore {
+   QStringList unlocked;
+   void unlock(const QString& profileId,const QJsonObject& reference,std::function<void(Error)> reply) override {unlocked<<profileId+' '+reference["reference"].toString();reply({});}
+  } credentials;
+  Fixture f;const auto provider=std::make_shared<OpaqueProvider>();f.providers.add("opaque",provider);
+  auto document=configuration(f.root.path());auto profile=document["profiles"].toArray().first().toObject();
+  profile["credentials"]=QJsonObject{{"mode","keychain"},{"reference","synthetic-entry"}};document["profiles"]=QJsonArray{profile};
+  QVERIFY(f.settings.save(document,f.settings.revision()));
+  PUTGD_TRY_VERIFY(f.operations.ready());
+  SetupService setup(f.settings,credentials,SetupService::DestinationTester{});f.server.setSetupService(&setup);
+  ErrorLog errors(f.operations);f.server.setErrorLog(&errors);
+
+  f.source.payload=textPayload();provider->failUpload=true;
+  provider->uploadError={"credential_setup_required","Unlock the saved credentials in Destinations.",{{"reason","unlock_required"}}};
+  f.operations.invoke("clipboard",[](Error error,QJsonObject){QVERIFY(!error);});
+  QJsonObject entry;bool listing=false;
+  const auto newest=[&](const QString& kind){
+   if(!listing){listing=true;request(f.server,"errors.list",{},[&](Error,QJsonObject page){listing=false;entry=page["entries"].toArray().first().toObject();});}
+   return entry["kind"]==kind;
+  };
+  PUTGD_TRY_VERIFY(newest("upload"));
+  QVERIFY(!entry["historyId"].toString().isEmpty());QVERIFY(entry["nextSteps"].toArray().contains("unlock_credentials"));
+  const auto upload=entry;
+  const auto act=[&](const QJsonObject& on,const QString& action,Error& error,QJsonObject& answer){
+   bool answered=false;request(f.server,"errors.act",{{"id",on["id"]},{"action",action}},[&](Error e,QJsonObject r){error=e;answer=r;answered=true;});
+   PUTGD_TRY_VERIFY(answered);
+  };
+  Error error;QJsonObject answer;act(upload,"unlock_credentials",error,answer);
+  QVERIFY2(!error,qPrintable(error.code));QCOMPARE(answer["method"].toString(),QString("setup.unlockCredentials"));
+  QCOMPARE(credentials.unlocked,QStringList{"test synthetic-entry"});
+  QJsonObject job;PUTGD_TRY_VERIFY((setup.inspect(answer["result"].toObject()["setupId"].toString(),[&](Error,QJsonObject r){job=r;}),job["state"]=="completed"));
+
+  provider->failUpload=false;act(upload,"retry",error,answer);QVERIFY2(!error,qPrintable(error.code));
+  PUTGD_TRY_VERIFY((newest("upload"),entry["resolved"].toBool()));
+
+  ErrorLog::Entry link;link.subject="share:synthetic";link.historyId=upload["historyId"].toString();link.profileId="test";
+  errors.record("share_link",{"credential_setup_required","Unlock the saved credentials in Destinations.",{}},link);
+  PUTGD_TRY_VERIFY(newest("share_link"));
+  act(entry,"unlock_credentials",error,answer);QCOMPARE(answer["method"].toString(),QString("history.unlockCredentials"));
+  f.operations.shutdown();
+ }
+ // #3845: Remove from History only is offered in the Error log only when the record
+ // can be forgotten, never touches the remote or local file, and resolves its entry.
+ void errorLogRemoveFromHistoryRespectsRetentionAndLeavesFilesAlone() {
+  Fixture f;
+  const auto provider=std::make_shared<OpaqueProvider>();f.providers.add("opaque",provider);
+  QVERIFY(f.saveProfiles());PUTGD_TRY_VERIFY(f.operations.ready());
+  ErrorLog errors(f.operations);f.server.setErrorLog(&errors);
+  QObject::connect(&f.history,&HistoryService::recordsForgotten,&errors,&ErrorLog::historyForgotten);
+
+  const auto localPath=f.root.filePath("saved-copy.png");
+  {QFile local(localPath);QVERIFY(local.open(QIODevice::WriteOnly));local.write("local-copy-bytes");}
+  const auto saveUpload=[&](const QString& opId,const QString& historyId,const QString& name){
+   Operation op;op.id=opId;op.action="clipboard";op.created="2026-12-24T08:00:00.000Z";
+   op.restore(OperationState::Completed);op.settings=f.settings.snapshot();
+   OperationItem item;item.artifact.id=historyId;item.artifact.name=name;item.uploadStatus="uploaded";
+   item.local.status="saved";item.local.path=localPath;
+   item.receipt.destination={"opaque","test","r1",{{"workspace","fixture-workspace"}},{{"mode","session"},{"reference",QJsonValue::Null}}};
+   item.receipt.objectReference={{"schemaVersion",1},{"key",name}};item.receipt.publicationId="pub-"+historyId;item.receipt.directUrl="https://example.invalid/"+name;
+   op.items={item};
+   HistoryStore store(f.operations.databasePath());QVERIFY(!store.saveOperation(op));
+  };
+  saveUpload("op-free","item-free","free.png");
+  saveUpload("op-kept","item-kept","kept.png");
+  {
+   HistoryStore store(f.operations.databasePath());
+   QVERIFY(!store.saveDeletion({{"id","del-1"},{"state","completed"},{"items",QJsonArray{
+    QJsonObject{{"historyId","item-free"},{"status","failed"},{"progress",QJsonObject{{"schemaVersion",1},{"target",QJsonObject{}}}}},
+    QJsonObject{{"historyId","item-kept"},{"status","failed"},{"progress",QJsonObject{{"schemaVersion",1},{"phase","delete_intent"}}}}
+   }}}));
+  }
+  // Remove the destination from Settings.
+  auto doc=f.settings.document();doc["profiles"]=QJsonArray{};QVERIFY(f.settings.save(doc,f.settings.revision()));
+  for(const auto* id:{"item-free","item-kept"}){
+   ErrorLog::Entry ctx;ctx.subject=QString("deletion:")+id;ctx.historyId=id;ctx.itemId=id;ctx.deletionId="del-1";ctx.profileId="test";ctx.provider="opaque";
+   errors.record("deletion",{"destination_removed","This file's destination was removed, so put.gd can't delete it there.",{{"historyId",id}}},ctx);
+  }
+  QJsonObject freeEntry,keptEntry;bool listing=false;
+  PUTGD_TRY_VERIFY([&]{
+   if(!listing){listing=true;request(f.server,"errors.list",{},[&](Error,QJsonObject page){
+    listing=false;freeEntry={};keptEntry={};
+    for(const auto& v:page["entries"].toArray()){
+     const auto e=v.toObject();
+     if(e["historyId"]=="item-free")freeEntry=e;
+     if(e["historyId"]=="item-kept")keptEntry=e;
+    }
+   });}
+   return !freeEntry.isEmpty()&&!keptEntry.isEmpty();
+  }());
+  QVERIFY(freeEntry["nextSteps"].toArray().contains(QJsonValue("remove_from_history")));
+  QVERIFY(!keptEntry["nextSteps"].toArray().contains(QJsonValue("remove_from_history")));
+
+  // Acting on the retained entry refuses remove_from_history.
+  Error err;QJsonObject ans;bool done=false;
+  request(f.server,"errors.act",{{"id",keptEntry["id"]},{"action","remove_from_history"}},[&](Error e,QJsonObject r){err=e;ans=r;done=true;});
+  PUTGD_TRY_VERIFY(done);
+  QCOMPARE(err.code,QString("error_action_unavailable"));
+
+  // Acting on the forgettable entry removes only the History record, leaves remote and local files untouched, and resolves the error.
+  err={};ans={};done=false;
+  request(f.server,"errors.act",{{"id",freeEntry["id"]},{"action","remove_from_history"}},[&](Error e,QJsonObject r){err=e;ans=r;done=true;});
+  PUTGD_TRY_VERIFY(done);
+  QVERIFY2(!err,qPrintable(err.code+": "+err.message));
+  QCOMPARE(provider->deletes.load(),0);
+  QVERIFY(QFile::exists(localPath));
+  {HistoryStore store(f.operations.databasePath());QVERIFY(store.detail("item-free").isEmpty());QVERIFY(!store.detail("item-kept").isEmpty());}
+  PUTGD_TRY_VERIFY([&]{
+   if(!listing){listing=true;request(f.server,"errors.inspect",{{"id",freeEntry["id"]}},[&](Error,QJsonObject e){listing=false;freeEntry=e;});}
+   return freeEntry["resolved"].toBool();
+  }());
+  f.operations.shutdown();
+ }
+ void quittingCancelsOnlyTheShortenerCheck() {
+  Fixture f;QVERIFY(f.saveProfiles());CredentialStore credentials;
+  std::shared_ptr<std::atomic_bool> check,other;
+  {
+   SetupService setup(f.settings,credentials,[](const QString&,const QJsonObject&,auto){});
+   const auto accepted=[](Error e,QJsonObject){QVERIFY(!e);};
+   setup.start("testDestination","test",f.settings.revision(),{},accepted);
+   other=setup.cancellation("test","testDestination");
+   // No key means no network request. Completion is queued to this thread.
+   const QJsonObject def{{"id","demo"},{"label","Demo"},{"service","shlink"},{"baseUrl","http://127.0.0.1"}};
+   setup.start("testShortener","demo",f.settings.revision(),{{"definition",def}},accepted);
+   check=setup.cancellation("demo","testShortener");
+   QVERIFY(!check->load());
+  }
+  QVERIFY(check->load());QVERIFY(!other->load());
  }
 };
 QTEST_GUILESS_MAIN(UiEndpointsTest)

@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from urllib.parse import quote, unquote, urlsplit
 
+import asset_upload
 from audit_native import sha256
 from github_api import full_sha, remote_tag_commit, tag_exists
 import repository_names
@@ -141,6 +142,10 @@ def publish(api, delivery, release, directory):
                 or sha256(path) != item['sha256']):
             raise ValueError('Local source asset differs from collected bytes')
     if not tag_exists(api, tag):
+        # Nightly reserved both tags in plan, before the branch could move.
+        # Only stable builds still create their source tag during staging.
+        if release.get('channel') != 'stable':
+            raise ValueError('Missing planned source tag: ' + tag)
         api.json('git/refs', method='POST', data={'ref': 'refs/tags/' + tag, 'sha': release['gitCommit']})
     if remote_tag_commit(api, tag) != release['gitCommit']:
         raise ValueError('Immutable source tag identifies another commit')
@@ -161,12 +166,13 @@ def publish(api, delivery, release, directory):
     if metadata.get('prerelease') is not True:
         raise ValueError('Source release must remain separate from stable installers')
     public = metadata.get('draft') is False
+    if not public:
+        metadata = asset_upload.resume(api, metadata, expected)
     verify_metadata(api, metadata, expected, complete=public)
     if not public:
         missing = set(expected) - {a['name'] for a in metadata['assets']}
         if missing:
-            subprocess.run(['gh', 'release', 'upload', tag, '--repo', api.repository,
-                            *[str(directory / name) for name in sorted(missing)]], check=True, timeout=1800)
+            asset_upload.upload(api, metadata, [directory / name for name in sorted(missing)])
         metadata = api.json('releases/' + str(metadata['id']))
         if metadata.get('draft') is not True or metadata.get('prerelease') is not True:
             raise ValueError('Source release changed before publication')

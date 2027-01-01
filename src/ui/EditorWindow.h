@@ -17,8 +17,7 @@
 #include <QPointer>
 #include <QWidget>
 #include <functional>
-#include "putgd/strings/editor.h"
-class QTimer;class QCheckBox;class QThread;class QSplitter;class QVBoxLayout;class QScrollArea;class QLabel;class QPushButton;class QToolButton;class QComboBox;class QSlider;class QButtonGroup;class QFontComboBox;class QSpinBox;class QHBoxLayout;class QGridLayout;class QBoxLayout;class QDialog;
+class QFile;class QTimer;class QCheckBox;class QThread;class QSplitter;class QVBoxLayout;class QScrollArea;class QLabel;class QPushButton;class QToolButton;class QComboBox;class QSlider;class QButtonGroup;class QFontComboBox;class QSpinBox;class QHBoxLayout;class QGridLayout;class QBoxLayout;class QDialog;class QWindow;
 
 namespace putgd {
 class FileDialog;
@@ -26,9 +25,9 @@ class FileDialog;
 // read one result per recognition revision. The editor starts the putgd-ocr
 // helper as its own child through TextJob, on a worker thread that outlives it.
 //
-// What recognition reads is the source inside the crop with every Redact mark
+// Recognition reads the capture and inserted pictures inside the crop with Redact
 // applied as opaque black; arrows, text, blur and highlight are not part of it.
-// The revision changes only with a Redact mark or the crop (TextLayer::
+// The revision changes with pictures, Redact marks or the crop (TextLayer::
 // inputSignature). A new revision cancels a running job and discards its
 // result, the selection and the codes; a late result for an old revision is
 // rejected; and only while Copy text is the active tool does it start again.
@@ -38,12 +37,15 @@ class EditorTextRecognition final:public QObject {
 public:
  // How a job runs: TextJob in production, a fake in tests.
  using Runner=std::function<TextResult(QImage image,const textjob::Options&,Error&,TextJob::Cancel)>;
+ using SpellingRunner=std::function<TextJob::SpellingRead(QImage,const textjob::Options&,TextJob::Cancel,int timeoutMs)>;
  explicit EditorTextRecognition(editor::EditDocument&,QObject* parent=nullptr);
  ~EditorTextRecognition() override;
- void setRunner(Runner);
+ void setRunner(Runner,SpellingRunner={});
  void setLanguages(QStringList languages) {languages_=std::move(languages);}
  // Recognition engine selection (#2364): "tesseract" or "paddle" (default) + optional modelDirectory.
  void setEngine(QString engine,QString modelDirectory={}) {engine_=engine.isEmpty()?QStringLiteral("paddle"):std::move(engine);modelDirectory_=std::move(modelDirectory);}
+ // #3220: TextJob takes red spelling lines out of the copy that PaddleOCR reads.
+ bool readsWithoutSpellingLines() const {return engine_==QLatin1String("paddle");}
  // Test-only locale override (e.g. "de_DE") for Automatic language coverage tests (Sol S5).
  void setLocaleForTesting(QString locale) {localeOverride_=std::move(locale);}
  // Unhinged mode (#1937): recognition uses every CPU.
@@ -53,25 +55,26 @@ public:
  Error error() const {return error_;}
  // The identity of the current result; 0 without one. It changes with every result.
  quint64 identity() const {return layer_.identity();}
- // Counts every change to what recognition reads (a Redact mark or the crop), so a change that is undone is still a new revision.
+ // Counts every change to what recognition reads (a picture, a Redact mark or the crop), so a change that is undone is still a new revision.
  quint64 revision() const {return revision_;}
  editor::TextLayer& layer() {return layer_;}
  const editor::TextLayer& layer() const {return layer_;}
  // Every recognized word, unfiltered, with what touches a Redact mark dropped (Quick redact).
  const QList<editor::RecognizedWord>& candidates() const {return candidates_;}
- // #1941: the decoded codes whose content holds a secret (quickRedact::codeSecret), by kind and corners only,
- // read from the whole result before codes under a Redact mark are dropped from it: such a code can still
- // decode through its error correction. For Quick redact; the content itself is not kept here.
- struct SecretCode {QString kind;QPolygon quad;};
- const QList<SecretCode>& secretCodes() const {return secretCodes_;}
+ const QList<editor::RecognizedWord>& spellingEmails() const {return spellingEmails_;}
+ // #1941, #3777: all non-binary decoded codes from the current recognition result, read before codes
+ // under a Redact mark are dropped from the Copy text layer: such a code can still decode through its
+ // error correction. Kept in memory for Quick redact only; never saved, logged or sent to inspect().
+ struct DecodedCode {QString text;QPolygon quad;};
+ const QList<DecodedCode>& decodedCodes() const {return decodedCodes_;}
  bool truncated() const {return truncated_;}
  // Languages asked for that had no data (#1804: the sensitive text check reads that as unfinished).
  QStringList languagesSkipped() const {return languagesSkipped_;}
  // #2134: how the current result was read, for a false-alarm report: engine (name, version, scale, bands),
  // languages used and skipped, the script check, truncated, banded, timings and the crop's offset. No text.
  QJsonObject details() const {return details_;}
- // The Copy all text clipboard text: the words by line with each text code
- // on a line of its own (textjob::copyText's rule), rebuilt from what is left.
+ // The Copy all text clipboard text: what Copy text from region gives, with each text code on a line of
+ // its own (textjob::copyText's rule). When a Redact mark dropped a word, rebuilt from what is left.
  // withhold (#1941): a copy an agent asked for, a secret code's content replaced by quickRedact::withheldText.
  QString allText(bool withhold=false) const;
  // Recognizes the current revision unless it has a result or a job for it
@@ -93,23 +96,24 @@ public:
  static QUrl openableLink(const QString& content);
  // Code content as its row shows it: any unusual character escaped as \u{XXXX}.
  static QString shown(const QString& content);
- // The input of the current revision: the crop, with Redact marks black.
- static QImage input(const QImage& base,const QRect& crop,const QList<QRect>& redactions);
 signals:
  void changed();
 private:
  void run();
- void finished(quint64 revision,Error,std::shared_ptr<TextResult>,const QStringList& kinds);
+ void finished(quint64 revision,Error,std::shared_ptr<TextResult>,const QStringList& kinds,QList<editor::RecognizedWord> candidates,
+               QList<editor::RecognizedWord> spellingEmails);
  void fail(const Error&);
  editor::EditDocument& doc_;
  Runner runner_;
+ SpellingRunner spellingRunner_;
  QStringList languages_;
  QString engine_=QStringLiteral("paddle"),modelDirectory_,localeOverride_;
  bool allCores_=false;
  editor::TextLayer layer_;
  QList<editor::RecognizedWord> candidates_;
- QList<SecretCode> secretCodes_;
- QList<int> lineTops_;
+ QList<editor::RecognizedWord> spellingEmails_;
+ QList<DecodedCode> decodedCodes_;
+ QString text_;QList<int> lineTops_;QList<TextResult::Sides> lineSides_;  // text_: the result's own text, empty when the words left no longer make it up
  bool truncated_=false,active_=false,restart_=false;QStringList languagesSkipped_;
  QJsonValue detection_;  // #1981: the result's script check, null when it did not run
  QJsonObject details_;
@@ -145,7 +149,9 @@ public:
  void selectTool(editor::Tool);
  // Agent commands change the document directly; refresh selection, tiles and controls.
  void documentEdited();
- static QSize initialSize(const QSize& image,const QSize& availableScreen);
+ static QSize initialSize(const QSize& image,const QSize& availableScreen,int minimumWidth=900);
+ // Width in logical pixels needed to keep the folded toolbar on one row in the current font/scale.
+ int toolbarSingleRowWidth();
  // Custom colors picked in the editor, most recent first (#rrggbb). The host
  // seeds them from settings and reports them back when the editor closes.
  void setAnnotationDefaults(const QJsonObject& defaults){annotationDefaults_=defaults;}
@@ -154,9 +160,10 @@ public:
  // The output Upload uses, as the resident phrases it, shown in the footer.
  // `links`: whether the destination gives a link (commandtext::givesLinks); the mode comes from it.
  // The upload route as data: summary is what the bar says when nothing uploads; label is the destination's name and
- // sharingMode the route's ("private", another upload mode, or "local"/empty for no upload). Nothing is read from
- // the summary's words.
+ // sharingMode the route's ("private", another upload mode, "local" for the archive, "none" for no output enabled,
+ // or empty for a legacy upload route). Nothing is read from the summary's words.
  void setDestination(const QString& summary,const QString& label,const QString& sharingMode,bool links);
+ bool isLocalOnly() const {return localOnly_;}
  // #2079: the Encrypt toggle beside Upload: {available, on, reason?}. Empty: no toggle (no upload route).
  void setEncrypt(const QJsonObject& encrypt);
  // The toggle as a click sets it; refused while encrypting isn't available here.
@@ -211,10 +218,10 @@ public:
  // `stage` runs on the worker after encoding (the host writes and hashes the
  // staged file there); `done` gets the PNG, its size and stage's result.
  using ExportDone=std::function<void(const QByteArray& png,const QSize& size,const QString& staged)>;
- bool exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage={});
+ bool exportForCopy(ExportDone done,std::function<QString(const QByteArray&)> stage={},bool pin=false);
  bool copying() const {return copying_;}
- void showCopied();
- void showCopyFailed(const QString& reason);
+ void showCopied(bool pin=false);
+ void showCopyFailed(const QString& reason,bool pin=false);
  // Copy text (#1428): the tool's recognition and selection.
  EditorTextRecognition& text() {return *text_;}
  // The resident owns the clipboard: the host sends it the text and `done`
@@ -224,6 +231,9 @@ public:
  // Copy selection, Copy all text and a code's Copy and Open link, as the
  // panel's buttons. `done` gets {copyStatus, characters} or the launch result.
  using TextDone=std::function<void(Error,QJsonObject)>;
+ void insertImage(const QJsonObject& command,TextDone done={});
+ void layerReady(Error,const QString& path={},std::shared_ptr<QFile> staged={},const QString& hash={});
+ bool insertingImage() const {return inserting_;}
  // agent (#1941): asked for through a session command, so a code holding a secret is withheld: replaced in
  // the copied text, refused as a code of its own (code_withheld). A person's own copy keeps it.
  void copyRecognizedText(bool all,TextDone done={},bool agent=false);
@@ -246,6 +256,7 @@ public:
  // How long Quick redact's result waits for a drag in progress before it gives up and adds nothing; the agent
  // supervisor answers editor_timeout after about this long, so a late result must not add marks nobody asked for.
  void setQuickRedactGestureWaitMs(int ms){quickRedactGestureWaitMs_=ms;}
+ void setQuickRedactBudgetMs(int ms){quickRedactBudgetMs_=ms;}
  // The saved Quick redact words and patterns (Settings), from the bootstrap.
  void setRedactList(QStringList terms,QStringList patterns);
  // #1893: the look saved in Settings → Capture → Capture style, offered as Saved look when it
@@ -274,7 +285,9 @@ signals:
  void destinationChosen(const QString& profileId);
  void uploadRequested();
  void cancelRequested();
+ void pasteRequested();
  void copyRequested();
+ void pinRequested();
 protected:
  void closeEvent(QCloseEvent*) override;
  void showEvent(QShowEvent*) override;
@@ -298,6 +311,7 @@ private:
  void applyGeometry();
  QList<QWidget*> actionable() const;
  void syncStyle(bool applyToSelection);
+ void showSelectedStyle();
  QToolButton* makeSwatch(const QColor&);
  void useColor(const QColor&);
  void pickCustomColor();
@@ -309,6 +323,8 @@ private:
  QList<QToolButton*> swatches_,recentSwatches_;
  QJsonObject annotationDefaults_;
  QHash<int,editor::ToolStyle> sessionStyles_;
+ editor::ToolStyle defaultStyle_;
+ QColor defaultHighlightColor_=QColor(250,204,21);
  void showWidth(int pixels);
  void restoreDrawingStyle();
  QStringList recentColors_;
@@ -320,12 +336,14 @@ private:
  QToolButton* status_=nullptr;
  QToolButton *undo_=nullptr,*redo_=nullptr;
  QToolButton* savedMore_=nullptr;
+ QWidget* lensRow_=nullptr;
+ QComboBox* lensShape_=nullptr;
+ QSpinBox* lensZoom_=nullptr;
  QWidget *colorRow_=nullptr,*widthRow_=nullptr,*blurRow_=nullptr,*textRow_=nullptr,*cropRow_=nullptr,*blurStyleRow_=nullptr,*stepRow_=nullptr;
  QToolButton *blurStyle_=nullptr,*pixelateStyle_=nullptr;
  QLabel* stepLabel_=nullptr;QSpinBox* stepNumber_=nullptr;QPointer<QThread> copyThread_;bool syncingStep_=false;int stepPixels_=editor::defaultStepPixels;quint64 copyFeedback_=0;
  QComboBox* width_=nullptr;
  QSlider* strength_=nullptr;
- Ui::ElidedLabel* saveTarget_=nullptr;
  QSpinBox* strengthValue_=nullptr;
  Ui::ElidedLabel* toolTitle_=nullptr;
  QLabel *hint_=nullptr,*message_=nullptr,*toolHelp_=nullptr,*documentInfo_=nullptr;
@@ -333,10 +351,10 @@ private:
  QLabel *geometryTitle_=nullptr,*geometryLabels_[4]={};Ui::ElidedLabel *savedLabel_=nullptr,*saveError_=nullptr,*folderError_=nullptr;
  QSpinBox* geometry_[4]={};
  QToolButton* geometryDisclosure_=nullptr;
- QWidget *geometryFields_=nullptr,*geometryRow_=nullptr,*placeRow_=nullptr,*sizeLabels_=nullptr,*optionsRule_=nullptr;
+ QWidget *geometryFields_=nullptr,*geometryRow_=nullptr,*placeRow_=nullptr,*optionsRule_=nullptr;
  bool syncingGeometry_=false;
  Ui::WindowHeader* header_=nullptr;
- QPushButton *copyImage_=nullptr;QJsonObject lastCopy_;
+ QPushButton *pinImage_=nullptr,*copyImage_=nullptr;QJsonObject lastCopy_;
  QGridLayout* toolbarGrid_=nullptr;QBoxLayout *toolsLayout_=nullptr,*actionsLayout_=nullptr;QWidget* actionsSeparator_=nullptr;bool toolbarWrapped_=false;
  QPushButton* encrypt_=nullptr;QString encryptReason_;bool encryptAvailable_=false;bool encryptUnsupported_=false;
  void describeEncrypt();void showEncryptReason();
@@ -351,13 +369,14 @@ private:
  QString insteadProfile_;
  void refreshUploadRefusal();
  bool splitRefused(const UploadChoice&,qint64 bytes) const;
- Error ruleProblem(const UploadChoice&,qint64 bytes,const QString& subject=putgd::strings::editor::editor_window::file()) const;
+ Error ruleProblem(const UploadChoice&,qint64 bytes,const QString& subject) const;
  void refreshUploadChoice();
  QPushButton *upload_=nullptr,*save_=nullptr,*cancel_=nullptr,*place_=nullptr,*showFolder_=nullptr,*copyPath_=nullptr,*chooseAnother_=nullptr,*remove_=nullptr;
  QSplitter* splitter_=nullptr;int propertiesWidth_=240;
  QWidget *canvasViewport_=nullptr,*side_=nullptr,*document_=nullptr;QScrollArea* propertiesScroll_=nullptr;
  QVBoxLayout *properties_=nullptr;
  // Feedback overlays the canvas without changing its geometry or zoom.
+ void announceFeedback(const QString& text);
  Ui::Banner* saveFeedback_=nullptr;QTimer* saveFeedbackTimer_=nullptr;bool saveFeedbackVisible_=false;
  QWidget* notice_=nullptr;QGridLayout* footerGrid_=nullptr;
  QLabel* noticeText_=nullptr;QPushButton *keepEditing_=nullptr,*saveInstead_=nullptr;
@@ -368,7 +387,13 @@ private:
  // and the document generation the saved copy holds.
  QJsonObject lastSave_,lastShowInFolder_;QString lastCopiedPath_;quint64 savedGeneration_=0,folderRequest_=0;
  QColor annotationColor_=QColor(220,38,38),highlightColor_=QColor(250,204,21);
- bool closing_=false,busy_=false,shown_=false,savingCopy_=false,copying_=false;
+ bool canInsert() const;
+ void finishInsert(Error,const QImage& image={});
+ TextDone insertDone_;
+ QPointer<QThread> insertThread_;
+ bool inserting_=false;
+ bool closing_=false,busy_=false,shown_=false,savingCopy_=false,copying_=false,localOnly_=false,outputEnabled_=true;
+ QPointer<QWindow> screenHandle_;
  // Copy text: state, Copy selection and Copy all text, the note, codes, the cut line.
  EditorTextRecognition* text_=nullptr;TextCopier textCopier_;
  QWidget *copyTextRow_=nullptr,*codeList_=nullptr;QVBoxLayout* codeLayout_=nullptr;quint64 codesShown_=~quint64(0);
@@ -381,6 +406,6 @@ private:
  QWidget* quickRedactRow_=nullptr;QToolButton* quickRedact_=nullptr;QLabel* quickRedactResult_=nullptr;bool quickRedacting_=false;
  QuickRedactRun lastQuickRedact_;
  QPushButton* falseAlarm_=nullptr;QLabel* falseAlarmResult_=nullptr;bool falseAlarmOffered_=false;QString falseAlarmState_=QStringLiteral("none"),falseAlarmName_;QBoxLayout* quickRedactButtons_=nullptr;
- QStringList redactTerms_,redactPatterns_;int quickRedactGestureWaitMs_=textjob::maximumDeadlineMs;QAction *quickRedactList_=nullptr,*quickRedactRemove_=nullptr;QLabel* suggested_=nullptr;
+ QStringList redactTerms_,redactPatterns_;int quickRedactGestureWaitMs_=textjob::maximumDeadlineMs,quickRedactBudgetMs_=2000;QAction *quickRedactList_=nullptr,*quickRedactRemove_=nullptr;QLabel* suggested_=nullptr;
 };
 }

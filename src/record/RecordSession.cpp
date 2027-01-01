@@ -1,10 +1,13 @@
 #include "RecordSession.h"
+#include "core/FastPng.h"
+#include "core/SaveFile.h"
 #include <algorithm>
 #include <chrono>
 #include "EffectiveAudio.h"
+#include "ExportProcess.h"
 #include "DebugLog.h"
+#include "KdeRegionPlan.h"
 #include "MediaProbe.h"
-#include <QBuffer>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -19,7 +22,9 @@
 #include <QTimer>
 #include <cmath>
 #include <unistd.h>
+#include "platform/NativeSession.h"
 #include "putgd/strings/record.h"
+#include "ui/WindowActivation.h"
 #ifdef PUTGD_RECORD_LAYER_SHELL
 #include "platform/wayland/LayerShellRegionOverlay.h"
 #endif
@@ -66,7 +71,7 @@ QRect desktopRoot() {
 }
 }
 
-RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this), monitor_(this), levelTimer_(this), progress_(this), bounds_(this) {
+RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this), monitor_(this), levelTimer_(this), progress_(this), bounds_(this), emptyDrawing_(this) {
     // The meter beside the microphone toggle, about 12 times a second while an input is open.
     levelTimer_.setInterval(80);
     microphoneWatch_.setInterval(1000);
@@ -82,15 +87,8 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
     });
     progress_.setInterval(1000);
     connect(&progress_, &QTimer::timeout, this, &RecordSession::emitProgress);
-    connect(&pipeline_, &RecordingPipeline::failed, this, [this](Error error) {
-        enterPhase(HelperPhase::Failed);
-        progress_.stop();
-        closeMicrophone();
-        bounds_.hideAll();
-        if (bar_) bar_->hide();
-        releaseAcquisition();
-        emit event({{"event", "failed"}, {"error", error.toJson()}});
-    });
+    connect(&pipeline_, &RecordingPipeline::finishing, this, [this] { enterPhase(HelperPhase::Stopping); showBar("stopping"); });
+    connect(&pipeline_, &RecordingPipeline::failed, this, [this](const Error& error, qint64 retainedUs) { if (!targetClosed_) endedByError(error, retainedUs); });
     connect(&pipeline_, &RecordingPipeline::sourceLost, this, [this](Error error) { sourceLost(error); });
     // Written to the resident at once: the teardown that follows can stall this thread (#1994).
     connect(&pipeline_, &RecordingPipeline::sourceFailedAtStart, this, [this](const QString& failure, bool daemonGone) { emit event({{"event", "sourceTrouble"}, {"message", failure.left(512)}, {"daemonGone", daemonGone}}); });
@@ -101,6 +99,7 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
         else if (pipeline_.running() && !pipeline_.stopping()) endCapture(QStringLiteral("source_lost"));
     });
     connect(&mutter_, &MutterScreenCast::lost, this, [this] { targetLost(); });
+    connect(&portal_, &PortalScreenCast::lost, this, [this] { targetLost(); });
 #ifdef PUTGD_RECORD_KDE_SCREENCAST
     connect(&kde_, &KdeScreencast::lost, this, [this] { targetLost(); });
 #endif
@@ -110,6 +109,7 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
         showBar("stopping");
         pipeline_.stop([this, details](Error error, qint64 durationUs) {
             progress_.stop();
+            takePictureSize();
             closeMicrophone();
             bounds_.hideAll();
             if (bar_) { if (!error && durationUs > 0) bar_->setRetained(durationUs); bar_->hide(); }
@@ -140,9 +140,11 @@ RecordSession::RecordSession(QObject* parent) : QObject(parent), pipeline_(this)
     });
 }
 void RecordSession::targetLost() {
-    if (target_.kind != "window" || targetClosed_ || phase_ == HelperPhase::Cancelled) return;
+    // While the clip is being closed, whatever ended the capture says why.
+    if (targetClosed_ || phase_ == HelperPhase::Stopping || phase_ == HelperPhase::Cancelled || phase_ == HelperPhase::Recorded || phase_ == HelperPhase::Failed) return;
     targetClosed_ = true;
-    debugLog("window: the compositor ended the stream (the window closed)");
+    const bool isWindow = target_.kind == "window";
+    debugLog(isWindow ? "window: the compositor ended the stream (the window closed)" : "screencast: the desktop ended the stream");
 #ifdef PUTGD_RECORD_KDE_SCREENCAST
     kde_.close();  // the protocol's destructor for the stream KWin closed
 #endif
@@ -150,18 +152,51 @@ void RecordSession::targetLost() {
     if (phase_ != HelperPhase::Ready && phase_ != HelperPhase::Starting) return;
     // Ready, nothing recorded yet: nothing is left to record.
     cancelLocal();
-    emit event({{"event", "failed"}, {"error", Error{"recording_target_closed", putgd::strings::record::record_session::the_window_closed_before_recording(), {}}.toJson()}});
+    const QString message = isWindow
+        ? putgd::strings::record::record_session::the_window_closed_before_recording()
+        : putgd::strings::record::record_session::screen_sharing_stopped_before_recording();
+    emit event({{"event", "failed"}, {"error", Error{"recording_target_closed", message, {}}.toJson()}});
 }
 void RecordSession::sourceLost(const Error& error) {
     if (targetClosed_ || !pipeline_.running() || pipeline_.stopping()) return;
     QPointer<RecordSession> guard(this);
     QTimer::singleShot(sourceReopenDelayMs, this, [guard, error] {
         if (!guard || guard->targetClosed_ || !guard->pipeline_.running() || guard->pipeline_.stopping()) return;
+        if (guard->target_.kind != "window") {
+            // Not the desktop closing the stream: end with the real pipeline error.
+            guard->enterPhase(HelperPhase::Stopping);
+            guard->showBar("stopping");
+            guard->pipeline_.stop([guard, error](Error, qint64 durationUs) { if (guard) guard->endedByError(error, durationUs); });
+            return;
+        }
         if (guard->sourceReopens_ < sourceReopenLimit && guard->pipeline_.reopenSource()) { ++guard->sourceReopens_; return; }
         // The stream cannot be reopened: keep what was recorded.
         debugLog("window: the stream could not be reopened: " + error.message);
         guard->endCapture(QStringLiteral("source_lost"));
     });
+}
+// The capture failed (#4589). A clip that can be played opens in review with the reason; only without one is it a failure.
+void RecordSession::endedByError(Error error, qint64 retainedUs) {
+    progress_.stop();
+    takePictureSize();
+    closeMicrophone();
+    bounds_.hideAll();
+    if (bar_) bar_->hide();
+    releaseAcquisition();
+    QImage first;
+    if (retainedUs < 1 || !QFileInfo(workingClip_).isFile() || previewFrame(workingClip_, {}, config_, 0, 64, resolved_.canvas, first)) {
+        enterPhase(HelperPhase::Failed);
+        emit event({{"event", "failed"}, {"error", error.toJson()}});
+        return;
+    }
+    // The frames that were still in the failed element are not in the file. A file that could not be closed doesn't know its length.
+    qint64 written = 0;
+    QSize inClip;
+    durationUs_ = !probeClip(workingClip_, written, inClip) && written > 0 ? std::min(written, retainedUs) : retainedUs;
+    enterPhase(HelperPhase::Recorded);
+    noteCaptured();
+    openReview();
+    emit event({{"event", "stopped"}, {"durationUs", double(durationUs_)}, {"canvas", sizeJson(resolved_.canvas)}, {"audioEncoder", pipeline_.audioEncoder()}, {"audioSources", audioSources()}, {"reason", "error"}, {"stopDetails", QJsonObject{{"cause", error.toJson()}}}});
 }
 void RecordSession::endCapture(const QString& reason) {
     enterPhase(HelperPhase::Stopping);
@@ -170,6 +205,7 @@ void RecordSession::endCapture(const QString& reason) {
     pipeline_.stop([guard, reason](Error error, qint64 durationUs) {
         if (!guard) return;
         guard->progress_.stop();
+        guard->takePictureSize();
         guard->closeMicrophone();
         guard->bounds_.hideAll();
         if (guard->bar_) { if (!error && durationUs > 0) guard->bar_->setRetained(durationUs); guard->bar_->hide(); }
@@ -186,7 +222,9 @@ void RecordSession::endCapture(const QString& reason) {
 RecordSession::~RecordSession() {
     if (exportCancel_) exportCancel_->store(true);
     if (exportThread_) { exportThread_->wait(); delete exportThread_; }
-    pipeline_.cancel();
+    // Before the sources it reads from are gone. The clip stays: a helper also ends because put.gd crashed or the
+    // desktop session closed, and only put.gd knows whether it is saved (#4568). A cancel deletes it in cancelLocal().
+    pipeline_.cancel(false);
     delete review_;
     delete bar_;
     delete selection_;
@@ -227,6 +265,22 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
     if (command == "resume") { if (auto e = pipeline_.resume()) reply(e, {}); else { enterPhase(HelperPhase::Recording); showBar("recording"); emitProgress(); reply({}, pipeline_.status()); } return; }
     if (command == "stop") { stop(std::move(reply)); return; }
     if (command == "cancel") { cancelLocal(); reply({}, {}); return; }
+    if (command == "askDiscard") {
+        const auto token = params["activationToken"].toString();
+        if (phase_ == HelperPhase::Recorded && review_) {
+            const auto error = review_->requestDiscard(token);
+            if (!error) raised_.watch();
+            reply(error, {});
+        } else if (phase_ != HelperPhase::Recorded && bar_) {
+            barHidden_ = false;
+            putgd::activateWindow(bar_, token);
+            bar_->askDiscard();
+            reply({}, {});
+        } else {
+            reply({"recording_state", putgd::strings::record::record_session::recording_controls_unavailable(), {}}, {});
+        }
+        return;
+    }
     if (command == "audio") {
         // recording.audio: the bar's two toggles, set as a click sets them, while the bar is at Ready.
         if (!bar_) { reply({"recording_state", putgd::strings::record::record_session::audio_sources_can_only_be(), {}}, {}); return; }
@@ -246,7 +300,7 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
     }
     if (command == "setEdit") {
         RecordingEdit edit;
-        if (!parseEdit(params["edit"].toObject(), edit)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_edit(), {}}, {}); return; }
+        if (!parseEdit(params["edit"].toObject(), durationUs_, resolved_.canvas, edit)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_edit(), {}}, {}); return; }
         auto configJson = params["config"].toObject();
         for (const auto* key : {"mime", "budgetBytes"}) configJson.remove(key);
         RecordingConfig config;
@@ -255,8 +309,7 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
         const auto configSeq = quint64(std::max(0.0, params["answer"].toObject()["configSeq"].toDouble()));
         if (!configJson.isEmpty() && !recording::parseConfig(configJson, config)) { config.budgetBytes = config_.budgetBytes; if (!review_ || review_->setConfig(config, configSeq)) config_ = config; }
         if (review_) {
-            const auto limits = params["limits"].toObject();
-            if (!limits.isEmpty()) review_->setLimits(qint64(limits["animationSeconds"].toDouble()) * 1000000, limits["animationEdge"].toInt());
+            applyLimits(params["limits"].toObject());
             // answer: {proposal, refused?} when this push answers the window's proposal.
             review_->setEdit(edit, params["answer"].toObject());
         }
@@ -266,7 +319,8 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
     if (command == "raise") {
         barHidden_ = false;
         if (bar_) { if (reviewing()) bar_->hide(); else { bar_->show(); bar_->raise(); } }
-        if (review_) review_->reopen(params["error"].toString(), params["retry"].toBool(true), params["export"].toObject(), params["code"].toString(), params["namesStep"].toBool());
+        if (review_) review_->reopen(params["error"].toString(), params["retry"].toBool(true), params["export"].toObject(), params["code"].toString(), params["namesStep"].toBool(), params["activationToken"].toString());
+        if (review_ && params["watch"].toBool()) raised_.watch();
         reply({}, {});
         return;
     }
@@ -283,6 +337,12 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
         reply({}, {});
         return;
     }
+    if (command == "copyPath") {
+        // The resident couldn't write the clipboard.
+        if (review_) review_->copySavedPath();
+        reply({}, {});
+        return;
+    }
     if (command == "notice") {
         // The resident's account of a stop the helper made itself (#225).
         if (review_) review_->setNotice(params["text"].toString().left(1000));
@@ -290,6 +350,16 @@ void RecordSession::command(const QString& command, const QJsonObject& params, R
         return;
     }
     if (command == "overlay") {
+        // {clear}: a screenshot is about to be taken, or done (#4497). The answer comes once the screen is clear. A bar
+        // inside the recorded area stays: the recording would show it blink.
+        if (params["clear"].isBool()) {
+            if (!params["clear"].toBool()) { emptyDrawing_.stop(); reply({}, {{"clear", false}}); return; }
+            auto windows = bounds_.windows();
+            const bool recording = phase_ == HelperPhase::Starting || phase_ == HelperPhase::Recording || phase_ == HelperPhase::Paused;
+            if (bar_ && !(recording && bar_->handleWhileRecording())) windows.append(bar_);
+            emptyDrawing_.start(windows, [reply] { reply({}, {{"clear", true}}); });
+            return;
+        }
         // {visible} hides or shows the bar; {handle} (from the resident, when the
         // GNOME Shell had to leave the bar inside the area) collapses it from Record on.
         if (params["handle"].isBool() && bar_) bar_->setHandleWhileRecording(params["handle"].toBool());
@@ -346,20 +416,25 @@ void RecordSession::closeMicrophone() {
     // The capture is over: nothing more is read from the X server's pointer either.
     x11Clicks_.stop();
 }
+// Everything after the recording goes by the pictures that are in the clip.
+void RecordSession::takePictureSize() {
+    QSize size = pipeline_.pictureSize(), inClip;
+    qint64 length = 0;
+    if (!pipeline_.running() && !probeClip(workingClip_, length, inClip) && !inClip.isEmpty()) size = inClip;
+    if (!size.isEmpty()) resolved_.canvas = size;
+    // A click's ring is sized in desktop units: canvas pixels for each of them.
+    if (portalTarget_ && resolved_.rect.width() > 0) pipeline_.clicks().setScale(double(resolved_.canvas.width()) / resolved_.rect.width());
+}
 void RecordSession::startClicks() {
-    if (!config_.clickHighlights) return;
-    // The ring is sized in logical pixels: canvas pixels per desktop unit of the recorded area.
-    // Wayland areas are logical; X11 root pixels are the screen's device pixels.
+    if (!config_.clickHighlights || portalTarget_) return;
+    // The ring is sized in desktop units; X11 root pixels are the screen's device pixels.
     double density = 1.0;
-    if (portalTarget_) { if (resolved_.rect.width() > 0) density = double(resolved_.canvas.width()) / resolved_.rect.width(); }
-    else {
-        for (QScreen* screen : QGuiApplication::screens()) {
-            const qreal dpr = screen->devicePixelRatio();
-            if (QRectF(QPointF(screen->geometry().topLeft()) * dpr, QSizeF(screen->geometry().size()) * dpr).contains(QPointF(resolved_.rect.center()))) density = dpr;
-        }
+    for (QScreen* screen : QGuiApplication::screens()) {
+        const qreal dpr = screen->devicePixelRatio();
+        if (QRectF(QPointF(screen->geometry().topLeft()) * dpr, QSizeF(screen->geometry().size()) * dpr).contains(QPointF(resolved_.rect.center()))) density = dpr;
     }
     pipeline_.clicks().setScale(density);
-    if (portalTarget_ || surfaceMode() != SurfaceMode::X11) return;
+    if (surfaceMode() != SurfaceMode::X11) return;
     QString failure;
     QPointer<RecordSession> guard(this);
     // X11: root pixels, or the recorded window's own pixels.
@@ -376,6 +451,7 @@ void RecordSession::click(QPointF desktop, int button, const QRectF& window, qin
     if (!config_.clickHighlights || !pipeline_.running() || button < 1 || button > 3) return;
     // What the frames show: the recorded window where one is recorded, else the recorded area.
     const QRectF area = target_.kind == "window" ? window : QRectF(resolved_.rect);
+    takePictureSize();
     QPointF at;
     if (!mapClick(desktop, area, resolved_.canvas, &at)) return;
     pipeline_.addClick(at, button, ageNs);
@@ -415,12 +491,12 @@ void RecordSession::cancelLocal() {
 #ifdef PUTGD_RECORD_LAYER_SHELL
     if (kdeSelection_) { kdeSelection_->disconnect(this); kdeSelection_->cancel(); kdeSelection_->deleteLater(); kdeSelection_ = nullptr; }
 #endif
-    pipeline_.cancel();
+    pipeline_.cancel(!residentKeepsWorkingClip_);
     releaseAcquisition();
     bounds_.hideAll();
     if (bar_) bar_->hide();
     if (review_) review_->hide();
-    QFile::remove(workingClip_);
+    if (!residentKeepsWorkingClip_) QFile::remove(workingClip_);
 }
 void RecordSession::releaseAcquisition() {
     // A Stop refused during the drain lands here with frames still flowing.
@@ -447,13 +523,12 @@ void RecordSession::prepare(const QJsonObject& params, Reply reply) {
     const auto staging = params["staging"].toString();
     if (staging.isEmpty() || !QFileInfo(staging).isDir()) { reply({"recording_io", putgd::strings::record::record_session::the_staging_directory_is_missing(), {}}, {}); return; }
     enterPhase(HelperPhase::Preparing);
-    id_ = params["id"].toString();
     target_ = target;
+    targetClosed_ = false;
     reviewOptions_ = params["reviewOptions"].toObject();
     allCores_ = params["allCores"].toBool(false);
     window_ = target_.kind == "window" ? params["window"].toObject() : QJsonObject{};
     config_ = config;
-    staging_ = staging;
     workingClip_ = staging + "/working.mkv";
     capabilities_ = probeMedia();
     // #1364: which input the toggle would open. Listing asks the sound server and opens no device.
@@ -512,12 +587,23 @@ void RecordSession::select(Reply reply) {
     if (mode == SurfaceMode::LayerShell) {
         // The KDE screenshot selector: crosshair and outline on overlay layer
         // surfaces, emitted only after KWin has rendered and unmapped them.
+        QList<CaptureFrame> waylandFrames;
+#ifdef PUTGD_RECORD_KDE_SCREENCAST
+        waylandFrames = kde_.outputFrames();
+#endif
         QList<CaptureFrame> frames;
         for (QScreen* screen : QGuiApplication::screens()) {
             CaptureFrame frame;
             frame.identity = screen->name();
             frame.logicalRect = screen->geometry();
             frame.rotation = screen->angleBetween(screen->nativeOrientation(), screen->orientation());
+            for (const auto& wf : std::as_const(waylandFrames)) {
+                if (wf.identity == frame.identity && wf.logicalRect == frame.logicalRect && !wf.nativeRect.isEmpty() && std::isfinite(wf.density) && wf.density > 0) {
+                    frame.density = wf.density;
+                    frame.nativeRect = wf.nativeRect;
+                    break;
+                }
+            }
             frames.append(frame);
         }
         kdeSelection_ = new LayerShellRegionOverlay(frames, this, true);
@@ -578,7 +664,7 @@ void RecordSession::storePortalToken(const QString& token) const {
     if (!save.open(QIODevice::WriteOnly)) return;
     save.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
     save.write(QJsonDocument(tokens).toJson(QJsonDocument::Compact));
-    save.commit();
+    putgd::commitSaved(save);
 }
 void RecordSession::preparePortal(Reply reply) {
     // The compositor's picker chooses the monitor or window; a region needs an
@@ -625,7 +711,7 @@ void RecordSession::prepareNative(Reply reply) {
         kde_.streamWindow(target_.identity, logical, [guard, reply, acquisition, logical](Error error, KdeScreencast::Stream stream) {
             if (!guard) return;
             if (error) { reply(error, {}); return; }
-            guard->finishWayland(stream.node, -1, logical, logical, acquisition, reply);
+            guard->finishWayland(stream.node, -1, logical, logical, acquisition, reply, {}, {}, stream.scale);
         });
 #else
         preparePortal(std::move(reply));
@@ -633,14 +719,14 @@ void RecordSession::prepareNative(Reply reply) {
         return;
     }
     const bool region = target_.kind == "region" && !target_.rect.isEmpty();
-    QRect rect = target_.rect;
-    rect.setWidth(rect.width() & ~1);
-    rect.setHeight(rect.height() & ~1);
     if (acquisition == "mutter-screencast") {
+        QRect rect = target_.rect;
+        rect.setWidth(rect.width() & ~1);
+        rect.setHeight(rect.height() & ~1);
         auto done = [guard, reply, acquisition](Error error, MutterScreenCast::Stream stream) {
             if (!guard) return;
             if (error) { reply(error, {}); return; }
-            guard->finishWayland(stream.node, -1, stream.logical, stream.logical, acquisition, reply);
+            guard->finishWayland(stream.node, -1, stream.logical, stream.logical, acquisition, reply, stream.size);
         };
         if (region) mutter_.recordArea(rect, done);
         else {
@@ -656,9 +742,9 @@ void RecordSession::prepareNative(Reply reply) {
     auto done = [guard, reply, acquisition](Error error, KdeScreencast::Stream stream) {
         if (!guard) return;
         if (error) { reply(error, {}); return; }
-        guard->finishWayland(stream.node, -1, stream.logical, stream.logical, acquisition, reply);
+        guard->finishWayland(stream.node, -1, stream.logical, stream.logical, acquisition, reply, stream.streamSize, stream.crop);
     };
-    if (region) kde_.streamRegion(rect, done);
+    if (region) kde_.streamRegion(target_.rect, done, false, true);
     else kde_.streamOutput(target_.identity, done);
 #else
     preparePortal(std::move(reply));
@@ -685,17 +771,29 @@ void RecordSession::prepareImageCopy(Reply reply) {
         screen = screens.first();
     }
     if (screen) { source.identity = screen->name(); shared = screen->geometry(); }
+    if (target_.kind == "region") { source.area = target_.rect.translated(-shared.topLeft()); source.outputSize = shared.size(); }
     imageCopy_ = std::make_unique<ImageCopySource>();
     QSize size; QString identity, appId;
-    // #1364: with click highlights the pointer's place has to come from this source (labwc tells
-    // nobody else), so it draws the cursor itself; a window source has no cursor to read.
+    // #1364: with click highlights on labwc, the pointer's place has to come from this source
+    // (labwc tells nobody else), so it draws the cursor itself; Hyprland reports clicks with
+    // desktop coordinates through hyprland-mouse-binds, so it keeps the compositor cursor and
+    // can copy only the recorded area (#3505).
     imageCopyPointer_ = false;
-    if (auto e = imageCopy_->open(source, &size, &identity, &appId, config_.clickHighlights && !source.window, &imageCopyPointer_)) { imageCopy_.reset(); reply(e, {}); return; }
+    const bool needPointer = config_.clickHighlights && !source.window && !desktopNamesHyprland();
+    if (auto e = imageCopy_->open(source, &size, &identity, &appId, needPointer, &imageCopyPointer_)) { imageCopy_.reset(); reply(e, {}); return; }
     imageCopySize_ = size;
     portalTarget_ = true;
     portalCrop_ = {};
     ResolvedTarget resolved;
-    if (target_.kind == "region") {
+    if (imageCopy_->copiesArea()) {
+        resolved.rect = shared = target_.rect;
+        resolved.canvas = QSize(size.width() & ~1, size.height() & ~1);
+        if (resolved.canvas.isEmpty()) {
+            imageCopy_.reset();
+            reply({"recording_target", putgd::strings::record::record_session::region_too_small_to_record(), {}}, {});
+            return;
+        }
+    } else if (target_.kind == "region") {
         // The stream is the output in native pixels; the region is logical.
         const double sx = double(size.width()) / shared.width(), sy = double(size.height()) / shared.height();
         const QRect logical = target_.rect.translated(-shared.topLeft());
@@ -714,9 +812,16 @@ void RecordSession::prepareImageCopy(Reply reply) {
 }
 // `shared` is the monitor or area the stream covers; `streamRect` is what the
 // stream frames show (equal unless a region is cropped out of a portal share).
-void RecordSession::finishWayland(quint32 node, int fd, const QRect& shared, const QRect& streamRect, const QString& source, Reply reply) {
+// When `streamSize` is valid (an output or region that KWin or Mutter streams in
+// physical pixels, #3455, #3518, #4553), it names the PipeWire buffer size in physical pixels and
+// `streamCrop` (if valid) names the selected region inside it; `resolved.rect`
+// stays in logical desktop coordinates while `resolved.canvas` and `portalCrop_`
+// use physical pixels.
+void RecordSession::finishWayland(quint32 node, int fd, const QRect& shared, const QRect& streamRect, const QString& source, Reply reply, const QSize& streamSize, const QRect& streamCrop, double windowScale) {
     portalFd_ = fd;
     portalNode_ = node;
+    portalCrop_ = {};
+    portalStreamSize_ = {};
     portalTarget_ = true;
     ResolvedTarget resolved;
     resolved.rect = streamRect;
@@ -729,16 +834,29 @@ void RecordSession::finishWayland(quint32 node, int fd, const QRect& shared, con
         resolved.rect = portalCrop_.translated(shared.topLeft());
     }
     resolved.canvas = QSize(resolved.rect.width() & ~1, resolved.rect.height() & ~1);
+    if (streamSize.isValid()) {
+        const auto geom = kdeEvenRecordingGeometry(streamSize, streamCrop);
+        if (geom.canvas.isEmpty()) { cancelLocal(); reply({"recording_target", putgd::strings::record::record_session::region_too_small_to_record(), {{"shared", rectJson(shared)}}}, {}); return; }
+        portalStreamSize_ = geom.streamSize;
+        portalCrop_ = geom.crop;
+        resolved.canvas = geom.canvas;
+    }
     if (target_.kind == "window") {
         // The window's size when recording was asked for, at its output's scale
         // (the stream carries device pixels); later sizes are letterboxed into it.
+        // On KDE Wayland, prefer the true fractional output scale inferred from
+        // wl_output/xdg_output over Qt's integer-ceiling devicePixelRatio (#3525).
         QScreen* screen = QGuiApplication::screenAt(resolved.rect.center());
         if (!screen) screen = QGuiApplication::primaryScreen();
-        resolved.canvas = windowCanvas(resolved.rect.size(), source == "portal" ? 1.0 : screen ? screen->devicePixelRatio() : 1.0);
+        const qreal scale = source == "portal" ? 1.0
+                          : windowScale > 0.0 ? windowScale
+                          : screen ? screen->devicePixelRatio() : 1.0;
+        resolved.canvas = windowCanvas(resolved.rect.size(), scale);
         if (resolved.canvas.isEmpty()) resolved.canvas = QSize(1280, 720);
         if (resolved.rect.isEmpty()) resolved.rect = QRect(QPoint(0, 0), resolved.canvas);
     }
     resolved.layout = QJsonObject{{"acquisition", source}, {"node", double(node)}, {"shared", rectJson(shared)}};
+    if (portalStreamSize_.isValid()) resolved.layout["stream"] = sizeJson(portalStreamSize_);
     if (target_.kind == "window") resolved.layout["window"] = QJsonObject{{"identity", target_.identity}, {"title", window_["title"].toString()}};
     resolved_ = resolved;
     enterPhase(HelperPhase::Ready);
@@ -823,6 +941,12 @@ void RecordSession::finishPrepare(Reply reply) {
         // A window stream carries only that window's pixels, never the bar.
         overlayExcluded_ = true;
         overlayPlacement_ = QStringLiteral("outside");
+        // Hyprland tiles an ordinary window, and the recorded one shrinks to make
+        // room for it (#2866): there the bar floats above the desktop instead.
+        if (mode == SurfaceMode::LayerShell && desktopNamesHyprland()) {
+            const QRect window = rectFromJson(window_["rect"]);
+            bar_->placeOnLayer(window.isEmpty() ? resolved_.rect : window);
+        }
     } else if (mode == SurfaceMode::LayerShell) {
         // Below or above the recorded area, or on another output; KWin 6.6 and
         // later also leave the requesting client's windows out of its own stream.
@@ -870,13 +994,29 @@ void RecordSession::begin(Reply reply) {
         // its last odd column or row to the even canvas, as the region crop already does (review #1275).
         if (!options.crop.isValid() && resolved_.canvas != imageCopySize_) options.crop = QRect(QPoint(), resolved_.canvas);
     }
-    else if (portalTarget_) { options.rect = resolved_.layout["shared"].isArray() ? QRect(resolved_.layout["shared"].toArray()[0].toInt(), resolved_.layout["shared"].toArray()[1].toInt(), resolved_.layout["shared"].toArray()[2].toInt(), resolved_.layout["shared"].toArray()[3].toInt()) : resolved_.rect; options.pipewireFd = portalFd_; options.pipewireNode = portalNode_; options.crop = portalCrop_; }
+    else if (portalTarget_) {
+        options.rect = portalStreamSize_.isValid()
+            ? QRect(QPoint(), portalStreamSize_)
+            : resolved_.layout["shared"].isArray()
+                ? QRect(resolved_.layout["shared"].toArray()[0].toInt(), resolved_.layout["shared"].toArray()[1].toInt(),
+                        resolved_.layout["shared"].toArray()[2].toInt(), resolved_.layout["shared"].toArray()[3].toInt())
+                : resolved_.rect;
+        options.pipewireFd = portalFd_;
+        options.pipewireNode = portalNode_;
+        options.crop = portalCrop_;
+        // A region cut out of an output KWin streams was placed for exactly that size. Everything else is
+        // recorded at the size it arrives with, whatever the desktop said.
+        const bool cutOut = portalStreamSize_.isValid() && portalCrop_ != kdeEvenRecordingGeometry(portalStreamSize_, {}).crop;
+        if (cutOut) options.expectedStreamSize = portalStreamSize_;
+        else options.followSize = target_.kind != "window";
+    }
     if (portalTarget_ && !imageCopy_ && target_.kind == "window") {
         // A window stream changes size with the window (KWin, the portal) or
         // moves the window inside a larger buffer (Mutter): follow the crop,
         // keep the canvas, and survive a source that fails to renegotiate.
         options.canvas = resolved_.canvas;
         options.followCrop = true;
+        options.findDrawnWindow = capabilities_["acquisition"] == "mutter-screencast";
         options.reopenableSource = true;
     }
     options.fps = config_.fps;
@@ -898,6 +1038,7 @@ void RecordSession::begin(Reply reply) {
     // From here the device is the pipeline's; the bar no longer follows the sound server's inputs.
     microphoneWatch_.stop();
     if (options.microphone) levelTimer_.start();
+    takePictureSize();
     startClicks();
     if (pipeline_.microphoneLost() && bar_) bar_->setMicrophoneLost(pipeline_.microphoneLostReason());
     showBar("recording");
@@ -912,6 +1053,7 @@ void RecordSession::stop(Reply reply) {
     pipeline_.stop([guard, reply](Error error, qint64 durationUs) {
         if (!guard) return;
         guard->progress_.stop();
+        guard->takePictureSize();
         guard->closeMicrophone();
         guard->bounds_.hideAll();
         if (guard->bar_) { if (!error && durationUs > 0) guard->bar_->setRetained(durationUs); guard->bar_->hide(); }
@@ -922,13 +1064,18 @@ void RecordSession::stop(Reply reply) {
         guard->durationUs_ = durationUs;
         guard->enterPhase(HelperPhase::Recorded);
         guard->noteCaptured();
-        // Lab diagnostics only: keep a private copy of the working clip for inspection.
-        if (const auto keep = qEnvironmentVariable("PUTGD_RECORD_KEEP_WORKING"); !keep.isEmpty()) QFile::copy(guard->workingClip_, keep + "/" + guard->id_ + ".mkv");
+        // With lab retention enabled, the resident pins the source when it
+        // handles our Stop reply. Only the resident removes it after Discard.
+        guard->residentKeepsWorkingClip_ = !qEnvironmentVariableIsEmpty("PUTGD_RECORD_KEEP_WORKING");
         guard->openReview();
         QJsonObject result{{"durationUs", double(durationUs)}, {"canvas", sizeJson(guard->resolved_.canvas)}, {"bytes", double(QFileInfo(guard->workingClip_).size())}, {"encoder", guard->pipeline_.encoder()}, {"audioEncoder", guard->pipeline_.audioEncoder()}, {"audioSources", guard->audioSources()}};
         if (guard->pipeline_.microphoneLost()) result["microphoneLost"] = guard->pipeline_.microphoneLostReason();
         reply({}, result);
     });
+}
+// The resident's limits for GIF and WebP: with the recording's review options, and with every edit it answers.
+void RecordSession::applyLimits(const QJsonObject& limits) {
+    if (!limits.isEmpty()) review_->setLimits(qint64(limits["animationSeconds"].toDouble()) * 1000000, limits["animationEdge"].toInt());
 }
 void RecordSession::openReview() {
     debugLog("review: open");
@@ -951,7 +1098,12 @@ void RecordSession::openReview() {
     options.audioRecorded = audioCaptured_;
     options.systemRecorded = capturedSystem_;
     options.microphoneRecorded = capturedMicrophone_;
+    // As the resident does at stop, which it tells the window only with the next edit: a large GIF or WebP is made
+    // smaller, not warned about.
+    const auto limits = reviewOptions_["limits"].toObject();
+    if (const int edge = limits["animationEdge"].toInt(); edge > 0) recording::clampAnimationSize(config_, options.canvas, {.animationMaxEdge = edge});
     review_ = new ReviewWindow(options, config_);
+    applyLimits(limits);
     QPointer<RecordSession> guard(this);
     connect(review_, &ReviewWindow::editProposed, this, [guard](quint64 revision, const QJsonArray& commands, quint64 proposal) { if (guard) emit guard->event({{"event", "edit"}, {"revision", double(revision)}, {"commands", commands}, {"proposal", double(proposal)}}); });
     connect(review_, &ReviewWindow::configChanged, this, [guard](const RecordingConfig& config, quint64 seq) {
@@ -970,6 +1122,7 @@ void RecordSession::openReview() {
     connect(review_, &ReviewWindow::retryExportRequested, this, [guard] { if (guard) emit guard->event({{"event", "retryExportRequested"}}); });
     connect(review_, &ReviewWindow::cancelExportRequested, this, [guard] { if (guard && guard->exportCancel_) guard->exportCancel_->store(true); });
     connect(review_, &ReviewWindow::encryptToggled, this, [guard](bool on) { if (guard) emit guard->event({{"event", "encrypt"}, {"on", on}}); });
+    connect(review_, &ReviewWindow::copyPathRequested, this, [guard] { if (guard) emit guard->event({{"event", "copyPathRequested"}}); });
     connect(review_, &ReviewWindow::saveCopyRequested, this, [guard](const QString& path, quint64 revision) { if (guard) emit guard->event({{"event", "saveCopyRequested"}, {"path", path}, {"revision", double(revision)}}); });
     connect(review_, &ReviewWindow::cancelRequested, this, [guard] { if (!guard) return; guard->cancelLocal(); emit guard->event({{"event", "cancelled"}}); });
     review_->show();
@@ -984,19 +1137,19 @@ void RecordSession::emitProgress() {
     if (bar_) { status["recordingAudio"] = bar_->audioState(); status["recordingMicrophone"] = bar_->microphoneState(); }
     emit event(status);
 }
-bool RecordSession::parseEdit(const QJsonObject& json, RecordingEdit& edit) const {
+bool RecordSession::parseEdit(const QJsonObject& json, qint64 durationUs, const QSize& canvas, RecordingEdit& edit) {
     qint64 start = 0, end = 0, revision = 0;
-    if (!integer(json["trimStart"], 0, durationUs_, &start) || !integer(json["revision"], 1, 1LL << 52, &revision) || !json["masks"].isArray()) return false;
+    if (!integer(json["trimStart"], 0, durationUs, &start) || !integer(json["revision"], 1, 1LL << 52, &revision) || !json["masks"].isArray()) return false;
     edit.trimStart = start;
     edit.revision = quint64(revision);
     if (json["trimEnd"].isNull() || json["trimEnd"].isUndefined()) edit.trimEnd.reset();
-    else if (integer(json["trimEnd"], 0, durationUs_, &end)) edit.trimEnd = end;
+    else if (integer(json["trimEnd"], 0, durationUs, &end)) edit.trimEnd = end;
     else return false;
     for (const auto& value : json["masks"].toArray()) {
         auto m = value.toObject();
         RecordingMask mask;
         mask.id = m.take("id").toString();
-        if (recording::parseMask(m, mask, durationUs_, resolved_.canvas)) return false;
+        if (recording::parseMask(m, mask, durationUs, canvas)) return false;
         edit.masks.append(mask);
     }
     // #1613: cuts are optional so an older resident's edit still parses.
@@ -1006,7 +1159,7 @@ bool RecordSession::parseEdit(const QJsonObject& json, RecordingEdit& edit) cons
             if (!value.isObject()) return false;
             const auto c = value.toObject();
             RecordingCut cut;
-            if (!c["id"].isString() || !integer(c["start"], 0, durationUs_, &cut.start) || !integer(c["end"], 0, durationUs_, &cut.end) || cut.end <= cut.start) return false;
+            if (!c["id"].isString() || !integer(c["start"], 0, durationUs, &cut.start) || !integer(c["end"], 0, durationUs, &cut.end) || cut.end <= cut.start) return false;
             cut.id = c["id"].toString();
             edit.cuts.append(cut);
         }
@@ -1020,14 +1173,12 @@ void RecordSession::preview(const QJsonObject& params, Reply reply) {
     if (phase_ != HelperPhase::Recorded) { reply({"recording_state", putgd::strings::record::record_session::nothing_to_preview_before_stop(), {}}, {}); return; }
     RecordingEdit edit;
     qint64 time = 0, maxEdge = 1024;
-    if (!parseEdit(params["edit"].toObject(), edit) || !integer(params["time"], 0, std::max<qint64>(0, durationUs_), &time) || !integer(params["maxEdge"], 16, 8192, &maxEdge)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_preview_request(), {}}, {}); return; }
+    if (!parseEdit(params["edit"].toObject(), durationUs_, resolved_.canvas, edit) || !integer(params["time"], 0, std::max<qint64>(0, durationUs_), &time) || !integer(params["maxEdge"], 16, 8192, &maxEdge)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_preview_request(), {}}, {}); return; }
     QImage image;
     qint64 actual = 0;
     if (auto e = previewFrame(workingClip_, edit, config_, time, int(maxEdge), resolved_.canvas, image, &actual)) { reply(e, {}); return; }
-    QByteArray png;
-    QBuffer buffer(&png);
-    buffer.open(QIODevice::WriteOnly);
-    if (!image.save(&buffer, "PNG")) { reply({"recording_export_failed", putgd::strings::record::record_session::cannot_encode_the_preview(), {}}, {}); return; }
+    const QByteArray png = putgd::fastpng::encode(image, {.preserveMetadata = true});
+    if (png.isEmpty()) { reply({"recording_export_failed", putgd::strings::record::record_session::cannot_encode_the_preview(), {}}, {}); return; }
     reply({}, {{"png", QString::fromLatin1(png.toBase64())}, {"frameTimeUs", double(actual)}, {"width", image.width()}, {"height", image.height()}});
 }
 void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
@@ -1040,7 +1191,7 @@ void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
     request.canvas = resolved_.canvas;
     auto configJson = params["config"].toObject();
     for (const auto* key : {"mime", "budgetBytes"}) configJson.remove(key);
-    if (!parseEdit(params["edit"].toObject(), request.edit) || request.output.isEmpty() || recording::parseConfig(configJson, request.config)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_request(), {{"namesStep", true}}}, {}); return; }
+    if (!parseEdit(params["edit"].toObject(), durationUs_, resolved_.canvas, request.edit) || request.output.isEmpty() || recording::parseConfig(configJson, request.config)) { reply({"invalid_request", putgd::strings::record::record_session::invalid_request(), {{"namesStep", true}}}, {}); return; }
     request.labels = freezeLabels(request.edit.masks);
     // The clip's one track holds whatever was captured; an export keeps it or drops it whole.
     const bool keep = effectiveAudio(request.config, audioCaptured_, request.config.audio.any());
@@ -1055,7 +1206,7 @@ void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
         // The exporter reports every frame; a GPU export runs hundreds a second, more
         // than the control channel accepts, so forward at most ten updates a second.
         QElapsedTimer sinceReport;
-        *error = record::exportClip(request, *result, *cancel, [guard, cancel, &sinceReport](double fraction) {
+        *error = exportInProcess(request, *result, *cancel, [guard, cancel, &sinceReport](double fraction) {
             if (!guard || cancel->load()) return;
             if (sinceReport.isValid() && sinceReport.elapsed() < 100 && fraction < 1.0) return;
             sinceReport.start();
@@ -1079,7 +1230,7 @@ void RecordSession::exportClip(const QJsonObject& params, Reply reply) {
         if (review_) review_->setExporting(false, {});
         if (review_ && *error && error->code != "cancelled") review_->showExportError(error->message);
         if (*error) { QFile::remove(request.output); reply(*error, {}); return; }
-        reply({}, {{"bytes", double(result->bytes)}, {"durationUs", double(result->durationUs)}, {"frames", result->frames}, {"videoEncoder", result->videoEncoder}, {"audioEncoder", result->audioEncoder}, {"size", sizeJson(result->size)}});
+        reply({}, resultJson(*result));
     });
     thread->start();
 }

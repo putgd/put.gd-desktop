@@ -1,7 +1,19 @@
 #pragma once
-#include "OperationService.h"
+#include "JsonReply.h"
+#include <QHash>
+#include <QSet>
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <QTimer>
 namespace putgd {
+class OperationService;
+class HistoryStore;
+class ProviderRegistry;
+struct HistoryQuery;
+struct Operation;
+struct StorageReceipt;
 class HistoryService final:public QObject {
  Q_OBJECT
 public:
@@ -18,6 +30,13 @@ public:
  // Remove from History only (#1759): these records leave History; the files and any deletion or
  // sharing in progress for them are untouched. Answers {removed}.
  void forget(const QStringList& ids,JsonReply);
+ // Delete… (#4550): the files put.gd saved for these items go to the desktop's trash, then its working copies,
+ // thumbnails and the History records. prepareLocalDelete lists what would go; deleteLocalConfirmed takes the same
+ // ids and that answer's acknowledgement. Only for items Delete from destination… can't do anything for.
+ void prepareLocalDelete(const QStringList& ids,JsonReply);
+ void deleteLocalConfirmed(const QStringList& ids,const QString& acknowledgement,JsonReply);
+ // The unfinished album (PageService::draftHold): its title, the History items it holds and the operations it pins.
+ void setDraftHold(std::function<QJsonObject()> hold) {draftHold_=std::move(hold);}
  void copyImage(const QString&,JsonReply);
  void unlockLinkCredentials(const QString&,JsonReply);
  // Unlocks the saved credentials of the destination the item was uploaded to.
@@ -51,17 +70,13 @@ public:
  // every running deletion, and of a Copy Link renewal, is killed, so it sends nothing more. What it had sent is
  // recorded unknown with its journaled intent; work that sent nothing is left as it was.
  void stopDeletions();
+ // Whether any remote deletion or share-link change is currently running (#2976).
+ bool active() const {return !active_.isEmpty();}
  // Share as one page (#2179). Whether a History record's file can go on a page now: {ok} or {ok:false, reason},
  // the reason in the user's words. Cheap: at most two stats, no hashing. `op` is the record's operation (its
  // private paths), null when it has none; `activeOperationIds` are OperationService::activeOperationIds(), read
  // on the session thread. Any thread.
  static QJsonObject pageAddable(const QJsonObject& record,const Operation* op,const QSet<QString>& activeOperationIds);
- // The live pages in History, newest first: a page whose bytes may still be at its destination (uploaded,
- // unknown, or an SFTP failure whose cleanup the server didn't confirm, and not removed or already missing).
- // Each is {historyId, title (the manifest's, empty when none), itemCount, deletable, state: uploaded|unknown|partial,
- // profileId, destinationLabel (the current destination's label, else the profile ID), note?: "secondCopy",
- // holds: [the History IDs on it]}. One read of the page records. Worker threads (a HistoryStore of its own).
- static QJsonArray livePages(const HistoryStore&,const ProviderRegistry&,const QJsonArray& profiles,Error&);
  // The onPages answer for one History ID: the live pages that hold it, without `holds`.
  static QJsonArray onPages(const QJsonArray& livePages,const QString& historyId);
 signals:
@@ -90,6 +105,14 @@ private:
  void recordStoppedSharing(QJsonObject,const Error&);
  void runSharing(QJsonObject,std::shared_ptr<std::atomic_bool>);
  void runDelete(QJsonObject,std::shared_ptr<std::atomic_bool>);
+ // What keeps an item from Delete… right now, read on the session thread.
+ struct LocalHolds {
+  QSet<QString> active,running,drafted,pinned;QString album,editing;
+  Error refusal(const QString& id,const QString& name,const QString& operationId,const QJsonArray& files) const;
+ };
+ LocalHolds localHolds() const;
+ QJsonObject prepareLocal(const QStringList&,const LocalHolds&,Error&) const;
+ std::function<QJsonObject()> draftHold_;
  OperationService& operations_;
  QTimer retention_,notification_;
  QHash<QString,std::shared_ptr<std::atomic_bool>> active_;

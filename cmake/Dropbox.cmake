@@ -18,8 +18,6 @@ if(DEFINED CACHE{PUTGD_DROPBOX_APP_KEY})
   unset(_putgd_dropbox_cached_nonempty)
 endif()
 
-find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS Crypto)
-
 set(_putgd_dropbox_oauth_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/dropbox-oauth")
 set(_putgd_dropbox_oauth_header "${_putgd_dropbox_oauth_dir}/DropboxBuiltInOAuth.h")
 file(MAKE_DIRECTORY "${_putgd_dropbox_oauth_dir}")
@@ -131,11 +129,11 @@ target_link_libraries(putgd_dropbox_rules PUBLIC putgd_build_options putgd_strin
 target_compile_definitions(putgd_dropbox_rules PRIVATE PUTGD_DROPBOX_HAS_BUILTIN_OAUTH=${PUTGD_DROPBOX_HAS_BUILTIN_OAUTH})
 
 add_library(putgd_dropbox STATIC src/storage/dropbox/DropboxProvider.cpp)
-target_link_libraries(putgd_dropbox PRIVATE putgd_provider_exchange PUBLIC putgd_dropbox_rules putgd_core putgd_credentials PRIVATE Qt6::Core)
+target_link_libraries(putgd_dropbox PRIVATE putgd_oauth_session putgd_provider_exchange PUBLIC putgd_dropbox_rules putgd_core putgd_credentials PRIVATE Qt6::Core)
 
 add_executable(putgd-dropbox-worker src/storage/dropbox/DropboxWorkerMain.cpp)
 target_include_directories(putgd-dropbox-worker PRIVATE "${_putgd_dropbox_oauth_dir}")
-target_link_libraries(putgd-dropbox-worker PRIVATE putgd_dropbox_rules putgd_worker_stdio putgd_core putgd_build_identity Qt6::Network OpenSSL::Crypto Threads::Threads)
+target_link_libraries(putgd-dropbox-worker PRIVATE putgd_worker_http putgd_dropbox_rules putgd_worker_stdio putgd_oauth_loopback putgd_core putgd_build_identity Qt6::Network Threads::Threads)
 if(PUTGD_DROPBOX_HAS_BUILTIN_OAUTH)
   # Never store credential-bearing worker object files in a shared compiler cache (e.g. CI ccache).
   set_target_properties(putgd-dropbox-worker PROPERTIES CXX_COMPILER_LAUNCHER "")

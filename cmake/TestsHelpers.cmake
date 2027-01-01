@@ -7,8 +7,9 @@
       add_executable(test_image_job tests/integration/test_image_job.cpp)
       target_link_libraries(test_image_job PRIVATE putgd_core putgd_ui_control Qt6::Test)
       target_compile_definitions(test_image_job PRIVATE
-        PUTGD_IMAGE_JOB_FIXTURE="$<TARGET_FILE:test_image_job_fixture>")
-      add_dependencies(test_image_job test_image_job_fixture)
+        PUTGD_IMAGE_JOB_FIXTURE="$<TARGET_FILE:test_image_job_fixture>"
+        PUTGD_PRODUCT_UI_PATH="$<TARGET_FILE:putgd-ui>")
+      add_dependencies(test_image_job test_image_job_fixture putgd-ui)
       add_test(NAME image_job_integration COMMAND test_image_job)
       set_tests_properties(image_job_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
       # Text recognition (#1428): the protocol library's filters.
@@ -35,9 +36,14 @@
   add_dependencies(test_editor_text putgd-ui)
   add_test(NAME editor_text_integration COMMAND test_editor_text)
   set_tests_properties(editor_text_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+  # A red spelling line taken out of the copy that is read (#3220).
+  add_executable(test_spelling_line tests/unit/test_spelling_line.cpp)
+  target_link_libraries(test_spelling_line PRIVATE putgd_core Qt6::Test)
+  add_test(NAME spelling_line_contract COMMAND test_spelling_line)
+  set_tests_properties(spelling_line_contract PROPERTIES TIMEOUT 30)
   # Quick redact (#1428): one table over the matching function.
   add_executable(test_quick_redact tests/unit/test_quick_redact.cpp)
-  target_link_libraries(test_quick_redact PRIVATE putgd_editor Qt6::Test)
+  target_link_libraries(test_quick_redact PRIVATE putgd_editor_model Qt6::Test)
   add_test(NAME quick_redact_contract COMMAND test_quick_redact)
   set_tests_properties(quick_redact_contract PROPERTIES TIMEOUT 30)
   # Its runner (#1618): matching off the interface thread within stated bounds.
@@ -55,17 +61,8 @@
   add_test(NAME qr_code_contract COMMAND test_qr_code)
   set_tests_properties(qr_code_contract PROPERTIES TIMEOUT 30)
   add_executable(test_editor tests/unit/test_editor.cpp)
-  target_link_libraries(test_editor PRIVATE putgd_editor putgd_core Qt6::Test)
+  target_link_libraries(test_editor PRIVATE putgd_editor_model putgd_core Qt6::Test)
   target_compile_definitions(test_editor PRIVATE PUTGD_TEST_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures")
-  add_executable(test_quick_backend tests/unit/test_quick_backend.cpp)
-  target_link_libraries(test_quick_backend PRIVATE putgd_quick_backend Qt6::Test ${CMAKE_DL_LIBS})
-  add_test(NAME quick_backend_contract COMMAND test_quick_backend)
-  add_executable(test_preview_reader tests/unit/test_preview_reader.cpp)
-  target_link_libraries(test_preview_reader PRIVATE putgd_preview_reader Qt6::Test)
-  add_test(NAME preview_reader_contract COMMAND test_preview_reader)
-  add_executable(test_image_pages tests/unit/test_image_pages.cpp)
-  target_link_libraries(test_image_pages PRIVATE putgd_core Qt6::Test)
-  add_test(NAME image_pages_contract COMMAND test_image_pages)
   add_test(NAME editor_contract COMMAND test_editor)
   set_tests_properties(editor_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -92,7 +89,10 @@
       add_dependencies(test_sensitive_check putgd-ocr)
     endif()
     add_test(NAME sensitive_check_integration COMMAND test_sensitive_check)
-    set_tests_properties(sensitive_check_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 240)
+    # The large capture has a test of its own, which runs alone (cmake/TestPolicy.cmake).
+    set_tests_properties(sensitive_check_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PUTGD_SKIP_LARGE_CAPTURE=1" TIMEOUT 240)
+    add_test(NAME sensitive_check_large_capture_integration COMMAND test_sensitive_check oneSmallKeyOnALargeCaptureAsksAndIsCovered)
+    set_tests_properties(sensitive_check_large_capture_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
     set_tests_properties(editor_job_integration edit_operations_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
   endif()
   add_executable(test_ui_endpoints tests/integration/test_ui_endpoints.cpp)

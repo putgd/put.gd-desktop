@@ -204,7 +204,6 @@ QByteArray mkdir(quint32 id, const QByteArray& file) {
     putU32(body, 0);
     return packet(Mkdir, body);
 }
-QByteArray readdir(quint32 id, const QByteArray& handle) { return packet(Readdir, withId(id) + string(handle)); }
 QByteArray extended(quint32 id, const QByteArray& name, const QByteArray& payload) { return packet(Extended, withId(id) + string(name) + payload); }
 std::optional<FileSystem> fileSystem(const QByteArray& data) {
     Reader in(data);

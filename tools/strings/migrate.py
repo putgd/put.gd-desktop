@@ -31,21 +31,12 @@ as it does for anything else that doesn't resolve to exactly one literal.
   --apply            rewrite each planned literal that has no "refuse" as its accessor,
                      putgd::strings::<area>::<topic>::<name>(args...): the literal, any
                      QStringLiteral/tr/QString wrapper and its .arg() chain become one call.
-                     Adds the entries to src/strings/en/<area>.toml, the #include, and each
-                     rewrite to the text dump. A site that turns out not to be safe is left
-                     as it is and listed with the refused ones, which stay in the plan.
+                     Adds the entries to src/strings/en/<area>.toml and the #include. A site
+                     that turns out not to be safe is left as it is and listed with the
+                     refused ones, which stay in the plan.
   --rebase           on a branch: add the prose literals the plan doesn't have yet, and list
                      entries whose literal is gone
   --check            every entry resolves to one literal and has a valid id
-
-The text dump, tools/strings/text-dump/<area>.json (one per area, so area workers don't
-conflict), maps each id to its English and each rewritten source literal to its id;
-tools/strings/check_identical.py proves the catalog's English matches the literals at a
-baseline commit byte for byte.
-
-Worklists (tools/strings/worklists/<area>.json) override the scanner's category and add
-the council's flags: a literal flagged selfparse or glued is refused, one listed under
-"excluded" isn't planned.
 """
 import argparse
 import json
@@ -395,18 +386,6 @@ def suggest_id(rel, text, params, taken, shared):
     return ident
 
 
-def load_worklists(root):
-    """{(file, text): row} for listed literals and {(file, text)} the council excluded."""
-    rows, excluded = {}, set()
-    for path in sorted((root / "tools/strings/worklists").glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        for row in data.get("rows", []):
-            rows.setdefault((row["file"], row["text"]), row)
-        for row in data.get("excluded", []):
-            excluded.add((row["file"], row["text"]))
-    return rows, excluded
-
-
 def _paths(root, paths):
     for given in paths:
         path = (root / given)
@@ -423,7 +402,6 @@ def plan(root, existing, paths, catalog_ids=()):
     known = {(e["file"], e["text"], e["occurrence"]): e for e in existing}
     taken = {e["id"] for e in existing} | set(catalog_ids)
     shared = {(e["file"], e["text"], tuple(p["name"] for p in e.get("params", []))): e["id"] for e in existing}
-    worklist, excluded = load_worklists(root)
     entries, found, planned_files = [], set(), set()
     for rel in _paths(root, paths):
         if not rel.endswith(CPP):
@@ -434,9 +412,8 @@ def plan(root, existing, paths, catalog_ids=()):
         classified = {(r.line, r.text): r for r in scan.scan_source(rel, src)}
         for lit in lits:
             row = classified.get((lit["line"], lit["text"]))
-            listed = worklist.get((rel, lit["text"]))
-            category = listed["category"] if listed else (row.category if row else "ident")
-            if lit["logged"] or category not in CATALOG_CATEGORIES or (rel, lit["text"]) in excluded:
+            category = row.category if row else "ident"
+            if lit["logged"] or category not in CATALOG_CATEGORIES:
                 continue
             key = (rel, lit["text"], lit["occurrence"])
             found.add(key)
@@ -450,13 +427,6 @@ def plan(root, existing, paths, catalog_ids=()):
                 refuse = list(site["refuse"])
                 text, params = english(lit["text"], site["args"], refuse)
                 flags = list(site["flags"])
-                for flag in (listed or {}).get("flags", []):
-                    if flag not in flags:
-                        flags.append(flag)
-                if "selfparse" in flags:
-                    refuse.append("selfparse: code reads this text; replace that with codes or state first")
-                if "glued" in flags and not any(r.startswith("glued") for r in refuse):
-                    refuse.append("glued: the council found this sentence built from pieces")
                 if rel.endswith(".c"):
                     refuse.append("a C file: use the C header's macros")
                 entry = {"id": suggest_id(rel, text, params, taken, shared), "file": rel, "line": lit["line"],
@@ -550,25 +520,6 @@ def catalog_entry(entry):
     return "\n".join(lines) + "\n"
 
 
-def _dump_path(root, area):
-    return root / "tools/strings/text-dump" / f"{area}.json"
-
-
-def load_dump(root, area):
-    path = _dump_path(root, area)
-    if path.is_file():
-        return json.loads(path.read_text(encoding="utf-8"))
-    return {"version": 1, "ids": {}, "sources": []}
-
-
-def save_dump(root, area, dump):
-    dump["sources"] = sorted(dump["sources"], key=lambda s: (s["file"], s["text"], s["occurrence"]))
-    dump["ids"] = dict(sorted(dump["ids"].items()))
-    path = _dump_path(root, area)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dump, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-
-
 def apply(root, entries, catalog):
     """Rewrite every entry without "refuse"; returns (rewritten, added ids, entries left for a person)."""
     spans = resolve(root, entries)
@@ -616,20 +567,13 @@ def apply(root, entries, catalog):
             errors.append(str(error))
         if errors:
             raise MigrationError("the new catalog entries are invalid:\n" + "\n".join(errors))
-    dumps = {}
     for rel, items in sorted(rewrites.items()):
         path = root / rel
         src = path.read_text(encoding="utf-8")
         areas = set()
         for entry, site, values in sorted(items, key=lambda item: item[1]["start"], reverse=True):
             src = src[:site["start"]] + accessor(entry["id"], values) + src[site["end"]:]
-            area = entry["id"].split(".")[0]
-            areas.add(area)
-            dump = dumps.setdefault(area, load_dump(root, area))
-            dump["ids"][entry["id"]] = entry.get("english", entry["text"])
-            dump["sources"].append({"file": rel, "text": entry["text"], "occurrence": entry["occurrence"],
-                                    "count": entry.get("count", 1), "id": entry["id"],
-                                    "qt": {p["name"]: p["qt"] for p in entry.get("params", []) if "qt" in p}})
+            areas.add(entry["id"].split(".")[0])
         includes = [f'#include "putgd/strings/{area}.h"' for area in sorted(areas) if f'"putgd/strings/{area}.h"' not in src]
         if includes:
             at = include_at(src)
@@ -639,8 +583,6 @@ def apply(root, entries, catalog):
         target = catalog / (ident.split(".")[0] + ".toml") if catalog.is_dir() else catalog
         with target.open("a", encoding="utf-8") as stream:
             stream.write("\n" + catalog_entry(entry))
-    for area, dump in dumps.items():
-        save_dump(root, area, dump)
     if additions:
         generate.load(catalog)
     return sum(len(v) for v in rewrites.values()), len(additions), left

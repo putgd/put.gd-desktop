@@ -46,6 +46,10 @@ context = "About put.gd shows the short source revision for builds installed wit
 text = "put.gd website"
 context = "Button label in About put.gd."
 
+[ui.about_window.hannah_montana_photo]
+text = "Miley Cyrus performing as Hannah Montana. Photo by Mike Schmid, cropped by Liquidluck, CC BY-SA 2.0."
+context = "Accessible name and tooltip for the portrait in About on Hannah Montana Linux."
+
 [ui.about_window.screen_capture_file_sharing]
 text = "Screen capture and file sharing"
 context = "Text shown to users in About put.gd."
@@ -195,6 +199,10 @@ context = "Short label in the main window."
 text = "Dismiss action error"
 context = "Short label in the main window."
 
+[ui.main_window.dismiss_desktop_setup_notice]
+text = "Dismiss desktop setup notice"
+context = "Accessible name for a control in the main window."
+
 [ui.main_window.dismiss_release_link_notification]
 text = "Dismiss release link notification"
 context = "Accessible name for a control in the main window."
@@ -310,10 +318,6 @@ context = "Short label in the main window."
 [ui.main_window.settings_save_share_sets_the]
 text = "• Settings → Save & share sets the destination and Keep a local copy. With neither on, capture actions are unavailable, except Copy text and Copy image from region, which only use the clipboard."
 context = "Text shown to users in the main window."
-
-[ui.main_window.settings_save_status]
-text = "Settings save status"
-context = "Accessible name for a control in the main window."
 
 [ui.main_window.shared_uploads_copy_a_link]
 text = "• Shared uploads copy a link. Private uploads create none."
@@ -1251,10 +1255,6 @@ context = "Text shown to users in opening and controlling put.gd windows."
 
 [ui.ui_application_controller.open_the_album_before_driving]
 text = "Open the album before driving it."
-context = "Text shown to users in opening and controlling put.gd windows."
-
-[ui.ui_application_controller.save_clear_unfinished_credentials_in]
-text = "Save or clear unfinished credentials in Destinations before taking a screen capture."
 context = "Text shown to users in opening and controlling put.gd windows."
 
 [ui.ui_application_controller.still_saving_window_state_your]

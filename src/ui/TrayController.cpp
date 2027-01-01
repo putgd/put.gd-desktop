@@ -1,11 +1,12 @@
 #include "TrayController.h"
+#include "app/OperationService.h"
 #include "core/StringsList.h"
 #include "app/FileUploads.h"
 #include "core/SensitiveText.h"
 #include <QScopeGuard>
 #include <QJsonDocument>
 #include "app/FileManagerIntegration.h"
-#include "Ui.h"
+#include "UiMetrics.h"
 #include "Theme.h"
 #include "core/ByteSize.h"
 #include "core/CommandText.h"
@@ -18,11 +19,14 @@
 #ifdef Q_OS_LINUX
 #include "NativeTray.h"
 #include "ScrollNotice.h"
+#include "platform/NativeSession.h"
 #include <QDBusConnection>
 #include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusServiceWatcher>
+#include <sys/stat.h>
 #endif
 #include <QApplication>
 #include <QCursor>
@@ -43,6 +47,7 @@
 #include <utility>
 #include <optional>
 #include <algorithm>
+#include "putgd/strings/resident.h"
 #include "putgd/strings/tray.h"
 #include "putgd/strings/core.h"
 
@@ -229,6 +234,9 @@ constexpr int minimumUploadFill=10;
 constexpr int finishingBoundMs=5000,startBoundMs=10000;
 }
 
+QString TrayController::refusalTitle() { return putgd::strings::tray::tray_controller::upload_didnt_start(); }
+QString TrayController::chooseOtherUploadsLabel() { return putgd::strings::tray::tray_controller::choose_what_happens(); }
+
 TrayController::Activity TrayController::stageOf(const QJsonObject& operation) {
  // A recording shows its own badge until Upload hands it over.
  if(operation["action"]=="record"&&!recordingHandedOver(operation))return Activity::Idle;
@@ -257,6 +265,8 @@ TrayController::TrayController(OperationService& operations,
    quit_(std::move(quit)) {
  // #1804, #1829: one notification leads back to a prompt another window may cover.
  connect(&operations_,&OperationService::sensitivePromptShown,this,[this](const QString& id){announceSensitivePrompt(id);});
+ connect(&operations_.recording(),&RecordingService::reviewBehind,this,&TrayController::announceRecordingReview);
+ connect(&operations_.recording(),&RecordingService::changed,this,[this]{if(!operations_.recording().reviewing())closeRecordingReviewNotice();});
  connect(&operations_.scroll(),&ScrollCaptureService::warning,this,[this](const QString&,const QString& message,const QString& reason){
   logError("capture",{"scroll_"+reason,message,{{"reason",reason}}},"scroll:"+reason,"scroll");
   if(const auto notice=scrollnotice::forWarning(reason,operations_.settingsSnapshot().notifications))notifyMessage(notice->code,notice->title,message,true);});
@@ -269,7 +279,7 @@ TrayController::TrayController(OperationService& operations,
  connect(&operations_.scroll(),&ScrollCaptureService::preparing,this,[this]{
   holdNotices_=true;
   const auto id=operations_.scroll().activeId();
-  const int closed=closeOwnNotifications([this,id]{if(operations_.scroll().activeId()==id)operations_.scroll().holdStart(noticeGoneMs,true);});
+  const int closed=closeOwnNotifications([this,id]{if(operations_.scroll().activeId()==id)operations_.scroll().holdStart(noticeGoneMs,true);},NativeTray::plasmaPopupCloseWindowMs);
   if(closed){
    operations_.scroll().holdStart(noticeConfirmMs+noticeGoneMs);
    logging::info(logUi(),"Notifications closed for a scroll capture",{{"count",closed}});
@@ -279,18 +289,18 @@ TrayController::TrayController(OperationService& operations,
   if(operations_.scroll().active())return;
   holdNotices_=false;
 #ifdef Q_OS_LINUX
-  for(const auto& n:std::exchange(heldTrayMessages_,{}))sendTrayMessage(n.title,n.message,n.warning,n.actions,n.transient);
+  for(const auto& n:std::exchange(heldTrayMessages_,{}))sendTrayMessage(n.title,n.message,n.warning,n.actions);
 #endif
   for(const auto& managers:std::exchange(heldFileManagerNotices_,{}))notifyFileManagerMenu(managers);
   // A prompt announced during the capture, if it still waits (#1829).
   for(const auto& id:std::exchange(heldSensitivePrompts_,{}))if(operations_.sensitivePromptWaiting(id))announceSensitivePrompt(id);
   for(const auto& view:std::exchange(heldRefusalViews_,{}))showView(view);
-  for(const auto& n:std::exchange(heldNotices_,{}))notifyMessage(n.code,n.title,n.message,n.warning,n.link,n.diagnosticsOperation,n.revealPath,n.diagnosticsLabel,n.chooseProfile);
+  for(const auto& n:std::exchange(heldNotices_,{}))notifyMessage(n.code,n.title,n.message,n.warning,n.link,n.diagnosticsOperation,n.revealPath,n.diagnosticsLabel,n.chooseProfile,n.historyItem,n.revealKey);
  },Qt::QueuedConnection);
- // A recording that ended itself on its byte budget says why (#225).
- connect(&operations_.recording(),&RecordingService::budgetStopped,this,[this](const QString&,const QJsonObject& stop) {
-  logError("recording",{"recording_budget_stopped",stop["message"].toString(),{}},{},Settings::recordingActionName());
-  if(available())notifyMessage("recording_budget_stopped",putgd::strings::tray::tray_controller::recording_stopped(),stop["message"].toString(),true);
+ // A recording that ended itself says why (#225, #4589).
+ connect(&operations_.recording(),&RecordingService::stoppedEarly,this,[this](const QString&,const QString& code,const QJsonObject& stop) {
+  logError("recording",{code,stop["message"].toString(),{}},{},Settings::recordingActionName());
+  if(available())notifyMessage(code,putgd::strings::tray::tray_controller::recording_stopped(),stop["message"].toString(),true);
  });
  // History could not save some results; a restart's recovery saves them (#1579). Once per session.
  connect(&operations_,&OperationService::historyResultsUnsaved,this,[this]{
@@ -307,13 +317,20 @@ TrayController::TrayController(OperationService& operations,
   native_ = std::make_unique<NativeTray>(this);
   connect(native_.get(), &NativeTray::notificationActivated,this,&TrayController::openNotificationLink);
   connect(native_.get(), &NativeTray::notificationAction,this,[this](const QString& key,const QString& value,const QString& token) {
-   if(key=="save-diagnostics")saveDiagnostics(value);
-   else if(key=="show-in-folder")showSavedPackage(value);
+   if(key==saveDiagnosticsKey)saveDiagnostics(value);
+   else if(key==showInFolderKey)showSavedPackage(value);
+   else if(key==showRecoveredRecordingKey)showRecoveredRecording(value);
    else if(key.startsWith("restart-file-manager-"))restartFileManager(value);
-   else if(key=="show-sensitive")operations_.raiseSensitivePrompt(value,token);
-   else if(key==chooseOtherUploadsKey){activationToken_=token;const auto clear=qScopeGuard([this]{activationToken_.clear();});chooseOtherUploads(value);}
+   else if(key=="show-sensitive")operations_.raiseSensitivePrompt(value,!token.isEmpty()?token:(makeActivationTokenForViews_&&makeActivationToken_?makeActivationToken_():QString{}));
+   else if(key==showRecordingKey)showWaitingRecording(value,token);
+   else if(key==chooseOtherUploadsKey||key==NativeTray::openWindowKey){
+    const auto previousToken=std::exchange(activationToken_,token);const auto previousUser=std::exchange(userInitiated_,true);
+    const auto restore=qScopeGuard([this,previousToken,previousUser]{activationToken_=previousToken;userInitiated_=previousUser;});
+    if(key==chooseOtherUploadsKey)chooseOtherUploads(value);else showHistoryItem(value);
+   }
   });
   connect(native_.get(), &NativeTray::menuAboutToShow,this,&TrayController::refreshMenu);
+  connect(native_.get(), &NativeTray::availabilityChanged, this, &TrayController::availabilityChanged);
   connect(native_.get(), &NativeTray::availabilityResolved, this, &TrayController::availabilityResolved);
   connect(native_.get(), &NativeTray::actionActivated, this, [this](const QString& action, const QString& token) {
    // Views opened for this click carry the host's token, so Wayland activates them.
@@ -348,7 +365,6 @@ TrayController::TrayController(OperationService& operations,
  // Qt's own menu always reports its hiding.
  connect(menu_.get(),&QMenu::aboutToShow,&menuSettle_,[this]{menuSettle_.menuShown(true);});
  connect(menu_.get(),&QMenu::aboutToHide,&menuSettle_,&TrayMenuSettle::menuClosed);
- retintMenu();
  tray_->setContextMenu(menu_.get());
  connect(tray_, &QSystemTrayIcon::activated, this, [this](auto reason) {
   if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
@@ -370,8 +386,8 @@ TrayController::TrayController(OperationService& operations,
  // Complete; an inspection that never answers must not hold it for ever.
  timer(finishingTimer_,"trayFinishingTimer",finishingBoundMs,{});
  // The panel's colour, not the app theme, picks the tint (#60): re-tint the
- // icon and its menu glyphs when the desktop switches.
- connect(&panel_,&PanelTone::changed,this,[this]{iconColor_=QColor();retintMenu();refreshActivity();});
+ // icon when the desktop switches.
+ connect(&panel_,&PanelTone::changed,this,[this]{iconColor_=QColor();refreshActivity();});
  // The calendar's glyph takes over at local midnight with no restart.
  connect(&calendar_,&TrayCalendar::glyphChanged,this,&TrayController::refreshActivity);
  connect(&operations_,&OperationService::operationError,this,[this](const QString& id,QJsonObject operation){operation["id"]=id;latchFailure({"archive_failed",putgd::strings::tray::tray_controller::local_save_failed(),{}},operation);});
@@ -387,18 +403,22 @@ TrayController::TrayController(OperationService& operations,
   }
   if(!notification.isEmpty()&&operations_.settingsSnapshot().notifications)notifyMessage("text_"+record["copyStatus"].toString(),putgd::strings::tray::tray_controller::copy_text(),notification,false);
  });
- // Copy image (#2178): one notification once the clipboard has the picture. It
- // names the size only and has no action buttons; there is no file to open.
+ // The screen tools share Copy image’s private result path. Only the picture
+ // gets a success notification. The tools already show their values.
  connect(&operations_,&OperationService::imageCopyFinished,this,[this](const QString& id,const QJsonObject& record){
   refreshActivity();
   const bool notify=operations_.settingsSnapshot().notifications;
   if(record["state"]=="failed") {
    const auto error=record["error"].toObject();const Error failure{error["code"].toString(),error["message"].toString(),error["details"].toObject()};
-   latchFailure(failure,{{"id",id},{"action",Settings::imageCopyActionName()},{"state","failed"},{"error",error}});
-   if(notify)notifyMessage("operation_failed",putgd::strings::tray::tray_controller::copy_image_failed(),failure.message,true);
+   latchFailure(failure,{{"id",id},{"action",record["action"]},{"state","failed"},{"error",error}});
+   if(notify)notifyMessage("operation_failed",Settings::screenTool(record["action"].toString())?Settings::actionLabel(record["action"].toString()):record["action"]=="pin"?strings::core::pins::failed():putgd::strings::tray::tray_controller::copy_image_failed(),failure.message,true);
    return;
   }
   if(record["state"]!="completed"||!notify)return;
+  if(Settings::screenTool(record["action"].toString())){
+   if(record["copyStatus"]=="suppressed")notifyMessage("copy_suppressed",Settings::actionLabel(record["action"].toString()),strings::core::screen_tools::suppressed(),false);
+   return;
+  }
   if(record["copyStatus"]=="copied")notifyMessage("image_copied",putgd::strings::tray::tray_controller::copy_image(),strings::tray::notice::image_copied(record["width"].toInt(),record["height"].toInt()),false);
   else if(record["copyStatus"]=="suppressed")notifyMessage("image_copy_suppressed",putgd::strings::tray::tray_controller::copy_image(),putgd::strings::tray::tray_controller::image_not_copied_clipboard_changed(),false);
  });
@@ -458,23 +478,31 @@ TrayController::TrayController(OperationService& operations,
    // A failed upload offers a diagnostics package for just that operation (#122).
    const auto diagnostics=state!="completed"&&guard->saveDiagnostics_?operation["id"].toString():QString{};
    if (QStringList{"completed", "partial", "failed", "interrupted"}.contains(state))
-    guard->notifyMessage("operation_" + state,completionTitle(operation),completionMessage(operation,!link.isEmpty()),failed,link,diagnostics,{},diagnosticsActionText(operation));
+    guard->notifyMessage("operation_" + state,completionTitle(operation),completionMessage(operation,!link.isEmpty()),failed,link,diagnostics,{},diagnosticsActionText(operation),{},firstHistoryItem({operation}));
   });
  });
+ connect(&operations_,&OperationService::recordingCopiesRecovered,this,[this](const QJsonArray&){
+  const auto copies=operations_.takeRecoveredRecordingCopies();
+  if(!copies.isEmpty())announceRecoveredRecordings(copies);
+ });
+ if(const auto copies=operations_.takeRecoveredRecordingCopies();!copies.isEmpty())announceRecoveredRecordings(copies);
 }
 
 namespace {
 // What went wrong, in plain words, from an operation or item error code (#152): a clause to follow
 // "Upload failed: " or sit in brackets, and the same reason as a sentence of its own. First match wins.
 struct Reason { QString (*clause)(); QString (*sentence)(); };
-std::optional<Reason> knownReason(const QString& code) {
- 
+std::optional<Reason> knownReason(const QJsonObject& error) {
+ const auto code=error["code"].toString();const auto details=error["details"].toObject();
  auto has=[&](std::initializer_list<const char*> parts){for(const auto* part:parts)if(code.contains(QLatin1String(part)))return true;return false;};
  if(code=="diagnostics_no_destination")return Reason{[](){return strings::tray::reason::no_destination();},[](){return strings::tray::reason_sentence::no_destination();}};
  if(code=="diagnostics_destination_failing")return Reason{[](){return strings::tray::reason::destination_failing();},[](){return strings::tray::reason_sentence::destination_failing();}};
  if(code=="diagnostics_destination_unavailable")return Reason{[](){return strings::tray::reason::connection_test_failed();},[](){return strings::tray::reason_sentence::connection_test_failed();}};
  if(has({"permission_denied","access_denied","multipart_permission"}))return Reason{[](){return strings::tray::reason::access_denied();},[](){return strings::tray::reason_sentence::access_denied();}};
  if(has({"authentication_failed","credentials_invalid","credential_invalid"}))return Reason{[](){return strings::tray::reason::credentials_rejected();},[](){return strings::tray::reason_sentence::credentials_rejected();}};
+ // Locked is neither lost nor broken (#3057, #3058): name it and what unlocks it.
+ if(code=="keychain_unavailable"&&details["locked"].toBool())return Reason{[](){return strings::tray::reason::keyring_locked();},[](){return strings::tray::reason_sentence::keyring_locked();}};
+ if(code=="credential_setup_required"&&details["reason"]=="unlock_required")return Reason{[](){return strings::tray::reason::credentials_locked();},[](){return strings::tray::reason_sentence::credentials_locked();}};
  if(has({"setup_required","account_changed"}))return Reason{[](){return strings::tray::reason::setup_again();},[](){return strings::tray::reason_sentence::setup_again();}};
  if(has({"credential_store_unavailable","keychain_unavailable"}))return Reason{[](){return strings::tray::reason::keyring_unreadable();},[](){return strings::tray::reason_sentence::keyring_unreadable();}};
  if(has({"mfa_required"}))return Reason{[](){return strings::tray::reason::mfa_required();},[](){return strings::tray::reason_sentence::mfa_required();}};
@@ -488,7 +516,7 @@ std::optional<Reason> knownReason(const QString& code) {
 }
 // The reason as a sentence of its own: a known code's sentence, else the error's own message, already one.
 QString failureSentence(const QJsonObject& error) {
- if(const auto known=knownReason(error["code"].toString()))return known->sentence();
+ if(const auto known=knownReason(error))return known->sentence();
  return error["message"].toString();
 }
 // Only mapped codes have a clause. Keep an unrecognised producer's message
@@ -502,9 +530,14 @@ struct FailureText {
  }
 };
 FailureText failureReason(const QJsonObject& error) {
- if(const auto known=knownReason(error["code"].toString()))return {known->clause(),{}};
+ if(const auto known=knownReason(error))return {known->clause(),{}};
  return {{},error["message"].toString()};
 }
+}
+QString TrayController::firstHistoryItem(const QList<QJsonObject>& operations) {
+ for(const auto& operation:operations)for(const auto& value:operation["items"].toArray())
+  if(const auto id=value.toObject()["artifact"].toObject()["id"].toString();!id.isEmpty())return id;
+ return {};
 }
 QString TrayController::diagnosticsActionText(const QJsonObject& operation) {
  // A failed acquisition has no items and never reached a destination. Local-only
@@ -517,7 +550,7 @@ QString TrayController::diagnosticsActionText(const QJsonObject& operation) {
  if(uploaded)return putgd::strings::tray::tray_controller::save_diagnostics_upload();
  // #2427: it names what the person did, never "operation" (voice rule 2).
  const auto action=operation["action"].toString();
- if(QStringList{"region","window","desktop","edit","monitor","scroll","scrolledit","regionencrypted","repeat"}.contains(action))return putgd::strings::tray::tray_controller::save_diagnostics_capture();
+ if(Settings::screenTool(action)||QStringList{"region","window","desktop","edit","monitor","scroll","scrolledit","regionencrypted","repeat","pin"}.contains(action))return putgd::strings::tray::tray_controller::save_diagnostics_capture();
  if(action=="record")return putgd::strings::tray::tray_controller::save_diagnostics_recording();
  if(action=="text")return putgd::strings::tray::tray_controller::save_diagnostics_text_recognition();
  if(action=="copyimage")return putgd::strings::tray::tray_controller::save_diagnostics_image_copy();
@@ -544,7 +577,9 @@ QString TrayController::completionTitle(const QJsonObject& operation) {
   return strings::tray::completion::some_files_uploaded(uploaded,request["selected"].toInt());
  }
  if(!problem)return localOnly?strings::tray::completion::saved_locally_title():copiedEncrypted&&operation["copyStatus"]=="copied"?(copiedLinks>1?strings::tray::completion::encrypted_links_copied():strings::tray::completion::encrypted_link_copied()):strings::tray::completion::upload_complete();
- if((localFailed&&localOnly)||operation["error"].toObject()["code"]=="archive_failed")return strings::tray::completion::local_save_failed();
+ const auto error=operation["error"].toObject();
+ if((localFailed&&localOnly)||error["code"]=="archive_failed")return strings::tray::completion::local_save_failed();
+ if(error["code"]=="helper_outdated"&&error["details"].toObject()["loginRequired"].toBool())return strings::tray::completion::gnome_extension_updated();
  return strings::tray::completion::finished_with_errors();
 }
 QString TrayController::copySentence(const QJsonObject& operation) {
@@ -626,7 +661,7 @@ void TrayController::collectSplitPart(const QJsonObject& operation) {
  const auto notice=requestNotice(ordered,[&snapshot](const QString& profileId){const auto label=snapshot.profiles.value(profileId).value("label").toString().trimmed();return label.isEmpty()?profileId:label;});
  if(notice.refusal){notifyRefusal(notice.refusal);return;}
  if(notice.message.isEmpty())return;
- notifyMessage("operation_request",notice.title,notice.message,notice.warning,{},saveDiagnostics_?notice.diagnosticsOperation:QString(),{},notice.diagnosticsOperation.isEmpty()?QString():strings::tray::tray_controller::save_diagnostics_upload());
+ notifyMessage("operation_request",notice.title,notice.message,notice.warning,{},saveDiagnostics_?notice.diagnosticsOperation:QString(),{},notice.diagnosticsOperation.isEmpty()?QString():strings::tray::tray_controller::save_diagnostics_upload(),{},firstHistoryItem(ordered));
 }
 // Image-only council 2026-12-08, build note 1 (Sol A3, A5, A15, A16, A20-A22): one notice for a split request, from
 // every part's finished record. Each part is first reduced to what happened to it, then the request is said from those:
@@ -778,7 +813,14 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
  
  const QString originalNote=operation["sensitive"].toObject()["original"].toObject()["status"]=="failed"?strings::tray::completion::original_not_saved():QString();
  if(!QStringList{"failed","partial","interrupted"}.contains(state)) {
-  if(localOnly)return copy=="copied"?strings::tray::completion::saved_locally_copied():copy=="failed"?strings::tray::completion::saved_locally_copy_failed():copy=="suppressed"?strings::tray::completion::saved_locally_copy_suppressed():strings::tray::completion::saved_locally();
+  if(localOnly) {
+   auto text=copy=="copied"?strings::tray::completion::saved_locally_copied():copy=="failed"?strings::tray::completion::saved_locally_copy_failed():copy=="suppressed"?strings::tray::completion::saved_locally_copy_suppressed():strings::tray::completion::saved_locally();
+   // #4571: meant to be uploaded, but the check for sensitive text couldn't run. Never leave that out.
+   const auto note=operation["note"].toString();
+   for(const auto& why:{strings::resident::operation_service::sensitive_check_updated(),strings::resident::operation_service::sensitive_check_failed()})
+    if(note.contains(why))text+=' '+why;
+   return text;
+  }
   // Whole sentences, said in order.
   QStringList parts{page?strings::tray::completion::album_uploaded():items.size()>1?strings::tray::completion::files_uploaded(items.size()):strings::tray::completion::uploaded()};
   // Image-only council 2026-12-08: an upload its own destination sent to the linked one says where and why.
@@ -819,6 +861,8 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
  const auto cause=failureReason(!itemError.isEmpty()?itemError:meaningfulError(error)?error:QJsonObject{});
  // What failed, with its cause when known.
  const auto what=[&]{
+  // The title already says that the local save failed (#4511).
+  if(localFailed&&localOnly&&failed==1&&itemError["code"]=="archive_failed")return strings::tray::completion::local_failed_retry();
   if(localFailed&&!uploaded&&failed==1)return cause.clause.isEmpty()?cause.after(strings::tray::completion::local_failed()):strings::tray::completion::local_failed_because(cause.clause);
   if(state=="interrupted")return cause.clause.isEmpty()?cause.after(strings::tray::completion::upload_interrupted()):strings::tray::completion::upload_interrupted_because(cause.clause);
   return cause.clause.isEmpty()?cause.after(strings::tray::completion::upload_failed()):strings::tray::completion::upload_failed_because(cause.clause);
@@ -870,6 +914,14 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
 }
 
 TrayController::~TrayController() {
+#ifdef Q_OS_LINUX
+ // Plasma keeps a notice's buttons in its list after put.gd quits, where they would do nothing (#3960).
+ if(trayServer_=="Plasma"&&QDBusConnection::sessionBus().isConnected())for(const uint id:trayActions_.keys()){
+  if(!NativeTray::hasButton(trayActions_.value(id)))continue;
+  auto close=QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","CloseNotification");
+  close<<id;QDBusConnection::sessionBus().asyncCall(close);
+ }
+#endif
  if (tray_) {
   tray_->hide();
   tray_->setContextMenu(nullptr);
@@ -883,13 +935,11 @@ bool TrayController::availabilityKnown() const { return !native_ || native_->ava
 bool TrayController::available() const { return QSystemTrayIcon::isSystemTrayAvailable(); }
 bool TrayController::availabilityKnown() const { return true; }
 #endif
-void TrayController::retintMenu() {
- if(!menu_)return;
- const auto tint=Theme::trayTints(panel_.light()).idle;
+static QString menuGlyph(const QString& entry) {
  // Menu entry IDs name actions, not glyphs: map each one, so an ID without its
  // own IconArt glyph never falls back to the generic file.
- static const QHash<QString,QString> glyphs{{"region","region"},{"other-captures","desktop"},{"trayRegionEncrypted","lock"},{"repeat","refresh"},{"edit","edit"},{"edit-sources","edit"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"scrolledit","scroll"},{"copy-sources","copy"},{"text","copy-text"},{"copyimage","copy-image"},{"record","record"},{"trayShowRecording","record"},{"clipboard","clipboard"},{"files-and-albums","upload"},{"preferences","preferences"},{"history","history"},{"update","download"},{"trayShortenClipboard","open-external"},{"trayUploadFiles","upload"},{"trayUploadEncryptedFiles","lock"},{"trayAlbum","page-stack"},{"trayAlbumImages","images"},{"trayAlbumHost","preferences"}};
- for(auto* action:std::as_const(menuRows_))if(const auto glyph=glyphs.value(action->data().toString());!glyph.isEmpty())action->setIcon(Ui::icon(glyph,tint));
+ static const QHash<QString,QString> glyphs{{"region","region"},{"other-captures","desktop"},{"trayRegionEncrypted","lock"},{"repeat","refresh"},{"edit","edit"},{"edit-sources","edit"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"scrolledit","scroll"},{"copy-sources","copy"},{"text","copy-text"},{"copyimage","copy-image"},{"pickcolor","copy"},{"ruler","region"},{"pin","pin"},{"close-pins","close"},{"record","record"},{"trayShowRecording","record"},{"clipboard","clipboard"},{"files-and-albums","upload"},{"preferences","preferences"},{"history","history"},{"update","download"},{"trayShortenClipboard","open-external"},{"trayUploadFiles","upload"},{"trayUploadEncryptedFiles","lock"},{"trayAlbum","page-stack"},{"trayAlbumImages","images"},{"trayAlbumHost","preferences"}};
+ return glyphs.value(entry);
 }
 QJsonObject TrayController::trayTint()const {
  return {{"panel",panel_.light()?"light":"dark"},{"source",panel_.source()},{"color",Theme::trayTints(panel_.light()).idle.name()}};
@@ -972,6 +1022,8 @@ void TrayController::refreshMenu() {
    entry->setText(QString(shown.label).replace('&',QStringLiteral("&&"))+(key.isEmpty()?QString{}:"\t"+key));
   }
   entry->setVisible(shown.visible);entry->setEnabled(shown.enabled);if(shown.toggle>=0)entry->setChecked(shown.toggle==1);
+  if(const auto glyph=menuGlyph(entry->data().toString());!glyph.isEmpty())
+   if(const auto icon=Ui::icon(glyph,Theme::trayMenuIcon(shown.enabled));icon.cacheKey()!=entry->icon().cacheKey())entry->setIcon(icon);
  }
  if(auto* failed=menuRows_.value(22))failed->setProperty("operationId",attentionOperation_);
 }
@@ -1130,21 +1182,33 @@ void TrayController::showStage(Activity stage) {
 void TrayController::activate() { showSettings(); }
 void TrayController::showSettings() { showView("settings"); }
 void TrayController::showHistory() { showView("history"); }
+void TrayController::showHistoryItem(const QString& historyId) { showView(historyId.isEmpty() ? QStringLiteral("history") : "history:" + historyId); }
 void TrayController::runMenuCommand(const QString& action,const QString& token) {
  // #2081: work that reads the screen waits until the menu it was chosen from is gone.
  // Only the two menus call this; hotkeys, the main window and session methods never wait.
  const auto run=[guard=QPointer<TrayController>(this),action,token]{
   if(!guard)return;
   // Views opened for this click carry the host's token, so Wayland activates them.
-  guard->activationToken_=token;
-  const auto clear=qScopeGuard([guard]{if(guard)guard->activationToken_.clear();});
+  const auto previousToken=std::exchange(guard->activationToken_,token);
+  const auto previousUser=std::exchange(guard->userInitiated_,true);
+  const auto restore=qScopeGuard([guard,previousToken,previousUser]{if(guard){guard->activationToken_=previousToken;guard->userInitiated_=previousUser;}});
   guard->runCommand(action);
  };
- if(traysettle::readsScreen(action))menuSettle_.afterMenu(action,run);
- else run();
+ if(!traysettle::readsScreen(action))run();
+ else {
+  if(operations_.settingsSnapshot().captureDelaySeconds<=0)beginOwnBannerDismissal(action);
+  // #3331: where the picture can wait for the menu on its own, the selector opens at once.
+  if(operations_.holdMenuCapture(action)){
+   menuSettle_.afterMenu(action,[guard=QPointer<TrayController>(this)]{if(guard)guard->operations_.releaseMenuCapture();});run();
+  }
+  else menuSettle_.afterMenu(action,run);
+ }
 }
 void TrayController::runCommand(const QString& action) {
- if (Settings::invocableActionNames().contains(action)) invokeAction(action);
+ if (action=="close-pins") operations_.closePins();
+ // #4331: the way to this entry can have moved the focus to another window.
+ else if (action=="window") invokeAction(action, false, {{"choose", true}});
+ else if (Settings::invocableActionNames().contains(action)) invokeAction(action);
  else if (action.startsWith("delay-")) operations_.setCaptureDelayPreference(action.mid(6).toInt());
  // Raises the recording's bar or review window; with none running (it ended
  // while the menu was open) it does nothing rather than start one.
@@ -1180,7 +1244,7 @@ void TrayController::runCommand(const QString& action) {
  else if (action == "settings") showSettings();
  else if (action == "history") showHistory();
  // A click on the icon brings a waiting sensitive text prompt forward before History (#1804).
- else if (action == "icon") {if(!operations_.raiseSensitivePrompt(activationToken_))showHistory();}
+ else if (action == "icon") {if(!operations_.raiseSensitivePrompt(effectiveActivationToken({},true)))showHistory();}
  // Lands on Settings → General → Updates with its action focused, not the first settings page.
  else if (action == "update") showView("updates");
  else if (action == "quit") { const auto quit = quit_; quit(); }
@@ -1189,16 +1253,23 @@ void TrayController::setPageDraft(const QJsonObject& snapshot) {
  if(snapshot==pageDraft_)return;
  pageDraft_=snapshot;refreshMenu();
 }
+QString TrayController::effectiveActivationToken(const QString& token, bool forView) const {
+ const QString& given = token.isEmpty() ? activationToken_ : token;
+ if (!given.isEmpty()) return given;
+ if (!userInitiated_ || !makeActivationToken_) return {};
+ return (!forView || makeActivationTokenForViews_) ? makeActivationToken_() : QString{};
+}
 void TrayController::showView(const QString& view) {
  const auto open = openView_;
- open(view, activationToken_);
+ open(view, effectiveActivationToken({}, true));
 }
 void TrayController::invokeShortcut(const QString& action, const QString& activationToken) {
  // This tray's own open menu holds the keyboard and mouse a selection needs,
  // so close it first. A desktop or window capture keeps it in the picture (#341).
  if (menu_ && menu_->isVisible() && !QStringList{"desktop", "window", "monitor", "repeat"}.contains(action)) menu_->hide();
  const auto previousToken = std::exchange(activationToken_, activationToken);
- const auto restoreToken = qScopeGuard([this, previousToken] { activationToken_ = previousToken; });
+ const auto previousUser = std::exchange(userInitiated_, true);
+ const auto restoreToken = qScopeGuard([this, previousToken, previousUser] { activationToken_ = previousToken; userInitiated_ = previousUser; });
  // The five hotkey-only commands dispatch with the tray's exact semantics, never falling back to unencrypted.
  if (action == Settings::regionEncryptedActionName()) {
   const auto encrypt = operations_.encryptStateFor("region");
@@ -1232,7 +1303,9 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
  // The tray opens or raises a recording; its shortcut toggles it.
  auto effective = action == Settings::recordingActionName() && options.isEmpty() ? QJsonObject{{"mode", fromShortcut ? "toggle" : "open"}} : options;
  // A click's token raises the editor that is already open (#657).
- if (action == "edit" && !activationToken_.isEmpty()) effective["activationToken"] = activationToken_;
+ // And the recording's review window (#3156).
+ if (action == "edit" || action == Settings::recordingActionName())
+  if (const auto token = effectiveActivationToken(); !token.isEmpty()) effective["activationToken"] = token;
  // The tray's captures start after the chosen delay (#1363). A shortcut waits
  // only when preferences.captureDelayShortcuts says so, and an edit only when it
  // captures the screen (the clipboard and a file have nothing to wait for).
@@ -1246,7 +1319,11 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
  // Drawn one event-loop turn later, still long before the journal accepts the
  // work: painting the icon and its menu first held the selector back by about
  // 3 ms on every desktop, more after the kernel had reclaimed that code.
- if(capture){++startPending_;startTimer_.start();failureShown_=false;completeShown_=false;failureTimer_.stop();completeTimer_.stop();QTimer::singleShot(0,this,&TrayController::refreshActivity);}
+ if(capture){
+  if(effective.value("delaySeconds").toInt()<=0&&(action!="edit"||!QStringList{"clipboard","file"}.contains(effective.value("source").toString("region"))))
+   beginOwnBannerDismissal(action);
+  ++startPending_;startTimer_.start();failureShown_=false;completeShown_=false;failureTimer_.stop();completeTimer_.stop();QTimer::singleShot(0,this,&TrayController::refreshActivity);
+ }
  operations_.invoke(action, [guard = QPointer<TrayController>(this), fromShortcut,action,capture](Error error, QJsonObject result) {
   // Accepted work is an observation by now; a refusal ends the press.
   if (guard && capture) {guard->startPending_=qMax(0,guard->startPending_-1);if(!guard->startPending_)guard->startTimer_.stop();guard->refreshActivity();}
@@ -1266,7 +1343,7 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
    if (error.code != "busy_selecting") guard->logError(ErrorLog::kindForAction(action),error,"action.invoke:"+action,action);
    // A second Copy text press while one runs: say so and change nothing else.
    if (error.code == "text_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("text_busy", putgd::strings::tray::tray_controller::copy_text(), error.message, false); return; }
-   if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", putgd::strings::tray::tray_controller::copy_image(), error.message, false); return; }
+   if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", Settings::actionLabel(action), error.message, false); return; }
    if (fromShortcut) {
     // Re-entry must not map a view over selection or startup recovery.
     if (error.code == "busy_selecting" || error.code == "initializing") return;
@@ -1278,25 +1355,90 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
    const bool configuration=QStringList{"output_required","profile_not_found","provider_unavailable","invalid_destination","destination_unavailable","s3_settings_invalid","b2_settings_invalid","config_invalid","archive_failed"}.contains(error.code);
    if(configuration&&!fromShortcut){const QJsonObject recovery{{"action",action},{"code",error.code},{"message",error.message}};guard->showView("actionRecovery:"+QString::fromUtf8(QJsonDocument(recovery).toJson(QJsonDocument::Compact)));}
    else if (!fromShortcut) guard->showHistory();
-   if (guard){guard->notifyFailure(error);guard->latchFailure(error,{{"action",action}});}
+   if (guard){guard->notifyFailure(error,true);guard->latchFailure(error,{{"action",action}});}
   }
  }, effective);
 }
-void TrayController::openLink(const QUrl& link,const QString& target,std::function<void(const QJsonObject&)> done) {
- host::openLink(link,[target,done=std::move(done)](const QJsonObject& result){logOpened(target,result);if(done)done(result);});
+void TrayController::openLink(const QUrl& link,const QString& target,std::function<void(const QJsonObject&)> done,const QString& activationToken) {
+ host::openLink(link,[target,done=std::move(done)](const QJsonObject& result){logOpened(target,result);if(done)done(result);},activationToken);
 }
 #ifdef Q_OS_LINUX
-void TrayController::openNotificationLink(const QUrl& link) {
+void TrayController::openNotificationLink(const QUrl& link,const QString& activationToken) {
  if(!link.isValid()||(link.scheme()!="https"&&link.scheme()!="http"))return;
- openLink(link,"notification-link");
+ openLink(link,"notification-link",{},activationToken);
 }
 #endif
-int TrayController::closeOwnNotifications(std::function<void()> gone) {
+QList<uint> TrayController::openNotificationIds() const {
 #ifdef Q_OS_LINUX
- if(native_)return native_->closeNotifications(std::move(gone));
+ if(native_)return native_->openNotificationIds();
+ return trayOpen_;
+#else
+ return {};
+#endif
+}
+void TrayController::beginOwnBannerDismissal(const QString& source) {
+#ifdef Q_OS_LINUX
+ static const QStringList screenSources{"region","region-encrypted","repeat","monitor","desktop","edit","text","copyimage","pickcolor","ruler","pin"};
+ // Cinnamon's window capture reads the pixels on screen inside the window's bounds.
+ const bool window=source=="window"&&cinnamonCoreSessionEnvironment();
+ if((!window&&!screenSources.contains(source))||!operations_.hasBannerGate()||operations_.sourceHidesOwnBanners()||!native_)return;
+ const int windowMs=qMax(NativeTray::recentBannerWindowMs,NativeTray::notificationTimeoutMs(native_->notificationServer(),false)+1000);
+ const quint64 generation=bannerDismissGeneration_+1;
+ const int closed=native_->closeRecentBanners([guard=QPointer<TrayController>(this),generation,source]() mutable {
+  if(!guard||guard->bannerDismissGeneration_!=generation)return;
+  guard->bannerClosing_=false;
+  guard->bannerClosedAt_.start();
+  guard->bannerFade_=closingfade::notificationFade(closingfade::readInputs(),guard->native_?guard->native_->notificationServer():QString{});
+  const int rest=closingfade::remainingMs(guard->bannerFade_,guard->bannerClosedAt_.elapsed());
+  logging::info(logUi(),"Notification banner fade started before capture",{{"source",source},{"fadeMs",guard->bannerFade_.ms},{"remainingMs",rest},{"fadeSource",guard->bannerFade_.source}});
+  auto waiters=std::exchange(guard->bannerWaiters_,{});
+  for(auto& ready:waiters){
+   if(!ready)continue;
+   if(rest<=0)ready();
+   else QTimer::singleShot(rest,Qt::PreciseTimer,guard,std::move(ready));
+  }
+ },windowMs);
+ if(closed>0){
+  bannerDismissGeneration_=generation;
+  bannerClosing_=true;
+  bannerClosedAt_.invalidate();
+  bannerFade_={};
+  logging::info(logUi(),"Recent notifications closed before capture",{{"count",closed},{"source",source}});
+ }
+#else
+ Q_UNUSED(source);
+#endif
+}
+bool TrayController::dismissOwnBannersForCapture(const QString& source, std::function<void()> ready) {
+#ifdef Q_OS_LINUX
+ if(source=="clipboard"||source=="file"||(source=="window"&&!cinnamonCoreSessionEnvironment()))return false;
+ if(operations_.sourceHidesOwnBanners()||!native_)return false;
+ beginOwnBannerDismissal(source);
+ if(bannerClosing_){
+  if(ready)bannerWaiters_.append(std::move(ready));
+  return true;
+ }
+ if(bannerClosedAt_.isValid()){
+  const int rest=closingfade::remainingMs(bannerFade_,bannerClosedAt_.elapsed());
+  if(rest>0){
+   QTimer::singleShot(rest,Qt::PreciseTimer,this,std::move(ready));
+   return true;
+  }
+ }
+ return false;
+#else
+ Q_UNUSED(source);Q_UNUSED(ready);
+ return false;
+#endif
+}
+int TrayController::closeOwnNotifications(std::function<void()> gone,int plasmaPopupWindowMs) {
+#ifdef Q_OS_LINUX
+ if(native_)return native_->closeNotifications(std::move(gone),plasmaPopupWindowMs);
  ++trayNoticeGeneration_;
  auto bus=QDBusConnection::sessionBus();
- const auto open=std::exchange(trayOpen_,{});
+ QList<uint> open;
+ // Once its popup is gone, a notice in Plasma's list stays there with its button (#3960).
+ for(const uint id:std::exchange(trayOpen_,{}))(trayListed_.contains(id)&&trayListed_[id].elapsed()>=plasmaPopupWindowMs?trayOpen_:open).append(id);
  const bool balloon=std::exchange(trayBalloon_,false);
  if(balloon&&tray_){
   // Qt's X11 fallback removes its balloon when its tray icon is hidden.
@@ -1318,14 +1460,14 @@ int TrayController::closeOwnNotifications(std::function<void()> gone) {
  }
  return pending;
 #else
- Q_UNUSED(gone);
+ Q_UNUSED(gone);Q_UNUSED(plasmaPopupWindowMs);
  return 0;
 #endif
 }
-void TrayController::notifyMessage(const QString& code, const QString& title, const QString& message, bool warning,const QUrl& link,const QString& diagnosticsOperation,const QString& revealPath,const QString& diagnosticsLabel,const QString& chooseProfile) {
- Q_UNUSED(link);Q_UNUSED(diagnosticsOperation);Q_UNUSED(revealPath);Q_UNUSED(diagnosticsLabel);
+void TrayController::notifyMessage(const QString& code, const QString& title, const QString& message, bool warning,const QUrl& link,const QString& diagnosticsOperation,const QString& revealPath,const QString& diagnosticsLabel,const QString& chooseProfile,const QString& historyItem,const QString& revealKey) {
+ Q_UNUSED(link);Q_UNUSED(diagnosticsOperation);Q_UNUSED(revealPath);Q_UNUSED(diagnosticsLabel);Q_UNUSED(historyItem);Q_UNUSED(revealKey);
  if(holdNotices_&&operations_.scroll().active()){
-  if(heldNotices_.size()<32)heldNotices_.append({code,title,message,warning,link,diagnosticsOperation,revealPath,diagnosticsLabel,chooseProfile});
+  if(heldNotices_.size()<32)heldNotices_.append({code,title,message,warning,link,diagnosticsOperation,revealPath,diagnosticsLabel,chooseProfile,historyItem,revealKey});
   return;
  }
  // Each toast, so "a toast appeared" can be matched to its cause (#250). The
@@ -1334,12 +1476,14 @@ void TrayController::notifyMessage(const QString& code, const QString& title, co
  if(!diagnosticsOperation.isEmpty())fields["operationId"]=diagnosticsOperation;
  logging::info(logUi(),"Notification shown",fields);
 #ifdef Q_OS_LINUX
+ QList<NotificationAction> actions;
+ if(!diagnosticsOperation.isEmpty())actions.append({saveDiagnosticsKey,diagnosticsLabel.isEmpty()?putgd::strings::tray::tray_controller::save_diagnostics():diagnosticsLabel,diagnosticsOperation});
+ if(!revealPath.isEmpty())actions.append({revealKey.isEmpty()?QString::fromLatin1(showInFolderKey):revealKey,putgd::strings::tray::tray_controller::show_in_folder(),revealPath});
+ // A rule refusal Other uploads can fix: the button and a click on the notice open the setting.
+ if(!chooseProfile.isEmpty())actions.append({chooseOtherUploadsKey,chooseOtherUploadsLabel(),chooseProfile,true});
+ // History has what a failure's notice offers too, so a click there loses nothing.
+ if(!historyItem.isEmpty()||!diagnosticsOperation.isEmpty())actions.append({NativeTray::openWindowKey,putgd::strings::tray::menu::open_putgd(),historyItem});
  if (native_) {
-  QList<NotificationAction> actions;
-  if(!diagnosticsOperation.isEmpty())actions.append({"save-diagnostics",diagnosticsLabel.isEmpty()?putgd::strings::tray::tray_controller::save_diagnostics():diagnosticsLabel,diagnosticsOperation});
-  if(!revealPath.isEmpty())actions.append({"show-in-folder",putgd::strings::tray::tray_controller::show_in_folder(),revealPath});
-  // A rule refusal Other uploads can fix: the button and a click on the notice open the setting.
-  if(!chooseProfile.isEmpty())actions.append({chooseOtherUploadsKey,chooseOtherUploadsLabel(),chooseProfile,true});
   // No notification server answered: a refusal opens the non-error dialog instead of being dropped.
   std::function<void()> undelivered;
   // Never into a scrolling capture's frames (CodeRabbit): the dialog waits for the capture's end, as notices do.
@@ -1349,7 +1493,7 @@ void TrayController::notifyMessage(const QString& code, const QString& title, co
    guard->showView(view);};
   native_->notify(title, message, warning,link,actions,std::move(undelivered));
  }
- else if (tray_) showTrayMessage(title, message, warning, chooseProfile.isEmpty()?QList<NotificationAction>{}:QList<NotificationAction>{{chooseOtherUploadsKey,chooseOtherUploadsLabel(),chooseProfile,true}});
+ else if (tray_) showTrayMessage(title, message, warning, actions);
 #else
  if (tray_) tray_->showMessage(title, message, warning ? QSystemTrayIcon::Warning : QSystemTrayIcon::Information);
 #endif
@@ -1361,7 +1505,6 @@ void TrayController::notifyMessage(const QString& code, const QString& title, co
 // time out, 10-20 s with every session request unanswered (#597). Send Qt's own
 // request without waiting; only a bus with no notification server falls back to
 // Qt, whose tray then shows the message itself.
-// The urgency is a D-Bus byte: GNOME Shell shows no banner for an int or for 0 (#1105).
 void TrayController::closeTrayNotification(uint id,int attempt) {
  if(trayKnownClosed_.contains(id)){trayClosingIds_.removeAll(id);return;}
  if(!trayClosingIds_.contains(id))trayClosingIds_.append(id);
@@ -1385,7 +1528,7 @@ void TrayController::closeTrayNotification(uint id,int attempt) {
 }
 void TrayController::trayNotificationClosed(uint id,uint reason) {
  Q_UNUSED(reason);
- trayOpen_.removeAll(id);trayActions_.remove(id);
+ trayOpen_.removeAll(id);trayListed_.remove(id);trayActions_.remove(id);
  if(trayClosingIds_.contains(id)||trayMessagesInFlight_){
   if(!trayKnownClosed_.contains(id))trayKnownClosed_.append(id);
   if(trayKnownClosed_.size()>256)trayKnownClosed_.removeFirst();
@@ -1395,37 +1538,41 @@ void TrayController::showTrayMessage(const QString& title, const QString& messag
  if(!trayMessagesInFlight_&&!trayClosesInFlight_)trayKnownClosed_.clear();
  auto bus=QDBusConnection::sessionBus();
  if(!trayClosedConnected_&&bus.isConnected())trayClosedConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","NotificationClosed",this,SLOT(trayNotificationClosed(uint,uint)));
- // A warning is transient only where the server would restore it after a restart (#1298): ask its name first.
- if(warning&&bus.isConnected()){
-  auto* named=new QDBusPendingCallWatcher(bus.asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation")),this);
-  connect(named,&QDBusPendingCallWatcher::finished,this,[this,title,message,actions](QDBusPendingCallWatcher* p) {
-   p->deleteLater();
-   const QDBusPendingReply<QString,QString,QString,QString> server=*p;
-   askCapabilities(title,message,true,actions,server.isValid()&&putgd::notifications::failuresTransient(server.argumentAt<0>()));
-  });
-  return;
- }
- askCapabilities(title,message,warning,actions,false);
+ askCapabilities(title,message,warning,actions);
 }
-void TrayController::askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, bool transient) {
+void TrayController::askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
  auto bus=QDBusConnection::sessionBus();
- if(actions.isEmpty()||!bus.isConnected()){sendTrayMessage(title,message,warning,actions,transient);return;}
- // A server with no buttons, like UKUI's, would keep the notice up with nothing to press.
- auto* asked=new QDBusPendingCallWatcher(bus.asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetCapabilities")),this);
- connect(asked,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions,transient](QDBusPendingCallWatcher* p) {
+ const bool button=std::any_of(actions.cbegin(),actions.cend(),[](const NotificationAction& action){return action.key!=NativeTray::openWindowKey;});
+ if(!bus.isConnected()||(!button&&!trayServer_.isEmpty())){sendTrayMessage(title,message,warning,actions);return;}
+ if(!trayServerWatcher_){
+  // A server that is gone took its notices along: their numbers mean other apps' notices to the next one.
+  trayServerWatcher_=new QDBusServiceWatcher("org.freedesktop.Notifications",bus,QDBusServiceWatcher::WatchForOwnerChange,this);
+  connect(trayServerWatcher_,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](const QString&,const QString& before,const QString&){if(!before.isEmpty()){trayServer_.clear();trayActions_.clear();trayOpen_.clear();trayListed_.clear();}});
+ }
+ // The server's name says how long it needs to show a notice with buttons, and whether a click on it can open put.gd.
+ auto* named=new QDBusPendingCallWatcher(bus.asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation")),this);
+ connect(named,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
   p->deleteLater();
-  const QDBusPendingReply<QStringList> capabilities=*p;
-  sendTrayMessage(title,message,warning,capabilities.isValid()&&!capabilities.value().contains("actions")?QList<NotificationAction>{}:actions,transient);
+  const QDBusPendingReply<QString,QString,QString,QString> server=*p;trayServer_=server.isValid()?server.argumentAt<0>():QString();
+  // A server with no buttons, like UKUI's, would keep the notice up with nothing to press.
+  auto* asked=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetCapabilities")),this);
+  connect(asked,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
+   p->deleteLater();
+   const QDBusPendingReply<QStringList> capabilities=*p;
+   trayTakesActions_=!capabilities.isValid()||capabilities.value().contains("actions");
+   sendTrayMessage(title,message,warning,trayTakesActions_?actions:QList<NotificationAction>{});
+  });
  });
 }
-void TrayController::sendTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, bool transient) {
- if(holdNotices_){if(heldTrayMessages_.size()<32)heldTrayMessages_.append({title,message,warning,actions,transient});return;}
+void TrayController::sendTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
+ if(holdNotices_){if(heldTrayMessages_.size()<32)heldTrayMessages_.append({title,message,warning,actions});return;}
  static constexpr int balloonMs=30000;
  const auto fallback=[this,tray=QPointer<QSystemTrayIcon>(tray_),title,message,warning,actions]{
   if(!tray||holdNotices_)return;
   trayBalloon_=true;disconnect(trayRestartClick_);
   const auto icon=warning?QSystemTrayIcon::Warning:QSystemTrayIcon::Information;
-  if(actions.isEmpty()){tray->showMessage(title,message,icon);return;}
+  // The balloon already says what failed or where the package is, and a click on it does nothing more.
+  if(actions.isEmpty()||actions.first().key==QLatin1String(saveDiagnosticsKey)||actions.first().key==QLatin1String(showInFolderKey)||actions.first().key==QLatin1String(showRecoveredRecordingKey)||actions.first().key==QLatin1String(NativeTray::openWindowKey)){tray->showMessage(title,message,icon);return;}
   // A waiting sensitive text prompt (#1829): a click on the balloon brings it forward.
   // A rule refusal Other uploads can fix: a click on the balloon opens the setting, as the notice's button does (CodeRabbit).
   if(actions.first().key==QLatin1String(chooseOtherUploadsKey)){
@@ -1449,21 +1596,12 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
  auto bus=QDBusConnection::sessionBus();
  if(!bus.isConnected()){fallback();return;}
  if(trayMessagesInFlight_>=8)return;
- auto call=QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","Notify");
- QStringList names;QHash<QString,QString> values;QVariantMap hints{{"urgency",QVariant::fromValue(static_cast<uchar>(warning?2:1))}};
- if(transient)hints.insert("transient",true);
- for(const auto& action:actions){names<<action.key<<action.label;values.insert(action.key,action.value);}
- for(const auto& action:actions)if(action.onClick){names<<"default"<<action.label;values.insert("default",action.key+'\n'+action.value);break;}
- // Buttons stay until used, as NativeTray's do where the server has no list to keep them in.
- if(!values.isEmpty()){
-  hints.insert("resident",true);
-  if(!trayActionsConnected_)trayActionsConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked",this,SLOT(trayNotificationAction(uint,QString)));
- }
- call.setArguments({QCoreApplication::applicationName(),uint(0),QString(warning?"dialog-warning":"dialog-information"),title,message,names,hints,values.isEmpty()?10000:0});
+ const auto notice=NativeTray::notice(trayServer_,title,message,warning,{},actions,trayTakesActions_);const auto values=notice.values;
+ if(!values.isEmpty()&&!trayActionsConnected_)trayActionsConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked",this,SLOT(trayNotificationAction(uint,QString)));
  const auto generation=trayNoticeGeneration_;
  ++trayMessagesInFlight_;
- auto* pending=new QDBusPendingCallWatcher(bus.asyncCall(call),this);
- connect(pending,&QDBusPendingCallWatcher::finished,this,[this,fallback,values,generation](QDBusPendingCallWatcher* p) {
+ auto* pending=new QDBusPendingCallWatcher(bus.asyncCall(notice.call),this);
+ connect(pending,&QDBusPendingCallWatcher::finished,this,[this,fallback,values,listed=notice.plasmaResident,generation](QDBusPendingCallWatcher* p) {
   --trayMessagesInFlight_;p->deleteLater();
   const QDBusPendingReply<uint> reply=*p;
   if(generation!=trayNoticeGeneration_||holdNotices_){
@@ -1471,8 +1609,13 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
    return;
   }
   if(reply.isValid()&&trayKnownClosed_.contains(reply.value()))return;
-  if(reply.isValid()&&!values.isEmpty())trayActions_.insert(reply.value(),values);
-  if(reply.isValid()){trayOpen_.append(reply.value());if(trayOpen_.size()>16)trayOpen_.removeFirst();}
+  if(reply.isValid()&&!values.isEmpty()){
+   trayActions_.insert(reply.value(),values);
+   // A server may never say that it dropped a notice: only those with a button are all kept.
+   QList<uint> plain;for(auto it=trayActions_.cbegin();it!=trayActions_.cend();++it)if(!NativeTray::hasButton(it.value()))plain.append(it.key());
+   if(plain.size()>64)trayActions_.remove(*std::min_element(plain.cbegin(),plain.cend()));
+  }
+  if(reply.isValid()){trayOpen_.append(reply.value());if(listed)trayListed_[reply.value()].start();else trayListed_.remove(reply.value());if(trayOpen_.size()>16)trayListed_.remove(trayOpen_.takeFirst());}
   const auto error=p->error().type();
   if(error==QDBusError::ServiceUnknown||error==QDBusError::UnknownObject||error==QDBusError::UnknownInterface||error==QDBusError::UnknownMethod)fallback();
  });
@@ -1483,8 +1626,17 @@ void TrayController::trayNotificationAction(uint id,const QString& key) {
  // A resident notification isn't removed by its server when used; put.gd closes it.
  auto close=QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","CloseNotification");
  close<<id;QDBusConnection::sessionBus().asyncCall(close);
- if(key=="default"){const auto chosen=value.section('\n',0,0);if(chosen==chooseOtherUploadsKey)chooseOtherUploads(value.section('\n',1));return;}
- if(key.startsWith("restart-file-manager-"))restartFileManager(value);
+ if(key=="default"){
+  const auto chosen=value.section('\n',0,0),argument=value.section('\n',1);
+  if(chosen==chooseOtherUploadsKey)chooseOtherUploads(argument);
+  else if(chosen=="show-sensitive")operations_.raiseSensitivePrompt(argument,{});
+  else if(chosen==NativeTray::openWindowKey)showHistoryItem(argument);
+  return;
+ }
+ if(key==saveDiagnosticsKey)saveDiagnostics(value);
+ else if(key==showInFolderKey)showSavedPackage(value);
+ else if(key==showRecoveredRecordingKey)showRecoveredRecording(value);
+ else if(key.startsWith("restart-file-manager-"))restartFileManager(value);
  else if(key=="show-sensitive")operations_.raiseSensitivePrompt(value,{});
  else if(key==chooseOtherUploadsKey)chooseOtherUploads(value);
 }
@@ -1505,15 +1657,31 @@ void TrayController::notifyDesktopSetup(const QString& code, const QString& mess
  if(code != "gnome_login_required" && code != "gnome_extension_updated")logError("desktop_setup",{code,message,{}},"desktop:"+code);
  notifyMessage(code, strings::tray::notice::desktop_setup(), message, code != "gnome_login_required" && code != "gnome_extension_updated");
 }
+void TrayController::notifyNoTrayRunning() {
+ notifyMessage("no_tray_running", strings::tray::notice::no_tray_running_title(), strings::tray::notice::no_tray_running_body(), false);
+}
+bool TrayController::notifyHandoverDeferred(const QString& title, const QString& message) {
+#ifdef Q_OS_LINUX
+ const bool deliverable=bool(native_)||bool(tray_);
+#else
+ const bool deliverable=bool(tray_);
+#endif
+ if(!deliverable)return false;
+ notifyMessage("appimage_handover_deferred",title,message,false);
+ return true;
+}
 void TrayController::logError(const QString& kind,const Error& error,const QString& subject,const QString& action) {
  if(!errorLog_||!ErrorLog::userFacing(error))return;
  ErrorLog::Entry context;context.subject=subject;context.action=action;
  errorLog_->record(kind,error,context);
 }
-void TrayController::notifyFailure(const Error& error) {
+void TrayController::notifyFailure(const Error& error,bool logged) {
  if(isRuleRefusal(error)){notifyRefusal(error);return;}
+ if(!logged)logError("other",error,"notice:"+error.code);
  if(error)latchFailure(error);
- if (error) notifyMessage(error.code,strings::tray::tray_controller::action_failed(), error.message, true);
+ const auto title=error.code=="helper_outdated"&&error.details["loginRequired"].toBool()
+  ?strings::tray::completion::gnome_extension_updated():strings::tray::tray_controller::action_failed();
+ if (error) notifyMessage(error.code,title, error.message, true);
 }
 void TrayController::notifyRefusal(const Error& error) {
  if(!error)return;
@@ -1589,12 +1757,37 @@ void TrayController::announceSensitivePrompt(const QString& id) {
  const auto message=strings::tray::notice::review_message();const auto title=strings::tray::phase::review();
  logging::info(logUi(),"Notification shown",{{"notificationId",qint64(++notifications_)},{"summary","sensitive_text_found"},{"title",title},{"notificationText",message},{"warning",false},{"operationId",id}});
 #ifdef Q_OS_LINUX
- const QList<NotificationAction> actions{{"show-sensitive",strings::tray::notice::show(),id}};
+ const QList<NotificationAction> actions{{"show-sensitive",strings::tray::notice::show(),id,true}};
  if(native_){native_->notify(title,message,false,{},actions);return;}
  if(tray_)showTrayMessage(title,message,false,actions);
 #else
  if(tray_)tray_->showMessage(title,message,QSystemTrayIcon::Information);
 #endif
+}
+void TrayController::closeRecordingReviewNotice() {
+#ifdef Q_OS_LINUX
+ if(std::exchange(recordingReviewNotice_,false)&&native_)native_->closeNotificationsWith(showRecordingKey);
+#endif
+}
+void TrayController::announceRecordingReview(const QString& id,bool behind) {
+ closeRecordingReviewNotice();
+ if(!behind||holdNotices_||!operations_.settingsSnapshot().notifications)return;
+#ifdef Q_OS_LINUX
+ // The Qt tray (X11, where the window comes forward, and desktops without an adapter) has no permission to hand on.
+ if(!native_)return;
+ recordingReviewNotice_=true;
+ const auto message=strings::tray::notice::recording_waiting();const auto title=strings::tray::notice::recording();
+ logging::info(logUi(),"Notification shown",{{"notificationId",qint64(++notifications_)},{"summary","recording_waiting"},{"title",title},{"notificationText",message},{"warning",false},{"operationId",id}});
+ native_->notify(title,message,false,{},{{showRecordingKey,strings::tray::notice::show(),id,true}});
+#endif
+}
+void TrayController::showWaitingRecording(const QString& id,const QString& activationToken) {
+ // Never a new recording: the one this notice was about may be gone by now.
+ if(!operations_.recording().reviewing()||operations_.recording().activeId()!=id)return;
+ const auto previous=std::exchange(activationToken_,activationToken);
+ const auto previousUser=std::exchange(userInitiated_,true);
+ const auto restore=qScopeGuard([this,previous,previousUser]{activationToken_=previous;userInitiated_=previousUser;});
+ invokeAction(Settings::recordingActionName());
 }
 void TrayController::notifyFileManagerProblem(const QString& message) {logError("other",{"file_manager_menu_problem",message,{}},"file_manager_menu");notifyMessage("file_manager_menu_problem",strings::tray::notice::file_manager_menu(),message,true);}
 bool TrayController::restartFileManager(const QString& name) {
@@ -1609,6 +1802,54 @@ void TrayController::showSavedPackage(const QString& path) {
  qWarning("Show in folder refused: %s",qPrintable(error.code));
  logError("diagnostics",error);
  notifyMessage("show_in_folder_refused",strings::tray::diagnostics::show_failed(),error.message,true);
+}
+void TrayController::announceRecoveredRecordings(const QJsonArray& recovered) {
+ QJsonArray copies,moved,left;
+ for(const auto& value:recovered){
+  const auto entry=value.toObject();
+  (!entry["original"].toBool()?copies:entry["moved"].toBool()?moved:left).append(value);
+ }
+ // A recording nobody saved says itself that it is the clip without the review's blurs and covers (#4568).
+ for(const auto& originals:{moved,left}){
+  if(originals.isEmpty())continue;
+  for(const auto& value:originals)recoveredRecordingPaths_.insert(value.toObject()["path"].toString());
+  if(operations_.settingsSnapshot().notifications)notifyMessage("recordings_kept",strings::resident::recording_service::kept_title(int(originals.size())),RecordingService::keptMessage(originals),false,{},{},originals.first().toObject()["path"].toString(),{},{},{},QString::fromLatin1(showRecoveredRecordingKey));
+ }
+ if(copies.isEmpty())return;
+ QString firstPath,firstName,folder;
+ int validCount=0;
+ for(const auto& value:copies){
+  const auto entry=value.toObject();
+  const auto path=entry["path"].toString();
+  if(path.isEmpty()||!QDir::isAbsolutePath(path))continue;
+  recoveredRecordingPaths_.insert(path);
+  if(firstPath.isEmpty()){
+   firstPath=path;
+   const QFileInfo info(path);
+   firstName=entry["fileName"].toString();
+   if(firstName.isEmpty())firstName=info.fileName();
+   folder=QDir::toNativeSeparators(info.absolutePath());
+  }
+  ++validCount;
+ }
+ if(validCount==0||!operations_.settingsSnapshot().notifications)return;
+ const auto title=strings::tray::recording::recovered_title(validCount);
+ const auto body=validCount==1?strings::tray::recording::recovered_one(firstName,folder)
+                              :strings::tray::recording::recovered_many(validCount,folder);
+ notifyMessage("recording_copies_recovered",title,body,false,{},{},firstPath,{},{},{},QString::fromLatin1(showRecoveredRecordingKey));
+}
+void TrayController::showRecoveredRecording(const QString& path) {
+ if(!recoveredRecordingPaths_.contains(path)||!QDir::isAbsolutePath(path))return;
+#ifdef Q_OS_LINUX
+ struct stat st{};
+ if(::lstat(QFile::encodeName(path).constData(),&st)!=0||!S_ISREG(st.st_mode)){
+  logging::warning(logUi(),"Recovered recording is no longer available");
+  return;
+ }
+ host::showInFolder(QFileInfo(path).absoluteFilePath(),[](const QJsonObject& result){logOpened("recovered-recording-folder",result);});
+#else
+ Q_UNUSED(path);
+#endif
 }
 Error TrayController::revealPackage(const QString& path,bool savedHere) {
  static const QRegularExpression name("^putgd-diagnostics-[0-9]{8}-[0-9]{6}Z(-[0-9]+)?\\.zip$");

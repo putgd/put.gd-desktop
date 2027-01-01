@@ -10,14 +10,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
-#include <QTimer>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -45,9 +43,6 @@ class ModelServer final : public QObject {
  Q_OBJECT
 public:
  QHash<QByteArray, QByteArray> files;
- QHash<QByteArray, QByteArray> statusOverride;
- QHash<QByteArray, qint64> declaredLengthOverride;
- QSet<QByteArray> stallAfterPartial;
  QList<QByteArray> requestedPaths;
 
  ModelServer() {
@@ -72,13 +67,6 @@ private:
     const auto path = parts.value(1);
     requestedPaths.append(path);
 
-    if (statusOverride.contains(path)) {
-     const auto status = statusOverride.value(path);
-     socket->write("HTTP/1.1 " + status + "\r\nContent-Length: 5\r\nConnection: close\r\n\r\nerror");
-     socket->disconnectFromHost();
-     return;
-    }
-
     const auto it = files.constFind(path);
     if (it == files.cend()) {
      socket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing");
@@ -87,14 +75,7 @@ private:
     }
 
     const QByteArray& body = *it;
-    const qint64 length = declaredLengthOverride.contains(path) ? declaredLengthOverride.value(path) : body.size();
-    if (stallAfterPartial.contains(path)) {
-     socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(length) + "\r\nConnection: close\r\n\r\n" + body.left(qMin<qsizetype>(body.size(), 64)));
-     socket->flush();
-     return;
-    }
-
-    socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(length) + "\r\nConnection: close\r\n\r\n" + body);
+    socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
     socket->disconnectFromHost();
    });
   }
@@ -815,6 +796,49 @@ private slots:
    QCOMPARE(badErr.code, QStringLiteral("ocr_model_unsafe"));
    QVERIFY2(QFileInfo::exists(keepPath), qPrintable(caseName));
   }
+ }
+
+ // #4647: OCR model download failures report plain English, never raw Qt enum names,
+ // while keeping the technical network error name in error.details.
+ void networkErrorsUsePlainEnglishAndKeepDetails() {
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const auto det = payload(64, 1);
+  const auto rec = payload(64, 2);
+  const QByteArray dict("a\n");
+  const QByteArray lic("Apache-2.0\n");
+
+  // 1) Closed port -> ConnectionRefusedError in details, plain English in message.
+  QTcpServer unused;
+  QVERIFY(unused.listen(QHostAddress::LocalHost, 0));
+  const quint16 closedPort = unused.serverPort();
+  unused.close();
+
+  OcrModelDownloadOptions opts;
+  opts.modelDirectory = root.filePath(QStringLiteral("models/net"));
+  opts.allowHttpForTesting = true;
+  opts.pack = makePack(QStringLiteral("http://127.0.0.1:%1").arg(closedPort), det, rec, dict, lic);
+
+  Error err;
+  (void)downloadOcrModel(opts, {}, err);
+  QCOMPARE(err.code, QStringLiteral("ocr_model_download_failed"));
+  QCOMPARE(err.message, QStringLiteral("Couldn't connect to download det.onnx. Check your internet connection and try again."));
+  QVERIFY2(!err.message.contains(QStringLiteral("ConnectionRefusedError")), qPrintable(err.message));
+  QCOMPARE(err.details.value(QStringLiteral("network")).toString(), QStringLiteral("ConnectionRefusedError"));
+
+  // 2) HTTP 404 -> ContentNotFoundError in details, plain English in message.
+  ModelServer emptyServer;
+  OcrModelDownloadOptions refusedOpts;
+  refusedOpts.modelDirectory = root.filePath(QStringLiteral("models/refused"));
+  refusedOpts.allowHttpForTesting = true;
+  refusedOpts.pack = makePack(emptyServer.baseUrl(), det, rec, dict, lic);
+
+  Error refusedErr;
+  (void)downloadOcrModel(refusedOpts, {}, refusedErr);
+  QCOMPARE(refusedErr.code, QStringLiteral("ocr_model_download_failed"));
+  QCOMPARE(refusedErr.message, QStringLiteral("The server refused det.onnx (HTTP 404). Try again later."));
+  QVERIFY2(!refusedErr.message.contains(QStringLiteral("ContentNotFoundError")), qPrintable(refusedErr.message));
+  QCOMPARE(refusedErr.details.value(QStringLiteral("network")).toString(), QStringLiteral("ContentNotFoundError"));
  }
 };
 

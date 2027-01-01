@@ -149,6 +149,8 @@ putgd_install_snapshot("${PROJECT_SOURCE_DIR}/src/platform/kde/protocols/zkde-sc
 # Scrolling capture (#1376): the wheel goes through these on wlroots compositors and on KWin.
 putgd_install_snapshot("${PROJECT_SOURCE_DIR}/src/platform/wayland/protocols/wlr-virtual-pointer-unstable-v1.xml"
   "${CMAKE_INSTALL_DATADIR}/doc/putgd" RENAME wayland-wlr-virtual-pointer-unstable-v1.xml)
+putgd_install_snapshot("${PROJECT_SOURCE_DIR}/src/platform/wayland/protocols/wlr-screencopy-unstable-v1.xml"
+  "${CMAKE_INSTALL_DATADIR}/doc/putgd" RENAME wayland-wlr-screencopy-unstable-v1.xml)
 putgd_install_snapshot("${PROJECT_SOURCE_DIR}/src/platform/kde/protocols/fake-input.xml"
   "${CMAKE_INSTALL_DATADIR}/doc/putgd" RENAME wayland-fake-input.xml)
 putgd_install_snapshot("${PROJECT_SOURCE_DIR}/packaging/linux/LGPL-2.1.txt"
@@ -232,6 +234,8 @@ endif()
 # matcher (MIT): their copyright lines and permission notice, for every package.
 putgd_install_snapshot(scroll-tracker-LICENSE "${CMAKE_INSTALL_DATADIR}/doc/putgd")
 putgd_install_snapshot("${PROJECT_SOURCE_DIR}/LICENSE" "${CMAKE_INSTALL_DATADIR}/doc/putgd")
+# Both Qt resources use the same concert photograph and share its attribution.
+putgd_install_snapshot("${PROJECT_SOURCE_DIR}/src/ui/artwork/NOTICE" "${CMAKE_INSTALL_DATADIR}/doc/putgd" RENAME hannah-montana-photo-NOTICE)
 foreach(font_notice IN ITEMS OFL-sans.txt OFL-mono.txt SOURCE.md)
   putgd_install_snapshot("${PROJECT_SOURCE_DIR}/src/ui/fonts/${font_notice}" "${CMAKE_INSTALL_DATADIR}/doc/putgd/fonts")
 endforeach()
@@ -343,7 +347,19 @@ endif()
 # plugin (#189), which Debian, Ubuntu and Fedora ship apart from Qt GUI (GIF and
 # JPEG come with it). The AppImage carries it already.
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6sql6-sqlite, qt6-qpa-plugins, qt6-wayland, qt6-image-formats-plugins, libglib2.0-bin, hicolor-icon-theme, gtk-update-icon-cache")
-configure_file(refresh-icon-cache.sh package-inputs/postinst COPYONLY)
+# After an update, a put.gd that is still running is told about it (#4571). An AppImage and Nix
+# have no package script to run it.
+if(NOT PUTGD_PACKAGE_TARGET MATCHES "^(appimage|nix)$")
+  install(FILES package-updated.sh DESTINATION "${CMAKE_INSTALL_DATADIR}/putgd")
+endif()
+if(PUTGD_PACKAGE_TARGET STREQUAL "archlinux")
+  install(FILES "${PROJECT_SOURCE_DIR}/packaging/arch/putgd-updated.hook" DESTINATION "${CMAKE_INSTALL_DATADIR}/libalpm/hooks")
+endif()
+file(READ refresh-icon-cache.sh putgd_postinst)
+string(REPLACE "#!/bin/sh\n" "#!/bin/sh\nif [ -f /usr/share/putgd/package-updated.sh ]; then\n    /usr/bin/timeout -k 1 1 /bin/sh /usr/share/putgd/package-updated.sh >/dev/null 2>&1 </dev/null || :\nfi\n"
+  putgd_postinst "${putgd_postinst}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/package-inputs/postinst" "${putgd_postinst}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS refresh-icon-cache.sh)
 configure_file(refresh-icon-cache.sh package-inputs/postrm COPYONLY)
 list(APPEND CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
   "${CMAKE_CURRENT_BINARY_DIR}/package-inputs/postinst;${CMAKE_CURRENT_BINARY_DIR}/package-inputs/postrm")
@@ -392,6 +408,8 @@ set(putgd_rpm_private_dirs "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/putg
 list(JOIN putgd_rpm_private_dirs "|" putgd_rpm_private_dirs)
 set(CPACK_RPM_SPEC_MORE_DEFINE
   "%global __provides_exclude_from ^(${putgd_rpm_private_dirs})/.*$\n%global __requires_exclude ^(libaws[-A-Za-z0-9_]*|libs2n|libnautilus-extension|libcaja-extension|libKF6[A-Za-z]+)[.]so.*$\n%define __spec_install_post /bin/true")
+# Fedora's own level, zstd 19, on every core: one core took 150 seconds.
+string(APPEND CPACK_RPM_SPEC_MORE_DEFINE "\n%global _binary_payload w19T0.zstdio")
 if(TARGET putgd-ocr)
   string(APPEND CPACK_DEBIAN_PACKAGE_DEPENDS ", tesseract-ocr-eng")
   string(APPEND CPACK_RPM_PACKAGE_REQUIRES ", tesseract-langpack-eng")

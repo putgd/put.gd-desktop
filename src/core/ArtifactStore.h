@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 namespace putgd {
+struct Settings;
 struct Artifact {
  QString id,path,name,mime,category,sha256;
  qint64 bytes=0;
@@ -39,8 +40,9 @@ public:
  // `destination` is what the destination takes per file (empty: anything). Both it and
  // free disk space are checked before any byte is copied.
  Acquisition acquire(const QString& operationId,const ClipboardPayload&,const ResourceLimits&,
-                     const QString& action="clipboard",const Settings& = Settings::fromValidated(Settings::defaults()),
-                     const QDateTime& actionTime = {},const FileRule& destination={});
+                     const QString& action,const Settings&,const QDateTime& actionTime = {},const FileRule& destination={});
+ // The same with the default settings.
+ Acquisition acquire(const QString& operationId,const ClipboardPayload&,const ResourceLimits&,const QString& action="clipboard");
  // The disk under the artifact root. The reserve is min(5% of the filesystem, 4 GiB)
  // and never under 1 GiB: GNOME warns of low space at 5% free, and 1 GiB keeps logs,
  // the session and updates working on a small disk, so imports and recordings never
@@ -62,6 +64,16 @@ public:
  static std::shared_ptr<void> reserveDisk(const QString& path,qint64 bytes,DiskBudget* seen=nullptr);
  // Tests may substitute the filesystem's free and total bytes (negative: real).
  static void setDiskForTesting(qint64 freeBytes,qint64 totalBytes);
+ // Tests may force the SHA-256 backend or failure fallback paths.
+ enum class FastHashMode { Auto, ForceQt, ForceRuntimeLibcrypto, ForceFailInit, ForceFailUpdate };
+ static void setFastHashForTesting(FastHashMode mode);
+ static bool lastHashUsedLibcryptoForTesting();
+ // Tests may override the periodic writeback threshold in bytes (negative: default 16 MiB).
+ static void setWritebackThresholdForTesting(qint64 bytes);
+ // Tests may inspect or perturb each chunk right after it is read during file staging.
+ // Returning false simulates a mid-stream source read failure.
+ static void setStageReadHookForTesting(std::function<bool(int chunkIndex,qint64 totalReadBytes)> hook);
+ static int lastStageWritebackKicksForTesting();
  Error verify(const Artifact&) const;
  Acquisition recover(const QString& operationId) const;
  void discardIncomplete();

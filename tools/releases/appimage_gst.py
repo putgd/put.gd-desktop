@@ -1,14 +1,25 @@
 """Rebuild only Noble's codec parser library with GStreamer SA-2025-0001."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
+import http.client
 import os
 from pathlib import Path
 import shutil
+import ssl
 import subprocess
+import sys
 import tempfile
+import urllib.error
 
 import http_retry
 
-POOL = "https://archive.ubuntu.com/ubuntu/pool/universe/g/gst-plugins-bad1.0/"
+POOL_PATH = "pool/universe/g/gst-plugins-bad1.0/"
+MIRRORS = (
+    "https://archive.ubuntu.com/ubuntu/",
+    "https://azure.archive.ubuntu.com/ubuntu/",
+)
+POOL = MIRRORS[0] + POOL_PATH
 VERSION = "1.24.2-1ubuntu4"
 DSC = f"gst-plugins-bad1.0_{VERSION}.dsc"
 PATCH = Path(__file__).resolve().parents[2] / "packaging/appimage/gst-plugins-bad-CVE-2025-3887.patch"
@@ -23,6 +34,13 @@ INPUTS = {
     "gst-plugins-bad1.0_1.24.2.orig.tar.xz.asc": "a3c06d7c7b09adf0b8a668bea2b657c577fed9d6c11fbe92d8e1d1b55d8c16a7",
     f"gst-plugins-bad1.0_{VERSION}.debian.tar.xz": "05fefdaf55bd00dfd434caa10e837a4f01fb5ff6fdd54c9c8a0ddddcec15620b",
 }
+DOWNLOAD_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    http.client.HTTPException,
+    ssl.SSLError,
+)
 
 
 def check(path, expected):
@@ -30,12 +48,40 @@ def check(path, expected):
         raise ValueError("Unexpected GStreamer input: " + path.name)
 
 
+def ensure_input(work, name, digest, *, download=http_retry.download):
+    destination = Path(work) / name
+    if not destination.exists():  # Also rebuild offline from the complete-source archive.
+        failures = []
+        last_error = None
+        for index, mirror in enumerate(MIRRORS):
+            url = mirror + POOL_PATH + name
+            try:
+                download(url, destination, timeout=60)
+                break
+            except DOWNLOAD_ERRORS as error:
+                destination.unlink(missing_ok=True)
+                detail = str(error) or type(error).__name__
+                failures.append(f"{url}: {detail}")
+                last_error = error
+                if index + 1 < len(MIRRORS):
+                    next_url = MIRRORS[index + 1] + POOL_PATH + name
+                    print(
+                        f"failed to fetch {url} ({detail}); trying fallback {next_url}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+        else:
+            raise RuntimeError(
+                f"Failed to download {name} from all Ubuntu mirrors: {'; '.join(failures)}"
+            ) from last_error
+    check(destination, digest)
+    return destination
+
+
 def build(work, destination):
     check(PATCH, PATCH_SHA)
     for name, digest in INPUTS.items():
-        if not (work / name).exists():  # Also rebuild offline from the complete-source archive.
-            http_retry.download(POOL + name, work / name, timeout=60)
-        check(work / name, digest)
+        ensure_input(work, name, digest)
     # The descriptor and all its members are independently SHA-256 pinned above.
     subprocess.run(["dpkg-source", "--no-check", "-x", DSC, "src"], cwd=work, check=True)
     src = work / "src"
@@ -80,10 +126,18 @@ def provenance(appdir):
     }
 
 
-def install(appdir, distro):
+@contextmanager
+def rebuilding(destination):
+    """Rebuild the library while the block runs; leaving the block waits for it and raises its error."""
+    with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(1) as pool:
+        rebuilt = pool.submit(build, Path(directory), destination)
+        yield
+        rebuilt.result()
+
+
+def install(appdir, distro, rebuilt):
     owner = owner_of_parser(appdir, distro)
-    with tempfile.TemporaryDirectory() as directory:
-        build(Path(directory), appdir / LIBRARY)
+    shutil.copyfile(rebuilt, appdir / LIBRARY)
     owner["source"]["backport"] = provenance(appdir)
 
 

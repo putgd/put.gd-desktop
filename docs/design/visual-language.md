@@ -134,9 +134,8 @@ outline or both, `Ui::roundedClip` to clip a picture to a box, and
 A status dot is `Ui::Dot`. Never use `QPainter::drawRoundedRect`,
 `QPainter::drawRoundRect`, `QPainterPath::addRoundedRect` or a stylesheet
 `border-radius` (including the per-corner `border-top-left-radius` and the like)
-for app chrome. `tests/ci/test_rounded_corners.py` scans the `.cpp`, `.h` and `.hpp`
-files under `src/` and fails on any of them, except on a line that carries a
-`rounded-box:` comment saying why.
+for app chrome. For an intentional exception outside app chrome, explain why
+in a `rounded-box:` comment on the same line.
 
 The helper exists because QPainter draws a pen of 1 device pixel or less with
 its cosmetic line stroker. That stroker gives each step of a curve one pixel of
@@ -218,8 +217,8 @@ November (#2117), when new code built its dropdowns straight from Qt.
   dropdowns that need their own Qt class, such as the image editor's
   `QFontComboBox`. For a tab widget, `wheelSafe` guards the widget's tab bar.
 - A class derived from one of these controls calls `Ui::leaveWheelToPane(this)`
-  in its constructor, as the recording window's `FormatBox` and `MaskBox` do. A
-  class derived from `QTabWidget` calls `Ui::leaveWheelToPane(tabBar())` instead,
+  in its constructor, as the recording window's `FormatBox` does. A class
+  derived from `QTabWidget` calls `Ui::leaveWheelToPane(tabBar())` instead,
   because the tab bar is what takes the wheel.
 - Controls that Qt creates itself inside one of its own widgets get the guard
   after the widget is built, by calling `Ui::leaveWheelToPane()` on each. The
@@ -232,17 +231,8 @@ November (#2117), when new code built its dropdowns straight from Qt.
   or the recording timeline, keeps the wheel. Its `wheelEvent` declaration says
   why in a `wheel-input:` comment.
 
-`tests/ci/test_wheel_input.py` reads `src/` and fails on four things:
-
-- a Qt control of these kinds constructed directly;
-- `Ui::wheelSafe<QComboBox>()`, where `Ui::choiceBox()` belongs;
-- a class derived from one of these controls that doesn't guard itself;
-- a `wheelEvent` override.
-
-A `wheel-input:` comment on the same line marks a deliberate exception to any of
-them. The test reads source text, so it can't catch every way to build a
-control, and review still matters. Two widget tests send wheel events through
-Qt's normal event delivery:
+Mark any deliberate exception with a `wheel-input:` comment on the same line.
+Two widget tests send wheel events through Qt's normal event delivery.
 
 - **Settings:** the values don't change over the guarded controls, and the page
   scrolls over **Encrypted links**.
@@ -296,7 +286,7 @@ rules hold at every text size.
   unstack: nothing moves to the other column under the pointer. The right column takes any odd
   pixel, so it ends at the content's edge. The page
   heading and its introduction span both columns.
-- **Hotkeys splits sooner and stays narrower.** Its 18 rows sit in four named
+- **Hotkeys splits sooner and stays narrower.** Its 21 rows sit in four named
   cards (`Screen capture`, `Copy to clipboard`, `Upload`, and `Albums`), with a
   single-line holder caption and conditional status slot above them rather than
   a "How hotkeys work" disclosure. A hotkey row is a short caption and a compact
@@ -307,9 +297,25 @@ rules hold at every text size.
   returns the four named Hotkeys cards (`Screen capture`, `Copy to clipboard`,
   `Upload`, and `Albums`) with their rows, and `ui.hotkeys` inspects and drives
   the page directly.
+- **Minimum size fits half-tiled laptop screens.** The main window's minimum
+  size is 620 × 560 (#3819), so half-tiling on 1280×800, 1366×768 and 1920×1080
+  displays keeps the toolbar and window controls inside the tile. When a wrapped
+  command row still needs room after secondary labels collapse, the lead capture
+  button shrinks down to `scaled(176)` px.
+- **Appearance cards wrap when narrow.** On Settings → General, **Match the
+  desktop**, **Dark** and **Light** stay on one row while their full labels fit;
+  when narrower, **Match the desktop** takes a full top row above **Dark** and
+  **Light**, or, when even **Dark** and **Light** don't fit side by side (as at
+  high text scale), all three stack one per row (#3819).
 - **Destinations stays one column.** Its forms and credentials widen with the
   window up to the readable column; it keeps one column at every width, so its
-  right edge doesn't line up with a two-column Settings page.
+  right edge doesn't line up with a two-column Settings page. When the
+  Destinations page is narrower than `scaled(800)` px, the destination rail
+  stays at the standard rail width instead of widening for long names. In the
+  destination header, wide keeps the name, status (state and **Add
+  credentials…**) and actions on one row; when narrow, actions or status move
+  onto their own row, or name, status and actions stack on three rows. Either
+  way the destination name stays readable (#3819).
 - **History's details pane takes its share in the list.** Beside the list it
   takes 30% of the page, at least what its buttons need (380 px or more) and
   at most `scaled(560)` unless the buttons need more; the cap on its preview's
@@ -319,7 +325,11 @@ rules hold at every text size.
   keeps its narrow width, so the gallery keeps its columns of tiles; there it
   leaves out the preview while the selected tile is in view. The width at which details open over the list
   instead is unchanged.
-- **Error log fits the minimum window.** When its table is too narrow for every
+- **Error log fits the minimum window.** Its filter bar keeps the action filter,
+  search box and **Open problems only** on one row while search has at least
+  `scaled(180)` px; when narrower, search takes a full top row above the action
+  filter and **Open problems only**, or all three stack vertically (#3819). When
+  its table is too narrow for every
   column, Item, then Destination, then Action give way so the message keeps
   room (the selected entry's details still show them all), and a selected
   entry's next steps go under each other, in order, when they don't fit side by
@@ -335,21 +345,32 @@ screen; for another page, or the Error log, which isn't a form, it leaves them
 out rather than give a stale width.
 
 ```
-1060 (minimum)            1440 (default)                  1920 and wider
-+----+--------------+     +----+------------------+       +----+-----------------+-----------------+
-|rail| Heading      |     |rail| Heading          |       |rail| Heading                           |
-|    | [section   ] |     |    | [section (880) ] |       |    | [section A    ] | [section C    ] |
-|    | [section   ] |     |    | [section       ] |       |    | [section B    ] | [section D    ] |
-+----+--------------+     +----+------------------+       +----+-----------------+-----------------+
+620 (min) / 1060 (compact) 1440 (default)                  1920 and wider
++----+--------------+      +----+------------------+       +----+-----------------+-----------------+
+|rail| Heading      |      |rail| Heading          |       |rail| Heading                           |
+|    | [section   ] |      |    | [section (880) ] |       |    | [section A    ] | [section C    ] |
+|    | [section   ] |      |    | [section       ] |       |    | [section B    ] | [section D    ] |
++----+--------------+      +----+------------------+       +----+-----------------+-----------------+
 Hotkeys, from 1440:  [Screen capture]  |  [Copy to clipboard] [Upload] [Albums]
 History list, wide:  [list .....................................]  [details: 30%, up to 560, larger preview]
 ```
+
+On a smaller screen the main window opens no larger than the screen's free area
+less 24 px in width and 48 px in height, and its minimum shrinks to fit too. With no
+panel, that is 829×432 on a 1280×720 screen at 150% scaling. On X11 any panel comes
+off first. On Wayland the app can't see panels, so the free area there is the whole
+screen. The image editor and the recording review follow the same rule
+(`Ui::fitToScreen` in `src/ui/ScreenFit.h`). A window shown again on the same screen
+keeps the size a person gave it. One moved to another screen keeps its size there
+and is fitted the next time it opens. When the scaling or resolution of its
+screen changes, an open window is fitted again right away, and gets its earlier size
+back when that is undone.
 
 The breakpoints were measured, not estimated, on catalog renders: a one-off run
 of the `widths` part at 1530 px (1.0x text, just past the switch) and 2200 px
 (1.5x text) windows showed every Settings card keeping its rows inline in two
 columns, and the regular renders show the same at 1920 px with 1.5x text. The catalog's `widths` part renders every page at
-the minimum, default and two wide sizes at both text sizes
+compact (1060 × 680), default and two wide sizes at both text sizes
 ([UI catalog](ui-catalog.md#window-widths)), and `responsiveLayoutFollowsTheWindow`
 in `tests/gui/test_settings_general.cpp` checks these rules at four window sizes,
 at 1.0x and (as `gui_settings_responsive_large_text`) 1.5x text: content width,
@@ -397,7 +418,7 @@ for `Capture region (encrypted)`). The ▾ menus are:
 | --- | --- | --- |
 | Main capture | Chosen action (Capture region by default) | Repeat last region, Capture region (encrypted) when available, other capture actions, Edit submenu when editing is primary, output summary, Capture delay |
 | Edit | Capture region & edit | Capture scrolling region & edit, a separator, Edit clipboard image, Edit an image file… |
-| Copy text | Copy text from region | Copy image from region (`copy-image`) |
+| Copy text | Copy text from region | Copy image from region (`copy-image`), Pick screen color, Pixel ruler, Pin to screen (`pin`), Close all pins |
 | Upload | Upload clipboard | Upload files… (`upload`); Upload encrypted files… (`lock`) under the file manager's encrypted-entry condition (`OperationService::encryptedEntryState()`) |
 | Album | Opens the album composer on the current draft | Make an album from images… (`images`) |
 
@@ -482,12 +503,12 @@ The message dialogs (`Ui::confirm`, `Ui::notice` and `Ui::showHelp`) share one l
 A short question's action is the default and stays disabled while the text is blank.
 
 File choosers belong to `FileDialog`. Viewer windows (History's preview and QR code, and
-a deletion's technical details) keep the desktop frame. `tests/ci/test_themed_dialogs.py`
-guards the source:
-- it fails on a stock `QMessageBox`, `QInputDialog`, `QColorDialog`, `QErrorMessage`,
-  `QProgressDialog` or `QFontDialog` outside the component;
-- it fails on a `QDialog` built by hand, in a source and header pair, that is neither
-  framed with `Ui::frameDialog` nor marked with a `dialog-frame:` comment saying why.
+a deletion's technical details) keep the desktop frame.
+
+Keep stock `QMessageBox`, `QInputDialog`, `QColorDialog`, `QErrorMessage`,
+`QProgressDialog` and `QFontDialog` calls inside the dialog component.
+When building a `QDialog` by hand, use `Ui::frameDialog` or explain the exception
+in a `dialog-frame:` comment.
 
 ## Words and actions
 
@@ -516,6 +537,9 @@ stay within 24 glyphs (`Scroll capture & edit`, `Album from images…`,
 | Copy | `text` | Copy text from region | Copy text |
 | | `copyimage` | Copy image from region | Copy text menu |
 | | `shorten` | Shorten clipboard link | Files & albums in the tray |
+| | `pickcolor` | Pick screen color | Copy text menu |
+| | `ruler` | Pixel ruler | Copy text menu |
+| | `pin` | Pin to screen | Copy text menu |
 | Upload/Make | `clipboard` | Upload clipboard | Upload |
 | | `upload-files` | Upload files… | Upload menu |
 | | `album` | Make an album | Album |
@@ -530,10 +554,10 @@ lists, or `action.invoke` capture routes.
 The tray places its top-level capture, edit, copy, and record actions in one
 capture group followed by separators before upload/files, delay/output, and
 app/quit.
-Settings → Hotkeys groups its 18 rows into four named cards
+Settings → Hotkeys groups its 21 rows into four named cards
 (`Screen capture`, `Copy to clipboard`, `Upload`, and `Albums`). Output lists leave out `repeat`
 (it follows Capture region), `scrolledit` (it follows Capture region & edit),
-`text`, `copyimage` and `shorten`. These three copy to the clipboard without an
+`pin` (it opens a temporary window), `text`, `copyimage`, `pickcolor`, `ruler` and `shorten`. The last five copy to the clipboard without an
 upload route. [Shorten clipboard link](storage-providers.md#shorten-a-clipboard-link-2792)
 also saves the result in History. The words of the
 capture output summary and its rows come from one function
@@ -558,9 +582,10 @@ completed feedback on an unrelated page.
 **History.** List is the initial view. Silver keeps the category menu, search,
 filters and view switcher above List, Gallery and Filmstrip. Choosing a view
 saves its name in `$XDG_STATE_HOME/putgd/history.ini` (normally
-`~/.local/state/putgd/history.ini`). Selection, search and filters stay in
+`~/.local/state/putgd/history.ini`), where the list's details choice is kept
+too. Selection, search and filters stay in
 the in-memory session checkpoint. A live checkpoint takes precedence over the
-saved view when the window reopens.
+saved view and details choice when the window reopens.
 
 Filmstrip places the current preview above a keyboard-navigable strip of
 thumbnails. Space enlarges it in place. Left and Right still move the
@@ -590,20 +615,25 @@ that failed before storing one, a cancelled one while Include cancelled shows it
 never live activity without a file; Include cancelled alone doesn't make it
 "of". It is blank while a query
 loads and falls back to `12 matching items` when the category total is unknown.
-With no search or filter, the day heading's count and the pager's "Items 1–7 of 7"
-count the same rows, so every number on the page agrees; those rows sit on the
-first page, so the page count stays by stored files. While a search or filter
-narrows the page, the counts are of stored files only, even where a search shows
-such a row (a search for "Selected file").
+With no filter other than search, the day heading's count and the pager's
+"Items 1–7 of 7" count the same matching ended rows (stored files plus matching
+ended rows that stored no file), so every number on the page agrees; those
+no-file rows sit on the first page, so the page count stays by stored files
+(or 1 when only no-file rows match). When a search or filter narrows All items,
+the `of N` total is All items including all ended no-file rows; filters other
+than search still show and count stored files only.
 The Failed uploads shortcut appears when there are failures and space permits.
 Failed uploads lists and counts uploads that failed and
 uploads whose outcome is unknown, the same ones the tray's Failed uploads row
-counts, so the row never opens an empty page. Both come from one `history.counts` request per change of
-the page's files or of the days it shows, never per progress update.
+counts, so the row never opens an empty page. Stored-file totals and day counts
+come from one `history.counts` request per change of
+the page's files or of the days it shows, never per progress update, and
+`HistoryModel` adds the ended no-file rows it counts (`categoryTotals.all` in
+`ui.history` includes all ended no-file rows, so it matches the header total).
 
 Rows sit in day sections: a 16 px semibold heading in sentence case (`Today`,
 `Yesterday`, `Saturday, November 7`, with the year only when it is not the
-current one) and a muted count of that day's stored files within the query.
+current one) and a muted count of that day's items within the query.
 Every day after the first has a hairline and 12 px of extra space above it. Work
 in progress sorts first under `In progress`; a day that began on the previous
 page says `· continued`. The heading of the day at the top of the viewport stays
@@ -650,12 +680,21 @@ Alt+Right). It never says `Page 2 of 5`, which would read like a shared
 [page](share-as-one-page.md). It is absent on a single page, blank and disabled while
 a page loads, and a deletion that empties the last page steps back to it.
 
+After **Save a copy…**, the saved-copy bar (`historySavedCopy`: the saved file
+name, **Show in folder**, **Copy path** and dismiss `×`) sits in History's bottom
+footer bar with a top hairline instead of floating over inspector controls (#3818).
+It dismisses on its own after 10 seconds when idle, pauses while hovered or while
+keyboard focus is inside the bar or its buttons (restarting once pointer and focus
+leave), and dismisses when History is hidden, such as switching tabs. Dismissing
+the bar leaves the saved file on disk.
+
 The details pane always has a title row with the file name (or `3 selected
 files`) and a close button; Esc closes it. In the wide list it shows whenever
 details are wanted and something is selected; once closed it stays closed
 until Enter, a double-click or the header's details toggle asks for it. That
-choice lives in the view state: it survives closing and reopening the window
-while put.gd runs and starts as shown after put.gd restarts. The gallery and the compact window open it on request over the current
+choice survives closing the window and restarting put.gd: `details` in
+`history.ini`, beside the chosen view, keeps it. A new install starts with
+details wanted. The gallery and the compact window open it on request over the current
 selection. With the pane closed and two or more rows selected, the selection bar
 replaces the header's heading and tools: `3 selected` at the page size, a note
 with size and upload states (and an active search), Copy N links, Make an album
@@ -726,9 +765,9 @@ Offscreen geometry alone cannot establish decorated desktop fit.
 The synthetic UI catalog and widget tests establish design and widget behavior only.
 Production acceptance needs the exact source/build on the declared desktops,
 saved visuals, functional and memory evidence, and cleanup receipts under the
-[acceptance matrix](../testing/acceptance-matrix.md) and [remote builder rules](../lab/remote-builders.md).
+[acceptance matrix](https://github.com/putgd/test-harness/blob/trunk/docs/testing/acceptance-matrix.md) and [Kubernetes lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md).
 Prototype evidence never establishes production or release acceptance. Retain
-failures and the corrected attempts under the [evidence retention rules](../testing/evidence-retention.md).
+failures and the corrected attempts under the [evidence retention rules](https://github.com/putgd/test-harness/blob/trunk/docs/testing/evidence-retention.md).
 The [2026-10-26 feasibility receipt](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-26-graphite-design-feasibility.md)
 records the prototype's exact scope, identities, results and preserved failures.
 The separate [production review](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-26-graphite-production/README.md)

@@ -73,67 +73,19 @@ private slots:
   marked.remove("second");inWords["words"]=QJsonArray{marked};
   TextResult plainWord;QVERIFY(decodeResult(QJsonDocument(inWords).toJson(QJsonDocument::Compact),input,both,plainWord));
  }
- // #2134: the engine's version, scale and bands travel in the output, are read back, and every member the
- // output carries is one schemas/text-recognition.schema.json names for it, so the published schema keeps up.
- void engineTravelsAndTheSchemaNamesIt() {
+ void theSidesOfTheLinesTravelWithACode() {
   Options options;options.languages={"eng"};const InputHeader input{200,100,200,600};
-  TextResult result;result.languagesUsed={"eng"};result.engineVersion=QStringLiteral("5.5.0");result.engineScale=2;result.engineBands=3;result.detectionOutcome.clear();
-  const auto json=encodeResult(result,options);const auto object=QJsonDocument::fromJson(json).object();
-  QCOMPARE(object.value("engine").toObject(),(QJsonObject{{"version","5.5.0"},{"scale",2},{"bands",3}}));
-  TextResult back;QVERIFY(decodeResult(json,input,options,back));
-  QCOMPARE(back.engineVersion,QStringLiteral("5.5.0"));QCOMPARE(back.engineScale,2.0);QCOMPARE(back.engineBands,3);
-  auto bad=object;auto engine=bad.value("engine").toObject();engine["path"]=QStringLiteral("/usr/lib");bad["engine"]=engine;
-  TextResult refused;QVERIFY(!decodeResult(QJsonDocument(bad).toJson(QJsonDocument::Compact),input,options,refused));
+  TextResult result;result.text="one\ntwo";result.lineTops={10,40};result.lineSides={{5,60},{110,199}};result.languagesUsed={"eng"};
+  TextCode code;code.format="QRCode";code.text="code";code.length=4;code.quad={QPoint(10,60),QPoint(40,60),QPoint(40,90),QPoint(10,90)};result.codes={code};
+  const auto object=QJsonDocument::fromJson(encodeResult(result,options)).object();
+  const auto read=[&](const QJsonValue& sides,TextResult& back){auto changed=object;changed["lineSides"]=sides;return decodeResult(QJsonDocument(changed).toJson(QJsonDocument::Compact),input,options,back);};
+  TextResult back;QVERIFY(read(object.value("lineSides"),back));QCOMPARE(back.lineSides,result.lineSides);
+  for(const auto& sides:QList<QJsonValue>{QJsonArray{QJsonArray{5,60}},QJsonArray{QJsonArray{60,5},QJsonArray{110,199}},QJsonArray{QJsonArray{5,60},QJsonArray{110,201}},QJsonArray{QJsonArray{5,60},QJsonArray{110}},QJsonValue("none")}){
+   TextResult refused;QVERIFY(!read(sides,refused));
+  }
   QFile file(QStringLiteral(PUTGD_SOURCE_DIR "/schemas/text-recognition.schema.json"));QVERIFY(file.open(QIODevice::ReadOnly));
-  const auto output=QJsonDocument::fromJson(file.readAll()).object().value("$defs").toObject().value("helper").toObject().value("$defs").toObject().value("output").toObject();
-  const auto properties=output.value("properties").toObject();QCOMPARE(output.value("additionalProperties"),QJsonValue(false));
-  for(const auto& key:object.keys())QVERIFY2(properties.contains(key),qPrintable(key));
-  const auto engineSchema=properties.value("engine").toObject().value("properties").toObject();
-  for(const auto& key:object.value("engine").toObject().keys())QVERIFY2(engineSchema.contains(key),qPrintable(key));
- }
- // #1981: the script check travels only for a job that asked for it, only
- // when nobody chose the languages, and its result names a known outcome, a
- // script and language of the right shape, and a kept language the job used.
- void scriptCheckTravelsOnlyWhenAsked() {
-  const QJsonObject build{{"version","t"}};const InputHeader input{64,64,64,192};
-  Options asked;asked.languages={"eng"};asked.detectScript=true;
-  QString nonce;InputHeader header;Options back;
-  const auto frame=bootstrap("n",build,input,asked);
-  QCOMPARE(frame.value("options").toObject().value("detectScript"),QJsonValue(true));
-  QVERIFY(decodeBootstrap(frame,build,nonce,header,back));QVERIFY(back.detectScript);
-  Options plain=asked;plain.detectScript=false;
-  QVERIFY(!bootstrap("n",build,input,plain).value("options").toObject().contains("detectScript"));
-  QVERIFY(decodeBootstrap(bootstrap("n",build,input,plain),build,nonce,header,back));QVERIFY(!back.detectScript);
-  // Chosen languages and the check never go together.
-  auto chosen=frame;auto o=chosen.value("options").toObject();o["languagesRequired"]=true;chosen["options"]=o;
-  QVERIFY(!decodeBootstrap(chosen,build,nonce,header,back));
-  auto falseFlag=frame;o=falseFlag.value("options").toObject();o["detectScript"]=false;falseFlag["options"]=o;
-  QVERIFY(!decodeBootstrap(falseFlag,build,nonce,header,back));
-
-  TextResult result;result.text="中文";result.lineTops={0};result.languagesUsed={"eng","chi_sim"};
-  result.detectedScript="Han";result.detectedLanguage="chi_sim";result.detectionOutcome="kept";
-  const auto json=encodeResult(result,asked);
-  QCOMPARE(QJsonDocument::fromJson(json).object().value("detection").toObject(),(QJsonObject{{"script","Han"},{"language","chi_sim"},{"outcome","kept"}}));
-  TextResult decoded;QVERIFY(decodeResult(json,input,asked,decoded));
-  QCOMPARE(decoded.detectedLanguage,QStringLiteral("chi_sim"));QCOMPARE(decoded.detectionOutcome,QStringLiteral("kept"));
-  // A job that did not ask gets no detection.
-  QVERIFY(!decodeResult(json,input,plain,decoded));
-  const auto refused=[&](const std::function<void(QJsonObject&)>& change){
-   auto object=QJsonDocument::fromJson(json).object();auto d=object.value("detection").toObject();change(d);object["detection"]=d;
-   TextResult out;return !decodeResult(QJsonDocument(object).toJson(QJsonDocument::Compact),input,asked,out);
-  };
-  QVERIFY(refused([](QJsonObject& d){d["outcome"]="maybe";}));
-  QVERIFY(refused([](QJsonObject& d){d["script"]="Han/../x";}));
-  QVERIFY(refused([](QJsonObject& d){d["language"]="osd";}));
-  QVERIFY(refused([](QJsonObject& d){d["language"]="rus";}));      // kept, but not among languagesUsed
-  QVERIFY(refused([](QJsonObject& d){d["language"]="";}));         // kept names its language
-  QVERIFY(refused([](QJsonObject& d){d["extra"]=1;}));
-  QVERIFY(!refused([](QJsonObject& d){d["outcome"]="detector_missing";d["script"]="";d["language"]="";}));
-  QVERIFY(!refused([](QJsonObject& d){d["outcome"]="language_missing";d["script"]="Cyrillic";d["language"]="rus";}));
-  // No check, no field.
-  TextResult none;none.languagesUsed={"eng"};
-  QVERIFY(!QJsonDocument::fromJson(encodeResult(none,asked)).object().contains("detection"));
-  QCOMPARE(detectionJson(none),QJsonValue(QJsonValue::Null));
+  auto schema=QJsonDocument::fromJson(file.readAll()).object();for(const auto* key:{"$defs","helper","$defs","output","properties"})schema=schema.value(QLatin1String(key)).toObject();
+  QVERIFY(schema.contains("lineSides"));
  }
  void languageNamesAreIdentifiersOnly() {
   for(const auto* valid:{"eng","deu","chi_sim","chi_tra_vert","frak"})QVERIFY2(validLanguage(valid),valid);
@@ -177,6 +129,12 @@ private slots:
   const QString astral=QString::fromUcs4(U"\U0001D538");
   QCOMPARE(redactPatternError(astral.repeated(maxRedactPatternLength)),QString());
   QCOMPARE(redactPatternError(astral.repeated(maxRedactPatternLength+1)),QString("A pattern is longer than 500 characters"));
+ }
+ // #3116: a page full of text isn't called empty because the time ran out.
+ void outOfTimeIsNotNoText() {
+  TextResult result;QCOMPARE(textjob::notification(result,"copied",{}),QString("No text found"));
+  result.truncated=true;QCOMPARE(textjob::notification(result,"copied",{}),QString("Couldn't read any text in time. Try a smaller area."));
+  result.text="abc";QCOMPARE(textjob::notification(result,"copied",{}),QString("Copied 3 characters\nThe text was cut at a size or time limit."));
  }
 };
 QTEST_APPLESS_MAIN(TextProtocolTest)

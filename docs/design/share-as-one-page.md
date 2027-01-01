@@ -405,6 +405,9 @@ never show a page, empty when it can. `capabilities` reports it per provider as 
 | **Nextcloud** | **No.** "Nextcloud share links download HTML files instead of opening them, so an album can't open there." | — | — |
 | **SFTP without a Link address** | **No.** "Albums need a Link address for this destination." | — | — |
 | **Proton Drive** | **No.** "Proton Drive share links open in Proton's own viewer, which can't show a put.gd album." | — | — |
+| **Dropbox, Google Drive** | **No.** Shared links open the provider’s preview or viewer. | — | — |
+| **Uguu** | **No.** The server refuses HTML uploads. | — | — |
+| **Imgur** | **No.** Imgur accepts only images. | — | — |
 | **Catbox, Litterbox** | **No.** "Catbox serves HTML files as plain text, so an album can't open there." (or Litterbox) | — | — |
 
 A destination type that says nothing says "This destination type can't show put.gd albums." Retry sends
@@ -873,7 +876,7 @@ the [MCP helper](../automation/mcp.md#albums); this is the summary.
 
 | Session method | What it does |
 | --- | --- |
-| `page.share` | Shares `items` (1–50 `{historyId, caption?}`) or the saved draft (`fromDraft: true` with `expectRevision` and `destinationFingerprint`), with optional `title`, `profileId`, `encrypt` `{enabled, passphrase?}` and `sensitiveText`. Answers `{operationId}` or refuses before anything is built |
+| `page.share` | Shares `items` (1–50 `{historyId, caption?}`) or the saved draft (`fromDraft: true` with `expectRevision` and `destinationFingerprint`), with optional `title`, `profileId`, `encrypt` `{enabled, passphrase?}` and `sensitiveText`. Answers `{operationId}` or refuses before anything is built. Right after put.gd starts, the operation waits as `queued` until the saved credentials are read |
 | `page.inspect` | A page's title, items, `encrypted`, `encryptRequested`, `contentBytes` and `pageBytes`, from put.gd's own record |
 | `page.draft` | `get`, `set` (with the `revision` it read) or `discard` (optionally with the revision it confirmed) |
 | `page.addToDraft` | Exactly one of `historyIds` (History items, appended oldest first) and `paths` (images on this computer, copied as [above](#images-from-this-computer)); answers the draft plus `added`, `leftOut` and `overLimit` |

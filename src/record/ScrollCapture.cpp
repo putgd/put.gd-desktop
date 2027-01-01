@@ -1,25 +1,29 @@
 #include "ScrollCapture.h"
 #include "DebugLog.h"
+#include "MediaProbe.h"
 #include "ScrollInjectors.h"
 #include "ScrollSession.h"
 #include "ScrollPointerHistory.h"
 #include "ScrollSpool.h"
 #include "X11ScrollInjector.h"
 #include "X11Targets.h"
+#include "core/FastPng.h"
 #include "platform/NativeSession.h"
 #include "platform/hyprland/HyprlandIpc.h"
+#include "platform/x11/CinnamonRegionCapture.h"
+#include "platform/x11/X11Capture.h"
 #ifdef PUTGD_RECORD_KDE_SCREENCAST
 #include "KdeFakeInput.h"
 #endif
 #ifdef PUTGD_RECORD_LAYER_SHELL
 #include "platform/wayland/LayerShellRegionOverlay.h"
 #endif
+#include <QByteArrayView>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
-#include <QImageWriter>
 #include <QJsonArray>
 #include <QPointer>
 #include <QEnterEvent>
@@ -66,22 +70,37 @@ constexpr int pullBackMs = 12;
 // in a capture. With damage somewhere on the output every 30 ms it sent every
 // repaint within 90 ms.
 constexpr int heartbeatMs = 30;
-// The PNG writer may fail before its output exceeds the accepted bound, and
-// stops at once when the capture is discarded.
+// The bar comes back this long after the look under it, if the image is still being written then.
+constexpr int barBackMs = 400;
+// The PNG writer may fail before its output exceeds the accepted bound, stops
+// at once when the capture is discarded, and streams SHA-256 as bytes are
+// written sequentially so finish does not re-read the encoded file from disk.
 class BoundedFile final : public QFile {
 public:
     BoundedFile(qint64 bound, const std::atomic<bool>& abandon) : bound_(bound), abandon_(abandon) {}
     bool exceeded() const { return exceeded_; }
+    QByteArray inlineHash() const { return hashValid_ ? hash_.result().toHex() : QByteArray{}; }
+    qint64 hashedBytes() const { return hashedBytes_; }
 protected:
     qint64 writeData(const char* bytes, qint64 count) override {
         if (abandon_.load()) return -1;
-        if (count < 0 || pos() > bound_ || count > bound_ - pos()) { exceeded_ = true; return -1; }
-        return QFile::writeData(bytes, count);
+        const qint64 at = pos();
+        if (count < 0 || at < 0 || at > bound_ || count > bound_ - at) { exceeded_ = true; return -1; }
+        if (at != hashedBytes_) hashValid_ = false;
+        const qint64 written = QFile::writeData(bytes, count);
+        if (written > 0 && hashValid_) {
+            hash_.addData(QByteArrayView(bytes, qsizetype(written)));
+            hashedBytes_ += written;
+        }
+        return written;
     }
 private:
     qint64 bound_;
     const std::atomic<bool>& abandon_;
     bool exceeded_ = false;
+    QCryptographicHash hash_{QCryptographicHash::Sha256};
+    qint64 hashedBytes_ = 0;
+    bool hashValid_ = true;
 };
 // A private file of the session: created here, 0600, never followed.
 int createPrivate(const QString& path) { return ::open(QFile::encodeName(path).constData(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600); }
@@ -174,7 +193,7 @@ struct ScrollCapture::Gate final : RunInjector {
     int visits = 0;
     qint64 visitAt = 0;
     ScrollPointerHistory shellMotions;
-    bool matchesShellMotion(quint64 stamp, QPointF at) const {
+    bool matchesShellMotion(quint64 stamp, QPointF at) {
         std::lock_guard lock(sentMutex);
         return shellMotions.matches(stamp, at.x(), at.y(), restTolerance);
     }
@@ -333,6 +352,9 @@ struct ScrollCapture::Job {
     // to the serial it was asked with. The worker waits a bounded time and
     // never blocks on it otherwise, as abandon() joins the worker.
     std::function<void(unsigned)> prepareAuto;
+    // Called on the worker at the end: the main thread hides the bar, or
+    // brings it back where writing the image takes long enough to say so.
+    std::function<void(bool)> uncover;
     std::atomic<unsigned> prepared{0};
     // GNOME: the Shell's pointer watch is on (its first report has come).
     bool shellPointer = false;
@@ -350,6 +372,7 @@ struct ScrollCapture::Job {
     bool fromTop = false, autoStart = false;
     // The frames may show the mouse pointer although none was asked for (ext-image-copy-capture).
     bool paintedPointer = false, hyprland = false;
+    bool kwinStream = false;  // the frames are KWin's own screencast
     std::function<bool()> endedByDesktop;
     std::atomic<bool> stop{false}, discard{false}, sourceGone{false}, layoutChanged{false};
 };
@@ -408,6 +431,7 @@ void ScrollCapture::removeFiles() {
     QFile::remove(staging_ + "/scroll.png");
 }
 void ScrollCapture::release() {
+    if (auto* wait = std::exchange(cinnamonWait_, {}).data()) wait->cancel();     // answers the start that waits for it
     hyprlandPointer_.reset();
     heartbeat_.stop();
     escape_.stop();
@@ -422,6 +446,7 @@ void ScrollCapture::release() {
     if (bar_) bar_->hide();
     delete pad_;
     pad_ = nullptr;
+    padRect_ = {};
     delete watch_;
     watch_ = nullptr;
     restWindow_.clear();
@@ -436,10 +461,10 @@ void ScrollCapture::closeSelector() {
 #endif
 }
 void ScrollCapture::fail(const Error& error) {
+    state_ = State::Failed;     // before release(), so a start that is still waiting doesn't go on
     closeSelector();
     release();
     removeFiles();
-    state_ = State::Failed;
     debugLog("scroll: failed " + error.code + " " + error.message);
     emit event({{"event", "failed"}, {"error", error.toJson()}});
 }
@@ -568,6 +593,7 @@ Error ScrollCapture::openSelector() {
         connect(selection_, &SelectionOverlay::selected, this, [this](const QRect& root) {
             selection_->deleteLater();
             selection_ = nullptr;
+            outlineClosed_ = true;
             selected(root);
         });
         connect(selection_, &SelectionOverlay::cancelled, this, cancelled);
@@ -576,12 +602,23 @@ Error ScrollCapture::openSelector() {
     }
 #ifdef PUTGD_RECORD_LAYER_SHELL
     if (mode == SurfaceMode::LayerShell) {
+        QList<CaptureFrame> waylandFrames;
+#ifdef PUTGD_RECORD_KDE_SCREENCAST
+        waylandFrames = kde_.outputFrames();
+#endif
         QList<CaptureFrame> frames;
         for (QScreen* screen : QGuiApplication::screens()) {
             CaptureFrame frame;
             frame.identity = screen->name();
             frame.logicalRect = screen->geometry();
             frame.rotation = screen->angleBetween(screen->nativeOrientation(), screen->orientation());
+            for (const auto& wf : std::as_const(waylandFrames)) {
+                if (wf.identity == frame.identity && wf.logicalRect == frame.logicalRect && !wf.nativeRect.isEmpty() && std::isfinite(wf.density) && wf.density > 0) {
+                    frame.density = wf.density;
+                    frame.nativeRect = wf.nativeRect;
+                    break;
+                }
+            }
             frames.append(frame);
         }
         layerSelection_ = new LayerShellRegionOverlay(frames, this, true);
@@ -615,7 +652,7 @@ void ScrollCapture::selected(const QRect& rect) {
     start([guard, reply](Error error, QJsonObject result) {
         if (reply) reply(error, result);
         // Nobody asked: the failure is the session's to report.
-        else if (error && guard) guard->fail(error);
+        else if (error && guard && guard->state_ != State::Cancelled && !guard->cancelRequested_) guard->fail(error);
     });
 }
 
@@ -649,6 +686,7 @@ Error ScrollCapture::setRect(const QRect& rect) {
     if (surfaceMode() != SurfaceMode::Compositor) bounds_.showBounds(rect_);
     delete bar_;
     bar_ = new ScrollBar;
+    if (desktopNamesHyprland() && !desktopNamesBudgie()) bar_->setAttribute(Qt::WA_TranslucentBackground);  // for setClear()
     bar_->setFinishKey(finishKey_);
     connect(bar_, &ScrollBar::doneRequested, this, [this] { if (job_) job_->touches.fetch_add(1); stop([](Error, QJsonObject) {}); });
     connect(bar_, &ScrollBar::autoScrollRequested, this, [this](bool on) { if (job_) job_->touches.fetch_add(1); setAutoScroll(on, true); });
@@ -660,7 +698,7 @@ Error ScrollCapture::setRect(const QRect& rect) {
     // No room beside the rectangle (#1519): in its corner, its rows kept out of the image.
     if (!barOutside_ && surfaceMode() != SurfaceMode::Compositor && bar_->placeInside(rect_)) {
         barInside_ = true;
-        const QRect g = bar_->geometry();
+        const QRect g = bar_->placedRect();
         insideBar_ = surfaceMode() == SurfaceMode::X11 ? QRect(barRootPoint(QPointF(g.topLeft())), barRootPoint(QPointF(g.bottomRight() + QPoint(1, 1))) - QPoint(1, 1)) : g;
         debugLog(QStringLiteral("scroll: no room beside the rectangle, the bar sits inside at %1,%2 %3x%4").arg(insideBar_.x()).arg(insideBar_.y()).arg(insideBar_.width()).arg(insideBar_.height()));
     }
@@ -685,13 +723,14 @@ void ScrollCapture::showBar() {
         // Where the bar and its buttons are (desktop logical pixels on Wayland,
         // root pixels on X11), for lab runs that press them as a person would.
         if (!was && debugLogEnabled()) {
+            const QRect barRect = bar_->placedRect();
             QStringList at;
             for (const char* name : {"autoScroll", "done", "cancel"})
                 if (auto* button = bar_->findChild<QWidget*>(QLatin1String(name))) {
-                    const QPoint p = bar_->pos() + button->mapTo(bar_, QPoint());
+                    const QPoint p = barRect.topLeft() + button->mapTo(bar_, QPoint());
                     at << QStringLiteral("%1 %2,%3 %4x%5").arg(QLatin1String(name)).arg(p.x()).arg(p.y()).arg(button->width()).arg(button->height());
                 }
-            debugLog(QStringLiteral("scroll: bar at %1,%2 %3x%4 %5; %6").arg(bar_->x()).arg(bar_->y()).arg(bar_->width()).arg(bar_->height()).arg(barInside_ ? QStringLiteral("inside") : QStringLiteral("outside")).arg(at.join(QStringLiteral(", "))));
+            debugLog(QStringLiteral("scroll: bar at %1,%2 %3x%4 %5; %6").arg(barRect.x()).arg(barRect.y()).arg(barRect.width()).arg(barRect.height()).arg(barInside_ ? QStringLiteral("inside") : QStringLiteral("outside")).arg(at.join(QStringLiteral(", "))));
         }
     } else bar_->hide();
 }
@@ -711,7 +750,11 @@ void ScrollCapture::start(Reply reply) {
     if (frames_ == "ximagesrc") {
         injector_ = std::make_unique<X11ScrollInjector>();
         source.x11Rect = rect_;
-        begin(source, std::move(reply));
+        // The root shows what the compositor last drew, and a busy Cinnamon keeps the selector's
+        // outline there after it closed (#3097). Other captures wait the same way (X11SourceAdapter).
+        const bool wait = std::exchange(outlineClosed_, false) && X11Capture().cinnamonCompositor();
+        if (wait) QGuiApplication::sync();     // the server takes the outline down before Cinnamon is asked
+        afterCinnamonDraws(wait ? 2 : 0, QDeadlineTimer(1000), [guard, source, reply] { if (guard) guard->begin(source, reply); });
         return;
     }
     if (frames_ == "image-copy") {
@@ -753,6 +796,8 @@ void ScrollCapture::start(Reply reply) {
             if (error) { refused(unavailable(QStringLiteral("frame_source_unavailable"), error.message)); return; }
             FrameTap::Source source;
             source.pipewireNode = stream.node;
+            source.streamSize = stream.streamSize;
+            source.crop = stream.crop;
             guard->begin(source, reply);
         }, true, true);
         return;
@@ -761,10 +806,31 @@ void ScrollCapture::start(Reply reply) {
     refused(unavailable(QStringLiteral("frame_source_unavailable"), putgd::strings::record::scroll_capture::no_screen_capture_source_is()));
 }
 
+void ScrollCapture::afterCinnamonDraws(int drawings, QDeadlineTimer deadline, std::function<void()> next) {
+    if (drawings <= 0 || state_ != State::Starting || cancelRequested_) { next(); return; }
+    if (deadline.hasExpired()) {
+        debugLog(QStringLiteral("scroll: Cinnamon did not draw in time; capturing without waiting"));
+        next();
+        return;
+    }
+    // Cinnamon writes a picture while it draws and shows that drawing afterwards, so once the second
+    // picture is written the first drawing is on the screen. One pixel is enough.
+    CaptureFrame pixel;
+    pixel.nativeRect = QRect(rect_.topLeft(), QSize(1, 1));
+    auto* request = new CinnamonRegionCapture({pixel}, ResourceLimits{}, this);
+    cinnamonWait_ = request;
+    connect(request, &CinnamonRegionCapture::acquired, this, [this, drawings, deadline, next](QList<CaptureFrame>, const Error& error) {
+        if (error && state_ == State::Starting && !cancelRequested_) debugLog("scroll: Cinnamon did not draw on request (" + error.code + "); capturing without waiting");
+        afterCinnamonDraws(error ? 0 : drawings - 1, deadline, next);
+    });
+    QTimer::singleShot(int(deadline.remainingTime()), request, &CinnamonRegionCapture::cancel);
+    request->start();
+}
+
 void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
     auto refused = [this, reply](const Error& error) { release(); state_ = State::Failed; reply(error, {}); };
     // A cancel that arrived while the source was opening starts nothing.
-    if (state_ != State::Starting) { release(); reply({"cancelled", putgd::strings::record::scroll_capture::scrolling_capture_cancelled_before_it(), {}}, {}); return; }
+    if (state_ != State::Starting || cancelRequested_) { release(); reply({"cancelled", putgd::strings::record::scroll_capture::scrolling_capture_cancelled_before_it(), {}}, {}); return; }
     if (!injector_ || !injector_->unavailableReason().isEmpty()) { refused(unavailable(QStringLiteral("injection_unavailable"), injector_ ? injector_->unavailableReason() : putgd::strings::record::scroll_capture::desktop_doesnt_allow_put_gd())); return; }
     removeFiles();
     if (auto e = tap_.start(source)) { refused(e); return; }
@@ -776,11 +842,12 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
     job_->pngPath = staging_ + "/scroll.png";
     job_->rect = rect_;
     job_->screen = screen_;
-    job_->bar = bar_ && bar_->isVisible() && surfaceMode() == SurfaceMode::X11 ? bar_->geometry() : QRect();
+    job_->bar = bar_ && bar_->isVisible() && surfaceMode() == SurfaceMode::X11 ? bar_->placedRect() : QRect();
     job_->maxHeight = maxHeight_;
     job_->maxPixels = maxPixels_;
     job_->fromTop = fromTop_;
     job_->paintedPointer = frames_ == "image-copy";
+    job_->kwinStream = frames_ == "kde-screencast";
     job_->hyprland = job_->paintedPointer && desktopNamesHyprland() && !desktopNamesBudgie();
     job_->endedByDesktop = [this] { return mutter_.closedByCompositor(); };
     job_->autoStart = autoAtStart_;
@@ -797,6 +864,26 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
             if (auto job = weak.lock()) job->prepared.store(serial);
         }, Qt::QueuedConnection);
     };
+    job_->uncover = [guard, weak](bool away) {
+        QMetaObject::invokeMethod(guard, [guard, weak, away] {
+            const auto current = [guard, weak] { const auto job = weak.lock(); return guard && job && guard->job_ == job && guard->state_ == State::Capturing && !guard->cancelRequested_; };
+            if (!current()) return;
+            if (away) {
+                // The session has ended: the pointer that leaves the bar as it goes pauses nothing.
+                guard->restWindow_.clear();
+                if (guard->bar_) {
+                    guard->bar_->setState(QStringLiteral("finishing"));
+                    // Hyprland paints the pointer into the frames, and after a click on
+                    // Done it is here. While the bar still has it, it can be left out (#4667).
+                    if (guard->job_->hyprland) guard->bar_->setClear(true);
+                    else guard->bar_->hide();
+                }
+                return;
+            }
+            if (guard->bar_ && guard->job_->hyprland) { guard->bar_->hide(); guard->bar_->setClear(false); }
+            QTimer::singleShot(barBackMs, guard.data(), [guard, current] { if (current()) guard->showBar(); });
+        }, Qt::QueuedConnection);
+    };
     job_->gate.tookPointer = [guard] { QMetaObject::invokeMethod(guard, [guard] { if (guard) guard->pause(QStringLiteral("pointer")); }, Qt::QueuedConnection); };
     state_ = State::Capturing;
     pausedBy_.clear();
@@ -805,6 +892,7 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
     lastProgress_ = {};
     watchSeqBase_ = 0;
     haveSeen_ = lastWasArrival_ = false;
+    watchTakeover_.begin();
     arrivedMs_ = -1;
     job_->gate.origin = QPointF(rect_.topLeft());
     // Where the desktop cannot be asked where the pointer is, a pointer pulled
@@ -819,7 +907,7 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
     debugLog(QStringLiteral("scroll: capturing %1,%2 %3x%4 with %5").arg(rect_.x()).arg(rect_.y()).arg(rect_.width()).arg(rect_.height()).arg(injector_->name()));
     worker_ = std::thread(&ScrollCapture::work, job_);
     // Escape on X11 is Done: the image so far is kept.
-    if (surfaceMode() == SurfaceMode::X11) escape_.start([this] { if (state_ == State::Capturing && !stopRequested_ && !cancelRequested_) stop([](Error, QJsonObject) {}); });
+    if (surfaceMode() == SurfaceMode::X11) escape_.start([this](quint32) { if (state_ == State::Capturing && !stopRequested_ && !cancelRequested_) stop([](Error, QJsonObject) {}); });
     reply({}, {{"state", "capturing"}, {"rect", rectJson(rect_)}});
 }
 
@@ -940,6 +1028,7 @@ void ScrollCapture::resumeNow() {
     job_->gate.injector->beginPointerRun();
     watchSeqBase_ = job_->gate.seq.load();
     haveSeen_ = lastWasArrival_ = false;
+    watchTakeover_.begin();
     arrivedMs_ = -1;
     autoOn_ = true;
     // The rest and the watch are up before the gate opens: an off and an on
@@ -997,19 +1086,22 @@ void ScrollCapture::raiseAutoSurfaces() {
     if (surfaceMode() == SurfaceMode::LayerShell && job_->rest) {
         // The wheel points as the session finds them (ScrollSession::wheelPoints),
         // in desktop logical pixels: the entry just inside the edge the pointer
-        // rests beyond, and the three park points.
+        // rests beyond, the three park points, and the margin across from the entry.
         const int above = insideBar_.top() - rect_.top() - insideBarMargin();
         const int rows = barInside_ && above > rect_.height() / 4 ? above : rect_.height();
         const QPoint at = *job_->rest - rect_.topLeft();
         QList<QPointF> holes;
+        std::optional<RunPoint> other;
         if (!QRect(QPoint(), rect_.size()).contains(at)) {
-            const RunPoint e = ScrollSession::entryPoint({at.x(), at.y()}, 48, rect_.width(), rows);
+            const RunPoint e = ScrollSession::entryPoint({at.x(), at.y()}, edgeInsetPx, 48, rect_.width(), rows);
             holes << QPointF(rect_.topLeft()) + QPointF(e.x, e.y);
+            other = ScrollSession::otherMargin(e, edgeInsetPx, rect_.width());
         }
         for (int position = 0; position < 3; ++position) {
             const RunPoint p = ScrollSession::parkPoint(position, rect_.width(), rows);
             holes << QPointF(rect_.topLeft()) + QPointF(p.x, p.y);
         }
+        if (other) holes << QPointF(rect_.topLeft()) + QPointF(other->x, other->y);
         if (!watch_) showWatch(holes);
         else { watch_->show(); watchWindow_ = watch_->windowHandle(); }
         // Plasma Wayland (#2717): for any wheel point far from the outside rest,
@@ -1024,11 +1116,11 @@ void ScrollCapture::raiseAutoSurfaces() {
                 cutouts.push_back({tl.x(), tl.y(), 8, 8});
             }
             if (bar_ && bar_->isVisible()) {
-                const QRect bg = bar_->geometry();
+                const QRect bg = bar_->placedRect();
                 cutouts.push_back({bg.x(), bg.y(), bg.width(), bg.height()});
             }
             if (pad_) {
-                const QRect pg = pad_->geometry();
+                const QRect pg = padRect_.isEmpty() ? pad_->geometry() : padRect_;
                 cutouts.push_back({pg.x(), pg.y(), pg.width(), pg.height()});
             }
             const WatchRect screenRect{screen_.x(), screen_.y(), screen_.width(), screen_.height()};
@@ -1056,6 +1148,7 @@ void ScrollCapture::dropAutoSurfaces() {
     }
     delete pad_;
     pad_ = nullptr;
+    padRect_ = {};
     delete watch_;
     watch_ = nullptr;
     restWindow_.clear();
@@ -1073,6 +1166,8 @@ void ScrollCapture::dropAutoSurfaces() {
 void ScrollCapture::sessionProgress(const QJsonObject& p) {
     if (!job_ || state_ != State::Capturing || stopRequested_ || cancelRequested_) return;
     lastProgress_ = {{"state", p["state"]}, {"height", p["height"]}, {"placed", p["placed"]}, {"skipped", p["skipped"]}, {"steps", p["steps"]}, {"pixelsPerNotch", p["pixelsPerNotch"]}};
+    const bool video = p["lostToVideo"].toBool();
+    if (video) lastProgress_["lostBy"] = QStringLiteral("video");
     const QString driver = p["driver"].toString(), by = p["pausedBy"].toString();
     progressState_ = p["state"].toString();
     const bool current = unsigned(p["serial"].toDouble()) == job_->autoSerial.load();
@@ -1090,6 +1185,7 @@ void ScrollCapture::sessionProgress(const QJsonObject& p) {
     if (bar_) {
         bar_->setHeight(p["height"].toInt());
         bar_->setPicture(p["picture"].toBool());
+        bar_->setLostToVideo(video);
         if (!resumePending_) {
             bar_->setAutoScroll(autoOn_);
             if (progressState_ == "paused") bar_->setPaused(pausedBy_.isEmpty() ? by : pausedBy_);
@@ -1107,7 +1203,10 @@ void ScrollCapture::emitProgress() {
     QJsonObject progress = lastProgress_;
     progress["event"] = "progress";
     if (!progress.contains("state")) progress["state"] = progressState_;
-    if (resumePending_) progress["state"] = QStringLiteral("resuming");
+    if (resumePending_) {
+        progress["state"] = QStringLiteral("resuming");
+        progress.remove("lostBy");
+    }
     // What the bar's Auto-scroll button allows now: off while the page is lost.
     progress["autoScrollAvailable"] = ScrollBar::autoScrollAvailable(progress.value("state").toString(), autoOn_);
     const auto view = pauseView();
@@ -1135,7 +1234,7 @@ void ScrollCapture::placeRest() {
     QRect place;
     std::optional<QPoint> rest;
     const bool barShown = bar_ && bar_->isVisible() && !barHidden_;
-    const QRect bar = mode == SurfaceMode::Compositor ? shellBar_ : barShown && (barOutside_ || barInside_) ? bar_->geometry() : QRect();
+    const QRect bar = mode == SurfaceMode::Compositor ? shellBar_ : barShown && (barOutside_ || barInside_) ? bar_->placedRect() : QRect();
     // The bar inside the rectangle (#1519) covers page rows the image leaves out: the pointer may rest on it.
     const QRect onBar = barInside_ ? bar.adjusted(4, 4, -4, -4) : QRect();
     const auto clear = [&](const QPoint& p) {
@@ -1183,6 +1282,7 @@ void ScrollCapture::placeRest() {
             else w->setGeometry(pad);
             w->show();
             pad_ = w;
+            padRect_ = pad;
             surface = w;
             place = pad;
             rest = candidate;
@@ -1210,9 +1310,10 @@ void ScrollCapture::placeRest() {
 // time. The capture's own: arriving at the rest spot, leaving it for a visit
 // it sent. The user: the pointer anywhere else on the rest once it has
 // arrived there, leaving the rest with no visit sent, on the watch once the
-// capture has moved it, or moved on any of them with nothing sent in between
-// (so a hand is seen before the first arrival too: a Hyprland guest's first
-// rest came 3.2 s into the capture, after the whole gesture).
+// capture has moved it (ScrollWatchTakeover), or moved on any of them with
+// nothing sent in between (so a hand is seen before the first arrival too: a
+// Hyprland guest's first rest came 3.2 s into the capture, after the whole
+// gesture).
 void ScrollCapture::pointerSeen(bool watch, std::optional<QPointF> local, quint64 stamp) {
     if (!job_ || state_ != State::Capturing || stopRequested_ || cancelRequested_) return;
     auto& gate = job_->gate;
@@ -1251,10 +1352,11 @@ void ScrollCapture::pointerSeen(bool watch, std::optional<QPointF> local, quint6
         }
         return;
     }
+    const bool onWatch = watch && watchTakeover_.taken(gate.detecting.load(), global->x(), global->y(), restTolerance);
     QString why;
     if (movedAlone) why = QStringLiteral("moved with nothing sent");
     else if (!watch && gate.detecting.load()) why = QStringLiteral("not at its rest");
-    else if (watch && seq > watchSeqBase_) why = QStringLiteral("on the watch");
+    else if (onWatch && seq > watchSeqBase_) why = QStringLiteral("on the watch");
     if (why.isEmpty()) return;
     // The gate closes first, before a line is logged, under the worker's send
     // lock: a motion is either out whole before this check or never sent.
@@ -1354,8 +1456,8 @@ void ScrollCapture::showWatch(const QList<QPointF>& holes) {
     QRegion input(QRect(QPoint(), screen_.size()));
     // A wheel step goes to the page only through these holes, 8 px across.
     for (const QPointF& hole : holes) input -= QRect((hole - QPointF(4, 4)).toPoint() - screen_.topLeft(), QSize(8, 8));
-    if (bar_ && bar_->isVisible()) input -= bar_->geometry().translated(-screen_.topLeft());
-    if (pad_) input -= pad_->geometry().translated(-screen_.topLeft());
+    if (bar_ && bar_->isVisible()) input -= bar_->placedRect().translated(-screen_.topLeft());
+    if (pad_) input -= (padRect_.isEmpty() ? pad_->geometry() : padRect_).translated(-screen_.topLeft());
     w->setMask(input);
     barToLayer(w, on, screen_, false);
     watch_ = w;
@@ -1396,6 +1498,8 @@ void ScrollCapture::finish(std::shared_ptr<Outcome> outcome) {
     debugLog(QStringLiteral("scroll: ended %1, %2 rows, placed %3, skipped %4, recovered %5, moved by user %6 by put.gd %7, %8 wheel steps, %9 px per notch, %10 ms%11")
                  .arg(QString::fromLatin1(toString(outcome->end))).arg(st.bottom - st.top).arg(st.placed).arg(st.skipped).arg(st.recovered).arg(st.movedByUser).arg(st.movedByPutgd).arg(st.steps)
                  .arg(st.pxPerNotch, 0, 'f', 1).arg(st.elapsedMs).arg(st.lastError.empty() ? QString() : QStringLiteral(" (%1)").arg(QString::fromStdString(st.lastError))));
+    debugLog(QStringLiteral("scroll: %1 frames do not show what the image holds at their place, may be joined to the wrong one, or the image has wrong-colour fills; %2 may be in the wrong order, %3 cells of the image no frame gave").arg(st.mismatched).arg(st.orderUnsure).arg(st.filledCells));
+    if (st.uncoverMs >= 0) debugLog(QStringLiteral("scroll: looked under the bar for %1 ms: %2").arg(st.uncoverMs).arg(st.uncovered ? QStringLiteral("the page showed") : QStringLiteral("no clear frame")));
     if (outcome->end == SessionEnd::Finished) debugLog(QStringLiteral("scroll: Done's fresh frame added %1 rows").arg(st.rowsAtDone));
     // How fast the desktop's frame source delivered: what a person's scrolling is followed at.
     debugLog(QStringLiteral("scroll: source %1 frames in %2 ms (%3 per second), slowest response %4 ms").arg(st.framesSeen).arg(st.readMs)
@@ -1480,7 +1584,16 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
         options.autoScroll = job->autoStart;
         options.fromTop = job->fromTop;
         options.excluded = excluded;
+        // Where the frames may show the pointer it must be known to be off the page.
+        if (!excluded.empty() && (!job->paintedPointer || job->hyprland)) {
+            const QRect bar = job->insideBar.translated(-r.topLeft());
+            const int left = int(std::ceil(bar.left() * sx)), top = int(std::ceil(bar.top() * sy));
+            options.bar = {left, top, int(std::floor((bar.right() + 1) * sx)) - left, int(std::floor((bar.bottom() + 1) * sy)) - top};
+            options.uncover = job->uncover;
+            if (job->kwinStream) options.barLeftOut = kwinHidesRequester;
+        }
         options.pointer = true;
+        options.edgeInset = std::max(edgeInsetPx, int(std::lround(edgeInsetPx * sx)));
         options.entryInset = std::max(24, int(std::lround(48 * sy)));
         // Hyprland paints the pointer into the frames whatever was asked: the
         // frames of a wheel step's visit are not the page's.
@@ -1488,33 +1601,49 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
         if (job->hyprland) {
             // Worker only, after Stop. The live watch may already be gone.
             // Never move the pointer to obtain a clean final frame.
-            options.pointerOffPage = [job] {
+            const auto pointerAt = [job]() -> std::optional<QPointF> {
                 QByteArray bytes;
-                if (job->discard.load() || HyprlandIpc::requestBlocking("j/cursorpos", &bytes, 250)) return false;
+                if (job->discard.load() || HyprlandIpc::requestBlocking("j/cursorpos", &bytes, 250)) return {};
                 const auto pos = QJsonDocument::fromJson(bytes).object();
-                if (!pos["x"].isDouble() || !pos["y"].isDouble()) return false;
-                const double x = pos["x"].toDouble(), y = pos["y"].toDouble();
+                if (job->discard.load() || !pos["x"].isDouble() || !pos["y"].isDouble()) return {};
+                return QPointF(pos["x"].toDouble(), pos["y"].toDouble());
+            };
+            options.pointerOffPage = [job, pointerAt] {
+                const auto at = pointerAt();
                 const auto& rect = job->rect;
-                return !job->discard.load() && paintedPointerClear(x - rect.x(), y - rect.y(), rect.width(), rect.height());
+                return at && paintedPointerClear(at->x() - rect.x(), at->y() - rect.y(), rect.width(), rect.height());
+            };
+            options.pointerAtBar = [job, pointerAt] {
+                const auto at = pointerAt();
+                const auto& bar = job->insideBar;
+                return at ? pointerAtBar(at->x(), at->y(), bar.x(), bar.y(), bar.width(), bar.height()) : PointerAtBar::Near;
             };
             options.checkPointer = [owner, job](std::shared_ptr<std::atomic<PointerCheck>> reply) {
                 // No send lock across IPC. This request can only answer its own
                 // visit, never move the pointer or wake a subsequent run.
                 const auto sent = job->gate.lastSent();
-                QMetaObject::invokeMethod(owner, [owner, job, sent, reply] {
+                const int64_t began = FrameTap::nowMs();
+                QMetaObject::invokeMethod(owner, [owner, job, sent, reply, began] {
+                    // Which of the two is slow: put.gd's main thread or Hyprland (#3110).
+                    const auto answer = [reply, began, asked = FrameTap::nowMs()](PointerCheck check) {
+                        reply->store(check);
+                        if (const int64_t took = FrameTap::nowMs() - began; took > 250)
+                            debugLog(QStringLiteral("scroll: the pointer check took %1 ms, %2 of them before Hyprland was asked%3").arg(took).arg(asked - began)
+                                         .arg(check == PointerCheck::Unavailable ? QStringLiteral("; no answer") : QString()));
+                    };
                     if (owner->job_ != job || !owner->hyprlandPointer_ || job->stop.load() ||
                         sent.inFlight || sent.seq <= owner->watchSeqBase_ || job->gate.paused.load()) {
-                        reply->store(PointerCheck::Unavailable);
+                        answer(PointerCheck::Unavailable);
                         return;
                     }
                     const ScrollPointerSample sample{sent.seq, sent.at.x(), sent.at.y()};
-                    owner->hyprlandPointer_->json("j/cursorpos", [job, sample, reply](QJsonDocument doc, Error error) {
+                    owner->hyprlandPointer_->json("j/cursorpos", [job, sample, answer](QJsonDocument doc, Error error) {
                         const auto pos = doc.object();
                         if (error || !pos["x"].isDouble() || !pos["y"].isDouble()) {
-                            reply->store(PointerCheck::Unavailable);
+                            answer(PointerCheck::Unavailable);
                             return;
                         }
-                        reply->store(sample.check(job->gate.seq.load(), pos["x"].toDouble(), pos["y"].toDouble(), restTolerance));
+                        answer(sample.check(job->gate.seq.load(), pos["x"].toDouble(), pos["y"].toDouble(), restTolerance));
                     });
                 }, Qt::QueuedConnection);
             };
@@ -1586,7 +1715,7 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
         options.onProgress = [owner, job](const SessionProgress& p) {
             QJsonObject o{{"state", QString::fromLatin1(toString(p.state))}, {"driver", QString::fromLatin1(toString(p.driver))}, {"pausedBy", QString::fromLatin1(toString(p.pausedBy))},
                           {"height", double(p.height)}, {"placed", p.placed}, {"skipped", p.skipped}, {"steps", p.steps}, {"pixelsPerNotch", std::round(p.pixelsPerNotch * 10) / 10},
-                          {"picture", p.picture}, {"serial", double(p.serial)}};
+                          {"picture", p.picture}, {"serial", double(p.serial)}, {"lostToVideo", p.lostToVideo}};
             QMetaObject::invokeMethod(owner, [owner, job, o] { if (owner->job_ == job) owner->sessionProgress(o); }, Qt::QueuedConnection);
         };
         // Geometry of every frame's result for the lab log; never pixels.
@@ -1597,9 +1726,10 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
                              .arg(tr.reason == scroll::SkipReason::None ? QString() : QStringLiteral(" ") + QString::fromLatin1(scroll::toString(tr.reason)))
                              .arg(tr.offset).arg(tr.position).arg(tr.addedTop).arg(tr.addedBottom).arg(tr.confidence, 0, 'f', 2)
                              .arg(hint.known ? QStringLiteral("%1±%2").arg(hint.offset).arg(hint.uncertainty) : QStringLiteral("none"))
-                             .arg(QString::fromLatin1(scroll::toString(tr.state))).arg(tr.recovered ? QStringLiteral(" recovered") : QString()));
+                             .arg(QString::fromLatin1(scroll::toString(tr.state))).arg(tr.recovered ? QStringLiteral(" recovered") : tr.passing ? QStringLiteral(" passing") : QString()));
             };
             options.onStep = [](int notches, RunPoint at) { debugLog(QStringLiteral("scroll step: %1 notches at %2,%3").arg(notches).arg(at.x).arg(at.y)); };
+            options.onMarginEnd = [](bool still, int changedRows, bool cutShort) { debugLog(QStringLiteral("scroll end: from the margin, still %1, %2 rows changed, the last step cut short %3").arg(still).arg(changedRows).arg(cutShort)); };
         }
         debugLog(QStringLiteral("scroll: frames %1x%2 for %3x%4, cap %5 rows, excluded %6, driver %7").arg(width).arg(height).arg(r.width()).arg(r.height()).arg(applied)
                      .arg(excluded.empty() ? QStringLiteral("none") : QStringLiteral("%1,%2 %3x%4").arg(excluded.x).arg(excluded.y).arg(excluded.w).arg(excluded.h))
@@ -1638,7 +1768,9 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
     else if (stats.endedLost) reason = QStringLiteral("lost_track");
     else reason = QStringLiteral("done");
     const bool truncated = reason == "height_cap" || reason == "lost_track" || reason == "top_not_reached";
-    const qint64 rows = canvas.bottom() - canvas.top();
+    // The spool keeps every row captured. The image may end above its last one,
+    // where the person scrolled back up (#3995).
+    const qint64 rows = std::min<qint64>(canvas.bottom(), stats.bottom) - canvas.top();
     if (spoolFailed)
         outcome->error = {"encoding_failed", diskFull ? putgd::strings::record::scroll_capture::couldnt_write_the_capture_to() : putgd::strings::record::scroll_capture::the_capture_could_not_be(),
                           {{"stage", "capture"}, {"check", "spool"}}};
@@ -1664,25 +1796,36 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
             const QImage image(pixels, width, int(rows), qsizetype(width) * 4, QImage::Format_RGB32);
             BoundedFile png(raw + raw / 1000 + rows + 65536, job->discard);
             const int fd = createPrivate(job->pngPath);
-            bool written = fd >= 0 && png.open(fd, QIODevice::WriteOnly, QFileDevice::AutoCloseHandle);
+            bool written = fd >= 0 && png.open(fd, QIODevice::WriteOnly | QIODevice::Unbuffered, QFileDevice::AutoCloseHandle);
             if (fd >= 0 && !written) ::close(fd);
             if (written) {
-                QImageWriter writer(&png, "png");
-                // A fast zlib level: a 30,000-row image must encode inside the stop deadline.
-                writer.setQuality(50);
-                written = writer.write(image) && png.flush();
+                putgd::fastpng::Options opts;
+                opts.zlibLevel = 4;
+                written = putgd::fastpng::write(png, image, opts) && png.flush();
             }
-            const qint64 bytes = png.size();
+            const qint64 bytes = written ? png.size() : 0;
+            const QByteArray inlineHash = written ? png.inlineHash() : QByteArray{};
+            const qint64 hashedBytes = png.hashedBytes();
             png.close();
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            QFile check(job->pngPath);
-            if (written && !job->discard.load() && check.open(QIODevice::ReadOnly) && hash.addData(&check) && check.size() == bytes) {
+            if (png.error() != QFileDevice::NoError) written = false;
+            QString sha256;
+            if (written && !job->discard.load() && bytes > 0) {
+                if (!inlineHash.isEmpty() && hashedBytes == bytes) {
+                    sha256 = QString::fromLatin1(inlineHash);
+                } else {
+                    QCryptographicHash hash(QCryptographicHash::Sha256);
+                    QFile check(job->pngPath);
+                    if (check.open(QIODevice::ReadOnly) && hash.addData(&check) && check.size() == bytes)
+                        sha256 = QString::fromLatin1(hash.result().toHex());
+                }
+            }
+            if (!sha256.isEmpty()) {
                 const QString scrolledBy = stats.movedByUser > 0 && stats.movedByPutgd > 0 ? QStringLiteral("both") : stats.movedByPutgd > 0 ? QStringLiteral("putgd") : stats.movedByUser > 0 ? QStringLiteral("user") : QStringLiteral("none");
                 const double fps = stats.readMs > 0 ? std::round(10000.0 * (stats.framesSeen - 1) / double(stats.readMs)) / 10 : 0;
-                outcome->descriptor = {{"path", job->pngPath}, {"bytes", double(bytes)}, {"sha256", QString::fromLatin1(hash.result().toHex())}, {"width", width}, {"height", int(rows)},
+                outcome->descriptor = {{"path", job->pngPath}, {"bytes", double(bytes)}, {"sha256", sha256}, {"width", width}, {"height", int(rows)},
                     {"endReason", reason}, {"truncated", truncated}, {"appliedMaxHeight", applied},
                     {"scrolledBy", scrolledBy}, {"framesPlaced", stats.placed}, {"framesSkipped", stats.skipped}, {"endedLost", stats.endedLost}, {"reachedEnd", stats.reachedEnd},
-                    {"foundAgain", stats.foundAgain},
+                    {"foundAgain", stats.foundAgain}, {"mismatched", stats.mismatched}, {"orderUnsure", stats.orderUnsure},
                     {"stats", QJsonObject{{"steps", stats.steps}, {"pixelsPerNotch", std::round(stats.pxPerNotch * 10) / 10}, {"lowConfidenceSteps", stats.byExpectation + stats.onHint}, {"elapsedMs", double(stats.elapsedMs)},
                                           {"frames", stats.framesSeen}, {"recovered", stats.recovered}, {"pinnedRegions", stats.pinnedRegions}, {"framesPerSecond", fps},
                                           {"rowsAtDone", double(stats.rowsAtDone)}}}};
@@ -1716,6 +1859,7 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
                 }
                 // Rows under the bar inside the region that no frame showed clear (#1519).
                 if (stats.hiddenCells > 0) { outcome->descriptor["hiddenCells"] = double(stats.hiddenCells); outcome->descriptor["hiddenRows"] = double(stats.hiddenRows); }
+                if (stats.lostToVideo) outcome->descriptor["lostBy"] = QStringLiteral("video");
                 // noteCode names the note for the resident, which says it in its own words; the note is for the log.
                 if (end == SessionEnd::Idle) { outcome->descriptor["note"] = putgd::strings::record::scroll_capture::nobody_scrolled_used_the_bar(SessionOptions{}.idleLimitMs / 60000); outcome->descriptor["noteCode"] = QStringLiteral("idle"); }
                 else if (reason == "lost_track") outcome->descriptor["note"] = putgd::strings::record::scroll_capture::the_capture_was_finished_put();

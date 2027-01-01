@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Provision pinned AppImage dependencies with their upstream builds (CMake, FFmpeg configure)."""
 import argparse
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 import hashlib
 import shutil
 import json
@@ -8,28 +9,80 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import tempfile
 
 
-def run(*argv):
-    subprocess.run(list(argv), check=True)
+def run(*argv, **options):
+    subprocess.run(list(argv), check=True, **options)
 
 
-def checkout(item, destination, license_only=False):
-    if destination.exists():
-        raise ValueError('Dependency source destination must be new: ' + str(destination))
+# Qt's qt_attribution.json entries name their licence files, for example
+# LICENCE.md (PCRE2), ijg-license.txt (libjpeg) and ../MIT_LICENSE.txt
+# (Qt Wayland protocols): match license/licence, copying and copyright
+# in any case.
+LICENSE_FILES = ('/LICENSES/', '**/*[Ll][Ii][Cc][Ee][Nn][CcSs][Ee]*', '**/*[Cc][Oo][Pp][Yy][Ii][Nn][Gg]*',
+                 '**/*[Cc][Oo][Pp][Yy][Rr][Ii][Gg][Hh][Tt]*', '**/NOTICE*', '**/qt_attribution.json')
+# What the ICU patch and notices need when the built libraries come from the cache.
+ICU_FILES = ('/LICENSE', '/icu4c/LICENSE', '/icu4c/source/common/ucnv_ct.cpp')
+# What provision-ort.py reads from its source in that case.
+ORT_FILES = ('/LICENSE', '/ThirdPartyNotices.txt', '/cmake/deps.txt')
+FETCH_WORKERS = 8
+FIRST_TRY_SECONDS = 60
+
+
+def pins(root):
+    lock = json.loads((root / 'packaging/appimage/tools.lock.json').read_text())['buildInputs']
+    return {**lock, 'onnxRuntime': json.loads((root / 'cmake/dependency-lock.json').read_text())['onnxRuntime']}
+
+
+def checkouts(lock, skip_build):
+    """Every pinned source as (directory, pin, the files to download, or all when None)."""
+    data = lock['tessdata_fast']
+    sources = [(name, lock[key], None) for name, key in (
+        ('ecm', 'extraCmakeModules'), ('qtkeychain', 'qtKeychain'), ('layershell', 'layerShellQt'), ('ffmpeg', 'ffmpeg'),
+        ('leptonica', 'leptonica'), ('tesseract', 'tesseract'), ('zxing', 'zxing'))]
+    sources += [('tessdata_fast', data, tuple('/' + name for name in ('LICENSE', data['file'], *data.get('scriptFiles', {})))),
+                ('icu', lock['icu'], ICU_FILES if skip_build else None),
+                ('onnxruntime', lock['onnxRuntime'], ORT_FILES if skip_build else None)]
+    # Licence texts only for the official Qt modules and mimalloc.
+    return sources + [(repository_name(item), item, LICENSE_FILES) for item in license_sources(lock)]
+
+
+def license_sources(lock):
+    return [*lock['qtLicenseSources'], lock['mimalloc']]
+
+
+def repository_name(item):
+    return item['repository'].rsplit('/', 1)[1].removesuffix('.git')
+
+
+def download(item, destination, files, **options):
     run('git', 'init', str(destination))
     run('git', '-C', str(destination), 'remote', 'add', 'origin', item['repository'])
-    run('git', '-C', str(destination), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', item['commit'])
-    if license_only:
-        run('git', '-C', str(destination), 'sparse-checkout', 'init', '--no-cone')
-        # Qt's qt_attribution.json entries name their licence files, for example
-        # LICENCE.md (PCRE2), ijg-license.txt (libjpeg) and ../MIT_LICENSE.txt
-        # (Qt Wayland protocols): match license/licence, copying and copyright
-        # in any case.
-        run('git', '-C', str(destination), 'sparse-checkout', 'set', '--no-cone',
-            '/LICENSES/', '**/*[Ll][Ii][Cc][Ee][Nn][CcSs][Ee]*', '**/*[Cc][Oo][Pp][Yy][Ii][Nn][Gg]*',
-            '**/*[Cc][Oo][Pp][Yy][Rr][Ii][Gg][Hh][Tt]*', '**/NOTICE*', '**/qt_attribution.json')
-    run('git', '-C', str(destination), 'checkout', '--detach', 'FETCH_HEAD')
+    run('git', '-C', str(destination), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', item['commit'], **options)
+    if files:
+        run('git', '-C', str(destination), 'sparse-checkout', 'set', '--no-cone', *files)
+    # The files themselves come with the checkout.
+    run('git', '-C', str(destination), 'checkout', '--detach', 'FETCH_HEAD', **options)
+
+
+def checkout(item, destination, files=None):
+    if destination.exists():
+        raise ValueError('Dependency source destination must be new: ' + str(destination))
+    # Now and then a connection hangs for minutes while it is set up, and a new one works
+    # at once. Only the first try has a limit, for a day when GitHub is slow. It has its
+    # own directory and log, because a helper of the stopped git may live on: it could
+    # still write there, and the job's step only ends once nobody holds its output open.
+    first = Path(tempfile.mkdtemp(prefix='.first-try-', dir=destination.parent))
+    try:
+        with (first / 'log').open('w') as log:
+            download(item, first / 'source', files, timeout=FIRST_TRY_SECONDS, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        (first / 'source').rename(destination)
+    except subprocess.SubprocessError:
+        print((first / 'log').read_text(errors='replace') + '::warning::Downloading ' + item['repository'] + ' again', flush=True)
+        download(item, destination, files)
+    finally:
+        shutil.rmtree(first, ignore_errors=True)
     actual = subprocess.check_output(['git', '-C', str(destination), 'rev-parse', 'HEAD'], text=True).strip()
     if actual != item['commit']:
         raise ValueError('Dependency checkout differs from locked commit')
@@ -62,15 +115,21 @@ def main():
     parser.add_argument('--skip-build', action='store_true', help='Verify source/license checkouts after exact installed-prefix cache restore')
     args = parser.parse_args()
     root = Path.cwd()
-    lock = json.loads((root / 'packaging/appimage/tools.lock.json').read_text())['buildInputs']
+    lock = pins(root)
     prefix = root / 'build/appimage-deps'
     sources = root / 'build/dependencies/appimage'
     sources.mkdir(parents=True, exist_ok=True)
+    # Independent downloads, so together: one after another they took 75 seconds.
+    with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+        fetches = [pool.submit(checkout, item, sources / name, files) for name, item, files in checkouts(lock, args.skip_build)]
+        wait(fetches, return_when=FIRST_EXCEPTION)
+        pool.shutdown(cancel_futures=True)
+    for fetch in fetches:
+        fetch.result()
     records = []
     for key, name in (('extraCmakeModules', 'ecm'), ('qtKeychain', 'qtkeychain'), ('layerShellQt', 'layershell')):
         item = lock[key]
         source = sources / name
-        checkout(item, source)
         build = root / 'build' / ('appimage-' + name)
         options = ['-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_INSTALL_PREFIX=' + str(prefix),
                    '-DCMAKE_INSTALL_LIBDIR=lib', '-DCMAKE_PREFIX_PATH=' + str(prefix) + ';' + str(args.qt_root),
@@ -78,7 +137,8 @@ def main():
         if name == 'qtkeychain':
             options += ['-DBUILD_WITH_QT6=ON', '-DBUILD_TEST_APPLICATION=OFF', '-DBUILD_TRANSLATIONS=OFF']
         if name == 'layershell':
-            options += ['-DKDE_INSTALL_QTPLUGINDIR=' + str(prefix / 'lib/qt6/plugins')]
+            # libGL like Qt's own libraries, never libOpenGL, which a fresh Ubuntu lacks (#2823).
+            options += ['-DKDE_INSTALL_QTPLUGINDIR=' + str(prefix / 'lib/qt6/plugins'), '-DOpenGL_GL_PREFERENCE=LEGACY']
             # Qt's private Wayland headers declare the core protocol from Qt's own
             # wayland.xml (1.24 in Qt 6.12, with wl_fixes) behind the same include
             # guard as the builder's older wayland-client-protocol.h (1.22 on
@@ -98,7 +158,6 @@ def main():
     # LGPL-only with the components packaging/appimage/media.json lists.
     item = lock['ffmpeg']
     source = sources / 'ffmpeg'
-    checkout(item, source)
     configure = json.loads((root / 'packaging/appimage/media.json').read_text())['ffmpeg']['configure']
     if not args.skip_build:
         build = root / 'build/appimage-ffmpeg'
@@ -113,7 +172,6 @@ def main():
     for name in ('leptonica', 'tesseract', 'zxing'):
         item = lock[name]
         source = sources / name
-        checkout(item, source)
         if name == 'zxing':
             zxing_notices(root, source)
         options = ['-DCMAKE_BUILD_TYPE=Release', '-DBUILD_SHARED_LIBS=ON',
@@ -128,7 +186,6 @@ def main():
         records.append({'name': name, 'commit': item['commit'], 'source': str(source), 'configure': options})
     item = lock['tessdata_fast']
     source = sources / 'tessdata_fast'
-    checkout(item, source)
     data = source / item['file']
     if hashlib.file_digest(data.open('rb'), 'sha256').hexdigest() != item['sha256']:
         raise ValueError('English tessdata_fast digest differs from lock')
@@ -158,7 +215,6 @@ def main():
     # own ICU. Replace only Qt's three runtime libraries after linuxdeploy.
     item = lock['icu']
     source = sources / 'icu'
-    checkout(item, source)
     patch = root / 'packaging/appimage/icu-23572.patch'
     if hashlib.sha256(patch.read_bytes()).hexdigest() != item['patchSha256']:
         raise ValueError('ICU-23572 patch differs from lock')
@@ -171,11 +227,9 @@ def main():
         run('make', '-C', str(build), '-j4')
         run('make', '-C', str(build), 'install')
     records.append({'name': 'icu', **item, 'source': str(source)})
-    # Licence texts only for the official Qt modules and mimalloc.
-    for item in [*lock['qtLicenseSources'], lock['mimalloc']]:
-        name = item['repository'].rsplit('/', 1)[1].removesuffix('.git')
+    for item in license_sources(lock):
+        name = repository_name(item)
         source = sources / name
-        checkout(item, source, license_only=True)
         records.append({'name': name, 'commit': item['commit'], 'source': str(source), 'licenseOnly': True})
     (root / 'build/appimage-dependencies.json').write_text(json.dumps(records, indent=2) + '\n')
 

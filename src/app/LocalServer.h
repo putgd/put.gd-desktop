@@ -14,8 +14,12 @@ class LocalServer final:public QObject {
  Q_OBJECT
 public:
  LocalServer(SettingsService&,OperationService&,HistoryService&,QObject* parent=nullptr);
+ LocalServer(SettingsService&,OperationService&,HistoryService&,std::unique_ptr<LocalIpcServer> endpoint,QObject* parent=nullptr);
+ // Claim the session before constructing services that recover files. Until the
+ // resident is wired up, leave requests queued on the listening socket.
+ static Result claim(LocalIpcServer& endpoint,const QString& runtimeDirectory=QString{});
  Result listen(const QString& runtimeDirectory=QString{});
- QString socketPath() const {return server_.fullServerName();}
+ QString socketPath() const {return server_->fullServerName();}
  QString residentEpoch() const {return residentEpoch_;}
  void setSetupService(SetupService* service) {setup_=service;}
  // Each destination's last check (#1692), in ui.snapshot and settings.get as destinationStatus.
@@ -34,11 +38,15 @@ public:
  void setUiDiagnostics(std::function<QJsonObject()> callback) {uiDiagnostics_=std::move(callback);}
  void setCommandLineToolsDiagnostics(std::function<QJsonObject()> callback) {commandLineToolsDiagnostics_=std::move(callback);}
  void setUiQuit(std::function<void()> callback) {uiQuit_=std::move(callback);}
+ // AppImage handover (#2976): checked and committed atomically on the resident's session thread.
+ void setHandoverHandler(std::function<void(const QJsonObject&,JsonReply)> handler) {handover_=std::move(handler);}
+ // Once handover commits, refuse any new session request until the resident exits.
+ void setStopping(bool stopping) {stopping_=stopping;}
  void setUiViewState(std::function<QJsonObject()> callback) {uiViewState_=std::move(callback);}
  static QString defaultRuntimeDirectory();
  static QString defaultSocketPath();
  static QJsonObject response(const QString& requestId,const Error&,const QJsonObject&);
- // How long a client waits for this method's reply.
+ // How long the CLI waits for this method's reply.
  static int replyDeadlineMs(const QString& method);
  void dispatch(const QJsonObject&,JsonReply);
  // #1962: the secret this resident hands its own putgd-ui on the private control pipe. A Copy text request
@@ -66,6 +74,8 @@ private:
  std::function<void(const QJsonObject&,JsonReply)> uploaderImport_;
  std::function<QJsonObject()> uiDiagnostics_,commandLineToolsDiagnostics_,uiViewState_;
  std::function<void()> uiQuit_;
+ std::function<void(const QJsonObject&,JsonReply)> handover_;
+ bool stopping_=false;
  std::function<void(const QJsonObject&)> diagnosticsSaved_;
  std::function<Error(const QString&)> revealPackage_;
  std::function<void(const QUrl&,std::function<void(const QJsonObject&)>)> openLink_;
@@ -82,7 +92,7 @@ private:
  SettingsService& settings_;
  OperationService& operations_;
  HistoryService& history_;
- LocalIpcServer server_;
+ std::unique_ptr<LocalIpcServer> server_;
  QSet<LocalIpcConnection*> clients_;
  bool fromPerson(const QJsonObject& params) const;
 };

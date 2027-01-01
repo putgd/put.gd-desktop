@@ -4,6 +4,7 @@
 #include "app/SetupService.h"
 #include "secrets/CredentialStore.h"
 #include "ui/UiSession.h"
+#include <QEventLoop>
 #include <QPointer>
 #include <QSet>
 #include <QTimer>
@@ -15,6 +16,8 @@ public:
  QHash<QString,Error> failOnce;
  QHash<QString,int> replyDelayMs;
  std::function<void(const QString&,const QJsonObject&)> beforeDispatch;
+ // Called once a view has handled a request's reply.
+ std::function<void(const QString&)> answered;
  // A test that releases requests by hand: one this holds reaches the resident, and is answered,
  // only when release() lets it go.
  std::function<bool(const QString&,const QJsonObject&)> hold;
@@ -27,7 +30,7 @@ public:
  }
  void abandon(RequestId id)override{abandoned_.insert(id);}
 private:
- void dispatch(RequestId id,const QString& method,const QJsonObject& params,const QPointer<QObject>& guard,const Reply& reply){if(beforeDispatch)beforeDispatch(method,params);if(auto error=failOnce.take(method)){reply(error,{});return;}server_.dispatch({{"schemaVersion",1},{"requestId",QString::number(id)},{"session",server_.socketPath()},{"method",method},{"params",params}},[this,id,method,guard,reply](Error e,QJsonObject data){auto deliver=[this,id,guard,reply,e,data]{if(guard&&!abandoned_.remove(id))reply(e,data);};const auto delay=replyDelayMs.value(method);if(delay>0)QTimer::singleShot(delay,this,deliver);else deliver();});}
+ void dispatch(RequestId id,const QString& method,const QJsonObject& params,const QPointer<QObject>& guard,const Reply& reply){if(beforeDispatch)beforeDispatch(method,params);if(auto error=failOnce.take(method)){reply(error,{});if(answered)answered(method);return;}server_.dispatch({{"schemaVersion",1},{"requestId",QString::number(id)},{"session",server_.socketPath()},{"method",method},{"params",params}},[this,id,method,guard,reply](Error e,QJsonObject data){auto deliver=[this,id,method,guard,reply,e,data]{if(guard&&!abandoned_.remove(id)){reply(e,data);if(answered)answered(method);}};const auto delay=replyDelayMs.value(method);if(delay>0)QTimer::singleShot(delay,this,deliver);else deliver();});}
  LocalServer& server_;RequestId next_=0;QSet<RequestId> abandoned_;
 };
 class UiSessionFixture {
@@ -38,7 +41,18 @@ public:
  OperationService& operations(){return *operations_;}
  UiSessionFixture(SettingsService& settings,CredentialStore& secrets,SetupService::DestinationTester tester={}):
   ownedOperations_(std::make_unique<OperationService>(data_.path(),settings,registry_,source_)),ownedHistory_(std::make_unique<HistoryService>(*ownedOperations_)),
-  server(settings,*ownedOperations_,*ownedHistory_),setup(settings,secrets,tester?std::move(tester):SetupService::DestinationTester([](const QString&,const QJsonObject&,auto reply){reply({});})),client(server),session(client){initialize(settings,*ownedOperations_,*ownedHistory_);}
+  server(settings,*ownedOperations_,*ownedHistory_),setup(settings,secrets,tester?std::move(tester):SetupService::DestinationTester([](const QString&,const QJsonObject&,auto reply){reply({});})),client(server),session(client){
+   // Views can submit changes on their first turn. A fixture with its own
+   // fresh directory represents a resident that already owns that directory.
+   if(!ownedOperations_->ownsJournal()){
+    QEventLoop loop;
+    QObject::connect(ownedOperations_.get(),&OperationService::journalAcquired,&loop,&QEventLoop::quit);
+    QTimer::singleShot(10000,&loop,&QEventLoop::quit);
+    loop.exec();
+    if(!ownedOperations_->ownsJournal())qFatal("Test resident could not claim its journal");
+   }
+   initialize(settings,*ownedOperations_,*ownedHistory_);
+  }
  UiSessionFixture(SettingsService& settings,OperationService& operations,HistoryService& history):server(settings,operations,history),setup(settings,ownedSecrets_,[](const QString&,const QJsonObject&,auto reply){reply({});}),client(server),session(client){initialize(settings,operations,history);}
 private:
  OperationService* operations_=nullptr;

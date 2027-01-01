@@ -6,8 +6,9 @@ other bundled components (including static runtime dependencies) are collected
 here. Downloads never execute source code. Missing exact sources are fatal.
 """
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-import gzip
 import hashlib
 import http.client
 import io
@@ -24,6 +25,7 @@ import time
 import urllib.request
 import urllib.error
 from urllib.parse import urlencode, urlsplit
+import zlib
 
 import appimage_gst
 from audit_native import sha256
@@ -120,6 +122,45 @@ def _run(*args, **kwargs):
     return subprocess.run(list(args), check=True, stdout=subprocess.PIPE, **kwargs)
 
 
+GIT_ATTEMPTS = 3
+GIT_COMMAND_SECONDS = 240
+# Now and then a connection hangs before any data arrives, and a new one works at once. So a first try gets
+# 45 seconds. Every source needs less than 30, except this one.
+GIT_FIRST_TRY_SECONDS = 45
+GIT_SLOW_SOURCE = 'https://github.com/aws/aws-sdk-cpp'
+# Git gives up on a transfer that stays under 1000 bytes a second for two minutes.
+# aws-sdk-cpp takes 52 to 76 seconds, and GitHub can be silent while it prepares the data.
+GIT_NETWORK = {'GIT_HTTP_LOW_SPEED_LIMIT': '1000', 'GIT_HTTP_LOW_SPEED_TIME': '120', 'GIT_TERMINAL_PROMPT': '0'}
+
+
+def checkout_git(repository, commit, checkout, *, sleep=time.sleep):
+    """Fetch one pinned commit and its submodules, starting afresh when a transfer fails or stalls."""
+    environment = {**os.environ, **GIT_NETWORK}
+    slow = repository.removesuffix('.git') == GIT_SLOW_SOURCE
+
+    def git(*args):
+        seconds = GIT_FIRST_TRY_SECONDS if attempt == 1 and not slow else GIT_COMMAND_SECONDS
+        # timeout also ends git's transfer helper, which would otherwise keep our pipe open.
+        _run('timeout', '--kill-after=10', str(seconds), 'git', '-C', str(checkout), *args, env=environment)
+
+    for attempt in range(1, GIT_ATTEMPTS + 1):
+        try:
+            _run('git', 'init', str(checkout))
+            git('remote', 'add', 'origin', repository)
+            git('fetch', '--depth=1', 'origin', commit)
+            git('sparse-checkout', 'set', '--no-cone', '/.gitmodules')
+            git('checkout', '--detach', commit)
+            git('submodule', 'update', '--init', '--recursive', '--depth=1', '--jobs=4')
+            return
+        except subprocess.CalledProcessError as error:
+            shutil.rmtree(checkout, ignore_errors=True)
+            if attempt == GIT_ATTEMPTS:
+                raise
+            print(f'::warning::Fetching {repository} again: attempt {attempt} of {GIT_ATTEMPTS} '
+                  f'ended with status {error.returncode}', file=sys.stderr, flush=True)
+            sleep(5 * attempt)
+
+
 def git_source(source, cache, target):
     """Archive a pinned tree and its recursive submodules, including sparse trees."""
     repository, commit = source['repository'], source['commit']
@@ -128,12 +169,7 @@ def git_source(source, cache, target):
     key = hashlib.sha256((repository + '@' + commit).encode()).hexdigest()
     checkout = cache / key
     if not checkout.exists():
-        _run('git', 'init', str(checkout))
-        _run('git', '-C', str(checkout), 'remote', 'add', 'origin', repository)
-        _run('git', '-C', str(checkout), 'fetch', '--depth=1', 'origin', commit)
-        _run('git', '-C', str(checkout), 'sparse-checkout', 'set', '--no-cone', '/.gitmodules')
-        _run('git', '-C', str(checkout), 'checkout', '--detach', commit)
-        _run('git', '-C', str(checkout), 'submodule', 'update', '--init', '--recursive', '--depth=1')
+        checkout_git(repository, commit, checkout)
     actual = _run('git', '-C', str(checkout), 'rev-parse', 'HEAD').stdout.decode().strip()
     if actual != commit:
         raise ValueError('Source checkout differs from component commit')
@@ -156,6 +192,28 @@ def git_source(source, cache, target):
     return result
 
 
+FETCH_WORKERS = 6
+
+
+def archive_git_sources(requests, cache, git):
+    """Archive every (source, target) at once and return each target's trees.
+
+    Sources at the same pin share one checkout, so they stay on one worker.
+    """
+    groups = {}
+    for source, target in requests:
+        groups.setdefault((source['repository'], source['commit']), []).append((source, target))
+
+    def archive(group):
+        return [(target, git(source, cache, target)) for source, target in group]
+
+    with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+        return {target: trees for group in pool.map(archive, groups.values()) for target, trees in group}
+
+
+# apt gives up on a silent server after 30 s; `timeout` ends one that only trickles.
+APT_GET = ('timeout', '--kill-after=10', '300', 'apt-get', '-o', 'Acquire::Retries=3',
+           '-o', 'Acquire::http::Timeout=30', '-o', 'Acquire::https::Timeout=30')
 SNAPSHOT_ATTEMPTS = 5
 SNAPSHOT_PAUSE_SECONDS = 20
 
@@ -191,7 +249,7 @@ def snapshot_source(args, stamp, target):
         # while. apt-get update still exits 0 then, and only the download fails, so
         # both are retried together.
         for attempt in range(1, SNAPSHOT_ATTEMPTS + 1):
-            if (subprocess.run(['apt-get', 'update', '-qq', '--snapshot', stamp], env=env).returncode == 0
+            if (subprocess.run([*APT_GET, 'update', '-qq', '--snapshot', stamp], env=env).returncode == 0
                     and subprocess.run([*args, '--snapshot', stamp], env=env, cwd=target).returncode == 0):
                 return
             if attempt < SNAPSHOT_ATTEMPTS:
@@ -203,7 +261,7 @@ def snapshot_source(args, stamp, target):
 
 
 def apt_source(package, version, target):
-    args = ['apt-get', 'source', '--download-only', '-qq', package + '=' + version]
+    args = [*APT_GET, 'source', '--download-only', '-qq', package + '=' + version]
     try:
         subprocess.run(args, check=True, cwd=target)
         return {'method': 'apt-signed-current'}
@@ -214,7 +272,7 @@ def apt_source(package, version, target):
         params = urlencode({'ws.op': 'getPublishedSources', 'source_name': package,
                             'version': version, 'exact_match': 'true'})
         url = 'https://api.launchpad.net/1.0/ubuntu/+archive/primary?' + params
-        with urllib.request.urlopen(url, timeout=120) as response:
+        with urllib.request.urlopen(url, timeout=30) as response:
             entries = json.load(response)['entries']
         for entry in entries:
             if (entry.get('source_package_name') != package or entry.get('source_package_version') != version
@@ -299,6 +357,9 @@ def prune_distro_cache(cache, entries):
                 _discard(path)
 
 
+ARCHIVE_SECONDS = 120
+
+
 def fetch_archive(item, target):
     urls = [item['url'], *item.get('mirrors', [])]
     if not all(isinstance(url, str) and url.startswith('https://') and urlsplit(url).username is None for url in urls) or not re.fullmatch(r'[A-Za-z0-9._+-]+', item['file']):
@@ -306,16 +367,19 @@ def fetch_archive(item, target):
     algorithm = item.get('algorithm', 'sha256')
     if algorithm not in ('sha256', 'sha512'):
         raise ValueError('Unsupported runtime source digest')
-    for url in urls:
+    # Every address twice: a server that fails once often answers a moment later.
+    for url in urls * 2:
+        deadline = time.monotonic() + ARCHIVE_SECONDS
         try:
-            response = urllib.request.urlopen(url, timeout=120)
+            response = urllib.request.urlopen(url, timeout=30)
         except (OSError, http.client.HTTPException):
             continue
         finished = False
         with response, target.open('wb') as stream:
-            while True:
+            while time.monotonic() < deadline:
                 try:
-                    block = response.read(1024 * 1024)
+                    # read1 returns after one receive, so a trickle cannot outlast the deadline.
+                    block = response.read1(1024 * 1024)
                 except (OSError, http.client.HTTPException):
                     break
                 if not block:
@@ -332,6 +396,68 @@ def fetch_archive(item, target):
     raise ValueError('Cannot obtain runtime source with its pinned checksum: ' + item['file'])
 
 
+class ParallelGzip:
+    """Compress a stream on every core, as consecutive gzip members.
+
+    Every member holds MEMBER bytes of input, so the number of cores never changes the file.
+    """
+    MEMBER = 8 * 1024 * 1024
+
+    def __init__(self, stream, workers=None):
+        self.stream = stream
+        self.workers = workers or os.cpu_count()
+        self.pool = ThreadPoolExecutor(self.workers)
+        self.input = bytearray()
+        self.members = deque()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        try:
+            if kind is None:
+                self._compress(bytes(self.input))
+                while self.members:
+                    self.stream.write(self.members.popleft().result())
+        finally:
+            self.pool.shutdown(cancel_futures=True)
+
+    def _compress(self, data):
+        # wbits 31 writes a gzip header without a name or time.
+        self.members.append(self.pool.submit(zlib.compress, data, 1, wbits=31))
+        # Reading is faster than compressing: wait rather than hold the whole archive in memory.
+        while len(self.members) > 2 * self.workers:
+            self.stream.write(self.members.popleft().result())
+
+    def write(self, data):
+        self.input += data
+        while len(self.input) >= self.MEMBER:
+            self._compress(bytes(self.input[:self.MEMBER]))
+            del self.input[:self.MEMBER]
+        return len(data)
+
+
+def staged_files(stage):
+    paths = [path for path in sorted(stage.rglob('*')) if path.is_file()]
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        return [{'file': path.relative_to(stage).as_posix(), 'sha256': digest, 'bytes': path.stat().st_size}
+                for path, digest in zip(paths, pool.map(sha256, paths))]
+
+
+def pack(stage, archive, timestamp):
+    with archive.open('wb') as stream, ParallelGzip(stream) as zipped:
+        with tarfile.open(fileobj=zipped, mode='w|', format=tarfile.PAX_FORMAT) as packed:
+            for path in sorted(stage.rglob('*')):
+                if path.is_file():
+                    info = packed.gettarinfo(str(path), path.relative_to(stage).as_posix())
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = 'root'
+                    info.mtime = timestamp
+                    info.mode = 0o644
+                    with path.open('rb') as data:
+                        packed.addfile(info, data)
+
+
 def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_source, apt=apt_source, fetch=fetch_archive):
     receipt = json.loads(receipt_path.read_text())
     components = inventory(receipt)
@@ -340,7 +466,14 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='pgsrc-') as temp:
         stage = Path(temp)
-        files = []
+        for name in ('upstream', 'runtime'):
+            (stage / name).mkdir()
+        trees = archive_git_sources(
+            [(item['source'], stage / 'upstream' / item['id']) for item in components
+             if 'external' not in item and not item['id'].startswith('ubuntu:')]
+            + [(item, stage / 'runtime' / item['id']) for item in closure['recipes']], cache, git)
+        with ThreadPoolExecutor(FETCH_WORKERS) as pool:
+            list(pool.map(lambda item: fetch(item, stage / 'runtime' / item['file']), closure['archives']))
         sources = []
         distro_entries = set()
         for item in components:
@@ -369,19 +502,8 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
                 sources.append({**item, 'sourceKey': key, 'directory': name, 'download': download})
             else:
                 name = 'upstream/' + item['id']
-                target = stage / name
-                target.parent.mkdir(exist_ok=True)
-                trees = git(source, cache, target)
-                sources.append({**item, 'directory': name, 'trees': trees})
+                sources.append({**item, 'directory': name, 'trees': trees[stage / name]})
         prune_distro_cache(cache, distro_entries)
-        for item in closure['recipes']:
-            target = stage / 'runtime' / item['id']
-            target.parent.mkdir(exist_ok=True)
-            git(item, cache, target)
-        for item in closure['archives']:
-            target = stage / 'runtime' / item['file']
-            target.parent.mkdir(exist_ok=True)
-            fetch(item, target)
         (stage / 'runtime/source-lock.json').write_text(json.dumps(closure, indent=2) + '\n')
         # Include exact build recipes, patches and configure options from the
         # release commit; never scrape arbitrary worktree files or payloads.
@@ -398,11 +520,8 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
             path = stage / 'build-recipes' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        for path in sorted(stage.rglob('*')):
-            if path.is_file():
-                files.append({'file': path.relative_to(stage).as_posix(), 'sha256': sha256(path), 'bytes': path.stat().st_size})
         catalog = {'schemaVersion': 1, 'appImage': receipt['artifact'], 'components': sources,
-                   'runtime': closure, 'files': files}
+                   'runtime': closure, 'files': staged_files(stage)}
         (stage / 'SOURCES.json').write_text(json.dumps(catalog, indent=2) + '\n')
         (stage / 'README.txt').write_text(
             'Complete bundled-component source for put.gd AppImage ' + receipt['build']['version'] + '.\n'
@@ -416,17 +535,7 @@ def build(receipt_path, output, timestamp, cache, runtime_lock, *, git=git_sourc
             'libfuse patch, static-library sources and Alpine packaging recipes/patches. See runtime/\n'
             'source-lock.json for the upstream binary identity and version/provenance evidence.\n')
         archive = output / archive_name(receipt['build']['version'])
-        with archive.open('wb') as stream, gzip.GzipFile(filename='', fileobj=stream, mode='wb', mtime=0, compresslevel=1) as zipped:
-            with tarfile.open(fileobj=zipped, mode='w|', format=tarfile.PAX_FORMAT) as packed:
-                for path in sorted(stage.rglob('*')):
-                    if path.is_file():
-                        info = packed.gettarinfo(str(path), path.relative_to(stage).as_posix())
-                        info.uid = info.gid = 0
-                        info.uname = info.gname = 'root'
-                        info.mtime = timestamp
-                        info.mode = 0o644
-                        with path.open('rb') as data:
-                            packed.addfile(info, data)
+        pack(stage, archive, timestamp)
         result = {'schemaVersion': 1, 'format': 'appimage-complete-source', 'appImage': receipt['artifact'],
                   'file': archive.name, 'sha256': sha256(archive), 'bytes': archive.stat().st_size,
                   'components': components, 'runtime': closure}
@@ -444,33 +553,40 @@ def verify(directory, receipt, image):
         raise ValueError('Complete source component inventory differs from AppImage')
     if receipt['runtime'] != runtime_inputs(image, ROOT / 'packaging/appimage/runtime-source.json'):
         raise ValueError('Runtime source closure differs from approved sources')
+    # A lookup by name scans to the end and rewinds the gzip stream. Hash
+    # each member as it arrives, even if the catalog comes after the files.
+    found, measured, catalog = set(), {}, None
     with tarfile.open(path) as packed:
-        catalog = json.load(packed.extractfile('SOURCES.json'))
-        if catalog['appImage'] != image['artifact'] or catalog['runtime'] != receipt['runtime']:
-            raise ValueError('Archived source catalog differs from receipt')
-        projected = [{k: v for k, v in item.items() if k in ('id', 'source', 'external')}
-                     for item in catalog['components']]
-        if projected != receipt['components']:
-            raise ValueError('Archived source coverage differs from component inventory')
-        expected = {item['file']: item for item in catalog['files']}
-        patch = image['toolLock']['buildInputs'].get('icu', {}).get('patchSha256')
-        if patch and expected.get('build-recipes/packaging/appimage/icu-23572.patch', {}).get('sha256') != patch:
-            raise ValueError('ICU backport missing or changed in complete source')
-        found = set()
         for member in packed:
             if not member.isfile() or Path(member.name).is_absolute() or '..' in Path(member.name).parts or member.name in found:
                 raise ValueError('Unsafe source archive member')
             found.add(member.name)
-            if member.name in ('SOURCES.json', 'README.txt'):
+            if member.name == 'README.txt':
                 continue
-            item = expected.get(member.name)
-            if item is None or item['bytes'] != member.size or hashlib.file_digest(packed.extractfile(member), 'sha256').hexdigest() != item['sha256']:
-                raise ValueError('Archived source file differs from catalog')
-        if found != set(expected) | {'SOURCES.json', 'README.txt'}:
-            raise ValueError('Archived source files missing from catalog')
-        for item in catalog['components']:
-            if 'external' not in item and not any(name.startswith(item['directory'] + '/') for name in found):
-                raise ValueError('Bundled component source is empty')
+            with packed.extractfile(member) as stream:
+                if member.name == 'SOURCES.json':
+                    catalog = json.load(stream)
+                else:
+                    measured[member.name] = (member.size, hashlib.file_digest(stream, 'sha256').hexdigest())
+    if not catalog or catalog['appImage'] != image['artifact'] or catalog['runtime'] != receipt['runtime']:
+        raise ValueError('Archived source catalog differs from receipt')
+    projected = [{k: v for k, v in item.items() if k in ('id', 'source', 'external')}
+                 for item in catalog['components']]
+    if projected != receipt['components']:
+        raise ValueError('Archived source coverage differs from component inventory')
+    expected = {item['file']: item for item in catalog['files']}
+    patch = image['toolLock']['buildInputs'].get('icu', {}).get('patchSha256')
+    if patch and expected.get('build-recipes/packaging/appimage/icu-23572.patch', {}).get('sha256') != patch:
+        raise ValueError('ICU backport missing or changed in complete source')
+    for name, (size, digest) in measured.items():
+        item = expected.get(name)
+        if item is None or item['bytes'] != size or item['sha256'] != digest:
+            raise ValueError('Archived source file differs from catalog')
+    if found != set(expected) | {'SOURCES.json', 'README.txt'}:
+        raise ValueError('Archived source files missing from catalog')
+    for item in catalog['components']:
+        if 'external' not in item and not any(name.startswith(item['directory'] + '/') for name in found):
+            raise ValueError('Bundled component source is empty')
     return path
 
 

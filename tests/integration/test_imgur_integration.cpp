@@ -3,6 +3,7 @@
 // as Firefox, and plays imgur.com's upload page. Synthetic images only; nothing reaches Imgur.
 #include "storage/imgur/ImgurProvider.h"
 #include "app/LocalServer.h"
+#include "fixtures/FixtureServer.h"
 #include <QJsonDocument>
 #include <QDir>
 #include <QFile>
@@ -66,11 +67,11 @@ private slots:
             script.close();
             QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         }
-        host_.start("python3", {IMGUR_FIXTURE_PATH, "--serve", "0", state()});
-        QVERIFY(host_.waitForStarted() && host_.waitForReadyRead(10000));
-        base_ = "http://127.0.0.1:" + QString::fromUtf8(host_.readLine()).trimmed();
+        const auto port = test::startFixtureServer(host_, {IMGUR_FIXTURE_PATH, "--serve", "0", state()});
+        QVERIFY(!port.isEmpty());
+        base_ = "http://127.0.0.1:" + QString::fromUtf8(port);
     }
-    void cleanupTestCase() { host_.terminate(); host_.waitForFinished(); }
+    void cleanupTestCase() { test::stopFixtureServer(host_); }
     // Test upload and link: a synthetic PNG goes up, its link serves it back byte for byte, and it is deleted.
     void testUploadLeavesNothingBehind() {
         QJsonObject result; Error error;

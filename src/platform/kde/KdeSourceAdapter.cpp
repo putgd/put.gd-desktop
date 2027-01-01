@@ -1,3 +1,4 @@
+#include "core/ScreenReading.h"
 #include "platform/ProcessStat.h"
 #include "KdeSourceAdapter.h"
 #include "platform/wayland/CaptureCompose.h"
@@ -30,7 +31,7 @@ KdeSourceAdapter::KdeSourceAdapter(QObject* parent):QObject(parent),core_(!qobje
   catcher_=std::make_unique<PressCatcher>();
   connect(catcher_.get(),&PressCatcher::pointer,this,[this](int kind,QPointF logical){
    if(kind==PressCatcher::Cancel){catcher_->stop();if(region_.busy())region_.cancel();return;}
-   region_.relayPointer(kind==PressCatcher::Press?QStringLiteral("press"):kind==PressCatcher::Move?QStringLiteral("move"):QStringLiteral("release"),logical);
+   region_.relayPointer(PressCatcher::relayName(kind),logical);
   });
   connect(&region_,&WaylandRegionProcess::ended,this,[this]{catcher_->stop();});
  }
@@ -59,7 +60,7 @@ QJsonObject KdeSourceAdapter::capabilities()const{
  if(core_)region["helper"]=helper;
  QJsonObject shortcuts{{"holder","kde"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()}};
  if(!shortcuts_.available()&&!shortcuts_.error().isEmpty())shortcuts["error"]=shortcuts_.error();
- return {{"adapter","kde-wayland"},{"resident",core_?"qt-core":"qt-widgets"},{"captureHelper",helper},{"outputs",outputs},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},{"shortcuts",shortcuts}};
+ return {{"adapter","kde-wayland"},{"resident",core_?"qt-core":"qt-widgets"},{"captureHelper",helper},{"outputs",outputs},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pickcolor",region},{"ruler",region},{"pin",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},{"shortcuts",shortcuts}};
 }
 SourceAdapter::PreparedAcquisition KdeSourceAdapter::prepareAcquisition(const QString& requested){
  // Copy text (#1428) selects exactly as a region does, with the same selector,
@@ -123,7 +124,7 @@ SourceAdapter::PreparedAcquisition KdeSourceAdapter::prepareAcquisition(const QS
    guard->captureArea(frozen,revision,selection,limits,std::move(cb));
   };
  }
- return [guard,action,frozen,revision,text,outcome=captureOutcome_,screenshot=action=="region"&&regionScreenshotFirst_,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0](const ResourceLimits& limits,std::function<void(PayloadResult)> cb){if(!guard){cb({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});return;}guard->capture(action,frozen,revision,limits,std::move(cb),outcome,screenshot,delay,!text);};
+ return [guard,action,frozen,revision,text,tool=screenToolMode(requested),outcome=captureOutcome_,screenshot=action=="region"&&regionScreenshotFirst_,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0](const ResourceLimits& limits,std::function<void(PayloadResult)> cb){if(!guard){cb({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});return;}guard->capture(action,frozen,revision,limits,std::move(cb),outcome,screenshot,delay,!text,tool);};
 }
 void KdeSourceAdapter::captureArea(QList<CaptureFrame> frozen,quint64 revision,QRectF selection,ResourceLimits limits,std::function<void(PayloadResult)> cb){
  if(core_&&region_.cleanupRequired()){cb({{},{"capture_cleanup_pending",cleanupMessage,{}}});return;}
@@ -132,7 +133,7 @@ void KdeSourceAdapter::captureArea(QList<CaptureFrame> frozen,quint64 revision,Q
  captureScreens(std::move(frozen),revision,selection,limits,std::move(cb));
 }
 std::function<void(PayloadResult)> KdeSourceAdapter::remembering(QRectF selection,QList<CaptureFrame> layout,std::function<void(PayloadResult)> cb,bool remember){
- if(!remember)return cb;
+ if(!remember)return [selection,cb=std::move(cb)](PayloadResult result){result.payload.selection=selection;cb(std::move(result));};
  QPointer<KdeSourceAdapter> guard(this);for(auto& frame:layout)frame.pixels={};
  return [guard,selection,layout=std::move(layout),cb=std::move(cb)](PayloadResult result)mutable{
   if(guard&&!result.error)guard->lastRegion_=RegionMemory{selection,std::move(layout)};
@@ -141,11 +142,23 @@ std::function<void(PayloadResult)> KdeSourceAdapter::remembering(QRectF selectio
 }
 void KdeSourceAdapter::lockGate(int delay,std::function<void(Error)> next){
  if(delay<=0){next({});return;}
+ // The screen may lock while the picture still waits for the tray menu (#3331), so the check waits with it.
+ if(pixelsHeld()){
+  afterHold([guard=QPointer<KdeSourceAdapter>(this),generation=generation_,delay,next=std::move(next)]{
+   if(!guard||guard->generation_!=generation){next({"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}});return;}
+   guard->lockGate(delay,next);
+  });
+  return;
+ }
  sessionLocked([next=std::move(next)](bool locked){next(locked?lockedError():Error{});});
 }
 void KdeSourceAdapter::countdown(int seconds,std::function<void(Error)> reply){
  if(overlay_||region_.busy()){reply({"busy_selecting",putgd::strings::platform::failure::selection_active(),{}});return;}
- countdown_.start(seconds,captureAppearance_,std::move(reply));
+ CountdownProcess::Locate locate;
+ if(const auto outputs=layout();outputs.size()>1)locate=[this,outputs](std::function<void(const QString&)> answer){
+  windows_.pointer([outputs,answer=std::move(answer)](Error error,QPointF position){const auto* output=error?nullptr:outputAt(outputs,position);answer(output?output->identity:QString{});});
+ };
+ countdown_.start(seconds,captureAppearance_,std::move(reply),locate);
 }
 void KdeSourceAdapter::sessionLocked(std::function<void(bool)> reply){querySessionLocked(this,std::move(reply));}
 void KdeSourceAdapter::shortcutActivated(const QString& action){
@@ -218,7 +231,7 @@ void KdeSourceAdapter::listWindows(RecordingWindows::Reply reply){
  },std::move(reply));
 }
 void KdeSourceAdapter::acquire(const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> cb){prepareAcquisition(action)(limits,std::move(cb));}
-void KdeSourceAdapter::capture(QString action,QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool screenshotFirst,int delay,bool remember){
+void KdeSourceAdapter::capture(QString action,QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool screenshotFirst,int delay,bool remember,QString tool){
  if(action!="region"&&action!="desktop"){cb({{},{"source_unsupported",putgd::strings::platform::failure::unknown_capture(),{}}});return;}
  if(core_&&region_.cleanupRequired()){cb({{},{"capture_cleanup_pending",cleanupMessage,{}}});return;}
 #if !defined(PUTGD_HAVE_LAYER_SHELL) || QT_VERSION < QT_VERSION_CHECK(6,5,0)
@@ -226,7 +239,7 @@ void KdeSourceAdapter::capture(QString action,QList<CaptureFrame> frozen,quint64
 #endif
  if(overlay_||region_.busy()){cb({{},{"busy_selecting",putgd::strings::platform::failure::selection_active(),{}}});return;}
  if(frozen.isEmpty()||!unchanged(frozen,revision)){cb({{},{"display_changed",putgd::strings::platform::failure::layout_changed_before_capture(),{}}});return;}
- if(action=="region"&&screenshotFirst){selectFrozen(std::move(frozen),revision,limits,std::move(cb),outcome,remember);return;}
+ if(action=="region"&&screenshotFirst){selectFrozen(std::move(frozen),revision,limits,std::move(cb),outcome,remember,tool);return;}
  if(action=="region"){
   if(core_){
    const auto generation=generation_;QPointer<KdeSourceAdapter> guard(this);
@@ -244,7 +257,8 @@ void KdeSourceAdapter::capture(QString action,QList<CaptureFrame> frozen,quint64
      captureScreens(frozen,revision,selection,limits,remembering(selection,frozen,std::move(*reply),remember));
     };
     // Area first, then the countdown, then the pixels (#1363).
-    if(delay>0)delayed(delay,read);else read({});
+    if(delay<=0){read({});return;}
+    countdown(delay,[this,delay,read](Error error){if(error)read(std::move(error));else lockGate(delay,read);});
    });
    selector->deleteLater();
   });
@@ -254,6 +268,14 @@ void KdeSourceAdapter::capture(QString action,QList<CaptureFrame> frozen,quint64
 }
 void KdeSourceAdapter::captureScreens(QList<CaptureFrame> frozen,quint64 revision,QRectF selection,ResourceLimits limits,std::function<void(PayloadResult)> cb){
  QPointer<KdeSourceAdapter> guard(this);auto layout=frozen;
+ if(pixelsHeld()){
+  const auto generation=generation_;
+  afterHold([guard,frozen=std::move(frozen),revision,selection,limits,generation,cb=std::move(cb)]{
+   if(!guard||guard->generation_!=generation){cb({{},{"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}}});return;}
+   guard->captureScreens(frozen,revision,selection,limits,cb);
+  });
+  return;
+ }
  // Only the outputs the selection touches are read; a desktop capture's selection is all of them.
  QList<CaptureFrame> needed;for(const auto& frame:std::as_const(frozen))if(frame.logicalRect.intersects(selection))needed.append(frame);
  if(needed.isEmpty()){cb({{},{"capture_geometry",putgd::strings::platform::failure::outside_outputs(),{}}});return;}
@@ -263,23 +285,26 @@ void KdeSourceAdapter::captureScreens(QList<CaptureFrame> frozen,quint64 revisio
   guard->compose(std::move(frames),std::move(layout),revision,selection,limits,std::move(cb));
  });
 }
-void KdeSourceAdapter::selectFrozen(QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool remember){
+void KdeSourceAdapter::selectFrozen(QList<CaptureFrame> frozen,quint64 revision,ResourceLimits limits,std::function<void(PayloadResult)> cb,const QString& outcome,bool remember,QString tool){
  QPointer<KdeSourceAdapter> guard(this);const auto generation=generation_;auto layout=frozen;
  // Read every output before any selector surface maps; open menus stay in frame.
- captureFrames(std::move(frozen),layout,revision,limits,[guard,layout,revision,limits,generation,outcome,remember,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
+ captureFrames(std::move(frozen),layout,revision,limits,[guard,layout,revision,limits,generation,outcome,remember,tool,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
   if(error){if(!error.details.contains("stage"))error.details["stage"]="freeze";cb({{},error});return;}
   if(!guard||guard->generation_!=generation){cb({{},{"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}}});return;}
+  auto reading=std::make_shared<QJsonObject>();
   auto pixels=std::make_shared<QList<CaptureFrame>>(std::move(frames));auto reply=std::make_shared<std::function<void(PayloadResult)>>(std::move(cb));
   // The result is cut from the same frames; nothing is read again.
-  auto selected=[guard,layout,revision,limits,generation,pixels,reply,remember](QRectF selection,Error error){
+  auto selected=[guard,layout,revision,limits,generation,pixels,reply,remember,reading,tool](QRectF selection,Error error){
    if(!guard||guard->generation_!=generation){(*reply)({{},{"cancelled",putgd::strings::platform::failure::desktop_cancelled(),{}}});return;}
    if(error){(*reply)({{},std::move(error)});return;}
    if(!guard->unchanged(layout,revision)){(*reply)({{},{"display_changed",putgd::strings::platform::failure::selection_layout_changed(),{}}});return;}
+   if(!tool.isEmpty()){(*reply)(screen::payload(*reading));return;}
    guard->compose(std::move(*pixels),layout,revision,selection,limits,guard->remembering(selection,layout,std::move(*reply),remember));
   };
-  if(guard->core_){guard->region_.start(layout,std::move(selected),outcome,*pixels,guard->captureAppearance_);return;}
-  auto* selector=new LayerShellRegionOverlay(*pixels,guard,false,outcome,true);guard->overlay_=selector;
-  connect(selector,&LayerShellRegionOverlay::selected,guard,[guard,selector,selected](QRectF selection){
+  if(guard->core_){guard->region_.start(layout,std::move(selected),outcome,*pixels,guard->captureAppearance_,tool,reading);return;}
+  auto* selector=new LayerShellRegionOverlay(*pixels,guard,false,outcome,true);guard->overlay_=selector;selector->setTool(tool);
+  connect(selector,&LayerShellRegionOverlay::selected,guard,[guard,selector,selected,reading](QRectF selection){
+   *reading=selector->reading();
    guard->overlay_=nullptr;connect(selector,&QObject::destroyed,guard,[selected,selection]{selected(selection,{});});selector->deleteLater();
   });
   connect(selector,&LayerShellRegionOverlay::cancelled,guard,[guard,selector,selected](Error error){guard->overlay_=nullptr;selector->deleteLater();selected({},std::move(error));});
@@ -311,7 +336,7 @@ void KdeSourceAdapter::compose(QList<CaptureFrame> frames,QList<CaptureFrame> fr
  const auto generation=generation_;auto result=std::make_shared<PayloadResult>();auto* worker=QThread::create([frames=std::move(frames),selection,limits,result]{result->payload.image=composeOutputFrames(frames,selection,std::min(limits.imagePixels,limits.imageBytes/4),result->error);result->payload.kind="image";result->payload.mime="image/png";});workers_.append(worker);
  connect(worker,&QThread::finished,this,[this,worker,generation,frozen=std::move(frozen),revision,result,cb=std::move(cb)]()mutable{workers_.removeOne(worker);worker->deleteLater();if(generation!=generation_)cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});else if(!unchanged(frozen,revision))cb({{},{"display_changed",putgd::strings::platform::failure::layout_changed(),{}}});else cb(std::move(*result));});worker->start();
 }
-void KdeSourceAdapter::cancelAcquisition(){countdown_.cancel();++generation_;capture_.cancel();clipboard_.cancel();region_.cancel();if(overlay_)overlay_->cancel();}
+void KdeSourceAdapter::cancelAcquisition(){countdown_.cancel();++generation_;capture_.cancel();clipboard_.cancel();region_.cancel();if(overlay_)overlay_->cancel();runHeldReads();}
 void KdeSourceAdapter::copy(const CopyPayload& payload,std::function<void(Error)> cb){clipboard_.copy(payload,std::move(cb));}
 void KdeSourceAdapter::invalidateCopyEligibility(){clipboard_.invalidateCopyEligibility();}
 void KdeSourceAdapter::bindShortcuts(const QHash<QString,QString>& desired){shortcuts_.bind(desired);}

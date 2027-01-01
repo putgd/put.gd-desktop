@@ -14,12 +14,18 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScreen>
+#include <QTimer>
+#include <QToolTip>
+#include <QWindow>
+#include <utility>
 #include "putgd/strings/record.h"
 
 namespace putgd::record {
 namespace {
 const QStringList allStates{"ready", "waiting", "following", "lost", "scrollingToTop", "autoScrolling", "paused", "resuming", "finishing"};
 const QStringList allPauses{"pointer", "pointer_unavailable", "scrolled", "no_movement", "lost"};
+constexpr int pauseSignMs = 1000;
+bool drivingState(const QString& state) { return state == "autoScrolling" || state == "scrollingToTop"; }
 }
 ScrollBar::ScrollBar(QWidget* parent) : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::X11BypassWindowManagerHint | Qt::WindowDoesNotAcceptFocus) {
     setObjectName("putgd-scroll-bar");
@@ -39,7 +45,6 @@ ScrollBar::ScrollBar(QWidget* parent) : QWidget(parent, Qt::Tool | Qt::Frameless
     Ui::role(label_, "strong");
     height_ = new QLabel(this);
     height_->setObjectName("height");
-    height_->setAccessibleName(putgd::strings::record::scroll_bar::height_so_far());
     Ui::setMono(height_, Ui::Type::body);
     // What to do next, in words, for as long as the capture runs.
     hint_ = new QLabel(this);
@@ -77,7 +82,13 @@ ScrollBar::ScrollBar(QWidget* parent) : QWidget(parent, Qt::Tool | Qt::Frameless
     row->addWidget(done_);
     row->addWidget(cancel_);
     // The toggle is the session's to set: a click asks, the session answers.
-    connect(autoScroll_, &QPushButton::clicked, this, [this](bool on) { autoScroll_->setChecked(auto_); emit autoScrollRequested(on); });
+    connect(autoScroll_, &QPushButton::clicked, this, [this](bool on) { dropPauseSign(); autoScroll_->setChecked(auto_); emit autoScrollRequested(on); });
+    autoScroll_->installEventFilter(this);
+    pauseSignTime_ = new QTimer(this);
+    pauseSignTime_->setObjectName("pauseSign");
+    pauseSignTime_->setSingleShot(true);
+    pauseSignTime_->setInterval(pauseSignMs);
+    connect(pauseSignTime_, &QTimer::timeout, this, [this] { if (!onPauseSign_) dropPauseSign(); });
     connect(done_, &QPushButton::clicked, this, &ScrollBar::doneRequested);
     connect(cancel_, &QPushButton::clicked, this, &ScrollBar::cancelRequested);
     fitSize();
@@ -88,7 +99,7 @@ bool ScrollBar::autoScrollAvailable(const QString& state, bool autoOn) {
     if (state == "finishing" || state == "ready" || state == "resuming") return false;
     return state != "lost" || autoOn;
 }
-QStringList ScrollBar::words(const QString& state, const QString& pausedBy, const QString& finishKey) {
+QStringList ScrollBar::words(const QString& state, const QString& pausedBy, const QString& finishKey, bool lostToVideo) {
     // finishKey: the keys that finish the capture, one per line (X11: Esc,
     // then the bound `scroll` hotkey where there is one).
     const QStringList keys = finishKey.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
@@ -97,6 +108,7 @@ QStringList ScrollBar::words(const QString& state, const QString& pausedBy, cons
                                               : putgd::strings::record::scroll_bar::select_done_or_press_keys(putgd::strings::list(keys, putgd::strings::Conjunction::Or));
     if (state == "waiting") return {putgd::strings::record::scroll_bar::scroll_the_page(), finish};
     if (state == "following") return {putgd::strings::record::scroll_bar::following(), finish};
+    if (state == "lost" && lostToVideo) return {putgd::strings::record::scroll_bar::a_video_fills_the_screen(), putgd::strings::record::scroll_bar::start_again_below_it()};
     // Auto-scroll gave up: it went back five times and did not find the page
     // (a page that lays itself out anew under the viewport).
     if (state == "lost" && pausedBy == "lost") return {putgd::strings::record::scroll_bar::scroll_lost_the_page(), putgd::strings::record::scroll_bar::scroll_back_a_little()};
@@ -119,12 +131,13 @@ QStringList ScrollBar::words(const QString& state, const QString& pausedBy, cons
 void ScrollBar::fitSize() {
     const QFontMetrics text1(label_->font()), text2(hint_->font()), mono(height_->font());
     int widest = 0, widestHint = 0;
+    const auto fit = [&](const QStringList& w) {
+        widest = std::max(widest, text1.horizontalAdvance(w[0]));
+        widestHint = std::max(widestHint, text2.horizontalAdvance(w[1]));
+    };
     for (const QString& state : allStates)
-        for (const QString& by : allPauses) {
-            const auto w = words(state, by, finishKey_);
-            widest = std::max(widest, text1.horizontalAdvance(w[0]));
-            widestHint = std::max(widestHint, text2.horizontalAdvance(w[1]));
-        }
+        for (const QString& by : allPauses) fit(words(state, by, finishKey_));
+    fit(words(QStringLiteral("lost"), {}, finishKey_, true));
     label_->setMinimumWidth(widest + 4);
     hint_->setMinimumWidth(widestHint + 4);
     height_->setMinimumWidth(mono.horizontalAdvance(heightText(88888)) + 4);
@@ -149,8 +162,18 @@ void ScrollBar::setState(const QString& state, const QString& by) {
 }
 void ScrollBar::setPaused(const QString& by) {
     if (state_ == "paused" && pausedBy_ == by) return;
+    if (by == "pointer" && !auto_ && !pauseSign_ && drivingState(state_)) {
+        pauseSign_ = true;
+        onPauseSign_ = autoScroll_->underMouse();  // quicker than the pause it caused
+        pauseSignTime_->start();
+    }
     state_ = QStringLiteral("paused");
     pausedBy_ = by;
+    refresh();
+}
+void ScrollBar::setLostToVideo(bool video) {
+    if (lostToVideo_ == video) return;
+    lostToVideo_ = video;
     refresh();
 }
 void ScrollBar::setHeight(int rows) {
@@ -161,6 +184,7 @@ void ScrollBar::setHeight(int rows) {
 void ScrollBar::setAutoScroll(bool on) {
     if (auto_ == on) return;
     auto_ = on;
+    if (on) dropPauseSign();
     refresh();
 }
 void ScrollBar::setPicture(bool picture) {
@@ -170,16 +194,25 @@ void ScrollBar::setPicture(bool picture) {
 }
 void ScrollBar::refresh() {
     const auto& tokens = Theme::current();
-    const auto w = words(state_, pausedBy_, finishKey_);
+    const auto w = words(state_, pausedBy_, finishKey_, lostToVideo_);
     const bool finishing = state_ == "finishing", ready = state_ == "ready";
-    const bool driving = state_ == "autoScrolling" || state_ == "scrollingToTop";
+    const bool driving = drivingState(state_);
+    // The sign belongs to the pause by the mouse: another reason, or a page
+    // lost or followed since, ends it.
+    if (!driving && !(state_ == "paused" && pausedBy_ == "pointer")) {
+        pauseSignTime_->stop();
+        pauseSign_ = onPauseSign_ = false;
+    }
     label_->setText(w[0]);
     hint_->setText(w[1]);
-    height_->setText(ready || state_ == "scrollingToTop" ? QString() : heightText(rows_));
+    const QString height = ready || state_ == "scrollingToTop" ? QString() : heightText(rows_);
+    height_->setText(height);
+    // The name replaces the text for a screen reader, so it has the number too (#2998).
+    height_->setAccessibleName(height.isEmpty() ? QString() : putgd::strings::record::scroll_bar::height_so_far(height));
     const QColor dot = driving ? tokens.live : state_ == "lost" ? tokens.warning : ready || finishing ? tokens.textSecondary : tokens.accent;
     dot_->setColor(dot);
     // On, it shows the pause glyph: a checked secondary button differs too little in the dark theme.
-    const bool on = auto_ || state_ == "resuming";
+    const bool on = auto_ || state_ == "resuming" || pauseSign_;
     autoScroll_->setChecked(on);
     autoScroll_->setIcon(Ui::icon(on ? "pause" : "scroll"));
     const bool available = autoScrollAvailable(state_, auto_);
@@ -190,14 +223,60 @@ void ScrollBar::refresh() {
     done_->setEnabled(picture_ && !finishing && !ready);
     cancel_->setEnabled(!finishing);
 }
+void ScrollBar::dropPauseSign() {
+    pauseSignTime_->stop();
+    onPauseSign_ = false;
+    if (!std::exchange(pauseSign_, false)) return;
+    refresh();
+}
+// The capture rests its own pointer over the bar's words, never on a button
+// (ScrollCapture::placeRest), and moves it nowhere while paused: a pointer
+// that comes to this button after the pause is the user's.
+bool ScrollBar::eventFilter(QObject* object, QEvent* e) {
+    if (object == autoScroll_ && pauseSign_) {
+        if (e->type() == QEvent::Enter) onPauseSign_ = true;
+        else if (e->type() == QEvent::Leave && onPauseSign_) dropPauseSign();
+    }
+    return QWidget::eventFilter(object, e);
+}
 void ScrollBar::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.fillRect(rect(), Theme::current().bg);
 }
+namespace {
+// Over everything the bar draws, and takes it away again.
+class Cleared final : public QWidget {
+public:
+    explicit Cleared(QWidget* bar) : QWidget(bar) {
+        setObjectName("putgd-scroll-bar-cleared");
+        setCursor(Qt::BlankCursor);
+        setGeometry(bar->rect());
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(rect(), Qt::transparent);
+    }
+};
+}
+void ScrollBar::setClear(bool clear) {
+    if (clear == bool(cleared_)) return;
+    // The pointer goes before the bar does, so no frame without the bar has it.
+    if (auto* window = windowHandle()) clear ? window->setCursor(Qt::BlankCursor) : window->unsetCursor();
+    if (clear) {
+        QToolTip::hideText();  // a window of its own
+        cleared_ = new Cleared(this);
+        cleared_->show();
+        cleared_->raise();
+    } else delete std::exchange(cleared_, nullptr);
+    update();
+}
+QRect ScrollBar::placedRect() const { return placed_.isEmpty() ? geometry() : placed_; }
 bool ScrollBar::place(const QRect& captured) {
     const auto mode = surfaceMode();
     // The Shell places it (the resident asks the extension), or nobody can.
-    if (mode == SurfaceMode::Compositor) { outside_ = false; return false; }
+    if (mode == SurfaceMode::Compositor) { outside_ = false; placed_ = {}; return false; }
     const QRect area = mode == SurfaceMode::X11 ? barLogicalRect(captured) : captured;
     const QList<QRect> screens = barScreens();
     // On X11 the window manager draws a soft shadow around the bar, and at
@@ -208,7 +287,8 @@ bool ScrollBar::place(const QRect& captured) {
     // pointer's way from its rest on the bar to the page stays short (#1514).
     const BarSpot spot = placeBar(size(), area, screens, true, mode == SurfaceMode::X11 ? 32 : 10, true);
     outside_ = spot.outside && spot.screen >= 0;
-    if (!outside_) return false;
+    if (!outside_) { placed_ = {}; return false; }
+    placed_ = spot.rect;
     const auto native = QGuiApplication::screens();
     if (mode == SurfaceMode::LayerShell && spot.screen < native.size()) barToLayer(this, native[spot.screen], spot.rect, false);
     else setGeometry(spot.rect);
@@ -220,6 +300,7 @@ bool ScrollBar::place(const QRect& captured) {
 bool ScrollBar::placeInside(const QRect& captured) {
     const auto mode = surfaceMode();
     outside_ = false;
+    placed_ = {};
     if (mode == SurfaceMode::Compositor) return false;
     QRect area = mode == SurfaceMode::X11 ? barLogicalRect(captured) : captured;
     const int gap = 10;
@@ -234,6 +315,7 @@ bool ScrollBar::placeInside(const QRect& captured) {
         }
     if (area.width() < width() + 2 * gap || area.height() < height() + 2 * gap) return false;
     const QRect spot(area.right() + 1 - gap - width(), area.bottom() + 1 - gap - height(), width(), height());
+    placed_ = spot;
     QScreen* on = nullptr;
     for (QScreen* screen : QGuiApplication::screens()) if (screen->geometry().contains(spot.center())) on = screen;
     if (mode == SurfaceMode::LayerShell && on) barToLayer(this, on, spot, false);

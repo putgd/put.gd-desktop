@@ -1,5 +1,4 @@
 #include "NativeRegionOverlay.h"
-#include "X11Reply.h"
 #include "ui/RegionSelection.h"
 #include <QAccessibleObject>
 #include <QFontMetricsF>
@@ -74,7 +73,7 @@ NativeRegionOverlay::NativeRegionOverlay(QList<CaptureFrame> frames,QObject* par
  presentTimer_.setSingleShot(true);presentTimer_.setTimerType(Qt::PreciseTimer);
  connect(&presentTimer_,&QTimer::timeout,this,[this]{if(pending_)present();});
 }
-NativeRegionOverlay::~NativeRegionOverlay(){finish();}
+NativeRegionOverlay::~NativeRegionOverlay(){QAccessible::removeActivationObserver(this);finish();}
 bool NativeRegionOverlay::supportsLayout(const QList<CaptureFrame>& frames){
  if(frames.isEmpty())return false;
  for(const auto& frame:frames){
@@ -142,12 +141,6 @@ void NativeRegionOverlay::initializeSurfaces(){
  if(!checked(xcb_create_colormap_checked(connection_,XCB_COLORMAP_ALLOC_NONE,colormap_,root_,visual))){cancel(unavailable());return;}
  auto* pointer=xcb_query_pointer_reply(connection_,xcb_query_pointer(connection_,root_),nullptr);
  keyboardScreen_=hintScreen_=pointer?screenAt({pointer->root_x,pointer->root_y}):0;std::free(pointer);
- // The override-redirect selector never becomes the active client. Watch the
- // WM's top-level identity on our private connection, not grab FocusOuts or
- // input focus moving between children of the same client.
- activeAtom_=x11::internAtom(connection_,"_NET_ACTIVE_WINDOW");
- const uint32_t mask=XCB_EVENT_MASK_PROPERTY_CHANGE;
- xcb_change_window_attributes(connection_,root_,XCB_CW_EVENT_MASK,&mask);
  const auto pidCookie=xcb_intern_atom(connection_,false,11,"_NET_WM_PID");
  auto* pidAtom=xcb_intern_atom_reply(connection_,pidCookie,nullptr);
  if(!pidAtom){cancel(unavailable());return;}
@@ -240,25 +233,13 @@ void NativeRegionOverlay::observeCursor(){
  if(image&&image->width>=1&&image->height>=1&&image->width<=64&&image->height<=64&&image->xhot<image->width&&image->yhot<image->height)observer(image->width,image->height,image->xhot,image->yhot,xcb_xfixes_get_cursor_image_cursor_image(image));
  std::free(image);
 }
-xcb_window_t NativeRegionOverlay::activeWindow(xcb_get_property_cookie_t cookie)const{
- auto property=x11::reply(xcb_get_property_reply(connection_,cookie,nullptr));
- if(!property||property->type!=XCB_ATOM_WINDOW||property->format!=32||property->bytes_after||xcb_get_property_value_length(property.get())!=4)return XCB_WINDOW_NONE;
- const auto window=*static_cast<const xcb_window_t*>(xcb_get_property_value(property.get()));
- if(window==root_||window==cursorWindow_->winId())return XCB_WINDOW_NONE;
- for(const auto& surface:surfaces_)if(window==surface.window)return XCB_WINDOW_NONE;
- return window;
-}
 void NativeRegionOverlay::grabInput(){
  if(phase_==Phase::Finished)return;
  ++grabAttempts_;
  const auto input=xcb_window_t(cursorWindow_->winId());
- // Refresh the baseline on each retry. A menu can change activation before
- // releasing input. Queue the read before both grabs in the same batch.
- const auto active=xcb_get_property(connection_,false,root_,activeAtom_,XCB_ATOM_WINDOW,0,1);
  const auto pointerCookie=xcb_grab_pointer(connection_,false,input,XCB_EVENT_MASK_BUTTON_PRESS|XCB_EVENT_MASK_BUTTON_RELEASE|XCB_EVENT_MASK_POINTER_MOTION,XCB_GRAB_MODE_ASYNC,XCB_GRAB_MODE_ASYNC,XCB_WINDOW_NONE,residentCursor_,XCB_CURRENT_TIME);
  const auto keyboardCookie=xcb_grab_keyboard(connection_,false,input,XCB_CURRENT_TIME,XCB_GRAB_MODE_ASYNC,XCB_GRAB_MODE_ASYNC);
  xcb_flush(connection_);
- initialActive_=activeWindow(active);
  auto* pointer=xcb_grab_pointer_reply(connection_,pointerCookie,nullptr);
  const uint8_t pointerStatus=pointer?pointer->status:uint8_t(XCB_GRAB_STATUS_INVALID_TIME);std::free(pointer);
  auto* keyboard=xcb_grab_keyboard_reply(connection_,keyboardCookie,nullptr);
@@ -319,16 +300,6 @@ void NativeRegionOverlay::drain(){
    case XK_Up:case XK_KP_Up:qtKey=Qt::Key_Up;break;case XK_Down:case XK_KP_Down:qtKey=Qt::Key_Down;break;default:break;}
    Qt::KeyboardModifiers modifiers;if(event.state&XCB_MOD_MASK_CONTROL)modifiers|=Qt::ControlModifier;if(event.state&XCB_MOD_MASK_SHIFT)modifiers|=Qt::ShiftModifier;
    key(qtKey,modifiers,{event.root_x,event.root_y});if(!guard||phase_==Phase::Finished)return;}
-  else if(type==XCB_PROPERTY_NOTIFY){
-   const auto event=*reinterpret_cast<xcb_property_notify_event_t*>(raw);std::free(raw);
-   if(event.window==root_&&event.atom==activeAtom_){
-    const auto current=activeWindow(xcb_get_property(connection_,false,root_,activeAtom_,XCB_ATOM_WINDOW,0,1));
-    // Ignore transient None and repeated announcements. Without an EWMH
-    // baseline, the first known client establishes one.
-    if(current&&initialActive_&&current!=initialActive_){cancel();return;}
-    if(current)initialActive_=current;
-   }
-  }
   else if(type==XCB_EXPOSE){const auto event=*reinterpret_cast<xcb_expose_event_t*>(raw);std::free(raw);for(auto& surface:surfaces_)if(surface.window==event.window){prepareBadges(surface);draw(surface,true);break;}}
   else {std::free(raw);if(type==0){cancel(unavailable());return;}}
   if(!guard)return;
@@ -368,6 +339,16 @@ bool NativeRegionOverlay::eventFilter(QObject* object,QEvent* event){
 void NativeRegionOverlay::startAccessibility(){
  if(accessible_||phase_==Phase::Finished)return;
  accessible_=true;
+ // The first question starts the bridge. It connects to the accessibility bus in a later turn and drops every
+ // event until then, so the selector announces itself once the bridge is there (#3234).
+ if(QAccessible::isActive())announce();else QAccessible::installActivationObserver(this);
+}
+void NativeRegionOverlay::accessibilityActiveChanged(bool active){
+ // Qt tells its observers just before the bridge can send.
+ if(active)QTimer::singleShot(0,this,[this]{announce();});
+}
+void NativeRegionOverlay::announce(){
+ if(phase_==Phase::Finished)return;
  // The activation QWindow raises on FocusIn, which AT-SPI reports as window:activate.
  if(cursorWindow_&&QGuiApplication::focusWindow()==cursorWindow_){QAccessible::State active;active.active=true;QAccessibleStateChangeEvent activated(cursorWindow_,active);QAccessible::updateAccessibility(&activated);}
  QAccessibleEvent focused(this,QAccessible::Focus);QAccessible::updateAccessibility(&focused);
@@ -539,5 +520,6 @@ void NativeRegionOverlay::finish(){
   xcb_disconnect(connection_);connection_=nullptr;keys_=nullptr;
  }
 }
+void NativeRegionOverlay::cancel(){cancel({"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});}
 void NativeRegionOverlay::cancel(Error error){if(phase_==Phase::Finished)return;QPointer<NativeRegionOverlay> guard(this);finish();if(guard)emit cancelled(error);}
 }

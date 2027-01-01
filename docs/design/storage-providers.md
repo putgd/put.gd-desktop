@@ -10,7 +10,9 @@ Backblaze B2's under `src/storage/b2/` ([b2.md](../user/b2.md)), Cloudflare R2's
 `src/storage/dropbox/` ([dropbox.md](../user/dropbox.md), [below](#dropbox)), Google Drive's under
 `src/storage/gdrive/` ([google-drive.md](../user/google-drive.md), [below](#google-drive)), the custom HTTP
 uploader's under `src/storage/http/` ([custom-uploader.md](../user/custom-uploader.md)), Nextcloud's and
-plain WebDAV's under `src/storage/dav/` ([nextcloud.md](../user/nextcloud.md)), Catbox's and
+plain WebDAV's under `src/storage/dav/` ([nextcloud.md](../user/nextcloud.md)),
+Imgur's under `src/storage/imgur/` ([imgur.md](../user/imgur.md)), Uguu's under
+`src/storage/uguu/` ([uguu.md](../user/uguu.md)), Catbox's and
 Litterbox's under `src/storage/catbox/` ([catbox.md](../user/catbox.md), [below](#catbox-and-litterbox)), and the SFTP
 destination's under `src/storage/sftp/` ([sftp.md](../user/sftp.md), [below](#sftp)).
 
@@ -98,7 +100,7 @@ to return true. The tray then waits for `uploading` or `finalizing` before turni
 green, remaining blue through provider setup and `preparing`. Other providers keep
 request-boundary activity tracking. All current production providers (S3, Cloudflare R2,
 Backblaze B2, Google Cloud Storage, Nextcloud, WebDAV, SFTP, custom HTTP uploaders,
-Catbox, Litterbox and Proton Drive) declare phase reporting.
+Dropbox, Google Drive, Uguu, Imgur, Catbox, Litterbox and Proton Drive) declare phase reporting.
 
 Capabilities explicitly describe conditional create/replace/delete, version addressing,
 stat, removal, URL availability, naming byte limits and deletion effects. Unsupported
@@ -145,6 +147,9 @@ Per provider:
 | SFTP | Empty with a Link address, else "Encrypted links need a Link address for this destination." | True with a Link address |
 | Custom uploader | Empty | False |
 | Proton Drive | "Proton Drive already encrypts files end to end." | False |
+| Dropbox and Google Drive | Their links open a preview or viewer instead of running the encrypted page. | False |
+| Uguu | The server refuses HTML files. | False |
+| Imgur | The host accepts only images. | False |
 | Catbox, Litterbox | "Catbox serves HTML files as plain text, so an encrypted page can't open there." (or Litterbox) | False |
 
 A non-empty `encryptUnavailable` also hides the ways to ask for encryption (#2145): a destination page's
@@ -651,7 +656,18 @@ requests and exits after 60 seconds with none. The provider keeps a worker that 
 the last 50 seconds for the next request to the same destination (profile, settings,
 credential reference and credential generation), so one connection serves an operation's name
 check and upload and a burst of uploads; a reaper thread retires idle workers every 10 seconds
-whether or not their destination is asked again. `anticipate` connects one ahead when an
+whether or not their destination is asked again. `ssh` can take over a minute to notice that a kept
+connection is dead, as after sleep or a change of network. So when the server's last reply is more
+than a second old, the worker first sends a `REALPATH`, which changes nothing. Without an answer in
+10 seconds it ends that `ssh` and signs in again before it sends the request itself, so no upload or
+deletion is ever sent twice (#4615). A destination gets up to four workers at once
+(#4358) when `classifyPoolAuth` finds that the first sign-in needs nobody: a stored password, or a
+software key file that signed without the agent, which `ssh -v` shows on its "Server accepts key"
+line (it ends in "agent" when the agent holds the key). Every other sign-in keeps one worker.
+Refused extra connections lower the limit to one for five minutes. While every worker is busy and at
+least one is uploading, one `stat`, `remove`, `createFolder` or `testDestination` at a time gets a
+worker beside them (#4616). If the server refuses it, that request waits for the open connection, and no other is tried
+until the five minutes are over. `anticipate` connects one ahead when an
 upload action is invoked; the provider joins those threads before it is destroyed. A worker
 whose request was cancelled is not reused. A worker that sends nothing for 200 seconds, or
 doesn't finish a cancel within 45, is killed and a mutation's outcome is unknown, with the path
@@ -724,9 +740,11 @@ aren't resolved again, so a parent link changed meanwhile can redirect it). The 
 name is the path every name check, receipt, lock key and deletion uses. The path and the
 verified server are checkpointed before the open. The file opens under its final name with
 `WRITE|CREAT|EXCL` and no attributes, so the server's umask applies; once that request is sent
-its reply is awaited for up to 20 seconds whatever a cancel says, so a handle that comes back is
+its reply is awaited whatever a cancel says, for up to 20 seconds after the cancel, so a handle that comes back is
 never lost and the cleanup below can be attempted; a lost reply leaves the outcome unknown. Right after the open an `fstat`
-records the new file's owner; it waits at most 5 seconds, and without an answer nothing can be
+records the new file's owner; once cancelled, it waits at most 5 seconds. Without a cancel both get
+two minutes like other replies, because a big upload beside this one can hold each answer back for
+many seconds on a slow line (#4633). When that `fstat` gets no answer, nothing can be
 removed safely, so the outcome is unknown with the path. After a cancel or failure the CLOSE and REMOVE get 3 seconds on the
 upload's own connection, sending included (a packet ssh can't take in time ends that
 connection); on a slow link they wait behind the writes already in ssh's buffers

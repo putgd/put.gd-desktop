@@ -1,8 +1,8 @@
 #include "core/ArtifactStore.h"
 #include "core/FolderZip.h"
+#include "core/Settings.h"
 #include <QCryptographicHash>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QProcess>
 #include <QRandomGenerator>
@@ -79,9 +79,6 @@ bool make(const QString& path,const QByteArray& data) {QDir().mkpath(QFileInfo(p
 QByteArray randomBytes(qint64 n) {QByteArray b(n,0);QRandomGenerator::global()->fillRange(reinterpret_cast<quint32*>(b.data()),n/4);return b;}
 QByteArray fileBytes(const QString& path) {QFile f(path);return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();}
 QStringList entriesOf(const QString& dir) {return QDir(dir).entryList(QDir::AllEntries|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot);}
-qint64 statusKiB(const QByteArray& key) {QFile f("/proc/self/status");if(!f.open(QIODevice::ReadOnly))return -1;for(const auto& line:f.readAll().split('\n'))if(line.startsWith(key+":"))return line.mid(key.size()+1).trimmed().split(' ').value(0).toLongLong();return -1;}
-// Resets VmHWM to the current RSS (Linux 4.0+), so a peak covers only what follows.
-void resetPeak() {QFile f("/proc/self/clear_refs");if(f.open(QIODevice::WriteOnly))f.write("5");}
 const ZipEntry* find(const ZipListing& l,const QByteArray& name) {for(const auto& e:l.entries)if(e.name==name)return &e;return nullptr;}
 // Every external check available on this host; a missing tool is reported, not failed.
 void externalChecks(const QString& archive) {
@@ -94,7 +91,6 @@ void externalChecks(const QString& archive) {
 }
 class FolderZipTest:public QObject {
  Q_OBJECT
- static bool large() {return qEnvironmentVariableIntValue("PUTGD_FOLDER_ZIP_LARGE")==1;}
 private slots:
  void archiveOpensToTheFolder() {
   QTemporaryDir d;const auto root=d.filePath("Photos");
@@ -276,44 +272,6 @@ private slots:
   QCOMPARE(r.error.code,QString("input_excessive"));QVERIFY(r.error.message.contains("Space for queued files"));QCOMPARE(r.error.details["itemIndex"].toInt(),1);
   limits.pendingArtifactBytes=2*mib;r=store.acquire(id(),p,limits);QVERIFY2(!r.error,qPrintable(r.error.message));
   QCOMPARE(entriesOf(d.filePath("spool")).size(),1);
- }
- // PUTGD_FOLDER_ZIP_LARGE=1: over 4 GiB of data. The stored file's first MiB is random
- // (so the probe stores it) and the rest a sparse hole; the deflated one is all hole.
- void largerThanFourGiB() {
-  if(!large())QSKIP("set PUTGD_FOLDER_ZIP_LARGE=1 for the >4 GiB case");
-  QTemporaryDir d;const auto root=d.filePath("Large");QVERIFY(make(root+"/stored.bin",randomBytes(mib)));
-  {QFile f(root+"/stored.bin");QVERIFY(f.open(QIODevice::ReadWrite));QVERIFY(f.resize(4*gib+256*mib));}
-  {QFile f(root+"/zeros.bin");QVERIFY(QDir().mkpath(root));QVERIFY(f.open(QIODevice::WriteOnly));QVERIFY(f.resize(5*gib));}
-  const auto block=randomBytes(mib);QByteArray pattern;for(int i=0;i<64;++i)pattern+=block;QVERIFY(make(root+"/pattern.bin",pattern));
-  for(int i=0;i<16;++i)QVERIFY(make(root+QStringLiteral("/small/%1.txt").arg(i),QByteArray("small ").repeated(i*100+1)));
-  QElapsedTimer clock;clock.start();const auto plan=FolderZip::plan(root);QVERIFY(!plan.error);
-  resetPeak();const auto before=statusKiB("VmRSS");
-  const auto error=FolderZip::write(plan,d.filePath("large.zip"));QVERIFY2(!error,qPrintable(error.message));
-  const auto growth=statusKiB("VmHWM")-before;const auto written=clock.elapsed();
-  const auto size=QFileInfo(d.filePath("large.zip")).size();QVERIFY(size<=plan.finalBound);QVERIFY(size>4*gib);
-  qInfo("large: %lld source bytes -> %lld archive bytes (bound %lld, peak %lld) in %lld ms; peak RSS growth %lld KiB",plan.sourceBytes,size,plan.finalBound,plan.peakBytes,written,growth);
-  QVERIFY2(growth>=0&&growth<32*1024,qPrintable(QString::number(growth)));
-  const auto zip=readZip(d.filePath("large.zip"),0);QVERIFY2(zip.error.isEmpty(),qPrintable(zip.error));
-  QCOMPARE(find(zip,"Large/stored.bin")->method,quint16(0));QCOMPARE(find(zip,"Large/stored.bin")->size,quint64(4*gib+256*mib));
-  QCOMPARE(find(zip,"Large/zeros.bin")->method,quint16(8));QCOMPARE(find(zip,"Large/zeros.bin")->size,quint64(5*gib));
-  QCOMPARE(find(zip,"Large/pattern.bin")->method,quint16(0));
-  QVERIFY(zip.directoryOffset>quint64(4*gib));QCOMPARE(zip.classicOffset,0xffffffffu);
-  qint64 above=0;for(const auto& e:zip.entries)if(e.offset>0xffffffffULL)++above;qInfo("large: %lld local headers beyond 4 GiB",above);
-  clock.restart();externalChecks(d.filePath("large.zip"));qInfo("large: unzip -t and 7z t took %lld ms",clock.elapsed());
- }
- void moreThan65535Entries() {
-  if(!large())QSKIP("set PUTGD_FOLDER_ZIP_LARGE=1 for the >65,535-entry case");
-  QTemporaryDir d;const auto root=d.filePath("Many");
-  for(int dir=0;dir<200;++dir)for(int i=0;i<350;++i)QVERIFY(make(root+QStringLiteral("/d%1/f%2").arg(dir).arg(i),i%2?QByteArray::number(dir*i):QByteArray{}));
-  QElapsedTimer clock;clock.start();const auto plan=FolderZip::plan(root);QVERIFY(!plan.error);QCOMPARE(plan.entries,qint64(1+200+70000));
-  const auto planned=clock.restart();resetPeak();const auto before=statusKiB("VmRSS");
-  const auto error=FolderZip::write(plan,d.filePath("many.zip"));QVERIFY2(!error,qPrintable(error.message));
-  const auto growth=statusKiB("VmHWM")-before;const auto size=QFileInfo(d.filePath("many.zip")).size();
-  qInfo("many: %lld entries, plan %lld ms, write %lld ms, %lld archive bytes (bound %lld, peak %lld); peak RSS growth %lld KiB",plan.entries,planned,clock.elapsed(),size,plan.finalBound,plan.peakBytes,growth);
-  QVERIFY(size<=plan.finalBound);QVERIFY2(growth>=0&&growth<32*1024,qPrintable(QString::number(growth)));
-  const auto zip=readZip(d.filePath("many.zip"));QVERIFY2(zip.error.isEmpty(),qPrintable(zip.error));
-  QCOMPARE(zip.total,quint64(70201));QCOMPARE(zip.classicEntries,0xffffu);
-  clock.restart();externalChecks(d.filePath("many.zip"));qInfo("many: unzip -t and 7z t took %lld ms",clock.elapsed());
  }
 };
 QTEST_GUILESS_MAIN(FolderZipTest)

@@ -1,10 +1,13 @@
 #include "fixtures/U2Fixtures.h"
 #include "app/LocalServer.h"
 #include "app/SetupService.h"
+#include "client/SessionProtocol.h"
 #include "secrets/CredentialStore.h"
 #include <QLocalSocket>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QRegularExpression>
+#include <QSet>
 #include <QDir>
 #include <QSignalSpy>
 #include <QTimer>
@@ -31,6 +34,17 @@ class LocalIpcContract : public QObject {
  }
 private slots:
 
+ // A window that gives up first says "put.gd didn't respond in time." about work that then finishes.
+ // The names come from the resident's own source, so a method added there is checked too.
+ void windowsWaitAtLeastAsLongAsTheResident() {
+  QFile source(QStringLiteral(LOCAL_SERVER_SOURCE));QVERIFY(source.open(QIODevice::ReadOnly));
+  const auto text=QString::fromUtf8(source.readAll());
+  static const QRegularExpression name(QStringLiteral("\"([a-z]+(?:\\.[a-zA-Z]+)+)\""));
+  QSet<QString> methods;for(auto it=name.globalMatch(text);it.hasNext();)methods.insert(it.next().captured(1));
+  QVERIFY(methods.contains("history.copyLink")&&methods.contains("history.unlockLinkCredentials")&&methods.contains("update.check"));
+  QStringList early;for(const auto& method:std::as_const(methods))if(SessionProtocol::deadlineMs(method)<LocalServer::replyDeadlineMs(method))early<<method;
+  early.sort();QVERIFY2(early.isEmpty(),qPrintable("The window gives up first: "+early.join(", ")));
+ }
  void slowPeerReceivesCompleteReply() {
   QTemporaryDir d;LocalIpcServer server;QVERIFY(server.listen(d.filePath("session.sock")));
   QByteArray payload(2*1024*1024,'x');payload[12345]='y';payload.back()='z';
@@ -103,6 +117,18 @@ private slots:
   const auto other=d.filePath("not-a-socket");QVERIFY(QDir().mkpath(other));QFile file(other+"/session.sock");QVERIFY(file.open(QIODevice::WriteOnly));file.write("preserve");file.close();LocalServer blocked(settings,operations,history);QVERIFY(blocked.listen(other).error);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),QByteArray("preserve"));
  }
 #ifdef Q_OS_LINUX
+ void aClaimedSessionQueuesRequestsWhileServicesStart() {
+  QTemporaryDir d;const auto runtime=d.filePath("runtime");
+  auto endpoint=std::make_unique<LocalIpcServer>();QVERIFY(LocalServer::claim(*endpoint,runtime));
+  LocalIpcServer second;QCOMPARE(LocalServer::claim(second,runtime).error.code,QString("session_running"));
+  QLocalSocket client;client.connectToServer(endpoint->fullServerName());QVERIFY(client.waitForConnected(1000));
+  client.write(request(endpoint->fullServerName()));QVERIFY(client.waitForBytesWritten(1000));
+  QCoreApplication::processEvents();QVERIFY(!endpoint->nextPendingConnection());
+  ProviderRegistry providers;SettingsService settings(d.filePath("config.json"));Source source;
+  OperationService operations(d.filePath("data"),settings,providers,source);HistoryService history(operations);
+  LocalServer server(settings,operations,history,std::move(endpoint));
+  QVERIFY(QJsonDocument::fromJson(receive(client)).object()["ok"].toBool());
+ }
  void halfClosedRequestReceivesReply() {
   QTemporaryDir d;LocalIpcServer server;QVERIFY(server.listen(d.filePath("session.sock")));
   connect(&server,&LocalIpcServer::newConnection,this,[&]{auto* peer=server.nextPendingConnection();connect(peer,&LocalIpcConnection::readyRead,this,[peer]{if(peer->readAll()=="request")peer->sendAndClose("reply\n");});});
@@ -239,6 +265,106 @@ private slots:
   QCOMPARE(startedProfiles.last(),QString("dbx"));
   QCOMPARE(startedInputs.last()["localOnly"].toBool(),true);
   QCOMPARE(startedInputs.last()["eraseAll"].toBool(),false);
+ }
+ void passiveAccountInspectionOnlyAcceptsProtonAndBooleans() {
+  QTemporaryDir d;
+  ProviderRegistry providers;
+  SettingsService settings(d.filePath("config.json"),[](const QString&,const QJsonObject&){return Error{};});
+  auto doc=Settings::defaults();
+  const QJsonObject ref{{"mode","keychain"},{"reference","putgd/proton/synthetic"}};
+  doc["profiles"]=QJsonArray{
+   QJsonObject{{"id","pd"},{"label","Proton"},{"provider","proton-drive"},{"settings",QJsonObject{}},{"credentials",ref}},
+   QJsonObject{{"id","wd"},{"label","WebDAV"},{"provider","webdav"},{"settings",QJsonObject{}},{"credentials",ref}}
+  };
+  QVERIFY(!settings.save(doc,{}).error);
+  Source source;
+  OperationService operations(d.filePath("data"),settings,providers,source);
+  HistoryService history(operations);
+  CredentialStore credentials;
+  SetupService setup(settings,credentials,{});
+  QList<QJsonObject> inputs;
+  setup.setProviderSetup([&](const QString&,const Destination&,const QJsonObject& input,JsonReply finish,auto){
+   inputs.append(input);
+   finish({},{});
+  });
+  LocalServer server(settings,operations,history);
+  server.setSetupService(&setup);
+  QVERIFY(server.listen(d.filePath("runtime")));
+  const auto inspect=[&](const QString& profile,const QJsonValue& passive)->QJsonObject {
+   const QJsonObject params{{"profileId",profile},{"expectedRevision",settings.revision()},{"passive",passive}};
+   const auto request=QJsonDocument(QJsonObject{{"schemaVersion",1},{"requestId","inspect-fixture"},{"session",server.socketPath()},
+                                               {"method","setup.inspectAccount"},{"params",params}}).toJson(QJsonDocument::Compact)+'\n';
+   QLocalSocket client;client.connectToServer(server.socketPath());
+   if(!client.waitForConnected(1000))return {};
+   client.write(request);
+   return QJsonDocument::fromJson(receive(client)).object();
+  };
+  for(const auto& reply:{inspect("pd","true"),inspect("wd",true),inspect("wd",false)})
+   QCOMPARE(reply["error"].toObject()["code"].toString(),QString("invalid_request"));
+  QVERIFY(inputs.isEmpty());
+  QVERIFY(inspect("pd",true)["ok"].toBool());
+  QCoreApplication::processEvents();
+  QVERIFY(inspect("pd",false)["ok"].toBool());
+  QCOMPARE(inputs,(QList<QJsonObject>{{{"passive",true}},{{"passive",false}}}));
+ }
+ void rejectedFieldsAndWindowAliases() {
+  QElapsedTimer elapsed;elapsed.start();
+  QTemporaryDir dir;
+  ProviderRegistry providers;
+  SettingsService settings(dir.filePath("config.json"));
+  Source source;
+  OperationService operations(dir.filePath("data"),settings,providers,source);
+  HistoryService history(operations);
+  LocalServer server(settings,operations,history);
+  PUTGD_TRY_VERIFY(operations.ready());
+  PageService pages(operations);server.setPageService(&pages);
+  server.setUiCommand([](const QString&,const QJsonObject& params,JsonReply reply){reply({},params);});
+  const auto call=[&](const QString& method,const QJsonObject& params){
+   QJsonObject response;
+   server.dispatch({{"schemaVersion",1},{"requestId","fixture"},{"session",server.socketPath()},
+                    {"method",method},{"params",params}},[&](Error error,QJsonObject result){
+    response=LocalServer::response("fixture",error,result);
+   });
+   return response;
+  };
+  const auto rejected=[&](const QString& method,const QJsonObject& params,const QString& field,const QString& reason){
+   const auto error=call(method,params)["error"].toObject();
+   QCOMPARE(error["code"].toString(),QString("invalid_request"));
+   QCOMPARE(error["details"].toObject(),(QJsonObject{{"field",field},{"reason",reason}}));
+  };
+  rejected("page.addToDraft",{{"historyIds",QJsonArray{}}},"historyIds","invalid_value");
+  rejected("page.addToDraft",{{"historyIds",QJsonArray{"id"}},{"unexpected",true}},"params","unexpected_field");
+  rejected("page.addToDraft",{},"params","missing");
+  rejected("recording.review",{{"action","setTrim"},{"id","id"},{"end",QJsonValue::Null},{"cutId",42}},"cutId","invalid_value");
+  rejected("editor.view",{{"id","id"},{"delta",QJsonArray{1}}},"delta","invalid_value");
+  rejected("ui.encryptedLinks",{{"action","mode"},{"mode","invalid"}},"mode","invalid_value");
+  rejected("ui.hotkeys",{{"action","set"},{"hotkeyAction","region"},{"shortcut",""}},"shortcut","invalid_value");
+  rejected("ui.errorLog",{{"action","step"},{"step","unknown"}},"step","invalid_value");
+  rejected("ui.show",{{"view","settings"},{"encrypt",true}},"encrypt","invalid_value");
+  rejected("ui.show",{{"view","settings"},{"untrusted-name","untrusted-value"}},"params","unexpected_field");
+  rejected("settings.patch",{{"patch",QJsonObject{}}},"expectedRevision","missing");
+  rejected("settings.patch",{{"patch",QJsonObject{}},{"expectedRevision",3}},"expectedRevision","invalid_value");
+  rejected("ui.history",{{"action","setFilter"},{"key","untrusted-value"},{"value","true"}},"key","invalid_value");
+  rejected("ui.gcsDestination",{{"action","set"},{"field","bucket"},{"value",42}},"value","invalid_value");
+  for(const auto* method:{"ui.r2Destination","ui.gcsDestination"}){
+   for(const QString prefix:{"connectTimeout","requestTimeout"}){
+    QJsonObject params{{"action","set"},{"field",prefix+"Seconds"},{"value","5"}};
+    const auto result=call(method,params)["result"].toObject();
+    params["field"]=prefix+"Ms";
+    QCOMPARE(result,params);
+    QCOMPARE(call(method,params)["result"].toObject(),params);
+   }
+  }
+  for(const auto* method:{"ui.gdriveDestination","ui.dropboxDestination"})
+   for(const auto* field:{"connectTimeoutSeconds","requestTimeoutSeconds"})
+    rejected(method,{{"action","set"},{"field",field},{"value","5"}},"field","invalid_value");
+  for(const auto* key:{"includeCancelled","includeCanceled"}){
+   const auto set=call("ui.history",{{"action","setFilter"},{"key",key},{"value","true"}})["result"].toObject();
+   QCOMPARE(set["key"].toString(),QString("includeCanceled"));
+   const auto result=call("ui.history",{{"action","removeFilter"},{"key",key}})["result"].toObject();
+   QCOMPARE(result["key"].toString(),QString("includeCanceled"));
+  }
+  qInfo("session_validation_ms=%lld",elapsed.elapsed());
  }
 #endif
 };

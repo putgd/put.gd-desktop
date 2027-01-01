@@ -30,7 +30,7 @@ const QStringList& providerKeys(const QString& provider){return provider=="s3"?s
 // its name only, so a typed or imported token can never ride in a checkpoint.
 const QStringList& uploaderScalars() {static const QStringList value{"allowInsecureHttp","body","connectTimeoutMs","data","dataSecret","deletionUrl","errorMessage","fileFormName","requestMethod","requestTimeoutMs","requestUrl","responseUrl","thumbnailUrl"};return value;}
 const QStringList& limitKeys() {static const QStringList value{"maxFiles","pendingOperations","concurrentUploads","maxFileBytes","maxBatchBytes","pendingArtifactBytes","pendingImageBytes","clipboardTextBytes","imagePixels","imageBytes","recordingAnimationSeconds","recordingAnimationEdge"};return value;}
-const QStringList& retentionKeys() {static const QStringList value{"failedArtifactDays","recentActivityLimit","previewCacheBytes","historyRetentionDays","keepHistoryThumbnails","unlimitedPreviews"};return value;}
+const QStringList& retentionKeys() {static const QStringList value{"failedArtifactDays","recentActivityLimit","previewCacheBytes","historyRetentionDays","keepHistoryThumbnails","unlimitedPreviews","logDays","logBytes"};return value;}
 const QStringList& filterKeys() {static const QStringList value{"search","category","mime","profileId","uploadStatus","localStatus","remoteStatus","from","to"};return value;}
 bool fields(const QJsonValue& value,const QStringList& allowed){if(!value.isObject())return false;const auto object=value.toObject();for(auto it=object.begin();it!=object.end();++it)if(!allowed.contains(it.key()))return false;return true;}
 bool scalars(const QJsonValue& value,const QStringList& allowed,bool strings=false){if(!fields(value,allowed))return false;const auto object=value.toObject();for(auto v:object)if(strings?!v.isString():(v.isArray()||v.isObject()||v.isUndefined()))return false;return true;}
@@ -64,8 +64,8 @@ bool preferencesDraft(const QJsonValue& value){
  auto object=value.toObject();
  if(!annotationDefaults::valid(object.take("annotationDefaults")))return false;
  const auto style=object.take("captureStyle");const auto sensitive=object.take("sensitiveTextCheck");const auto colors=object.take("editorRecentColors");const auto diagnostics=object.take("diagnostics");const auto appearance=object.take("appearance");const auto updates=object.take("updates");const auto languages=object.take("textRecognitionLanguages");const auto terms=object.take("quickRedactTerms");const auto patterns=object.take("quickRedactPatterns");
- return value.isObject()&&(languages.isUndefined()||stringArray(languages,3))&&(terms.isUndefined()||stringArray(terms,200))&&(patterns.isUndefined()||stringArray(patterns,50))&&scalars(object,{"historyPreviewQuality", "scrollCaptureMaxHeight","scrollCaptureFromTop","scrollCaptureAutoScroll","notifications","launchAtLogin","uploadClipboardBehavior","linkFormat","mainCaptureAction","regionSelectionMode","captureDelaySeconds","captureDelayShortcuts","recordingFrameRate","recordingMicrophone","recordingMicrophoneDevice","recordingClickHighlights","unlockCredentialsAtStartup","fileManagerFolders","fileManagerMenu","commandLineTools","unhingedMode","textRecognitionEngine"})&&(colors.isUndefined()||stringArray(colors,6))
-  &&(diagnostics.isUndefined()||scalars(diagnostics,{"debugLogging","packageFolder"}))&&(appearance.isUndefined()||appearanceDraft(appearance))&&(updates.isUndefined()||scalars(updates,{"check","channel"}))&&(sensitive.isUndefined()||sensitiveDraft(sensitive))&&(style.isUndefined()||styleDraft(style));
+ return value.isObject()&&(languages.isUndefined()||stringArray(languages,3))&&(terms.isUndefined()||stringArray(terms,200))&&(patterns.isUndefined()||stringArray(patterns,50))&&scalars(object,{"historyPreviewQuality", "scrollCaptureMaxHeight","scrollCaptureFromTop","scrollCaptureAutoScroll","notifications","launchAtLogin","uploadClipboardBehavior","linkFormat","mainCaptureAction","regionSelectionMode","colorPickerFormat","captureDelaySeconds","captureDelayShortcuts","recordingFrameRate","recordingMicrophone","recordingMicrophoneDevice","recordingClickHighlights","unlockCredentialsAtStartup","fileManagerFolders","fileManagerMenu","commandLineTools","unhingedMode","textRecognitionEngine"})&&(colors.isUndefined()||stringArray(colors,6))
+  &&(diagnostics.isUndefined()||scalars(diagnostics,{"debugLogging","packageFolder"}))&&(appearance.isUndefined()||appearanceDraft(appearance))&&(updates.isUndefined()||scalars(updates,{"check","channel","versionCount"}))&&(sensitive.isUndefined()||sensitiveDraft(sensitive))&&(style.isUndefined()||styleDraft(style));
 }
 bool stringArray(const QJsonValue& value,int maximum){if(!value.isArray()||value.toArray().size()>maximum)return false;for(auto v:value.toArray())if(!v.isString())return false;return true;}
 bool geometry(const QJsonValue& v){if(!v.isArray()||v.toArray().size()!=4)return false;for(auto n:v.toArray())if(!n.isDouble()||std::floor(n.toDouble())!=n.toDouble()||std::abs(n.toDouble())>2147483647)return false;return v.toArray()[2].toInt()>0&&v.toArray()[3].toInt()>0;}
@@ -128,7 +128,7 @@ bool safeDocument(const QJsonValue& value){
   for(const auto& def:d["shorteners"].toArray())if(!shorteners::valid(def.toObject()))return false;
  }
  if(d.contains("captureDefaults")&&!scalars(d["captureDefaults"],{"destination","profileId","publicationMode"}))return false;
- if(d["schemaVersion"]!=1||!fields(d["actions"],{"region","window","desktop","clipboard","edit","scroll","record","monitor","repeat","text","copyimage","scrolledit","regionencrypted","uploadfiles","uploadencrypted","album","albumimages","shorten"}))return false;
+ if(d["schemaVersion"]!=1||!fields(d["actions"],{"region","window","desktop","clipboard","edit","scroll","record","monitor","repeat","text","copyimage","pickcolor","ruler","scrolledit","regionencrypted","uploadfiles","uploadencrypted","album","albumimages","shorten","pin"}))return false;
  for(auto action:d["actions"].toObject())if(!scalars(action,{"destination","profileId","shortcut","publicationMode"}))return false;
  if(!d["profiles"].isArray()||d["profiles"].toArray().size()>32)return false;
  for(auto v:d["profiles"].toArray())if(!safeProfile(v))return false;
@@ -203,7 +203,7 @@ bool settingsState(const QJsonObject& s){
   if(!provisional.toObject().isEmpty()&&(!safeProfile(provisional.toObject()["profile"])||!profileEditor(provisional.toObject()["editor"])))return false;
  }
  if(!s["setupJobs"].isArray())return false;
- for(auto v:s["setupJobs"].toArray()){if(!scalars(v,{"setupId","kind","profileId","revision","fingerprint","sftpClear","sftpInspect"},true))return false;auto job=v.toObject();
+ for(auto v:s["setupJobs"].toArray()){if(!scalars(v,{"setupId","kind","profileId","revision","fingerprint","provider","sftpClear","sftpInspect"},true))return false;auto job=v.toObject();
   // The connection a Test started with (#1692): a SHA-256 in lowercase hex, never settings.
   if(job.contains("fingerprint")&&!QRegularExpression(QRegularExpression::anchoredPattern("[0-9a-f]{64}")).match(job["fingerprint"].toString()).hasMatch())return false;if(job["setupId"].toString().isEmpty()||!QStringList{"storeCredentials","unlockCredentials","testDestination","connectAccount","inspectAccount","createFolder","storeSharePassword","signOut","trustHostKey","storeEncryptPassphrase","unlockEncryptPassphrase"}.contains(job["kind"].toString()))return false;}
  return true;
@@ -221,17 +221,16 @@ bool appearanceState(const QJsonValue& value){
 }
 Error validateUiState(const QJsonObject& state){
  if(QJsonDocument(state).toJson(QJsonDocument::Compact).size()>maximumUiStateBytes)return {"ui_state_too_large",putgd::strings::ui::view_state::window_state_is_over_the(),{}};
- for(const auto& key:QStringList{"settings","history","activity"})if(state[key].isObject()&&state[key].toObject().contains("stateError")){
+ for(const auto& key:QStringList{"settings","history"})if(state[key].isObject()&&state[key].toObject().contains("stateError")){
   const auto reason=state[key].toObject()["stateError"].toString();
   if(reason=="ui_state_too_large")return {"ui_state_too_large",putgd::strings::ui::view_state::window_state_is_over_the(),{}};
   if(reason=="request_awaiting_acceptance")return {"ui_request_pending",putgd::strings::ui::view_state::a_request_is_still_being(),{}};
   return {"ui_state_unclassified",putgd::strings::ui::view_state::your_draft_contains_unsupported_destination(),{}};
  }
- bool valid=fields(state,{"schemaVersion","settings","history","activity","main","appearance"})&&state["schemaVersion"]==1&&(!state.contains("appearance")||appearanceState(state["appearance"]));
+ bool valid=fields(state,{"schemaVersion","settings","history","main","appearance"})&&state["schemaVersion"]==1&&(!state.contains("appearance")||appearanceState(state["appearance"]));
  if(state.contains("main")){const auto main=state["main"].toObject();valid=valid&&fields(state["main"],{"page","geometry"})&&geometry(main["geometry"])&&main["page"].isDouble()&&main["page"].toDouble()==main["page"].toInt()&&main["page"].toInt()>=0&&main["page"].toInt()<=2;}
  if(state.contains("settings"))valid=valid&&state["settings"].isObject()&&settingsState(state["settings"].toObject());
  if(state.contains("history"))valid=valid&&state["history"].isObject()&&historyState(state["history"].toObject());
- if(state.contains("activity")){const auto s=state["activity"].toObject();valid=valid&&fields(state["activity"],{"selectedId","selectedItemId","collapsedIds","geometry"})&&s["selectedId"].isString()&&s["selectedItemId"].isString()&&stringArray(s["collapsedIds"],10000)&&geometry(s["geometry"]);}
  return valid?Error{}:Error{"ui_state_invalid",putgd::strings::ui::view_state::window_has_unsupported_settings_unsaved(),{}};
 }
 }

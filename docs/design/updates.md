@@ -108,7 +108,7 @@ channel*, which named the channel it resolved to since
 - **Open software updates:** replaces **Download** on a DEB or RPM install whose
   repository file from [pkg.put.gd](../release/package-repositories.md) is present and enabled. It
   opens Update Manager on Cinnamon, Discover on Plasma or GNOME Software on GNOME (else
-  whichever is installed). Below it, **Or in a terminal** shows `sudo apt update && sudo apt upgrade`
+  whichever is installed, including Software Updater on Ubuntu). Below it, **Or in a terminal** shows `sudo apt update && sudo apt upgrade`
   or `sudo dnf upgrade --refresh` with **Copy**. Delete or disable the repository file
   and, from the next check (or **Check now**), Settings offers **Download** again. The
   check child reads the repository file and starts the updater, so the resident's code
@@ -223,7 +223,10 @@ installs on its own: not on the daily check, not from a notification.
    OLD to NEW with a zsync update that downloaded SIZE (or from a full download) on DATE". Without a restart, the
    next start of put.gd, at login for example, runs the new version too.
 
-It refuses, with the reason in Settings, while a recording or an upload runs, when the AppImage's
+It refuses to install, or to restart into an installed update, naming what is still running and what
+to do about it in Settings, `putgd-cli` and the MCP helper, while an image editor, a recording that
+is running, open for review or exporting, a scrolling capture, a sensitive text check, text
+recognition, a capture or an upload is active. Installing also refuses when the AppImage's
 folder isn't writable or has no room for another copy, when the file isn't yours, or when an
 installed update still waits for its restart. It also refuses with `update_install_failed` when
 the staging folder of an earlier, interrupted update beside the AppImage can't be removed, unless
@@ -260,8 +263,28 @@ waits for its restart, Settings → Updates names the file.
 
 **When it goes.** The first time the new version starts from the AppImage's path (after
 **Restart put.gd**, or at the next login or launch), put.gd deletes the backup, but only if it is
-still the file put.gd made. A backup you renamed, edited or replaced stays where it is. If the
-new version never starts, the backup stays too.
+still the file put.gd made: in the AppImage's folder, with the recorded inode, size and
+modification time. The device number isn't compared, because btrfs assigns a new one per mount
+across reboots ([#3979](https://github.com/putgd/put.gd-desktop/issues/3979)). If the file is
+still there because the comparison failed or it couldn't be removed, put.gd keeps its `backup`
+note in `update-install.json`. When the comparison fails it leaves the file alone and records
+that path in `keptBackups` (pruned once the file is gone), so a backup you edited or replaced in
+place stays where it is across later updates too; a renamed backup is left alone unless its new
+name is another `.putgd-update-backup-VERSION.AppImage` name for an older version. If the new
+version never starts, the backup stays too.
+
+When the running build has a release version and no update, staging folder, `backup` note,
+`restored` rollback marker (cleared on the next in-app install) or unreadable `update-install.json`
+is open, put.gd also removes older `.putgd-update-backup-VERSION.AppImage` files left beside the
+running AppImage by earlier updates. A file is removed only when every check fits:
+
+- exact filename `.putgd-update-backup-VERSION.AppImage` with a release version older than the
+  running one (numbered copies such as `…-2.AppImage` are left alone);
+- in the running AppImage's folder;
+- a regular file owned by this user with one hard link, valid AppImage type-2 header, and not in
+  `keptBackups`.
+
+Anything else stays untouched.
 
 **Going back by hand.** If the new version crashes or won't open:
 
@@ -284,7 +307,8 @@ new version never starts, the backup stays too.
 4. Start put.gd as usual. It runs the old version again, from the same path, so menu entries,
    Gear Lever's and AppImageLauncher's records and start at login need nothing else.
 
-Use `mv`, not `cp`: put.gd recognises its own backup back on the path, forgets the update and
+Use `mv`, not `cp`: put.gd recognises its own backup back on the path (by inode, size and
+modification time, without the device number so btrfs reboots work too), forgets the update and
 offers it again in Settings → Updates; nothing installs until you click. Moving also avoids leaving
 the hidden backup copy behind on disk. After `cp`, starting a rollback build from before
 [#2334](https://github.com/putgd/put.gd-desktop/issues/2334) leaves Settings saying the
@@ -444,6 +468,36 @@ because FUSE mounts don't work inside `bwrap`. AppImageLauncher's updater uses t
 (zsync2) and is expected to behave the same; it wasn't tested on Fedora. Recorded on Fedora 44:
 [AppImage updates on Fedora](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-21-appimage-login-306-307/README.md#fedora-297).
 
+## After a package update
+
+A DEB, RPM or pacman update replaces put.gd's files while the old version keeps running.
+KWin knows a caller by its executable and then refuses the old version's screenshots, and
+the new helpers refuse to work for another build ([#4571](https://github.com/putgd/put.gd-desktop/issues/4571)).
+put.gd never restarts by itself. It asks once, whoever notices first:
+
+- **The package's script.** `packaging/linux/package-updated.sh` runs after the files are in
+  place: from `postinst` on Debian and Ubuntu, `%posttrans` on Fedora and a pacman hook on Arch.
+  For each signed-in person with a process named putgd it starts
+  `putgd-launcher --package-updated` with `systemd-run --user --machine=UID@.host`. That is the
+  new version, running as that person: it checks that put.gd really was replaced, and then shows
+  the notice. Only the numeric user ID goes into the command. The script stops nothing,
+  touches no home folder, stays quiet without systemd or a session, and gets two seconds in
+  all; the package manager never sees a failure. This is the only way to reach a version that
+  doesn't know about updates and takes its KDE screenshots without a helper. The AppImage and the
+  Nix flake don't carry the script.
+- **A helper that the old version starts** for a window, a recording, the editor or a
+  screenshot. It finds another build in its first message and asks with a dialog. The text
+  helper is confined and can't ask, so put.gd does that for it.
+- **put.gd itself.** It watches its executable, starts the same notice when the file is
+  replaced, and says that a restart is needed instead of the usual message when a screenshot or
+  recording fails for this reason.
+
+Two files beside the session socket, named after the running process, keep it to one question:
+one says the notice was shown, the other that it was dismissed or answered with **Not now**.
+Going back to an older version shows no notice. put.gd doesn't restart while there is a
+recording, an edit, an upload or an unsaved change. It says which, and the person chooses
+the restart again afterwards.
+
 ## CLI and MCP
 
 | Interface | What it does |
@@ -455,7 +509,7 @@ because FUSE mounts don't work inside `bwrap`. AppImageLauncher's updater uses t
 | `putgd-cli --open-software-updates` | The child mode behind `update.openSoftwareUpdates`: reads the repository file again and starts the updater. No resident needed |
 | `putgd-cli update.openSoftwareUpdates` | Opens the system's software updater, as **Open software updates** does. `software_updates_unavailable` when this install doesn't update from put.gd's repository (the details name why) or no updater is installed (the details carry the command) |
 | `putgd-cli update.install '{"confirm":true}'` | AppImage only: starts **Download and install** and returns `update.status` at once. `method` is `auto` (tries zsync first and downloads the whole file only if zsync fails), or `zsync` or `download` to force one path. Follow `install` in `update.status`: `state` (`idle`, `running`, `installed`, `failed`), `phase` (`starting`, `checking`, `verifying`, `zsync`, `download`, `installing`, `done`), `method` (while it runs: the method asked for at `starting`; `null` at `checking` and the first `verifying`; `zsync` during zsync; the source, `mirror` or `release`, during a whole-file download; `zsync` or the source again while the new file is verified; the chosen method at `installing` and `done` (`none` at `done` when the new version was already in place). `result.method` is `zsync`, `download` or `none`), `bytes`, `total`, during zsync `step` (`reading`, then `fetching`) and, only while `fetching`, `reused` (Settings shows it only when it is more than 0), `error`, `result` (with `downloadedBytes`, `reusedBytes`, `zsync` and its `fallbackReason`, `backup` and the signature's trusted comment), `available`/`reason`, `kind` (`update` or `switch`), `switch` (`{from, to, version, tag, older}`), `restartRequired`, `installed` (with `channel` and `previousChannel`) and `backup`. A switch takes `"channel"` (the watched channel) and, when `switch.older`, `"allowOlder": true`. Refusals: `update_confirm_required`, `update_install_unavailable` (`not_appimage`, `not_running_from_appimage`, `not_checked`, `no_release`), `update_install_busy`, `update_restart_required`, `update_switch_confirm_required`, `update_switch_older`, and for an older version `config_copy_failed` or `config_busy` when put.gd couldn't [copy your settings](configuration.md#before-a-switch-to-an-older-version); the install's own errors (`update_not_available`, `update_no_release`, `update_image_not_writable`, `update_disk_full`, `update_sums_unavailable`, `update_signature_invalid`, `update_download_failed`, `update_verification_failed`, `update_zsync_failed`, `update_install_failed`) arrive in `install.error` |
-| `putgd-cli update.restart '{"confirm":true}'` | Once an installed update waits for its restart: starts the AppImage again from the host after this resident exits, and quits it. `update_restart_unavailable` otherwise |
+| `putgd-cli update.restart '{"confirm":true}'` | Once an installed update waits for its restart: starts the AppImage again from the host after this resident exits, and quits it. Refusals: `update_confirm_required`, `update_restart_unavailable`, `update_install_busy` (naming what is still running and what to do about it), `update_restart_failed` |
 | `putgd-cli --install-update nightly [--method M] [--state DIR] [--switch [--allow-older]]` | The child mode behind `update.install`: progress lines, then one result line. No resident needed; it reads `$APPIMAGE`. Another channel than the build's needs `--switch`, and an older version `--allow-older` |
 | MCP `get_update_status`, `check_for_updates`, `open_software_updates`, `install_update`, `restart_after_update` | `update.status`, `update.check`, `update.openSoftwareUpdates`, `update.install` and `update.restart` |
 | `settings.patch` / MCP `patch_configuration` | `{"preferences": {"updates": {"check": false}}}` and so on; `"versionCount": false` turns off the [anonymous version count](version-count.md) |

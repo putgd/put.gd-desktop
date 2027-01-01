@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import tempfile
 
 from audit_redistribution import inventory, search_import_graph
 
@@ -18,9 +19,49 @@ SOURCE_PATHS = ['cli/src/credentials/credentials.ts', 'cli/src/credentials/const
                 'cli/src/api/serverTimeHook.ts',
                 'incubating/account/js/src', 'config/js/patches/@protontech%2Fcrypto@2.2.0.patch', 'LICENSE.md']
 
-def run(args, cwd, capture=False):
+FIRST_TRY_SECONDS = 60
+
+def run(args, cwd, capture=False, **options):
     return subprocess.run(args, cwd=cwd, check=True, text=True,
-                          stdout=subprocess.PIPE if capture else None).stdout
+                          **{'stdout': subprocess.PIPE if capture else None, **options}).stdout
+
+def clone(url, reference, paths, destination, **options):
+    run(['git', 'clone', '--filter=blob:none', '--no-checkout', url, str(destination)], destination.parent, **options)
+    run(['git', 'sparse-checkout', 'init', '--cone'], destination, **options)
+    run(['git', 'sparse-checkout', 'set', *paths], destination, **options)
+    # The files themselves come with the checkout.
+    run(['git', 'checkout', '--detach', reference], destination, **options)
+
+def fetch_source(url, reference, paths, destination):
+    # Now and then a connection hangs for minutes while it is set up, and a new one works
+    # at once. Only the first try has a limit, a minute for each git command, for a day when
+    # GitHub is slow. It has its own directory and log, because a helper of the stopped git
+    # may live on: it could still write there, and a CI step only ends once nobody holds its
+    # output open.
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    first = Path(tempfile.mkdtemp(prefix='.first-try-', dir=destination.parent))
+    try:
+        with (first / 'log').open('w') as log:
+            clone(url, reference, paths, first / 'source', timeout=FIRST_TRY_SECONDS, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        (first / 'source').rename(destination)
+    except subprocess.SubprocessError:
+        print((first / 'log').read_text(errors='replace') + '\n::warning::Downloading ' + url + ' again', flush=True)
+        clone(url, reference, paths, destination)
+    finally:
+        shutil.rmtree(first, ignore_errors=True)
+
+def install_packages(work, offline):
+    command = ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']
+    if offline:
+        run([*command, '--offline'], work)
+        return
+    try:
+        run(command, work, timeout=FIRST_TRY_SECONDS)
+    except subprocess.SubprocessError:
+        # npm asks again when a request fails, but not when a download breaks off midway,
+        # and it waits five minutes for an answer. Like above, only the first try has a limit.
+        print('::warning::Installing the npm packages again', flush=True)
+        run(command, work)
 
 def sha256(path):
     with path.open('rb') as stream:
@@ -116,10 +157,7 @@ def main():
     if not source.exists():
         if args.offline:
             parser.error('--offline requires an existing pinned source checkout')
-        run(['git', 'clone', '--filter=blob:none', '--no-checkout', lock['sourceUrl'], str(source)], output)
-        run(['git', 'sparse-checkout', 'init', '--cone'], source)
-        run(['git', 'sparse-checkout', 'set', 'cli', 'incubating/account/js', 'config/js'], source)
-        run(['git', 'checkout', '--detach', lock['sourceReference']], source)
+        fetch_source(lock['sourceUrl'], lock['sourceReference'], ['cli', 'incubating/account/js', 'config/js'], source)
     commit = run(['git', 'rev-parse', 'HEAD'], source, True).strip()
     if commit != lock['sourceReference']:
         parser.error('Source checkout does not match the pinned official commit')
@@ -128,15 +166,12 @@ def main():
     if not crypto_source.exists():
         if args.offline:
             parser.error('--offline requires the approved crypto source checkout')
-        run(['git', 'clone', '--filter=blob:none', '--no-checkout', lock['cryptoSourceUrl'], str(crypto_source)], output)
-        run(['git', 'sparse-checkout', 'init', '--cone'], crypto_source)
-        run(['git', 'sparse-checkout', 'set', 'packages/crypto'], crypto_source)
-        run(['git', 'checkout', '--detach', lock['cryptoSourceReference']], crypto_source)
+        fetch_source(lock['cryptoSourceUrl'], lock['cryptoSourceReference'], ['packages/crypto'], crypto_source)
     work = output / 'build-source'
     work.mkdir(exist_ok=True)
     shutil.copyfile(ROOT / 'package.json', work / 'package.json')
     shutil.copyfile(ROOT / 'package-lock.json', work / 'package-lock.json')
-    run(['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund', *(['--offline'] if args.offline else [])], work)
+    install_packages(work, args.offline)
     bun = work / 'node_modules/@oven/bun-linux-x64/bin/bun'
     if sha256(bun) != lock['bunSha256']:
         parser.error('Pinned official Bun executable checksum failed')

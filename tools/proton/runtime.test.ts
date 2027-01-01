@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { MemberRole, NodeType, RevisionState, NodeWithSameNameExistsValidationError, RateLimitedError, ServerError, ValidationError, type NodeEntity } from '@protontech/drive-sdk';
-import { checkName, createFolder, destinationFolder, endSession, readDestination, inspectAccount, keychainFailure, sessionUnread, sharePasswordTarget, stat, upload, share, serviceFailure, transferHost, REREAD_PAUSES_MS } from './runtime';
+import { checkName, createFolder, createRequestDeadline, deadlineError, destinationFolder, endSession, forgetCredentials, readDestination, inspectAccount, keychainFailure, sessionUnread, sharePasswordTarget, stat, upload, share, serviceFailure, transferHost, REREAD_PAUSES_MS, UPLOAD_STALL_FLOOR_MS, UPLOAD_FINALIZE_FLOOR_MS } from './runtime';
+import { createProgressReporter } from './progress';
 import { ProtocolError, makeReceipt, type JsonObject } from './protocol';
 import { RequestCache } from './crypto-cache';
-import { LINK_AHEAD_MS, LinkAhead, LinkOpenPGP, SLOW_ANSWER_MS, SessionApiClient, SharedAccountReads, fastestConnectionFetch, keepUserDataAcrossRefresh, keychain, linkPasswordAhead, linkPreparation, saveToKeychain, sessionSaved } from './account';
+import { LINK_AHEAD_MS, LinkAhead, LinkOpenPGP, SLOW_ANSWER_MS, SessionApiClient, SharedAccountReads, endProtonSession, fastestConnectionFetch, keepUserDataAcrossRefresh, keychain, linkPasswordAhead, linkPreparation, saveToKeychain, sessionSaved } from './account';
 import { initSharingModule } from '@protontech/drive-sdk/internal/sharing';
 import { Addresses } from 'proton-drive-sdk-account';
 import { Credentials } from './upstream/cli/src/credentials/credentials';
@@ -64,11 +65,12 @@ function folder(uid: string, parentUid?: string): NodeEntity {
 function context(options: { rootUid?: string; listedUids?: string[]; listThrows?: boolean; batchThrows?: boolean } = {}) {
     const calls: Call[] = [];
     let listCompleted = false, linkPrepared = false, settledBeforeChange = 0, transfers: ((host: string) => void) | undefined;
-    let linkSent: (() => void) | undefined;
+    let linkSent: (() => void) | undefined, commitSeen: (() => void) | undefined;
     const ctx = { auth: { isLoggedIn: () => true }, fresh: (read: () => Promise<unknown>) => read(),
         warm: () => { calls.push({ method: 'warm', args: [] }); },
         modulusAhead: () => { calls.push({ method: 'modulus', args: [] }); return () => { calls.push({ method: 'modulus-unused', args: [] }); }; },
         watchTransfers: (seen?: (host: string) => void) => { transfers = seen; },
+        watchCommit: (seen?: () => void) => { commitSeen = seen; },
         prepareLink: () => { calls.push({ method: 'prepare-link', args: [] }); linkPrepared = true; },
         linkBeingMade: (making: boolean) => { calls.push({ method: 'link-being-made', args: [making] }); },
         linkRequested: (sent?: () => void) => { linkSent = sent; },
@@ -107,6 +109,7 @@ function context(options: { rootUid?: string; listedUids?: string[]; listThrows?
         },
     } } as unknown as Context;
     return { ctx, calls, listCompleted: () => listCompleted, transfer: (host: string) => transfers?.(host), watching: () => !!transfers,
+        commit: () => commitSeen?.(), watchingCommit: () => !!commitSeen,
         prepared: (value: boolean) => { linkPrepared = value; }, settledBeforeChange: () => settledBeforeChange,
         // What the HTTP client does once the request that creates a link is on its way.
         linkSent: () => linkSent?.(), hearingLink: () => !!linkSent };
@@ -394,6 +397,68 @@ test('a link password the keychain answers with nothing hands the share to a fre
         expect((failure as ProtocolError).code).toBe('session_unread');
         expect(read).toHaveBeenCalledTimes(1); expect(stub.mutations()).toBe(0);
     } finally { read.mockRestore(); }
+});
+// A keychain in memory in place of Bun's: nothing reaches the desktop's.
+async function withKeychain(entries: Record<string, string>, run: (left: () => string[], erased: ReturnType<typeof spyOn>) => Promise<void>) {
+    const kept = new Map(Object.entries(entries));
+    const get = spyOn(Bun.secrets, 'get').mockImplementation((async ({ name }: { name: string }) => kept.get(name) ?? null) as any);
+    const set = spyOn(Bun.secrets, 'set').mockImplementation((async ({ name, value }: { name: string; value: string }) => { kept.set(name, value); }) as any);
+    const erased = spyOn(Bun.secrets, 'delete').mockImplementation((async ({ name }: { name: string }) => kept.delete(name)) as any);
+    try { await run(() => [...kept.keys()].sort(), erased); }
+    finally { get.mockRestore(); set.mockRestore(); erased.mockRestore(); }
+}
+const forgetting = (passwordReference?: string) => ({ method: 'forgetCredentials', options: { passwordReference },
+    destination: { settings: {}, credentials: { mode: 'keychain', reference: 'login' } } });
+const failureCode = (run: Promise<unknown>) => run.then(() => 'none', error => (error as ProtocolError).code);
+test('forgetting a login deletes it and the link password, whether or not Proton answers (#3151)', async () => {
+    const entries = { login: 'synthetic', link: 'synthetic', other: 'synthetic' };
+    for (const [end, revoked] of [[async () => true, true], [async () => false, false], [async () => { throw new Error('offline'); }, false]] as const)
+        await withKeychain(entries, async left => {
+            expect(await forgetCredentials(forgetting('link'), false, end)).toEqual({ deleted: true, revoked });
+            expect(left()).toEqual(['other']);
+        });
+    await withKeychain(entries, async left => {
+        await forgetCredentials(forgetting(), false, async () => true);
+        expect(left()).toEqual(['link', 'other']);
+    });
+});
+test('a login that is not there, or cannot be deleted, is never called deleted (#3151)', async () => {
+    let ended = 0; const end = async () => { ended++; return true; };
+    await withKeychain({ other: 'synthetic' }, async left => {
+        expect(await failureCode(forgetCredentials(forgetting('link'), false, end))).toBe('session_unread');
+        // The helper told so believes it, and the application then looks for a locked keychain.
+        expect(await failureCode(forgetCredentials(forgetting('link'), true, end))).toBe('authentication_required');
+        expect(ended).toBe(0); expect(left()).toEqual(['other']);
+    });
+    await withKeychain({ login: 'synthetic' }, async (left, erased) => {
+        erased.mockImplementation((async () => { throw new Error('refused'); }) as any);
+        expect(await failureCode(forgetCredentials(forgetting(), false, end))).toBe('session_unread');
+        expect(await failureCode(forgetCredentials(forgetting(), true, end))).toBe('keychain_unavailable');
+        expect(left()).toEqual(['login']);
+    });
+});
+test('signing out ends only the session put.gd made, and an ended one counts as over (#3151)', async () => {
+    const originalFetch = globalThis.fetch, logger = { debug() {}, info() {}, warn() {}, error() {} } as any;
+    const signOut = async (answer: (path: string) => number) => {
+        const asked: string[] = [];
+        globalThis.fetch = (async (input: RequestInfo | URL) => {
+            const request = input as Request, url = new URL(request.url);
+            asked.push(`${request.method} ${url.pathname}${url.search} ${request.headers.get('x-pm-uid')}`);
+            return Response.json({ Code: 0 }, { status: answer(url.pathname) });
+        }) as typeof fetch;
+        const credentials = new Credentials({ save: async () => {}, remove: async () => {}, load: async () => ({ userKeyPassword: 'synthetic',
+            session: { uid: 'synthetic-uid', accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh' } }) } as any, logger);
+        await credentials.load();
+        const apiClient = new SessionApiClient({ baseUrl: 'https://synthetic.invalid', appVersion: 'synthetic', credentials, logger });
+        return { over: await endProtonSession({ auth: credentials, apiClient }), asked };
+    };
+    try {
+        expect(await signOut(() => 200)).toEqual({ over: true, asked: ['DELETE /auth/v4?Child=1 synthetic-uid'] });
+        expect((await signOut(() => 403)).over).toBe(false);
+        // Expired: over when Proton refuses to refresh it, not known when Proton is only busy.
+        expect((await signOut(path => path.endsWith('/refresh') ? 422 : 401)).over).toBe(true);
+        expect((await signOut(path => path.endsWith('/refresh') ? 503 : 401)).over).toBe(false);
+    } finally { globalThis.fetch = originalFetch; }
 });
 test('a link password never replaces an entry: a helper told sessionRetry saves anything else elsewhere (#2314)', () => {
     const serialized = JSON.stringify({ schemaVersion: 1, kind: 'share-password', value: 'synthetic' });
@@ -1870,4 +1935,177 @@ test('the first process to find no session says so once, and the one started aft
     // The application sees a failure that changed nothing and that names itself.
     const answer = serviceFailure(new ProtocolError('session_unread'));
     expect(answer.code).toBe('session_unread'); expect(answer.details).toEqual({});
+});
+test('revision commit requests are heard for finalizing, and nothing else is (#3982)', async () => {
+    const reads = new SharedAccountReads({ fetchBlob: async () => new Response('blob'), fetchJson: async () => new Response('{}') } as any);
+    let commits = 0;
+    reads.onCommit = () => { ++commits; };
+    await reads.fetchJson({ url: 'https://drive-api.proton.me/drive/v2/volumes/v/files/f/revisions/r', method: 'GET' } as any);
+    await reads.fetchJson({ url: 'https://drive-api.proton.me/drive/v2/volumes/v/files/f/revisions/r', method: 'DELETE' } as any);
+    await reads.fetchJson({ url: 'https://drive-api.proton.me/drive/v2/volumes/v/files/small', method: 'POST', body: new FormData() } as any);
+    await reads.fetchJson({ url: 'https://drive-api.proton.me/drive/v2/volumes/v/files/f/revisions/r/restore', method: 'PUT', json: {} } as any);
+    expect(commits).toBe(0);
+    await reads.fetchJson({ url: 'https://drive-api.proton.me/drive/v2/volumes/v/files/f/revisions/r', method: 'PUT', json: {} } as any);
+    expect(commits).toBe(1);
+    reads.onCommit = () => { throw new Error('synthetic'); };
+    expect((await reads.fetchJson({ url: 'https://drive-api.proton.me/drive/v2/volumes/v/files/f/revisions/r', method: 'PUT', json: {} } as any)).status).toBe(200);
+});
+test('upload deadline enforces the 5-minute floors and leaves other methods on their configured deadline (#3982)', () => {
+    expect(UPLOAD_STALL_FLOOR_MS).toBe(300000);
+    expect(UPLOAD_FINALIZE_FLOOR_MS).toBe(300000);
+    const uploadDefault = createRequestDeadline('upload', 120000, () => {});
+    expect(uploadDefault.timeoutMs).toBe(300000);
+    expect(uploadDefault.finalizing()).toBe(true);
+    expect(uploadDefault.timeoutMs).toBe(300000);
+    uploadDefault.clear();
+    const uploadLong = createRequestDeadline('upload', 600000, () => {});
+    expect(uploadLong.timeoutMs).toBe(600000);
+    expect(uploadLong.finalizing()).toBe(true);
+    expect(uploadLong.timeoutMs).toBe(600000);
+    uploadLong.clear();
+    for (const method of ['checkName', 'share', 'stat', 'reconcile', 'inspectAccount', 'connect']) {
+        const other = createRequestDeadline(method, 9000, () => {});
+        expect(other.timeoutMs).toBe(9000);
+        expect(other.progress(1000)).toBe(false);
+        expect(other.finalizing()).toBe(false);
+        other.clear();
+    }
+});
+async function runUploadScenario(
+    script: (args: { stub: ReturnType<typeof context>; signal: AbortSignal; onProgress?: (bytes: number) => void }) => Promise<{ nodeUid: string; nodeRevisionUid: string }>,
+    options: { configuredTimeoutMs?: number; stallMs?: number; finalizeMs?: number; cancelAfterMs?: number } = {},
+) {
+    const directory = await mkdtemp(join(tmpdir(), 'putgd-upload-deadline-'));
+    const path = join(directory, 'synthetic.bin'), data = Buffer.alloc(65536, 112);
+    await writeFile(path, data, { mode: 0o600 });
+    const events: JsonObject[] = [];
+    const progress = createProgressReporter(async value => { events.push(value); });
+    const abortController = new AbortController();
+    const deadline = createRequestDeadline('upload', options.configuredTimeoutMs ?? 80, () => { abortController.abort(new DOMException('deadline', 'AbortError')); },
+        { stallMs: options.stallMs ?? 80, finalizeMs: options.finalizeMs ?? 80 });
+    const cancelTimer = options.cancelAfterMs === undefined ? undefined : setTimeout(() => abortController.abort(new DOMException('cancelled', 'AbortError')), options.cancelAfterMs);
+    try {
+        const stub = context();
+        (stub.ctx.sdk as any).getFileUploader = async (_folder: string, _name: string, _meta: unknown, signal?: AbortSignal) => ({
+            uploadFromStream: async (stream: ReadableStream, _thumbs: unknown[], onProgress?: (bytes: number) => void) => {
+                const reader = stream.getReader();
+                while (!(await reader.read()).done) {}
+                return { completion: () => script({ stub, signal: signal ?? abortController.signal, onProgress }) };
+            },
+        });
+        const result = await upload(stub.ctx, { ...statRequest(), method: 'upload', condition: 'absent',
+            requestTimeoutMs: options.configuredTimeoutMs ?? 80,
+            artifact: { path, bytes: data.length, mime: 'application/octet-stream', sha256: createHash('sha256').update(data).digest('hex') } },
+            { signal: abortController.signal, deadline, progress });
+        return { result, events, deadline, watchingCommit: stub.watchingCommit() };
+    } finally {
+        clearTimeout(cancelTimer);
+        deadline.clear();
+        await rm(directory, { recursive: true, force: true });
+    }
+}
+const waitOrAbort = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason ?? new DOMException('Aborted', 'AbortError')); return; }
+    const onAbort = () => { clearTimeout(timer); reject(signal.reason ?? new DOMException('Aborted', 'AbortError')); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+});
+test('a slow upload that keeps sending new bytes outlasts the stall limit (#3982)', async () => {
+    // 4 blocks × 45 ms = 180 ms total, well past the 80 ms stall limit.
+    const run = await runUploadScenario(async ({ stub, signal, onProgress }) => {
+        for (const sent of [16384, 32768, 49152, 65536]) {
+            await waitOrAbort(45, signal);
+            onProgress?.(sent);
+        }
+        stub.commit();
+        await waitOrAbort(20, signal);
+        return { nodeUid: 'file-node', nodeRevisionUid: 'file-revision' };
+    }, { configuredTimeoutMs: 80, stallMs: 80, finalizeMs: 80 });
+    expect(run.result.status).toBe('uploaded');
+    expect(run.events.some(event => event.phase === 'finalizing')).toBe(true);
+    expect(run.watchingCommit).toBe(false);
+});
+test('an upload that stands still or only rolls back ends with request_timeout and a truthful message (#3982)', async () => {
+    // Stall after initial progress.
+    const stalled = await runUploadScenario(async ({ signal, onProgress }) => {
+        await waitOrAbort(30, signal);
+        onProgress?.(16384);
+        await waitOrAbort(300, signal);
+        return { nodeUid: 'file-node', nodeRevisionUid: 'file-revision' };
+    }, { configuredTimeoutMs: 80, stallMs: 80, finalizeMs: 80 });
+    expect(stalled.result.status).toBe('unknown');
+    expect(stalled.result.error.code).toBe('request_timeout');
+    expect(stalled.result.error.details).toEqual({ reason: 'deadline', timeoutMs: 80, method: 'upload' });
+    expect(stalled.result.error.message).toContain('made no progress for');
+    // Rollbacks and repeated counts cannot reset the clock forever.
+    const rolledBack = await runUploadScenario(async ({ signal, onProgress }) => {
+        await waitOrAbort(20, signal);
+        onProgress?.(16384);
+        for (let i = 0; i < 10; ++i) {
+            await waitOrAbort(25, signal);
+            onProgress?.(i % 2 === 0 ? 8192 : 16384);
+        }
+        return { nodeUid: 'file-node', nodeRevisionUid: 'file-revision' };
+    }, { configuredTimeoutMs: 80, stallMs: 80, finalizeMs: 80 });
+    expect(rolledBack.result.status).toBe('unknown');
+    expect(rolledBack.result.error.code).toBe('request_timeout');
+    expect(rolledBack.result.error.details).toEqual({ reason: 'deadline', timeoutMs: 80, method: 'upload' });
+});
+test('a long wait after the last byte uses the finalize limit once and times out cleanly if exceeded (#3982)', async () => {
+    // Commit takes 130 ms: longer than the 60 ms stall limit, inside the 260 ms finalize limit.
+    // A retried commit PUT does not emit a second finalizing phase or extend the clock.
+    const finished = await runUploadScenario(async ({ stub, signal, onProgress }) => {
+        await waitOrAbort(25, signal);
+        onProgress?.(65536);
+        stub.commit();
+        await waitOrAbort(40, signal);
+        stub.commit();
+        await waitOrAbort(90, signal);
+        return { nodeUid: 'file-node', nodeRevisionUid: 'file-revision' };
+    }, { configuredTimeoutMs: 60, stallMs: 60, finalizeMs: 260 });
+    expect(finished.result.status).toBe('uploaded');
+    expect(finished.events.filter(event => event.phase === 'finalizing')).toHaveLength(1);
+    // Commit exceeds the 100 ms finalize limit; a retried commit or late progress cannot extend it.
+    const started = performance.now();
+    const hung = await runUploadScenario(async ({ stub, signal, onProgress }) => {
+        await waitOrAbort(20, signal);
+        onProgress?.(65536);
+        stub.commit();
+        await waitOrAbort(50, signal);
+        stub.commit();
+        onProgress?.(999999);
+        await waitOrAbort(300, signal);
+        return { nodeUid: 'file-node', nodeRevisionUid: 'file-revision' };
+    }, { configuredTimeoutMs: 60, stallMs: 60, finalizeMs: 100 });
+    expect(hung.result.status).toBe('unknown');
+    expect(hung.result.error.code).toBe('request_timeout');
+    expect(hung.result.error.details).toEqual({ reason: 'deadline', timeoutMs: 100, method: 'upload', phase: 'finalizing' });
+    expect(hung.result.error.message).toContain("didn't finish saving the file within");
+    expect(performance.now() - started).toBeLessThan(260);
+    // Non-upload deadline errors stay unchanged.
+    expect(deadlineError({ method: 'share', destination: statRequest().destination }).details)
+        .toEqual({ reason: 'deadline', timeoutMs: 120000, method: 'share' });
+});
+test('cancelling a slow upload and retrying with a higher deadline both work as expected (#3982)', async () => {
+    const cancelled = await runUploadScenario(async ({ signal, onProgress }) => {
+        for (let i = 1; i <= 10; ++i) {
+            await waitOrAbort(30, signal);
+            onProgress?.(i * 4096);
+        }
+        return { nodeUid: 'file-node', nodeRevisionUid: 'file-revision' };
+    }, { configuredTimeoutMs: 100, stallMs: 100, finalizeMs: 100, cancelAfterMs: 50 });
+    expect(cancelled.result.status).toBe('unknown');
+    expect(cancelled.result.error.code).not.toBe('request_timeout');
+    expect(cancelled.deadline.expired).toBe(false);
+    // First attempt stalls with 60 ms limit; retry with raised 200 ms budget succeeds.
+    const gap = async ({ signal, onProgress }: { signal: AbortSignal; onProgress?: (bytes: number) => void }) => {
+        await waitOrAbort(110, signal);
+        onProgress?.(65536);
+        return { nodeUid: 'file-node', nodeRevisionUid: 'file-revision' };
+    };
+    const first = await runUploadScenario(gap, { configuredTimeoutMs: 60, stallMs: 60, finalizeMs: 60 });
+    expect(first.result.status).toBe('unknown');
+    expect(first.result.error.code).toBe('request_timeout');
+    const retried = await runUploadScenario(gap, { configuredTimeoutMs: 200, stallMs: 60, finalizeMs: 60 });
+    expect(retried.result.status).toBe('uploaded');
 });

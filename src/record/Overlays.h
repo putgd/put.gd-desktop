@@ -3,13 +3,17 @@
 #include "core/Error.h"
 #include "core/RecordingModel.h"
 #include "SmoothClock.h"
+#include "X11EscapeWatch.h"
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QStringList>
 #include <QRect>
+#include <QTimer>
 #include <QWidget>
+#include <QWindow>
 class QTimer;
 #include <functional>
 #include "ui/RegionSelection.h"
@@ -22,6 +26,8 @@ class QLabel;
 class QPushButton;
 class QTimer;
 class QScreen;
+
+namespace putgd::Ui { class Dot; }
 
 namespace putgd::record {
 // How the helper's own surfaces reach the screen. X11 windows bypass the window
@@ -44,6 +50,8 @@ void barToLayer(QWidget* widget, QScreen* screen, const QRect& logical, bool key
 
 // Drag-to-select over every screen. Reports the selection in X11 root pixels;
 // Escape or a right click cancels. Surfaces are released before reporting.
+// The selection holds the mouse until it ends, so a drag can also start on
+// GNOME's top bar or dock, which GNOME keeps above every window.
 class SelectionOverlay final : public QObject {
     Q_OBJECT
 public:
@@ -88,7 +96,6 @@ public:
     ~BoundsOverlay() override;
     void showBounds(const QRect& rootRect, bool dimmed = false);
     void setDimmed(bool dimmed);
-    bool isDimmed() const { return dimmed_; }
     // A clear one-pixel surface at `at`, committed again on every beat(): damage
     // on its output that changes no pixel. KWin's region stream delivers a
     // repaint reliably only when more damage follows it, so the scroll capture
@@ -96,7 +103,8 @@ public:
     void showHeartbeat(const QPoint& at);
     void beat();
     void hideAll();
-    QRect rect() const { return rect_; }
+    // What a screenshot must not show (#4497). The heartbeat stays: it is clear anyway.
+    QList<QWidget*> windows() const { return ring_ + dim_; }
 private:
     void add(QList<QWidget*>& into, const QRect& geometry, const QColor& color);
     // Four strips around rect_ in `color`, replacing any.
@@ -105,6 +113,31 @@ private:
     QRect rect_;
     QList<QWidget*> ring_, dim_, heart_;
     bool dimmed_ = false;
+};
+
+// #4497: draws windows of ours empty while a screenshot reads the screen. They stay open, so nothing fades out, moves or
+// loses its place above the others, and a click still reaches them. Each needs an alpha channel.
+class EmptyDrawing final : public QObject {
+    Q_OBJECT
+public:
+    explicit EmptyDrawing(QObject* parent = nullptr);
+    ~EmptyDrawing() override;
+    // `shown` runs once the compositor has had time to show the empty windows.
+    void start(const QList<QWidget*>& windows, std::function<void()> shown);
+    // Also on its own after `limitMs`: a resident that is gone can't ask for the windows back.
+    void stop();
+    bool active() const { return !windows_.isEmpty(); }
+    static constexpr int limitMs = 3000;
+protected:
+    bool eventFilter(QObject*, QEvent*) override;
+private:
+    void nextFrame();
+    void finish();
+    QList<QPointer<QWidget>> windows_;
+    QPointer<QWindow> watched_;
+    int frames_ = 0;
+    QTimer limit_, late_;
+    QList<std::function<void()>> waiting_;
 };
 
 // The floating controls: state dot and retained time, target and output,
@@ -137,22 +170,18 @@ public:
     // Collapse to the handle while recording, paused or stopping.
     void setHandleWhileRecording(bool handle) { handle_ = handle; refresh(); updateTicker(); }
     bool handleWhileRecording() const { return handle_; }
-    bool outside() const { return outside_; }
     void setState(const QString& state);  // ready | recording | paused | stopping
     // The pipeline's retained time in microseconds, or -1 with no recording. The bar reads it on
     // each tick while recording and counts smoothly between frames (#2158).
     void setTimeSource(std::function<qint64()> source) { timeSource_ = std::move(source); }
     // The pipeline's final time, shown as it is.
     void setRetained(qint64 us);
-    // The time the bar shows, in microseconds, and whether its time ticker runs now.
-    qint64 shownUs();
-    bool ticking() const;
     // One row or two for this screen (Qt logical pixels); placement calls it
     // for the recorded area's screen, construction for the primary screen.
     void fitTo(const QRect& screen);
-    bool twoRows() const { return twoRows_; }
     // The in-bar discard question is showing (Discard… while recording or paused).
     bool confirming() const { return confirming_; }
+    void askDiscard();
     RecordingConfig config() const { return config_; }
     bool requestedAudio() const { return audioIntent_; }
     bool effectiveAudio() const { return config_.audio.system; }
@@ -163,7 +192,6 @@ public:
     QJsonObject microphoneState() const;
     // The input's newest peak level, 0..1, for the meter beside the toggle.
     void setMicrophoneLevel(float level);
-    float microphoneLevel() const;
     // The microphone went away during the recording; the bar says so.
     void setMicrophoneLost(const QString& reason);
     // The input the toggle would open changed while the bar is at Ready: a microphone was plugged
@@ -181,6 +209,7 @@ signals:
     void cancelRequested();
     void configChanged(const RecordingConfig&);
 protected:
+    bool eventFilter(QObject*, QEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
     void paintEvent(QPaintEvent*) override;
     void showEvent(QShowEvent*) override;
@@ -196,13 +225,21 @@ private:
     // five times a second while paused or stopping (to take frames still in flight).
     void updateTicker();
     void tick();
+    // X11: no window manager gives the bar the keyboard, so while Esc means something to it
+    // (ready, or asking whether to discard) it watches for the key itself (#3238).
+    void updateEscapeWatch();
+    // Answers one press of Esc, however many ways its event arrives.
+    void escapePressed(quint64 time);
     void arrange(bool twoRows);
-    void askDiscard();
     void keepRecording();
     // Places the bar again for its current size: by the placement rules, or,
     // after a drag, kept by its right edge on the screen it was dropped on.
     void reposition();
     void apply(const QRect& logical, int screen);
+    // Moves a layer surface under the pointer, which is at `local` in the bar.
+    void dragLayer(const QPoint& local);
+    void finishDragStep();
+    void endDrag();
     // The largest size the full bar takes in any state; placement decides with it.
     QSize widestSize();
     RecordingConfig config_;
@@ -215,9 +252,13 @@ private:
     Placed placed_ = Placed::None;
     QRect recorded_, spot_;
     int screen_ = -1, layerScreen_ = -1, fitWidth_ = 0;
-    bool outside_ = false, handle_ = false, dragged_ = false, dragging_ = false, twoRows_ = false, confirming_ = false;
-    QPoint dragOffset_;
-    QLabel *formatAudio_ = nullptr, *lockedAudio_ = nullptr, *lockedFormat_ = nullptr, *lockedFacts_ = nullptr;
+    bool outside_ = false, handle_ = false, dragged_ = false, dragging_ = false, confirming_ = false;
+    QPoint dragOffset_, lastStep_, lastLocal_;
+    bool lateFromNew_ = false;    // late_ is measured from the bar's new corner
+    QTimer rest_;                 // the pointer rests after a move
+    std::optional<QPoint> late_;  // where the pointer was last heard while a move was under way
+    int moveFrames_ = 0;  // frames until the place a drag asked for last is on the screen
+    QLabel *formatAudio_ = nullptr, *lockedFacts_ = nullptr;
     Ui::Dot* dot_ = nullptr;
     QLabel *state_label_ = nullptr, *time_ = nullptr, *target_ = nullptr, *question_ = nullptr;
     QCheckBox* audio_ = nullptr;
@@ -230,6 +271,10 @@ private:
     SmoothClock clock_;
     QElapsedTimer wall_;
     QTimer* ticker_ = nullptr;
+    X11EscapeWatch escape_;
+    bool watchingEscape_ = false;
+    // The X server time of the last Esc that was answered here or by an open menu.
+    quint64 escapeTime_ = 0;
 };
 // #198: the helper's windows in the interface's scheme. A stylesheet template
 // with %token% placeholders (and %INDICATORS% for the painted tick) becomes the

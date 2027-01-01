@@ -56,17 +56,14 @@ public:
  // 1080p screen's, since the offscreen screen is 800×600).
  void setScreenRoom(const QSize& room){room_=room;}
  bool previewsLoading() const {return !thumbLoading_.isEmpty();}
+ // Unsaved title, caption, ordering, removal or destination edits not yet acknowledged by the resident (#2976).
+ bool hasUnsavedEdits() const {return pendingEdits();}
  // The status lines as the window shows them, for the catalog and tests.
  // A blocking reason (error, and it disables Share unless blocks is false) or a note, with its action.
- // body: a note in body text rather than muted (a privacy fact the person should not miss).
  // warning: a fact the person should weigh before sharing (items uploaded encrypted), with a warning glyph; it never blocks.
  // actionName: the action's full name (its tooltip and accessible name) when actionLabel is shortened.
  // setup: a step still to take (run the test, unlock the passphrase), in main text with a muted glyph, not error red.
- struct Line {QString text,action,actionLabel;bool error=true,blocks=true,body=false,warning=false;QString actionName;bool setup=false;};
- QList<Line> blockingLines() const {return blocking_;}
- QList<Line> noteLines() const {return notes_;}
- // The whole bundle's bytes for these rows and captions (4 + manifest + items), as the resident counts it.
- static qint64 bundleBytes(const QString& title,const QJsonArray& draftRows);
+ struct Line {QString text,action,actionLabel;bool error=true,blocks=true,warning=false;QString actionName;bool setup=false;};
  static constexpr qint64 limitBytes=encrypt::pageLimit;
  static constexpr qint64 manifestLimit=encrypt::maximumManifestBytes;
  static constexpr int titleLimit=encrypt::maximumPageTitle,captionLimit=encrypt::maximumPageCaption,captionCountFrom=850;
@@ -166,7 +163,7 @@ private:
  bool canEncrypt() const;
  static encrypt::PageManifest manifest(const QString& title,const QJsonArray& draftRows,const QJsonArray& resolved);
  static qint64 localBundleBytes(const QString& title,const QJsonArray& draftRows,const QJsonArray& resolved);
- qint64 manifestBytes() const;qint64 contentBytes() const;
+ qint64 manifestBytes() const;
  // The rows the page holds (a row with no copy left can't) and their resolved rows; the total they add up to.
  QJsonArray countedRows(QJsonArray* resolved) const;qint64 totalBytes() const;
  void clearAddStatus();
@@ -211,6 +208,8 @@ private:
  bool sharing_=false,live_=true,focusOnOpen_=true;
  // A page.draft get is on its way (the window opened, or an agent asked): Share waits for it.
  bool refreshing_=false;
+ // The resident named another revision while a save was on its way.
+ bool movedWhileSaving_=false;
  // page.draft get, one at a time, each numbered (`read`, for adopt()). Requests made while a read is on its way share
  // the next.
  void readDraft(std::function<void(Error,const QJsonObject&,quint64 read)> then);

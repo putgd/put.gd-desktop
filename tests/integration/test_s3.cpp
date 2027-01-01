@@ -26,10 +26,10 @@ private slots:
         QCOMPARE(signedUrl.host(),QString("127.0.0.1"));
         QVERIFY(signedUrl.hasQuery());
         QCOMPARE(QUrlQuery(signedUrl).queryItemValue("versionId"),uploaded.receipt.objectReference["versionId"].toString());
-        const auto fetch=[&](const QUrl& url){QTcpSocket peer;peer.connectToHost(url.host(),quint16(url.port()));if(!peer.waitForConnected(5000))return QByteArray{};
+        const auto fetch=[&](const QUrl& url){QTcpSocket peer;peer.connectToHost(url.host(),quint16(url.port()));if(!peer.waitForConnected(test::scaled(5000)))return QByteArray{};
             const auto target=url.path(QUrl::FullyEncoded)+(url.hasQuery()?"?"+url.query(QUrl::FullyEncoded):QString{});
-            peer.write("GET "+target.toUtf8()+" HTTP/1.1\r\nHost: "+url.authority().toUtf8()+"\r\nConnection: close\r\n\r\n");peer.waitForBytesWritten(5000);
-            QByteArray data;while(peer.waitForReadyRead(5000))data+=peer.readAll();data+=peer.readAll();return data;};
+            peer.write("GET "+target.toUtf8()+" HTTP/1.1\r\nHost: "+url.authority().toUtf8()+"\r\nConnection: close\r\n\r\n");peer.waitForBytesWritten(test::scaled(5000));
+            QByteArray data;while(peer.waitForReadyRead(test::scaled(5000)))data+=peer.readAll();data+=peer.readAll();return data;};
         const auto response=fetch(signedUrl);QVERIFY(response.startsWith("HTTP/1.1 200"));QVERIFY(response.endsWith("synthetic payload"));
         auto unsignedUrl=signedUrl;unsignedUrl.setQuery(QString{});QVERIFY(fetch(unsignedUrl).startsWith(r2AuthorizationError?"HTTP/1.1 400":"HTTP/1.1 403"));
         QVERIFY(!f.events("PUT")[0].toObject()["headers"].toObject().contains("x-amz-acl"));
@@ -144,6 +144,8 @@ private slots:
     void stalledUploadFailsWhenNoAttemptSentTheWholeFile() {
         S3Fixture f;
         f.reset({{"putPace",QJsonObject{{"stallAfter",65536},{"stallSeconds",3}}}});
+        // Shorter than the stall.
+        f.destination.settings["lowSpeedTimeSeconds"]=1;
         // Larger than the socket buffers between the client and the server, so a stalled
         // server leaves most of the file unread by the transport.
         const auto request=f.request("stalled.bin",QByteArray(16*1024*1024,'t'));
@@ -153,6 +155,36 @@ private slots:
         QCOMPARE(result.error.code,QString("s3_upload_interrupted"));
         QVERIFY(f.events("HEAD").isEmpty());
         for(const auto& versions:f.state()["objects"].toObject())QVERIFY(versions.toArray().isEmpty());
+    }
+    // #4445: a request that Cancel cut, or that broke off on the way, reported finalizing. The
+    // tray icon shows that as full, so a cancelled upload looked finished.
+    void uploadCutOnTheWayNeverReportsFinalizing_data() {
+        QTest::addColumn<bool>("cancel");QTest::addColumn<QJsonObject>("pace");
+        QTest::newRow("cancelled")<<true<<QJsonObject{{"bytesPerSecond",2*1024*1024}};
+        QTest::newRow("broke off")<<false<<QJsonObject{{"stallAfter",65536},{"stallSeconds",3}};
+    }
+    void uploadCutOnTheWayNeverReportsFinalizing() {
+        QFETCH(bool,cancel);QFETCH(QJsonObject,pace);
+        S3Fixture f;
+        f.reset({{"putPace",pace}});
+        if(!cancel)f.destination.settings["lowSpeedTimeSeconds"]=1;
+        // Larger than the socket buffers, so most of the file is still unread when the request ends.
+        auto request=f.request("cut.bin",QByteArray(16*1024*1024,'c'));
+        request.cancellation=std::make_shared<std::atomic_bool>(false);
+        auto mutex=std::make_shared<std::mutex>();auto seen=std::make_shared<QList<UploadProgress>>();
+        request.progress=[mutex,seen,cancel,flag=request.cancellation](const UploadProgress& value){
+            {std::lock_guard lock(*mutex);seen->append(value);}
+            if(cancel&&value.bytesTransferred.value_or(0)>0)flag->store(true);
+        };
+        const auto result=f.upload(request);
+        QCOMPARE(result.status,QString("failed"));
+        QCOMPARE(result.error.code,cancel?QString("cancelled"):QString("s3_upload_interrupted"));
+        std::lock_guard lock(*mutex);
+        QVERIFY(std::any_of(seen->cbegin(),seen->cend(),[](const auto& value){return value.bytesTransferred.value_or(0)>0;}));
+        for(const auto& value:std::as_const(*seen)){
+            QVERIFY(value.phase!="finalizing");
+            QVERIFY(value.bytesTransferred.value_or(0)<request.artifact.bytes);
+        }
     }
     void failedNameHeadRetainsSafeTransportDiagnostics() {
         S3Fixture f;
@@ -494,6 +526,11 @@ private slots:
         r2["endpoint"]="https://r2.cloudflarestorage.com.example.net";QCOMPARE(f.provider.validateSettings(r2).details["field"].toString(),QString("region"));
         // An Endpoint path is refused on R2 too (#1676).
         r2["endpoint"]="https://ACCOUNT.r2.cloudflarestorage.com/isolated-fixture";QCOMPARE(f.provider.validateSettings(r2).details["field"].toString(),QString("endpoint"));
+        // A Link domain without https:// is named, as Backblaze B2 and Google Cloud Storage do (#3031).
+        for(const auto& address:{"cdn.example.com","http://cdn.example.com","https://cdn.example.com/?a=b"}){
+            auto domain=f.destination.settings;domain["publicUrlBase"]=address;const auto error=f.provider.validateSettings(domain);
+            QCOMPARE(error.code,QString("s3_settings_invalid"));QCOMPARE(error.details["field"].toString(),QString("publicUrlBase"));QVERIFY2(error.message.contains("Link domain"),qPrintable(error.message));
+        }
     }
     // A "." or ".." part is removed by libcurl after the SDK signed it, so no request
     // names it exactly: new uploads are refused and old receipts are left alone.
@@ -527,6 +564,48 @@ private slots:
         const auto reconciled=f.await<StatResult>([&](auto cb){f.provider.reconcile(retry,cb);});
         QCOMPARE(reconciled.status,QString("unknown"));QCOMPARE(reconciled.error.code,QString("s3_settings_invalid"));
         QCOMPARE(f.events().size(),0);
+    }
+    // #3769: testDestination accepts ephemeral credentials in memory without caching them in
+    // CredentialStore, and a missing credential with no saved keychain entry never tells the
+    // user to unlock saved credentials.
+    void testDestinationUsesEphemeralCredentialsWithoutSaving() {
+        S3Fixture f;
+        f.reset();
+        f.credentials.forget(f.destination.profileId, f.destination.credentialReference);
+        f.credentials.setKeychainKnown([](const QString&) { return false; });
+        f.destination.credentialReference = QJsonObject{{"mode", "keychain"}, {"reference", "putgd/brand-new"}};
+
+        // Without override credentials, the error says none are entered and never mentions unlocking.
+        const auto missing = f.await<std::pair<QJsonObject, Error>>([&](auto cb) {
+            f.provider.testDestination(f.destination, [](auto, auto ack) { ack({}); },
+                [cb](QJsonObject value, Error e) { cb({std::move(value), std::move(e)}); });
+        });
+        QCOMPARE(missing.second.code, QString("credential_setup_required"));
+        QCOMPARE(missing.second.details["reason"].toString(), QString("missing"));
+        QVERIFY(!missing.second.message.contains("Unlock saved credentials"));
+
+        // With ephemeral override credentials, the full upload + link + cleanup test succeeds.
+        auto journal = std::make_shared<QJsonArray>();
+        Credentials typed{"PUTGD_SYNTHETIC_ACCESS", "putgd-synthetic-secret-not-a-real-key", {}};
+        const auto tested = f.await<std::pair<QJsonObject, Error>>([&](auto cb) {
+            f.provider.testDestination(f.destination,
+                [journal](auto value, auto ack) { journal->append(value); ack({}); },
+                [cb](QJsonObject value, Error e) { cb({std::move(value), std::move(e)}); },
+                typed);
+        });
+        QVERIFY2(!tested.second, qPrintable(tested.second.code + ": " + tested.second.message));
+        QVERIFY(tested.first["publicReachable"].toBool());
+        QCOMPARE(tested.first["cleanupStatus"].toString(), QString("removed"));
+        QVERIFY(!f.credentials.cached(f.destination.profileId, f.destination.credentialReference).has_value());
+        QVERIFY(!QJsonDocument(*journal).toJson().contains("putgd-synthetic-secret-not-a-real-key"));
+        QVERIFY(!QJsonDocument(tested.first).toJson().contains("putgd-synthetic-secret-not-a-real-key"));
+
+        // A later call without override credentials still fails — nothing was cached.
+        const auto after = f.await<std::pair<QJsonObject, Error>>([&](auto cb) {
+            f.provider.testDestination(f.destination, [](auto, auto ack) { ack({}); },
+                [cb](QJsonObject value, Error e) { cb({std::move(value), std::move(e)}); });
+        });
+        QCOMPARE(after.second.code, QString("credential_setup_required"));
     }
 };
 QTEST_GUILESS_MAIN(S3Test)

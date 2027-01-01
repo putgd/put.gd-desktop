@@ -50,7 +50,7 @@ HELP
     command -v sha256sum >/dev/null 2>&1 || die 'Missing sha256sum. Install coreutils first'
 
     if [ -z "$package" ]; then
-        ID='' VERSION_ID='' ID_LIKE='' UBUNTU_CODENAME=''
+        ID='' VERSION_ID='' ID_LIKE='' UBUNTU_CODENAME='' DEBIAN_VERSION_FULL=''
         if [ -r /etc/os-release ]; then
             # Local, distro-owned configuration, never downloaded shell code.
             # shellcheck source=/dev/null
@@ -63,6 +63,12 @@ HELP
                 ubuntu:24.04|kubuntu:24.04|linuxmint:22|linuxmint:22.*) package=ubuntu24.04 ;;
                 ubuntu:26.04|kubuntu:26.04) package=ubuntu26.04 ;;
                 debian:13|debian:13.*) package=debian13 ;;
+                hml:*)
+                    # Hannah Montana Linux reports its Debian base in DEBIAN_VERSION_FULL.
+                    if [ "$ID_LIKE" = debian ] && [ "${DEBIAN_VERSION_FULL%%.*}" = 13 ]; then
+                        package=debian13
+                    fi
+                    ;;
                 fedora:44) package=fedora44 ;;
                 fedora:45) package=fedora45 ;;
                 arch:*) package=archlinux ;;

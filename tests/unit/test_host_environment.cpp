@@ -1,6 +1,7 @@
 // #326: the environment of a host program put.gd starts. Synthetic mounts and
 // a synthetic host program; not desktop acceptance.
 #include "core/HostEnvironment.h"
+#include "core/NotificationServer.h"
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
@@ -163,16 +164,12 @@ private slots:
   QVERIFY(high.open(::fcntl(low.handle(),F_DUPFD,1023),QIODevice::ReadOnly,QFileDevice::AutoCloseHandle));
   QCOMPARE(::fcntl(low.handle(),F_GETFD)&FD_CLOEXEC,0);
   QCOMPARE(::fcntl(high.handle(),F_GETFD)&FD_CLOEXEC,0);
-  const auto ready=root_.filePath("detached ready ' marker");
   qint64 pid=0;
-  const bool started=host::startDetached("/bin/sh",{"-c","printf ready > \"$1\"; exec /bin/sleep 30","putgd-fd-test",ready},&pid);
+  const bool started=host::startDetached("/bin/sleep",{"30"},&pid);
   const auto stop=qScopeGuard([&]{if(started&&pid>0)::kill(pid,SIGKILL);});
   QVERIFY(started);QVERIFY(pid>0);
-  PUTGD_TRY_VERIFY_WITH_TIMEOUT(QFile::exists(ready),5000);
   const QDir descriptors(QString("/proc/%1/fd").arg(pid));
-  // The marker exists from the moment the shell's redirect opens it, while fd 1 still points at it;
-  // wait for the redirect to end, so the descriptors below are the ones the program runs with (#1291).
-  for(int fd=0;fd<=2;++fd)PUTGD_TRY_COMPARE_WITH_TIMEOUT(QFileInfo(descriptors.filePath(QString::number(fd))).symLinkTarget(),QString("/dev/null"),5000);
+  for(int fd=0;fd<=2;++fd)QCOMPARE(QFileInfo(descriptors.filePath(QString::number(fd))).symLinkTarget(),QString("/dev/null"));
   const auto entries=descriptors.entryList(QDir::AllEntries|QDir::NoDotAndDotDot);
   QVERIFY(!entries.isEmpty());
   for(const auto& fd:entries)QVERIFY2(QFileInfo(descriptors.filePath(fd)).symLinkTarget()!=root_.path(),qPrintable(fd));
@@ -196,6 +193,51 @@ private slots:
   const auto stop=qScopeGuard([&]{::kill(pid,SIGKILL);});
   QVERIFY(::kill(pid,0)==0);
   const auto session=::getsid(pid);QVERIFY(session>0);QVERIFY(session!=::getsid(0));
+ }
+ void notificationDesktopEntryMatchesInstallation(){
+  QTemporaryDir home;QVERIFY(home.isValid());
+  const auto dataHome=home.filePath("data");
+  const auto dataDir=home.filePath("sysdata");
+  auto env=appImage();
+  env.insert("HOME",home.path());
+  env.insert("XDG_DATA_HOME",dataHome);
+  env.insert("XDG_DATA_DIRS",dataDir);
+  // AppImage without putgd-ui.desktop (read-only home, --upload before resident starts): falls back to putgd.
+  QCOMPARE(notifications::desktopEntry(env,executable_),QStringLiteral("putgd"));
+  // A directory named putgd-ui.desktop does not count as a desktop file.
+  QVERIFY(QDir().mkpath(dataHome+"/applications/putgd-ui.desktop"));
+  QCOMPARE(notifications::desktopEntry(env,executable_),QStringLiteral("putgd"));
+  QVERIFY(QDir().rmdir(dataHome+"/applications/putgd-ui.desktop"));
+  // AppImage with putgd-ui.desktop in XDG_DATA_HOME/applications: names putgd-ui.
+  {QFile entry(dataHome+"/applications/putgd-ui.desktop");QVERIFY(entry.open(QIODevice::WriteOnly));}
+  QCOMPARE(notifications::desktopEntry(env,executable_),QStringLiteral("putgd-ui"));
+  // Non-AppImage (DEB/RPM/Nix) always names putgd, even when putgd-ui.desktop exists and APPDIR is ambient.
+  QCOMPARE(notifications::desktopEntry(env,QStringLiteral("/usr/bin/putgd")),QStringLiteral("putgd"));
+  // AppImage with XDG_DATA_HOME unset falls back to $HOME/.local/share/applications.
+  env.remove("XDG_DATA_HOME");
+  QCOMPARE(notifications::desktopEntry(env,executable_),QStringLiteral("putgd"));
+  QVERIFY(QDir().mkpath(home.filePath(".local/share/applications")));
+  {QFile entry(home.filePath(".local/share/applications/putgd-ui.desktop"));QVERIFY(entry.open(QIODevice::WriteOnly));}
+  QCOMPARE(notifications::desktopEntry(env,executable_),QStringLiteral("putgd-ui"));
+  QVERIFY(QFile::remove(home.filePath(".local/share/applications/putgd-ui.desktop")));
+  // AppImage with putgd-ui.desktop in XDG_DATA_DIRS/applications (e.g. distro package alongside).
+  QVERIFY(QDir().mkpath(dataDir+"/applications"));
+  {QFile entry(dataDir+"/applications/putgd-ui.desktop");QVERIFY(entry.open(QIODevice::WriteOnly));}
+  QCOMPARE(notifications::desktopEntry(env,executable_),QStringLiteral("putgd-ui"));
+  // Notification app_icon: "putgd" outside AppImage, cached SVG or mounted SVG inside AppImage.
+  const auto cacheHome=home.filePath("cache");
+  env.insert("XDG_CACHE_HOME",cacheHome);
+  QCOMPARE(notifications::appIcon(env,QStringLiteral("/usr/bin/putgd")),QStringLiteral("putgd"));
+  QCOMPARE(notifications::appIcon(env,executable_),QStringLiteral("putgd"));
+  const auto mountedSvg=mount_+"/usr/share/icons/hicolor/scalable/apps/putgd.svg";
+  QVERIFY(QDir().mkpath(QFileInfo(mountedSvg).absolutePath()));
+  {QFile svg(mountedSvg);QVERIFY(svg.open(QIODevice::WriteOnly));}
+  QCOMPARE(notifications::appIcon(env,executable_),mountedSvg);
+  const auto cachedSvg=cacheHome+"/putgd/putgd.svg";
+  QVERIFY(QDir().mkpath(QFileInfo(cachedSvg).absolutePath()));
+  {QFile svg(cachedSvg);QVERIFY(svg.open(QIODevice::WriteOnly));}
+  QCOMPARE(notifications::appIcon(env,executable_),cachedSvg);
+  QCOMPARE(notifications::appIcon(env,QStringLiteral("/usr/bin/putgd")),QStringLiteral("putgd"));
  }
 };
 

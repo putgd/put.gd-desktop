@@ -1,13 +1,9 @@
 #pragma once
 #include "record/ReviewWindow.h"
-#include "ui/Ui.h"
 #include <QComboBox>
-#include <QLabel>
-#include <QLayout>
 #include <QStyle>
 #include <QStyleOptionComboBox>
 #include <QToolButton>
-#include <algorithm>
 
 namespace putgd::test {
 // Shared by the widget gates and every rendered review state, including

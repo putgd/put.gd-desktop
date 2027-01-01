@@ -262,6 +262,10 @@ context = "Shared capture feedback for users and agents across supported desktop
 text = "The compositor did not report which monitor the pointer is on"
 context = "User feedback and command results for finding the display under the pointer."
 
+[platform.cursor_output_probe.the_pointer_may_be_hidden]
+text = "Move the mouse to show the pointer and try again, or use Capture region."
+context = "Error of Capture monitor on Budgie with several monitors, when no monitor reports the pointer. Shown in Budgie's two-line notification popup, so the instruction comes first and fits without elision. Capture region is the action's name."
+
 [platform.data_control_clipboard.a_native_wayland_core_session]
 text = "A native Wayland Core session or Qt Wayland platform is required"
 context = "User feedback and command results for the Wayland clipboard."
@@ -439,9 +443,9 @@ text = "Checking put.gd's GNOME extension."
 context = "User feedback and command results for communication with the GNOME Shell extension."
 
 [platform.gnome_adapter.feature_recovery]
-text = "%{feature} %{recovery}"
+text = "%{recovery} %{feature}"
 params = {feature = "string", recovery = "string"}
-context = "Unavailable GNOME feature followed by the current setup guidance."
+context = "Current setup guidance followed by the unavailable GNOME feature, so a one-line notification shows what to do first."
 
 [platform.gnome_adapter.region_unsupported]
 text = "The loaded GNOME extension can’t select a region for this version of put.gd."
@@ -581,23 +585,23 @@ text = "The put.gd GNOME Shell extension returned an invalid capture request rep
 context = "User feedback and command results for communication with the GNOME Shell extension."
 
 [platform.gnome_adapter.update_the_put_gd_gnome]
-text = "Update the put.gd GNOME Shell extension to use window capture while put.gd is open."
+text = "The loaded GNOME extension can't capture a window while put.gd is open."
 context = "User feedback and command results for communication with the GNOME Shell extension."
 
 [platform.gnome_adapter.update_for_monitor_capture]
-text = "Update the put.gd GNOME extension to capture one monitor, repeat a region or delay a capture."
+text = "The loaded GNOME extension can't capture one monitor, repeat a region or delay a capture."
 context = "User feedback and command results for communication with the GNOME Shell extension."
 
 [platform.gnome_adapter.update_for_recording_frames]
-text = "Update the put.gd GNOME Shell extension to show recording frames."
+text = "The loaded GNOME extension can't show recording frames."
 context = "User feedback and command results for communication with the GNOME Shell extension."
 
 [platform.gnome_adapter.update_for_window_recording]
-text = "Update the put.gd GNOME extension to record windows."
+text = "The loaded GNOME extension can't record windows."
 context = "User feedback and command results for communication with the GNOME Shell extension."
 
 [platform.gnome_adapter.update_for_clicks]
-text = "Update the put.gd GNOME extension to highlight clicks."
+text = "The loaded GNOME extension can't highlight clicks."
 context = "User feedback and command results for communication with the GNOME Shell extension."
 
 [platform.gnome_extension_setup.a_copy_of_the_put]
@@ -706,7 +710,7 @@ text = "The put.gd extension is turned off. Turn it back on in the Extensions ap
 context = "User feedback and command results for installing and enabling the GNOME Shell extension."
 
 [platform.gnome_extension_setup.the_put_gd_gnome_shell]
-text = "The put.gd GNOME Shell extension was updated. Log out and back in once to load the new version."
+text = "Log out and back in once to load the updated GNOME extension."
 context = "User feedback and command results for installing and enabling the GNOME Shell extension."
 
 [platform.gnome_extension_setup.unexpected_reply]
@@ -876,6 +880,10 @@ context = "User feedback and command results for communication with Hyprland for
 [platform.hyprland_source_adapter.the_active_window_changed_it]
 text = "The active window changed while it was being confirmed"
 context = "User feedback and command results for communication with Hyprland for capture."
+
+[platform.hyprland_source_adapter.window_closed_or_moved]
+text = "The window closed or moved before it was captured. Capture it again."
+context = "Failure after Capture window in the tray on Hyprland: the clicked window is gone or elsewhere. Nothing was saved."
 
 [platform.hyprland_source_adapter.the_pointer_is_not_over]
 text = "The pointer is not over a monitor"
@@ -1457,8 +1465,8 @@ params = {method = "code", reason = "string"}
 context = "A shortcut's error in status() (Settings, putgd-cli, agents) when a GlobalShortcuts portal call fails: method is the D-Bus method (CreateSession, BindShortcuts), reason the D-Bus error's own message."
 
 [platform.portal_global_shortcuts.the_desktop_portal_offers_no]
-text = "The desktop portal offers no GlobalShortcuts interface."
-context = "User feedback and command results for global shortcuts through the desktop portal."
+text = "The desktop portal offers no GlobalShortcuts interface"
+context = "Why hotkeys are unavailable: goes into platform.budgie_shortcuts.hotkeys_unavailable_portal, which ends the sentence."
 
 [platform.portal_global_shortcuts.the_portal_did_not_bind]
 text = "The portal did not bind the hotkeys."
@@ -1475,6 +1483,10 @@ context = "User feedback and command results for global shortcuts through the de
 [platform.portal_global_shortcuts.the_portal_refused_a_globalshortcuts]
 text = "The portal refused a GlobalShortcuts session."
 context = "User feedback and command results for global shortcuts through the desktop portal."
+
+[platform.region_process.close_the_open_menu]
+text = "Close the open menu, then try again."
+context = "Recovery instruction in the desktop notification and command result when an open popup prevents live region selection on Budgie. Keep it short so the banner shows the entire instruction."
 
 [platform.region_process.the_region_helper_could_not]
 text = "The region helper couldn't complete selection"
@@ -1864,14 +1876,14 @@ params = {object_path = "code"}
 context = "Error message from src/platform/budgie/BudgieShortcuts.cpp: the D-Bus object labwc binds call."
 
 [platform.budgie_shortcuts.service_taken]
-text = "%{service} is already owned on the session bus: %{error}"
+text = "%{service} is already owned on the session bus: %{error}."
 params = {service = "code", error = "string"}
 context = "Error message from src/platform/budgie/BudgieShortcuts.cpp: another program holds put.gd's Budgie bus name; error is D-Bus's own message."
 
 [platform.budgie_shortcuts.hotkeys_unavailable]
-text = "Hotkeys are unavailable. %{reason}."
+text = "Hotkeys are unavailable. %{reason}"
 params = {reason = "string"}
-context = "Error message from src/platform/budgie/BudgieShortcuts.cpp: reason is a sentence without its final period."
+context = "Error message from src/platform/budgie/BudgieShortcuts.cpp: reason is a whole sentence."
 
 [platform.budgie_shortcuts.hotkeys_unavailable_portal]
 text = "Hotkeys are unavailable. %{reason}. %{portal_reason}."
@@ -1997,3 +2009,7 @@ context = "Error message from src/platform/budgie/BudgieSourceAdapter.cpp: windo
 text = "put.gd: %{action}"
 params = {action = "string"}
 context = "Name of a put.gd hotkey in Budgie Control Center's custom shortcuts, from src/platform/budgie/LabwcBridgeBackend.cpp; action is the action's name (Region capture). Display only: put.gd finds its keybindings by their dconf path."
+
+[platform.gnome_adapter.screen_tools]
+text = "Update the put.gd GNOME extension to pick colors and measure pixels."
+context = "An older extension is still loaded when the user requests a screen tool."

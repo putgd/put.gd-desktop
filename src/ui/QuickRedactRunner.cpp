@@ -1,7 +1,6 @@
 #include "QuickRedactRunner.h"
 #include "core/ParentDeath.h"
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
@@ -133,7 +132,7 @@ editor::quickRedact::PatternOutcome outcomeFrom(const QJsonObject& line,const QS
  outcome.finished=true;
  return outcome;
 }
-QList<editor::quickRedact::PatternOutcome> matchInChild(const QStringList& subjects,const QList<qsizetype>& lineBreaks,const QStringList& patterns,QDeadlineTimer deadline,const std::atomic_bool& cancel) {
+QList<editor::quickRedact::PatternOutcome> matchInChild(const QStringList& subjects,const editor::quickRedact::Breaks& breaks,const QStringList& patterns,QDeadlineTimer deadline,const std::atomic_bool& cancel) {
  QList<editor::quickRedact::PatternOutcome> out;
  if(deadline.hasExpired()||cancel.load())return out;
  QProcess process;
@@ -148,12 +147,11 @@ QList<editor::quickRedact::PatternOutcome> matchInChild(const QStringList& subje
   ::syscall(SYS_close_range,3U,~0U,CLOSE_RANGE_CLOEXEC);
 #endif
  });
- QElapsedTimer clock;clock.start();
  process.start(program(),{QStringLiteral("--match-patterns")});
  if(!process.waitForStarted(int(qBound(qint64(1),deadline.remainingTime(),qint64(2000))))){process.kill();process.waitForFinished(1000);return out;}
  ++starts;
- QJsonArray breaks;for(const auto offset:lineBreaks)breaks.append(qint64(offset));
- QJsonObject request{{"subjects",QJsonArray::fromStringList(subjects)},{"lineBreaks",breaks},{"patterns",QJsonArray::fromStringList(patterns)}};
+ QJsonArray offsets;for(const auto& subject:breaks){QJsonArray own;for(const auto offset:subject)own.append(qint64(offset));offsets.append(own);}
+ QJsonObject request{{"subjects",QJsonArray::fromStringList(subjects)},{"breaks",offsets},{"patterns",QJsonArray::fromStringList(patterns)}};
  process.write(QJsonDocument(request).toJson(QJsonDocument::Compact));process.closeWriteChannel();
  // Each pattern counts once: a second outcome for it makes it not finished, and
  // a line cut short by the kill is no outcome at all.
@@ -214,7 +212,7 @@ bool stopQuickRedactWorkers(QDeadlineTimer limit) {
  for(auto it=live().cbegin();it!=live().cend();++it)all=it.key()->wait(limit)&&all;
  return all;
 }
-void runQuickRedact(QObject* context,QList<editor::RecognizedWord> candidates,QStringList categories,editor::quickRedact::Sources sources,std::function<void(editor::quickRedact::Result)> done,int budgetMs) {
+void runQuickRedact(QObject* context,QList<editor::RecognizedWord> candidates,QStringList categories,editor::quickRedact::Sources sources,std::function<void(editor::quickRedact::Result)> done,int budgetMs,QStringList codes) {
  auto progress=std::make_shared<Progress>();
  const bool patterns=categories.contains(QStringLiteral("list"))&&!sources.patterns.isEmpty();
  // Given up on before anything was found: every pattern is reported skipped,
@@ -223,23 +221,72 @@ void runQuickRedact(QObject* context,QList<editor::RecognizedWord> candidates,QS
  AccountLookup read;{QMutexLocker lock(&settingsMutex());read=lookup();}
  // The deadline counts from here: the account lookup, matching and the child.
  const QDeadlineTimer deadline(budgetMs);
- auto* thread=QThread::create([candidates=std::move(candidates),categories=std::move(categories),sources=std::move(sources),progress,budgetMs,read=std::move(read),deadline]() mutable {
+ auto* thread=QThread::create([candidates=std::move(candidates),categories=std::move(categories),sources=std::move(sources),codes=std::move(codes),allPatterns,progress,budgetMs,read=std::move(read),deadline]() mutable {
   const auto stopped=[&progress]{return progress->cancel.load();};
+  // #1941, #3777: classify QR codes for all non-pattern, non-account categories up front and record
+  // them in `progress->result` immediately, so a slow account lookup or long-running find() that
+  // hits the delivery grace timer never leaves a 2FA, Wi-Fi, contact or payment QR code uncovered.
+  QList<editor::quickRedact::CodeMatch> earlyCodes;
+  auto publishEarly=[&](bool nameUnchecked){
+   QMutexLocker lock(&progress->mutex);
+   if(!progress->result){
+    editor::quickRedact::Result init;init.skippedPatterns=allPatterns;init.nameUnchecked=nameUnchecked;
+    progress->result=std::move(init);
+   }
+   progress->result->codeMatches=earlyCodes;
+   progress->result->nameUnchecked=nameUnchecked;
+  };
+  auto unmatchedCodes=[&](){
+   QSet<int> matched;for(const auto& cm:std::as_const(earlyCodes))matched.insert(cm.index);
+   QStringList remaining=codes;
+   for(const int idx:matched)if(idx>=0&&idx<remaining.size())remaining[idx].clear();
+   return remaining;
+  };
+  if(!codes.isEmpty()&&!stopped()){
+   QStringList immediate=categories;
+   if(immediate.contains(QStringLiteral("name"))&&sources.login.isEmpty())immediate.removeAll(QStringLiteral("name"));
+   editor::quickRedact::Sources noPatterns=sources;noPatterns.patterns.clear();
+   if(!immediate.isEmpty()){
+    earlyCodes=editor::quickRedact::matchCodes(codes,immediate,noPatterns,0,&progress->cancel).codeMatches;
+    if(!earlyCodes.isEmpty())publishEarly(false);
+   }
+  }
   // The account is read off the interface thread: getpwuid_r can wait on a
   // directory service and the AccountsService fallback on the system bus. The
   // other categories never wait longer than quickRedactAccountWaitMs for it:
   // without an answer by then they run on, and the name is reported unchecked.
   bool nameUnchecked=false;
   if(categories.contains(QStringLiteral("name"))&&sources.login.isEmpty()){
-   if(const auto account=accountWithin(read,progress->cancel)){sources.login=account->login;sources.realName=account->realName;}
-   else{categories.removeAll(QStringLiteral("name"));nameUnchecked=true;}
+   if(const auto account=accountWithin(read,progress->cancel)){
+    sources.login=account->login;sources.realName=account->realName;
+    if(!codes.isEmpty()&&!stopped()){
+     const auto remaining=unmatchedCodes();
+     if(std::any_of(remaining.cbegin(),remaining.cend(),[](const QString& s){return !s.isEmpty();})){
+      editor::quickRedact::Sources nameOnly=sources;nameOnly.patterns.clear();
+      const auto byName=editor::quickRedact::matchCodes(remaining,{QStringLiteral("name")},nameOnly,0,&progress->cancel);
+      if(!byName.codeMatches.isEmpty()){earlyCodes+=byName.codeMatches;publishEarly(false);}
+     }
+    }
+   }else{categories.removeAll(QStringLiteral("name"));nameUnchecked=true;if(!earlyCodes.isEmpty())publishEarly(true);}
   }
   // The editor may have closed meanwhile.
   if(stopped())return;
-  const editor::quickRedact::PatternMatcher matcher=[&](const QStringList& subjects,const QList<qsizetype>& lineBreaks,const QStringList& patterns){return matchInChild(subjects,lineBreaks,patterns,deadline,progress->cancel);};
-  auto result=editor::quickRedact::find(candidates,categories,sources,budgetMs,[&progress,nameUnchecked](const editor::quickRedact::Result& partial){
-   QMutexLocker lock(&progress->mutex);progress->result=partial;progress->result->nameUnchecked=nameUnchecked;
+  const editor::quickRedact::PatternMatcher matcher=[&](const QStringList& subjects,const editor::quickRedact::Breaks& breaks,const QStringList& patterns){return matchInChild(subjects,breaks,patterns,deadline,progress->cancel);};
+  auto result=editor::quickRedact::find(candidates,categories,sources,budgetMs,[&progress,&earlyCodes,nameUnchecked](const editor::quickRedact::Result& partial){
+   QMutexLocker lock(&progress->mutex);progress->result=partial;progress->result->codeMatches=earlyCodes;progress->result->nameUnchecked=nameUnchecked;
   },&progress->cancel,matcher);
+  result.codeMatches=earlyCodes;
+  if(!codes.isEmpty()&&!stopped()&&categories.contains(QStringLiteral("list"))&&!sources.patterns.isEmpty()){
+   const auto remaining=unmatchedCodes();
+   if(std::any_of(remaining.cbegin(),remaining.cend(),[](const QString& s){return !s.isEmpty();})){
+    const int left=int(qBound(qint64(0),deadline.remainingTime(),qint64(qMax(0,budgetMs))));
+    const auto codeResult=editor::quickRedact::matchCodes(remaining,{QStringLiteral("list")},sources,left,&progress->cancel,matcher);
+    result.codeMatches+=codeResult.codeMatches;
+    for(const int p:codeResult.skippedPatterns)if(!result.skippedPatterns.contains(p))result.skippedPatterns.append(p);
+    std::sort(result.skippedPatterns.begin(),result.skippedPatterns.end());
+    result.unfinished=result.unfinished||codeResult.unfinished;
+   }
+  }
   result.nameUnchecked=nameUnchecked;
   QMutexLocker lock(&progress->mutex);progress->result=std::move(result);progress->finished=true;
  });
@@ -279,20 +326,20 @@ int runQuickRedactMatcher() {
   input.append(buffer,count);if(input.size()>64*1024*1024)return 2;
  }
  const auto request=QJsonDocument::fromJson(input).object();
- QStringList subjects,patterns;QList<qsizetype> lineBreaks;
+ QStringList subjects,patterns;editor::quickRedact::Breaks breaks;
  for(const auto& value:request["subjects"].toArray())subjects.append(value.toString());
- for(const auto& value:request["lineBreaks"].toArray())lineBreaks.append(qsizetype(value.toInteger(-1)));
+ for(const auto& value:request["breaks"].toArray()){auto& own=breaks.emplace_back();for(const auto& offset:value.toArray())own.append(qsizetype(offset.toInteger()));}
  for(const auto& value:request["patterns"].toArray())patterns.append(value.toString());
  // One line a pattern, written as it ends. A pattern with more hits than
  // could ever be words is reported unfinished rather than flooding the pipe;
- // a pair's hits that do not cross its break are left out first (lineBreaks).
+ // hits that reach no break of a pair or a closed line are left out first.
  constexpr qsizetype maximumHits=200000;
  editor::quickRedact::matchPatterns(subjects,patterns,[](editor::quickRedact::PatternOutcome outcome){
   if(outcome.hits.size()>maximumHits){outcome.finished=false;outcome.hits.clear();}
   QJsonArray hits;for(const auto& hit:outcome.hits)hits.append(QJsonArray{hit.subject,qint64(hit.start),qint64(hit.length)});
   const auto line=QJsonDocument(QJsonObject{{"p",outcome.pattern},{"f",outcome.finished},{"h",hits}}).toJson(QJsonDocument::Compact)+'\n';
   std::fwrite(line.constData(),1,size_t(line.size()),stdout);std::fflush(stdout);
- },lineBreaks);
+ },breaks);
  std::fflush(stdout);
  ::_exit(0);
 }

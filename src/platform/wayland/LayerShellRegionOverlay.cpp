@@ -3,6 +3,7 @@
 #include "ui/RegionSelection.h"
 #include "ui/CountdownPill.h"
 #include "LayerShellRegionOverlay.h"
+#include "CaptureExtras.h"
 #include "RegionProtocol.h"
 #include <QGuiApplication>
 #include <QScreen>
@@ -31,6 +32,7 @@ namespace putgd {
 namespace {
 // Pill fonts in this process: 0 load on first use, 1 loading on a worker, 2 loaded.
 std::atomic_int pillFonts{0};
+constexpr int inputFocusWaitMs=1500;
 // Overlays that drew frames without pills meanwhile; GUI thread only.
 QList<QPointer<LayerShellRegionOverlay>> fontWaiters;
 bool pillsReady(){return pillFonts.load()!=1;}
@@ -43,7 +45,7 @@ public:
   // top-level whose geometry centre lies on another screen to that screen, and
   // the layer surface binds the QWindow's output: a surface left at (0,0) lands
   // on the head at the origin and the other heads get no selector (#1048).
-  setGeometry(frame.logicalRect.toAlignedRect());setCursor(Qt::CrossCursor);setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);
+  setGeometry(frame.logicalRect.toAlignedRect());syncOutputScale();setCursor(Qt::CrossCursor);setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);
 #ifdef PUTGD_NATIVE_REGION
   // An individual layer role is applied before show; ordinary app windows keep
   // their normal xdg-shell integration. Never mutate QT_WAYLAND_SHELL_INTEGRATION.
@@ -58,11 +60,34 @@ public:
  // Damage only the outline rings and pills of the previous and next state;
  // the frozen backdrop is blitted for those pixels alone and Qt Wayland
  // commits that region, not a monitor-sized buffer, per pointer event (#6).
- void updateSelection(){describeRegion(this,owner_.selection_,owner_.recording_,putgd::strings::platform::layer_shell_region_overlay::display_active_screen(activeScreen()+1),owner_.frames_[activeScreen()].logicalRect,owner_.frames_,owner_.dragging_,owner_.outcome_);const auto next=chromeArea();update(painted_|next);painted_=next;}
+ void updateSelection(){
+  if(owner_.tool_.active()){
+   setAccessibleDescription(owner_.tool_.description());
+   const auto next=chromeArea();update(painted_|next);painted_=next;return;
+  }
+  describeRegion(this,owner_.selection_,owner_.recording_,putgd::strings::platform::layer_shell_region_overlay::display_active_screen(activeScreen()+1),owner_.frames_[activeScreen()].logicalRect,owner_.frames_,owner_.dragging_,owner_.outcome_);const auto next=chromeArea();update(painted_|next);painted_=next;}
  // The outline never waits for the fonts, only the pills do.
- QRegion chromeArea()const{if(!pillsReady())return selectionOutlineArea(owner_.selection_.translated(-logicalRect_.topLeft())).intersected(rect());const int own=ownScreen();QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);return regionChromeArea(rect(),QFontMetrics(font()),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_&&owner_.hint_.visible(),regionLabelDisplay(displays,owner_.selection_)==own);}
+ QRegion chromeArea()const{
+  if(owner_.tool_.active())return owner_.tool_.draw(ownScreen(),rect(),QFontMetrics(font()));
+  if(!pillsReady())return selectionOutlineArea(owner_.selection_.translated(-logicalRect_.topLeft())).intersected(rect());const int own=ownScreen();QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);return regionChromeArea(rect(),QFontMetrics(font()),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_&&owner_.hint_.visible(),regionLabelDisplay(displays,owner_.selection_)==own);}
+ // When the caller supplied logical geometry only, fill the frame's output scale
+ // from the surface's live devicePixelRatioF() so the size label still shows pixels.
+ bool syncOutputScale(){
+  const int own=ownScreen();
+  if(own<0||own>=owner_.explicitScale_.size()||owner_.explicitScale_[own])return false;
+  const qreal dpr=devicePixelRatioF();
+  if(!std::isfinite(dpr)||dpr<=0)return false;
+  auto& frame=owner_.frames_[own];
+  const QRect native(QPoint(qRound(frame.logicalRect.x()*dpr),qRound(frame.logicalRect.y()*dpr)),
+                     QSize(qRound(frame.logicalRect.width()*dpr),qRound(frame.logicalRect.height()*dpr)));
+  if(native.isEmpty()||(std::abs(frame.density-dpr)<1e-6&&frame.nativeRect==native))return false;
+  frame.density=dpr;
+  frame.nativeRect=native;
+  return true;
+ }
 protected:
  void paintEvent(QPaintEvent* e) override{
+  if(syncOutputScale())QTimer::singleShot(0,this,[this]{if(!owner_.finished_)updateSelection();});
   QElapsedTimer work;work.start();
   QPainter p(this);p.setClipRegion(e->region());
   // The first frame goes to a new shared-memory buffer, which is already
@@ -70,26 +95,57 @@ protected:
   // page before the selector could map: 7 ms per 1080p output, in front of the
   // crosshair. A later buffer can hold the previous frame, so it is cleared.
   if(!std::exchange(fresh_,false)){p.setCompositionMode(QPainter::CompositionMode_Source);p.fillRect(rect(),Qt::transparent);p.setCompositionMode(QPainter::CompositionMode_SourceOver);}
-  if(owner_.clearing_)return;
+  if(owner_.clearing_||owner_.awaitingInputFocus_)return;
   const int own=ownScreen();
   if(owner_.frozen_&&!owner_.frames_[own].pixels.isNull())p.drawImage(rect(),owner_.frames_[own].pixels);
   // No scrim on any display (#629): the outline, a fading hint and the size.
+  if(owner_.tool_.active()){
+   if(painted_.isEmpty())painted_=chromeArea();
+   owner_.tool_.draw(own,rect(),QFontMetrics(font()),&p);
+   owner_.surfacePainted(this);
+   return;
+  }
   const auto clipped=owner_.selection_.intersected(logicalRect_);
   if(!clipped.isEmpty())paintSelectionOutline(p,clipped.translated(-logicalRect_.topLeft()));
   QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);
   if(!pillsReady()){if(!fontWaiters.contains(&owner_))fontWaiters.append(&owner_);}
-  else paintRegionChrome(p,rect(),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_,owner_.hint_.opacity(),regionLabelDisplay(displays,owner_.selection_)==own);
+  else{
+   // The hint may move to another monitor before the next update, which then has to erase it here.
+   if(painted_.isEmpty())painted_=chromeArea();
+   paintRegionChrome(p,rect(),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_,owner_.hint_.opacity(),regionLabelDisplay(displays,owner_.selection_)==own);
+  }
   owner_.stats_.painted(work.nsecsElapsed()/1e6);
   owner_.surfacePainted(this);
  }
  int ownScreen() const {for(int i=0;i<owner_.frames_.size();++i)if(owner_.frames_[i].identity==identity_)return i;return 0;}
+ void enterEvent(QEnterEvent* e) override{
+  // Hyprland can enter another output's surface as they map, with a position
+  // outside it (#1487); the pointer isn't there.
+  if(QRectF(rect()).contains(e->position())){owner_.pointerEntered(ownScreen());if(owner_.tool_.active())owner_.move(logicalRect_.topLeft()+e->position());}
+ }
  void mousePressEvent(QMouseEvent* e) override{if(e->button()==Qt::RightButton)owner_.cancel();else if(e->button()==Qt::LeftButton)owner_.press(logicalRect_.topLeft()+e->position());}
  void mouseMoveEvent(QMouseEvent* e) override{owner_.move(logicalRect_.topLeft()+e->position());}
  void mouseReleaseEvent(QMouseEvent* e) override{if(e->button()==Qt::LeftButton)owner_.release(logicalRect_.topLeft()+e->position());}
- bool event(QEvent* e) override {if(e->type()==QEvent::KeyPress){auto* key=static_cast<QKeyEvent*>(e);if(key->key()==Qt::Key_Tab||key->key()==Qt::Key_Backtab){keyPressEvent(key);return true;}}return QWidget::event(e);}
+ bool event(QEvent* e) override {
+#if QT_VERSION >= QT_VERSION_CHECK(6,6,0)
+  if(e->type()==QEvent::DevicePixelRatioChange&&syncOutputScale()&&!owner_.finished_)updateSelection();
+#endif
+  if(e->type()==QEvent::KeyPress){auto* key=static_cast<QKeyEvent*>(e);if(key->key()==Qt::Key_Tab||key->key()==Qt::Key_Backtab){keyPressEvent(key);return true;}}
+  return QWidget::event(e);
+ }
  int activeScreen() const {if(owner_.keyboardScreen_>=0)return owner_.keyboardScreen_;for(int i=0;i<owner_.frames_.size();++i)if(owner_.frames_[i].identity==identity_)return i;return 0;}
  void keyPressEvent(QKeyEvent* e) override {
   if(owner_.finished_)return;
+  owner_.inputReceived();
+  if(owner_.tool_.active()){
+   switch(owner_.tool_.key(*e)){
+   case RegionKeyAction::Cancel:owner_.cancel();break;
+   case RegionKeyAction::Accept:owner_.accept();break;
+   case RegionKeyAction::Change:owner_.repaint();break;
+   case RegionKeyAction::Ignore:break;
+   }
+   return;
+  }
   const auto previous=owner_.selection_;Q_UNUSED(previous);
   int screen=activeScreen();QList<QRectF> screens;for(const auto& frame:std::as_const(owner_.frames_))screens.append(frame.logicalRect);
   const bool switched=switchRegionDisplay(owner_.selection_,screens,screen,e->key(),e->modifiers());
@@ -97,14 +153,17 @@ protected:
   switch(action){
   case RegionKeyAction::Cancel:owner_.cancel();break;
   case RegionKeyAction::Accept:owner_.accept();break;
-  case RegionKeyAction::Change:owner_.keyboardScreen_=screen;owner_.dragging_=false;for(auto* surface:owner_.surfaces_)surface->updateSelection();break;
+  case RegionKeyAction::Change:owner_.screenChosen_=true;owner_.keyboardScreen_=screen;owner_.dragging_=false;for(auto* surface:owner_.surfaces_)surface->updateSelection();break;
   case RegionKeyAction::Ignore:e->ignore();break;
   }
  }
  void closeEvent(QCloseEvent* e) override{owner_.cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::the_compositor_dismissed_a_selection(),{}});e->accept();}
 private:LayerShellRegionOverlay& owner_;QRectF logicalRect_;QString identity_;QRegion painted_;bool fresh_=true;
 };
-LayerShellRegionOverlay::LayerShellRegionOverlay(QList<CaptureFrame> frames,QObject* parent,bool recording,QString outcome,bool frozen):QObject(parent),frames_(std::move(frames)),outcome_(std::move(outcome)),recording_(recording),frozen_(frozen){}
+LayerShellRegionOverlay::LayerShellRegionOverlay(QList<CaptureFrame> frames,QObject* parent,bool recording,QString outcome,bool frozen):QObject(parent),frames_(std::move(frames)),outcome_(std::move(outcome)),recording_(recording),frozen_(frozen){
+ explicitScale_.reserve(frames_.size());
+ for(const auto& frame:std::as_const(frames_))explicitScale_.append(!frame.nativeRect.isEmpty()&&std::isfinite(frame.density)&&frame.density>0);
+}
 // The hint fade and the clearing commit before dismissal: clearing repaints everything.
 void LayerShellRegionOverlay::repaint(){for(auto* surface:surfaces_){if(clearing_)surface->update();else surface->updateSelection();}}
 std::thread LayerShellRegionOverlay::preloadFonts(std::thread fontconfig){
@@ -122,21 +181,44 @@ LayerShellRegionOverlay::~LayerShellRegionOverlay(){
 #ifdef PUTGD_NATIVE_REGION
  if(dismissal_)wl_callback_destroy(dismissal_);
 #endif
- finish();for(auto* surface:surfaces_)delete surface;
+ finish();for(auto* surface:std::exchange(surfaces_,{}))delete surface;
 }
 void LayerShellRegionOverlay::start(){
 #ifndef PUTGD_NATIVE_REGION
  cancel({"region_unavailable",putgd::strings::platform::failure::region_selector_missing(),{}});return;
 #else
  connect(qGuiApp,&QGuiApplication::screenAdded,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_changed_during_region_selection(),{}});});connect(qGuiApp,&QGuiApplication::screenRemoved,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_changed_during_region_selection(),{}});});
+ // Wayland tells a client where the pointer is only once it is over one of its
+ // surfaces, so this is a first guess that pointerEntered() corrects (#2860).
  keyboardScreen_=0;for(int i=0;i<frames_.size();++i)if(frames_[i].logicalRect.contains(QCursor::pos()))keyboardScreen_=i;
  hintScreen_=keyboardScreen_;
+ const bool checkInputFocus=awaitingInputFocus_;
+ if(awaitingInputFocus_){
+  connect(qGuiApp,&QGuiApplication::focusWindowChanged,this,[this](QWindow* window){
+   if(finished_||!awaitingInputFocus_||!window)return;
+   if(std::any_of(surfaces_.cbegin(),surfaces_.cend(),[window](const auto* surface){return window==surface->windowHandle();}))
+    inputReceived();
+  });
+ }
  for(const auto& frame:frames_){QScreen* match=nullptr;for(auto* screen:QGuiApplication::screens())if(screen->name()==frame.identity){match=screen;break;}if(!match){cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::capture_output_disappeared_before_selection(),{}});return;}
   connect(match,&QScreen::geometryChanged,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_geometry_changed_during_region(),{}});});connect(match,&QScreen::logicalDotsPerInchChanged,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_scale_changed_during_region(),{}});});connect(match,&QScreen::physicalDotsPerInchChanged,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_density_changed_during_region(),{}});});connect(match,&QScreen::orientationChanged,this,[this]{cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::display_rotation_changed_during_region(),{}});});
   if(!addSurface(frame,match))return;
  }
- hint_.start();
+ if(awaitingInputFocus_){
+  QTimer::singleShot(inputFocusWaitMs,this,[this]{
+   if(awaitingInputFocus_&&!finished_)
+    cancel({"region_input_held",strings::platform::region_process::close_the_open_menu(),{}});
+  });
+ }else if(!checkInputFocus)hint_.start();
 #endif
+}
+void LayerShellRegionOverlay::inputReceived(){
+ if(finished_||!std::exchange(awaitingInputFocus_,false))return;
+ hint_.start();
+ // The first transparent paint skipped the font wait list. With no drawn
+ // chrome, repaint() has no damage until the fonts are ready.
+ if(!pillsReady()&&!fontWaiters.contains(this))fontWaiters.append(this);
+ repaint();
 }
 bool LayerShellRegionOverlay::addSurface(const CaptureFrame& frame,QScreen* screen){
  auto* surface=new Surface(*this,frame,screen);surfaces_.append(surface);surface->winId();
@@ -169,11 +251,18 @@ void LayerShellRegionOverlay::takeKeyboard(int qtKey,int qtModifiers){
 void LayerShellRegionOverlay::relayPointer(const QString& kind,QPointF logical){
  // A relayed press off every output (#1487) starts no drag; the selector stays open.
  if(kind=="press"&&std::none_of(frames_.begin(),frames_.end(),[&](const CaptureFrame& frame){return frame.logicalRect.contains(logical);}))return;
+ if(kind=="enter"){if(const auto* output=outputAt(frames_,logical))pointerEntered(int(output-frames_.constData()));return;}
  if(kind=="press")press(logical);else if(kind=="move")move(logical);else if(kind=="release")release(logical);}
 void LayerShellRegionOverlay::select(const QRectF& logical){if(finished_||logical.isEmpty())return;press(logical.topLeft());release(logical.bottomRight());}
-void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
-void LayerShellRegionOverlay::move(QPointF p){if(!dragging_||finished_)return;const auto endpoint=waylandRegionEdge(p);selection_=QRectF(anchor_,endpoint).normalized();++stats_.moves;for(auto* surface:surfaces_)surface->updateSelection();}
-void LayerShellRegionOverlay::release(QPointF p){if(!dragging_||finished_)return;move(p);if(selection_.width()<1||selection_.height()<1){cancel();return;}accept();
+void LayerShellRegionOverlay::pointerEntered(int screen){
+ if(finished_||std::exchange(screenChosen_,true))return;
+ keyboardScreen_=hintScreen_=screen;for(auto* surface:surfaces_)surface->updateSelection();
+}
+void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;if(tool_.active()){tool_.press(p);repaint();return;}inputReceived();screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
+void LayerShellRegionOverlay::move(QPointF p){if(tool_.active()&&!finished_){if(tool_.move(p))repaint();return;}if(!dragging_||finished_)return;const auto endpoint=waylandRegionEdge(p);selection_=QRectF(anchor_,endpoint).normalized();++stats_.moves;for(auto* surface:surfaces_)surface->updateSelection();}
+void LayerShellRegionOverlay::release(QPointF p){if(tool_.active()&&!finished_){if(tool_.release(p)){accept();}else repaint();return;}if(!dragging_||finished_)return;move(p);
+ // A recording takes 4 px as put.gd's own picker does: less is a slip of the hand. A still image can be one pixel.
+ const int smallest=recording_?4:1;if(selection_.width()<smallest||selection_.height()<smallest){cancel();return;}accept();
 }
 void LayerShellRegionOverlay::accept(){
  if(finished_)return;
@@ -219,6 +308,7 @@ void LayerShellRegionOverlay::dismiss(){
 #endif
 }
 void LayerShellRegionOverlay::finish(){if(stats_.paints&&!logged_){logged_=true;regionDebugLog(stats_.summary(QStringLiteral("wayland region")));}finished_=true;hint_.stop();for(auto* surface:std::as_const(surfaces_))surface->hide();}
+void LayerShellRegionOverlay::cancel(){cancel({"cancelled",putgd::strings::platform::failure::selection_cancelled(),{}});}
 void LayerShellRegionOverlay::cancel(Error error){
  if(finished_){
 #ifdef PUTGD_NATIVE_REGION

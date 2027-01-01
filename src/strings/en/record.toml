@@ -150,10 +150,6 @@ context = "User feedback and command results for saving an edited recording."
 text = "Can't allocate the audio queue"
 context = "User feedback and command results for saving an edited recording."
 
-[record.clip_exporter.cannot_allocate_the_frame]
-text = "Can't allocate the frame"
-context = "User feedback and command results for saving an edited recording."
-
 [record.clip_exporter.cannot_build_the_gif_palette]
 text = "Can't build the GIF palette graph"
 context = "User feedback and command results for saving an edited recording."
@@ -1136,6 +1132,10 @@ context = "User feedback and command results for recording a screen or window."
 text = "Nothing to preview before stop"
 context = "User feedback and command results for recording a screen or window."
 
+[record.record_session.recording_controls_unavailable]
+text = "The recording controls aren't open"
+context = "Could not open the discard confirmation for a screen recording."
+
 [record.record_session.recording_cancelled_before_it_started]
 text = "Recording cancelled before it started."
 context = "User feedback and command results for recording a screen or window."
@@ -1152,10 +1152,18 @@ context = "User feedback and command results for recording a screen or window."
 text = "Region selection cancelled before recording started."
 context = "User feedback and command results for recording a screen or window."
 
+[record.record_session.region_too_small_to_record]
+text = "The selected region is too small to record"
+context = "User feedback and command results for recording a screen or window."
+
 [record.record_session.region_width_height]
 text = "Region %{width}×%{height}"
 params = {width = "int", height = "int"}
 context = "User feedback and command results for recording a screen or window. width is the width in pixels. height is the height in pixels."
+
+[record.record_session.screen_sharing_stopped_before_recording]
+text = "Screen sharing stopped before recording started."
+context = "User feedback and command results for recording a screen or window."
 
 [record.record_session.select_takes_a_rectangle_of]
 text = "select takes a rectangle of at least 4 x 4 pixels"
@@ -1262,8 +1270,12 @@ context = "User feedback and command results for recording a screen or window."
 text = "Stopping the recording timed out before the video finished saving."
 context = "User feedback and command results for recording a screen or window."
 
+[record.recording_pipeline.stream_frame_size_mismatch]
+text = "The screen stream changed size and no longer matches the selected region"
+context = "User feedback and command results for recording a screen or window."
+
 [record.recording_pipeline.the_disk_filled_up_before]
-text = "The disk filled up before the recording could finish saving. No reviewable recording was saved. Free up space and try again."
+text = "The disk filled up before the recording could finish saving. Free up space and try again."
 context = "User feedback and command results for recording a screen or window."
 
 [record.recording_pipeline.the_microphone_could_not_be]
@@ -1513,10 +1525,6 @@ text = "clip · rec %{playhead}"
 params = {playhead = "string"}
 context = "Short label in the recording review controls."
 
-[record.review_window.clip_time]
-text = "Clip time"
-context = "Accessible name for a control in the recording review window."
-
 [record.review_window.clip_time_label]
 text = "clip time"
 context = "Short label in the recording review window."
@@ -1658,10 +1666,6 @@ context = "Short label in the recording review window."
 [record.review_window.every_cover_is_shown_in]
 text = "Every cover is shown in the lanes"
 context = "Text shown to users in recording review controls and commands."
-
-[record.review_window.excluded_from_output]
-text = ", excluded from output"
-context = "Screen reader description in the recording review controls."
 
 [record.review_window.failed]
 text = "Export failed"
@@ -2179,6 +2183,10 @@ context = "Button label in the recording review window."
 text = "Upload already waiting for your last change to be saved."
 context = "Text shown to users in uploading a recording from review."
 
+[record.review_window.archive_waiting_for_change]
+text = "Waiting for your last edit before saving to the archive."
+context = "Review status when Keep in archive is already waiting for an edit."
+
 [record.review_window.upload_edited_clip_ctrl_enter]
 text = "Upload edited clip (Ctrl+Enter). Preview is silent, but video formats keep recorded audio."
 context = "Tooltip in the recording review window."
@@ -2217,6 +2225,11 @@ context = "Short label in the recording review window. count is the number of it
 [record.review_window.not_uploaded]
 text = "Not uploaded"
 context = "Short label in the recording review window."
+
+[record.review_window.estimated_clip_size]
+text = "~%{size}"
+params = {size = "string"}
+context = "Estimated file size in the Local only review footer."
 
 [record.review_window.not_uploaded_estimated_size]
 text = "Not uploaded · ~%{size}"
@@ -2306,12 +2319,17 @@ text = "Found the page again"
 context = "Short label in the scrolling capture toolbar."
 
 [record.scroll_bar.height_so_far]
-text = "Height so far"
-context = "Accessible name for a control in the scrolling capture toolbar."
+text = "Height so far: %{height}"
+params = {height = "string"}
+context = "Accessible name of the height in the scrolling capture toolbar. height is record.scroll_bar.height_px, such as 1,548 px."
 
 [record.scroll_bar.let_go_of_the_mouse]
 text = "Let go of the mouse"
 context = "Text shown to users in the scrolling capture toolbar."
+
+[record.scroll_bar.a_video_fills_the_screen]
+text = "A video fills the screen"
+context = "Short label in the scrolling capture toolbar, in place of record.scroll_bar.lost_the_page: put.gd can't follow the page because a playing video covers the first screen."
 
 [record.scroll_bar.lost_the_page]
 text = "Lost the page"
@@ -2352,6 +2370,10 @@ context = "Short label in the scrolling capture toolbar."
 [record.scroll_bar.saving]
 text = "Saving…"
 context = "Action or status in the scrolling capture toolbar."
+
+[record.scroll_bar.start_again_below_it]
+text = "Start again below it"
+context = "Hint in the scrolling capture toolbar under record.scroll_bar.a_video_fills_the_screen. it is the video: start a new capture on the part of the page below it."
 
 [record.scroll_bar.scroll]
 text = "Auto-scroll"
@@ -2870,24 +2892,9 @@ context = "Recording bar note beside the audio choices when GIF is the format."
 text = "WebP has no audio"
 context = "Recording bar note beside the audio choices when animated WebP is the format."
 
-[record.overlays.audio_summary]
-text = "Audio: %{audio}"
-params = {audio = "string"}
-context = "Accessible name of the recording bar's audio fact while recording. audio is the fact shown, such as With microphone."
-
 [record.overlays.click_highlights]
 text = "Click highlights"
 context = "Recording bar fact while recording: clicks are highlighted in the video."
-
-[record.overlays.recording_format_named]
-text = "Recording format: %{format}"
-params = {format = "string"}
-context = "Accessible name of the recording bar's format fact. format is the format's purpose, such as Compatible video."
-
-[record.overlays.format_change_in_review]
-text = "%{format}\nChange the export format in review"
-params = {format = "string"}
-context = "Tooltip of the recording bar's format fact. format is the format's full label."
 
 [record.review_panel.time_span]
 text = "%{start}–%{end}"
@@ -3078,9 +3085,9 @@ text = "Set cut end to the playhead"
 context = "Tooltip of Set to playhead beside a cut's end time."
 
 [record.review_window.error_showing_an_earlier_frame]
-text = "%{error} Showing an earlier frame (%{at})."
+text = "%{error} Still showing the frame from %{at}."
 params = {error = "string", at = "string"}
-context = "Review preview error while an older frame stays on screen. error is a whole sentence, at the older frame's time."
+context = "Review preview error while the last frame shown stays on screen. error is a whole sentence; at is that frame's time, before or after the time asked for."
 
 [record.review_window.without_audio]
 text = "without audio"
@@ -3107,6 +3114,11 @@ context = "Review status when the resident refused an edit. reason is the reside
 text = "The upload didn't start because %{reason}. Select Upload again."
 params = {reason = "string"}
 context = "Review status when a waiting upload was cancelled. reason is a lower-case clause such as the_clip_changed."
+
+[record.review_window.archive_save_didnt_start_because]
+text = "Couldn't save to the archive because %{reason}. Select Keep in archive again."
+params = {reason = "string"}
+context = "Review status when a save to the local archive was cancelled. reason is a lower-case clause such as the_clip_changed."
 
 [record.review_window.the_clip_changed]
 text = "the clip changed"

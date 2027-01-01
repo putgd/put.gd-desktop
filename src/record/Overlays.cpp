@@ -153,7 +153,6 @@ public:
         setAccessibleDescription(QStringLiteral("%1%").arg(int(level_ * 100)));
         update();
     }
-    float level() const { return level_; }
 protected:
     void paintEvent(QPaintEvent*) override {
         const auto& tokens = Theme::current();
@@ -197,7 +196,7 @@ namespace {
 void addFormat(QComboBox* box, const QString& format, const QString& codec) {
     box->addItem(formatLabel(format, codec), QStringList{format, codec});
     const int index = box->count() - 1;
-    box->setItemData(index, formatLabel(format, codec) + "\n" + formatHint(format, codec), Qt::ToolTipRole);
+    box->setItemData(index, formatTitle(format, codec) + "\n" + formatHint(format, codec), Qt::ToolTipRole);
     box->setItemData(index, formatTitle(format, codec), FormatBox::TitleRole);
     box->setItemData(index, formatPurpose(format, codec), FormatBox::PurposeRole);
 }
@@ -254,10 +253,10 @@ protected:
     }
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() == Qt::RightButton) { owner_.cancel(); return; }
-        if (e->button() == Qt::LeftButton) { owner_.press(e->globalPosition()); grabMouse(); }
+        if (e->button() == Qt::LeftButton) owner_.press(e->globalPosition());
     }
     void mouseMoveEvent(QMouseEvent* e) override { owner_.move(e->globalPosition()); }
-    void mouseReleaseEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton) { releaseMouse(); owner_.release(e->globalPosition()); } }
+    void mouseReleaseEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton) owner_.release(e->globalPosition()); }
     bool event(QEvent* e) override {
         if (e->type() == QEvent::KeyPress) { auto* key = static_cast<QKeyEvent*>(e); if (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab) { keyPressEvent(key); return true; } }
         return QWidget::event(e);
@@ -288,7 +287,7 @@ void SelectionOverlay::start() {
     for (QScreen* screen : QGuiApplication::screens()) { auto* surface = new Surface(*this, screen); surfaces_.append(surface); surface->show(); surface->raise(); }
     Surface* focus = surfaces_.isEmpty() ? nullptr : surfaces_.first();
     for (auto* s : surfaces_) if (s->geometry().contains(QCursor::pos())) focus = s;
-    if (focus) { keyboardScreen_ = hintScreen_ = QGuiApplication::screens().indexOf(focus->screen()); focus->grabKeyboard(); for (auto* surface : surfaces_) surface->refresh(); }
+    if (focus) { keyboardScreen_ = hintScreen_ = QGuiApplication::screens().indexOf(focus->screen()); focus->grabKeyboard(); focus->grabMouse(); for (auto* surface : surfaces_) surface->refresh(); }
     hint_.start();
     connect(qGuiApp, &QGuiApplication::screenAdded, this, [this] { cancel({"display_changed", putgd::strings::record::overlays::display_changed_during_region_selection(), {}}); });
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] { cancel({"display_changed", putgd::strings::record::overlays::display_changed_during_region_selection(), {}}); });
@@ -414,12 +413,77 @@ void BoundsOverlay::hideAll() {
     dimmed_ = false;
 }
 
+namespace {
+// A frame takes 17 ms at 60 Hz. The second answer counts, as the first can still be for a frame from before; the screen
+// shows it a frame later. A compositor that doesn't answer gets this long instead.
+constexpr int emptyFrames = 2, frameMarginMs = 34, lateFrameMs = 120;
+}
+EmptyDrawing::EmptyDrawing(QObject* parent) : QObject(parent), limit_(this), late_(this) {
+    limit_.setSingleShot(true);
+    limit_.setInterval(limitMs);
+    connect(&limit_, &QTimer::timeout, this, &EmptyDrawing::stop);
+    late_.setSingleShot(true);
+    connect(&late_, &QTimer::timeout, this, &EmptyDrawing::finish);
+}
+EmptyDrawing::~EmptyDrawing() { if (qApp) qApp->removeEventFilter(this); }
+void EmptyDrawing::start(const QList<QWidget*>& windows, std::function<void()> shown) {
+    waiting_.append(std::move(shown));
+    limit_.start();
+    if (!active()) qApp->installEventFilter(this);
+    const auto before = std::exchange(windows_, {});
+    watched_ = nullptr;
+    for (auto* window : windows) if (window->isVisible()) { windows_.append(window); watched_ = window->windowHandle(); }
+    // One that is no longer to be empty, such as a bar inside the area once the recording runs.
+    for (const auto& window : before) if (window && !windows_.contains(window)) window->update();
+    if (!watched_) { finish(); return; }
+    for (const auto& window : std::as_const(windows_)) window->repaint();
+    frames_ = 0;
+    late_.start(lateFrameMs);
+    nextFrame();
+}
+void EmptyDrawing::nextFrame() {
+    if (!watched_ || late_.remainingTime() < 0) return;
+    if (frames_ >= emptyFrames) { late_.start(std::min(frameMarginMs, late_.remainingTime())); watched_ = nullptr; return; }
+    if (frames_) for (const auto& window : std::as_const(windows_)) if (window && window->windowHandle() == watched_) window->repaint();
+    watched_->requestUpdate();
+}
+void EmptyDrawing::finish() {
+    late_.stop();
+    watched_ = nullptr;
+    if (windows_.isEmpty()) stop();
+    for (const auto& run : std::exchange(waiting_, {})) run();
+}
+void EmptyDrawing::stop() {
+    limit_.stop();
+    late_.stop();
+    watched_ = nullptr;
+    qApp->removeEventFilter(this);
+    for (const auto& window : std::exchange(windows_, {})) if (window) window->update();
+    // Nobody waits for a clear screen that is over.
+    for (const auto& run : std::exchange(waiting_, {})) run();
+}
+bool EmptyDrawing::eventFilter(QObject* object, QEvent* event) {
+    if (event->type() == QEvent::Paint && object->isWidgetType()) {
+        auto* widget = static_cast<QWidget*>(object);
+        if (!windows_.contains(widget->window())) return false;
+        // Leaving the event out isn't enough: on Wayland a new buffer starts with the picture of the one before.
+        QPainter painter(widget);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(widget->rect(), Qt::transparent);
+        return true;
+    }
+    if (event->type() == QEvent::UpdateRequest && watched_ && object == watched_) { ++frames_; QTimer::singleShot(0, this, &EmptyDrawing::nextFrame); }
+    return false;
+}
+
 ControlBar::ControlBar(const Options& options, const RecordingConfig& config, QWidget* parent) : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::X11BypassWindowManagerHint), config_(config), audioIntent_(config.audio.system), microphoneIntent_(config.audio.microphone), options_(options) {
     config_.audio.system = audioIntent_ && options_.audioSupported && !config_.silent();
     config_.audio.microphone = microphoneIntent_ && options_.microphoneAvailable && !config_.silent();
     setObjectName("putgd-record-bar");
     setWindowTitle(controlBarTitle());
     setAttribute(Qt::WA_ShowWithoutActivating);
+    // Drawn empty for a screenshot (#4497), the bar has to let the screen show through.
+    setAttribute(Qt::WA_TranslucentBackground);
     // The app's painted controls; the bar paints its own surface.
     Fonts::load();
     if (auto* app = qobject_cast<QApplication*>(QCoreApplication::instance())) Ui::apply(*app);
@@ -446,6 +510,9 @@ ControlBar::ControlBar(const Options& options, const RecordingConfig& config, QW
     ticker_->setObjectName("timeTicker");
     ticker_->setTimerType(Qt::PreciseTimer);
     connect(ticker_, &QTimer::timeout, this, &ControlBar::tick);
+    rest_.setSingleShot(true);
+    rest_.setInterval(50);
+    connect(&rest_, &QTimer::timeout, this, &ControlBar::finishDragStep);
     choices_ = new QWidget(this);
     choices_->setObjectName("choices");
     auto* choices = new QHBoxLayout(choices_);
@@ -485,15 +552,11 @@ ControlBar::ControlBar(const Options& options, const RecordingConfig& config, QW
     formatAudio_->setObjectName("formatAudio");
     Ui::role(formatAudio_, "muted");
     Ui::setLocked(formatAudio_, true);
-    lockedAudio_ = new QLabel(choices_);
-    lockedAudio_->setObjectName("lockedAudio");
-    lockedFormat_ = new QLabel(choices_);
-    lockedFormat_->setObjectName("lockedFormat");
     lockedFacts_ = new QLabel(choices_);
     lockedFacts_->setObjectName("recordingFacts");
     choices->addWidget(lockedFacts_);
-    for (auto* label : {target_, lockedAudio_, lockedFormat_, lockedFacts_}) { Ui::role(label, "muted"); Ui::setLocked(label, true); }
-    for (auto* w : std::initializer_list<QWidget*>{target_, audio_, microphone_, meter_, format_, formatAudio_, lockedAudio_, lockedFormat_}) choices->addWidget(w);
+    for (auto* label : {target_, lockedFacts_}) { Ui::role(label, "muted"); Ui::setLocked(label, true); }
+    for (auto* w : std::initializer_list<QWidget*>{target_, audio_, microphone_, meter_, format_, formatAudio_}) choices->addWidget(w);
     record_ = new QPushButton(putgd::strings::record::overlays::start_recording(), this); record_->setObjectName("record");
     Ui::role(record_, "primary");
     record_->setProperty("uiSemanticIcon", true);
@@ -528,7 +591,7 @@ ControlBar::ControlBar(const Options& options, const RecordingConfig& config, QW
     connect(cancel_, &QPushButton::clicked, this, [this] { if (state_ == "ready") emit cancelRequested(); else askDiscard(); });
     setTabOrder(keep_, discard_);
     connect(keep_, &QPushButton::clicked, this, &ControlBar::keepRecording);
-    connect(discard_, &QPushButton::clicked, this, [this] { confirming_ = false; refresh(); emit cancelRequested(); });
+    connect(discard_, &QPushButton::clicked, this, [this] { keepRecording(); emit cancelRequested(); });
     connect(audio_, &QCheckBox::toggled, this, [this](bool on) { if (audioIntent_ == on) return; audioIntent_ = on; config_.audio.system = on && options_.audioSupported && !config_.silent(); emit configChanged(config_); });
     connect(microphone_, &QCheckBox::toggled, this, [this](bool on) {
         if (microphoneIntent_ == on) return;
@@ -552,7 +615,6 @@ ControlBar::ControlBar(const Options& options, const RecordingConfig& config, QW
     fitTo(primary ? primary->geometry() : QRect());
 }
 void ControlBar::arrange(bool twoRows) {
-    twoRows_ = twoRows;
     auto* rows = static_cast<QVBoxLayout*>(layout());
     top_->removeWidget(choices_);
     rows->removeWidget(choices_);
@@ -567,15 +629,16 @@ void ControlBar::askDiscard() {
     if (state_ != "recording" && state_ != "paused") return;
     confirming_ = true;
     refresh();
+    updateEscapeWatch();
     keep_->setFocus();
 }
-void ControlBar::keepRecording() { confirming_ = false; refresh(); }
+void ControlBar::keepRecording() { confirming_ = false; refresh(); updateEscapeWatch(); }
 void ControlBar::refresh() {
     const bool ready = state_ == "ready", recording = state_ == "recording", paused = state_ == "paused";
-    const bool handle = handle_ && !ready;
     // The question belongs to a recording that can still be discarded.
     if (!recording && !paused) confirming_ = false;
-    const bool asking = confirming_ && !handle;
+    const bool asking = confirming_;
+    const bool handle = handle_ && !ready && !asking;
     const auto& tokens = Theme::current();
     setPalette(Ui::palette());
     record_->setIcon(Ui::icon("record-dot", tokens.live));
@@ -616,21 +679,15 @@ void ControlBar::refresh() {
     target_->setVisible(ready && !options_.targetLabel.isEmpty());
     choices_->setAccessibleDescription(options_.targetLabel);
     lockedFacts_->setVisible(!ready);
-    lockedAudio_->hide();
-    lockedFormat_->hide();
-    lockedAudio_->setText(!microphoneLost_.isEmpty() ? (withSound ? putgd::strings::record::overlays::system_audio_microphone_disconnected() : putgd::strings::record::overlays::microphone_disconnected())
-        : withSound && narrated ? putgd::strings::record::overlays::system_audio_microphone() : narrated ? putgd::strings::record::overlays::with_microphone() : withSound ? putgd::strings::record::overlays::with_system_audio() : putgd::strings::record::overlays::no_audio());
-    lockedAudio_->setToolTip(audio_->toolTip());
-    lockedAudio_->setAccessibleName(putgd::strings::record::overlays::audio_summary(lockedAudio_->text()));
-    lockedFormat_->setText(format_->currentData(FormatBox::PurposeRole).toString());
-    lockedFacts_->setToolTip(options_.targetLabel + " · " + lockedAudio_->text() + " · " + format_->currentText());
+    const QString audioText = !microphoneLost_.isEmpty() ? (withSound ? putgd::strings::record::overlays::system_audio_microphone_disconnected() : putgd::strings::record::overlays::microphone_disconnected())
+        : withSound && narrated ? putgd::strings::record::overlays::system_audio_microphone() : narrated ? putgd::strings::record::overlays::with_microphone() : withSound ? putgd::strings::record::overlays::with_system_audio() : putgd::strings::record::overlays::no_audio();
+    const QString formatText = format_->currentData(FormatBox::PurposeRole).toString();
+    lockedFacts_->setToolTip(!microphoneLost_.isEmpty() ? microphoneLost_ : options_.targetLabel + " · " + audioText + " · " + format_->currentText());
     QStringList facts;
-    for (const auto& fact : {options_.targetLabel, lockedAudio_->text(), lockedFormat_->text()}) if (!fact.isEmpty()) facts.append(fact);
+    for (const auto& fact : {options_.targetLabel, audioText, formatText}) if (!fact.isEmpty()) facts.append(fact);
     if (options_.clickHighlights) facts.append(putgd::strings::record::overlays::click_highlights());
     lockedFacts_->setText(facts.join(QStringLiteral(" · ")));
     lockedFacts_->setAccessibleName(lockedFacts_->text());
-    lockedFormat_->setAccessibleName(putgd::strings::record::overlays::recording_format_named(lockedFormat_->text()));
-    lockedFormat_->setToolTip(putgd::strings::record::overlays::format_change_in_review(format_->currentText()));
     cancel_->setText(ready ? putgd::strings::record::overlays::cancel() : putgd::strings::record::overlays::discard());
     keep_->setText(paused ? putgd::strings::record::overlays::keep_paused() : putgd::strings::record::overlays::keep_recording());
     state_label_->setVisible(!handle);
@@ -654,6 +711,8 @@ void ControlBar::refresh() {
     }
     arrange(false);
     layout()->invalidate();
+    setMinimumSize(0, 0);
+    setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
     adjustSize();
     if (!handle && fitWidth_ > 0 && sizeHint().width() > fitWidth_ * 3 / 4) {
         arrange(true);
@@ -674,6 +733,8 @@ void ControlBar::refresh() {
         adjustSize();
     }
     layout()->activate();
+    // A window that could be resized fills half of a GNOME screen when it is dropped at its edge (#3343).
+    setFixedSize(size());
     reposition();
 }
 void ControlBar::setState(const QString& state) {
@@ -683,6 +744,7 @@ void ControlBar::setState(const QString& state) {
     state_ = state;
     refresh();
     updateTicker();
+    updateEscapeWatch();
 }
 void ControlBar::updateTicker() {
     const bool shown = isVisible() && !handle_ && (state_ == "recording" || state_ == "paused" || state_ == "stopping");
@@ -702,17 +764,25 @@ void ControlBar::tick() {
     const qint64 now = wall_.nsecsElapsed() / 1000;
     if (const qint64 retained = timeSource_ ? timeSource_() : -1; retained >= 0) clock_.sample(retained, now);
     const QString text = durationTextMs(clock_.shown(now));
-    if (time_->text() != text) time_->setText(text);
+    if (time_->text() == text) return;
+    const bool longer = time_->text().size() != text.size();
+    time_->setText(text);
+    if (!longer) return;
+    // 100 minutes: the bar's size is fixed and does not follow by itself. The label asks for the room, because
+    // adjustSize() holds a bar on a small screen to the least its parts ask for.
+    time_->setMinimumWidth(QFontMetrics(time_->font()).horizontalAdvance(text) + 4);
+    refresh();
 }
-qint64 ControlBar::shownUs() { return clock_.shown(wall_.nsecsElapsed() / 1000); }
-bool ControlBar::ticking() const { return ticker_->isActive(); }
 void ControlBar::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     updateTicker();
+    updateEscapeWatch();
 }
 void ControlBar::hideEvent(QHideEvent* event) {
     QWidget::hideEvent(event);
+    endDrag();
     updateTicker();
+    updateEscapeWatch();
 }
 QJsonObject ControlBar::microphoneState() const {
     QJsonObject state{{"requested", microphoneIntent_}, {"effective", config_.audio.microphone}, {"available", options_.microphoneAvailable}};
@@ -722,7 +792,6 @@ QJsonObject ControlBar::microphoneState() const {
     return state;
 }
 void ControlBar::setMicrophoneLevel(float level) { if (meter_->isVisible()) static_cast<LevelBar*>(meter_)->setLevel(level); }
-float ControlBar::microphoneLevel() const { return static_cast<const LevelBar*>(meter_)->level(); }
 void ControlBar::setMicrophone(bool available, const QString& label, const QString& unavailable) {
     if (state_ != "ready") return;
     if (options_.microphoneAvailable == available && options_.microphoneLabel == label && options_.microphoneUnavailable == unavailable) return;
@@ -750,7 +819,6 @@ void ControlBar::chooseAudio(std::optional<bool> system, std::optional<bool> mic
 void ControlBar::setMicrophoneLost(const QString& reason) {
     if (microphoneLost_ == reason) return;
     microphoneLost_ = reason;
-    lockedFacts_->setToolTip(reason);
     refresh();
 }
 void ControlBar::paintEvent(QPaintEvent*) {
@@ -803,6 +871,8 @@ bool ControlBar::placeOnLayer(const QRect& logical) {
 }
 void ControlBar::reposition() {
     if (placed_ == Placed::None) return;
+    // The bar changed its size under the pointer, which no longer holds it where it did.
+    if (dragging_ && placed_ == Placed::Layer && size() != spot_.size()) endDrag();
     const QList<QRect> screens = screenRects();
     if (dragged_ && screen_ >= 0 && screen_ < screens.size()) {
         // Keep the user's spot, anchored by its right edge, on the same screen.
@@ -842,10 +912,71 @@ void ControlBar::mousePressEvent(QMouseEvent* e) {
         e->accept();
         return;
     }
+    if (e->button() == Qt::LeftButton && placed_ == Placed::Layer) {
+        dragging_ = true;
+        dragOffset_ = e->position().toPoint();
+        moveFrames_ = 0;
+        late_.reset();
+        windowHandle()->installEventFilter(this);
+        e->accept();
+        return;
+    }
+    // An ordinary window: the desktop moves it. That is every bar on GNOME, whose extension keeps it where it is
+    // dropped, and the bar of a window recording on Plasma and Budgie.
+    if (e->button() == Qt::LeftButton && placed_ == Placed::None && surfaceMode() != SurfaceMode::X11 && windowHandle() && windowHandle()->startSystemMove()) {
+        e->accept();
+        return;
+    }
     QWidget::mousePressEvent(e);
 }
+// A layer surface learns where the pointer is only from its own corner. What it
+// hears between asking for a new place and being drawn there is still measured
+// from the old one, and following that makes the bar shake (see eventFilter).
+// Only the last of those is kept, for a pointer that then rests or lets go.
+void ControlBar::dragLayer(const QPoint& local) {
+    const auto screens = QGuiApplication::screens();
+    if (moveFrames_ > 0) {
+        // Once the bar is at its new place, the pointer's own jumps back by as much as the bar went.
+        const QPoint heard = late_.value_or(lastLocal_);
+        if ((local + lastStep_ - heard).manhattanLength() < (local - heard).manhattanLength()) lateFromNew_ = true;
+        late_ = local;
+        return;
+    }
+    late_.reset();
+    rest_.stop();
+    if (local == dragOffset_ || screen_ < 0 || screen_ >= screens.size()) return;
+    const QPoint before = spot_.topLeft();
+    const QRect rect = clampToScreen(spot_.translated(local - dragOffset_), screens[screen_]->geometry());
+    // A bar that stays out of the clip cannot be dragged into it.
+    if (rect == spot_ || (outside_ && rect.intersects(recorded_))) return;
+    dragged_ = true;
+    apply(rect, screen_);
+    lastStep_ = spot_.topLeft() - before;
+    lastLocal_ = local;
+    lateFromNew_ = false;
+    // One frame carries the new place, the next begins once that one is on the screen.
+    moveFrames_ = 2;
+    windowHandle()->requestUpdate();
+}
+// The pointer rests, or let go, right after a move: go the rest of the way. The place it was last heard at counts
+// from the bar's old corner, or already from the new one; when that wasn't seen, the shorter way is the right one.
+void ControlBar::finishDragStep() {
+    if (!late_) return;
+    const QPoint fromNew = *late_, fromOld = *late_ - lastStep_;
+    moveFrames_ = 0;
+    dragLayer(!lateFromNew_ && (fromOld - dragOffset_).manhattanLength() < (fromNew - dragOffset_).manhattanLength() ? fromOld : fromNew);
+}
+void ControlBar::endDrag() {
+    dragging_ = false;
+    moveFrames_ = 0;
+    late_.reset();
+    rest_.stop();
+}
 void ControlBar::mouseMoveEvent(QMouseEvent* e) {
+    // A release that went to someone else, as when the desktop's overview opened, ends the drag too.
+    if (dragging_ && !(e->buttons() & Qt::LeftButton)) endDrag();
     if (!dragging_) { QWidget::mouseMoveEvent(e); return; }
+    if (placed_ == Placed::Layer) { dragLayer(e->position().toPoint()); return; }
     const QPoint global = e->globalPosition().toPoint();
     const QList<QRect> screens = screenRects();
     int screen = -1;
@@ -858,12 +989,53 @@ void ControlBar::mouseMoveEvent(QMouseEvent* e) {
     apply(rect, screen);
 }
 void ControlBar::mouseReleaseEvent(QMouseEvent* e) {
-    if (dragging_ && e->button() == Qt::LeftButton) { dragging_ = false; return; }
+    if (dragging_ && e->button() == Qt::LeftButton) {
+        if (placed_ == Placed::Layer) finishDragStep();
+        endDrag();
+        return;
+    }
     QWidget::mouseReleaseEvent(e);
 }
 void ControlBar::keyPressEvent(QKeyEvent* e) {
     // Escape is the safe answer to the discard question; before Record it cancels.
-    if (e->key() == Qt::Key_Escape) { if (confirming_) keepRecording(); else if (state_ == "ready") emit cancelRequested(); return; }
+    if (e->key() == Qt::Key_Escape) { escapePressed(e->timestamp()); return; }
     QWidget::keyPressEvent(e);
+}
+void ControlBar::escapePressed(quint64 time) {
+    if (time && time == escapeTime_) return;
+    escapeTime_ = time;
+    if (confirming_) keepRecording();
+    else if (state_ == "ready") emit cancelRequested();
+}
+bool ControlBar::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::UpdateRequest && watched == windowHandle() && moveFrames_ > 0) {
+        if (--moveFrames_ == 0) {
+            if (dragging_) rest_.start();
+            return true;  // it only told that the move is on the screen; there is nothing new to draw
+        }
+        QMetaObject::invokeMethod(this, [this] { if (windowHandle()) windowHandle()->requestUpdate(); }, Qt::QueuedConnection);
+    }
+    // Esc that closes the open format list is the list's, also when the watch reports it afterwards.
+    if (event->type() == QEvent::KeyPress && QApplication::activePopupWidget()) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Escape) escapeTime_ = key->timestamp();
+    }
+    return QWidget::eventFilter(watched, event);
+}
+void ControlBar::updateEscapeWatch() {
+    const bool wanted = isVisible() && (state_ == "ready" || confirming_) && QGuiApplication::platformName() == "xcb";
+    if (wanted == watchingEscape_) return;
+    watchingEscape_ = wanted;
+    if (!wanted) {
+        escape_.stop();
+        qApp->removeEventFilter(this);
+        return;
+    }
+    qApp->installEventFilter(this);
+    escape_.start([this](quint32 time) {
+        if (QApplication::activePopupWidget()) { escapeTime_ = time; return; }
+        // Answered from the event loop: the answer can stop the watch that is calling.
+        QMetaObject::invokeMethod(this, [this, time] { if (watchingEscape_) escapePressed(time); }, Qt::QueuedConnection);
+    });
 }
 }

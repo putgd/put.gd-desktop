@@ -38,30 +38,35 @@ ALLOWED = {
     'platform/hyprland': {'core', 'platform', 'platform/wayland'},
     'platform/x11': {'core', 'ipc', 'platform'},
     'storage/worker': {'core'},
+    'storage/oauth': {'core', 'secrets'},
     'storage/b2': {'core', 'secrets', 'storage/worker'},
     'storage/http': {'core', 'secrets', 'storage/worker'},
     # Nextcloud and WebDAV (#1872) reuse the custom uploader's plain-HTTP and address rules.
     'storage/dav': {'core', 'secrets', 'storage/http', 'storage/worker'},
-    'storage/proton': {'core', 'storage/worker'},
+    # The Proton provider checks whether the keyring is available.
+    'storage/proton': {'core', 'secrets', 'storage/worker'},
     'storage/s3': {'core', 'ipc', 'secrets', 'storage/worker'},
     'storage/sftp': {'core', 'secrets', 'storage/worker'},
     'storage/gcs': {'core', 'secrets', 'storage/worker'},
-    'storage/gdrive': {'core', 'secrets', 'storage/worker'},
-    'storage/dropbox': {'core', 'secrets', 'storage/worker'},
+    'storage/gdrive': {'core', 'secrets', 'storage/oauth', 'storage/worker'},
+    'storage/dropbox': {'core', 'secrets', 'storage/oauth', 'storage/worker'},
     # Uguu reuses the custom uploader's plain-HTTP and returned-address rules.
     'storage/uguu': {'core', 'storage/http', 'storage/worker'},
     'storage/catbox': {'core', 'secrets', 'storage/worker'},
     'storage/imgur': {'core', 'storage/worker'},
     # #1941: the resident withholds a decoded code holding a secret from text.inspect with Quick redact's matcher
     # alone (the putgd_quick_redact library: Qt Core and Gui, no widgets); editor includes only core.
-    'app': {'client', 'core', 'editor', 'ipc', 'secrets', 'encrypt'},
+    # ShortenerClient uses the shared provider exchange to talk to the worker.
+    'app': {'client', 'core', 'editor', 'ipc', 'secrets', 'encrypt', 'storage/worker'},
     # The edit document reads capture style data and geometry (#1893); core never includes the editor.
     'editor': {'core'},
     # #2179: the page composer sizes a page with the page core (PageBundle.h, EncryptPage.h, Qt Core only) and reads
     # the container's size constants (EncryptCrypto.h); the interface links putgd_encrypt_page, never the crypto.
-    'ui': {'client', 'core', 'encrypt', 'ipc', 'platform'},
+    # The editor window hosts the canvas and annotation settings use the edit model.
+    'ui': {'client', 'core', 'editor', 'encrypt', 'ipc', 'platform'},
     'capture': {'core', 'ipc', 'platform', 'platform/x11', 'ui'},
-    'record': {'core', 'ipc', 'platform', 'platform/wayland', 'platform/x11', 'ui'},
+    # Annotations and export share the edit model and blur code. Scrolling capture queries Hyprland.
+    'record': {'core', 'editor', 'ipc', 'platform', 'platform/hyprland', 'platform/wayland', 'platform/x11', 'ui'},
     'ocr': {'core', 'ipc'},
     # Encrypted links (#2079): the format and viewer (Qt Core and OpenSSL); only the CLI links the crypto.
     'encrypt': {'core'},
@@ -73,13 +78,9 @@ ALLOWED = {
 
 # (including file, included module): why that file may still do it.
 TOLERATED = {
-    ('src/cli/UpdateInstall.cpp', 'app'): 'the CLI installs AppImage updates with the resident\'s AppImageInstall',
-    ('src/cli/UpdateInstall.h', 'app'): 'the CLI installs AppImage updates with the resident\'s AppImageInstall',
-    ('src/cli/SessionRequest.cpp', 'app'): 'the CLI shares the resident\'s reply format, socket path and deadlines',
     ('src/editor/EditorCanvas.cpp', 'ui'): 'the canvas draws with the app style (Theme, Ui)',
     ('src/ipc/CaptureControl.h', 'core'): 'only the putgd::Error value type, from a header with no core link',
     ('src/ipc/UiControl.h', 'core'): 'only the putgd::Error value type, from a header with no core link',
-    ('src/platform/gnome/GnomeAdapter.h', 'app'): 'the GNOME adapter is also the app\'s RecordingShell',
     ('src/platform/wayland/LayerShellRegionOverlay.cpp', 'ui'): 'the layer-shell selector shares the region widgets',
     ('src/platform/wayland/LayerShellRegionOverlay.h', 'ui'): 'the layer-shell selector shares the region widgets',
     ('src/platform/wayland/region_main.cpp', 'ui'): 'the Wayland region helper uses the app theme and Quick backend',
@@ -106,14 +107,15 @@ TOLERATED = {
     ('src/ui/SettingsWindow.cpp', 'storage/imgur'): 'Settings reads Imgur defaults from the provider\'s rules',
     ('src/ui/UguuPanel.cpp', 'storage/uguu'): 'the Uguu form reduces a pasted server address and checks it with the provider\'s rules',
     ('src/ui/SettingsWindow.cpp', 'storage/uguu'): 'Settings reads Uguu defaults from the provider\'s rules',
-    ('src/ui/EditorWindow.h', 'editor'): 'the editor window hosts the canvas; editor and ui are not yet split',
-    ('src/ui/ImageEditor.cpp', 'editor'): 'the image editor drives the edit document; editor and ui are not yet split',
-    ('src/ui/QuickRedactRunner.h', 'editor'): 'the editor window runs Quick redact matching off its thread; editor and ui are not yet split',
     ('src/ui/SettingsWindow.cpp', 'storage/b2'): 'Settings bounds its link fields with the provider\'s limits',
     ('src/ui/SettingsWindow.cpp', 'storage/dav'): 'Settings names the Nextcloud and WebDAV defaults and providers with the provider\'s rules',
     ('src/ui/SettingsWindow.cpp', 'storage/proton'): 'Settings bounds its timeout field with the provider\'s limit',
     ('src/ui/SettingsWindow.cpp', 'storage/s3'): 'Settings previews public links with the S3 URL rules',
     ('src/ui/ShortcutKeyboard.cpp', 'platform/wayland'): 'the shortcut recorder shares the compositor keymap reader',
+    ('src/ui/ClosingFade.cpp', 'platform/hyprland'): 'the closing fade reads the compositor animation settings',
+    ('src/ui/WindowActivation.cpp', 'platform/hyprland'): 'every window put.gd is asked for comes back through here, also on Hyprland with misc:focus_on_activate off',
+    ('src/ui/WindowActivation.cpp', 'platform/wayland'): 'every window put.gd is asked for comes back through here, also a minimised one on labwc',
+    ('src/ui/WindowActivation.cpp', 'platform/x11'): 'window activation reads X11 replies to check for _NET_ACTIVE_WINDOW support',
     ('src/ui/TrayController.cpp', 'app'): 'the tray runs in the resident and calls its services directly',
     ('src/ui/TrayController.h', 'app'): 'the tray runs in the resident and calls its services directly',
 }
@@ -209,8 +211,8 @@ def check(src, allowed=None, tolerated=None):
             problems.append(f'{where} is tolerated only in {", ".join(pinned[edge])}. Do not spread it: '
                             'move the shared code to a lower module and include it from there.')
         else:
-            problems.append(f'{where} is not in the layer table. Move the shared code to a lower module, or, '
-                            'if this direction is right, add the edge to ALLOWED in tools/ci/check_layers.py.')
+            problems.append(f'{where} is not in the layer table. Move the shared code to a lower module. '
+                            'If this direction is correct, add it to ALLOWED in tools/ci/check_layers.py and explain why.')
     for source, targets in sorted(allowed.items()):
         problems.extend(f'ALLOWED {source} -> {target} is stale: nothing includes it. Remove it from '
                         'tools/ci/check_layers.py.' for target in sorted(targets) if (source, target) not in used_edges)

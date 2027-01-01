@@ -2,11 +2,11 @@
 #include "storage/gcs/GcsProvider.h"
 #include "storage/gcs/GcsCrypto.h"
 #include "fixtures/ChildProcesses.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include "fixtures/U2Fixtures.h"
 #include "fixtures/Waits.h"
 #include <QCryptographicHash>
-#include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -79,15 +79,15 @@ public:
 
     explicit GcsFixture(gcs::UploadPolicy policy = {512 * kib, 256 * kib})
         : provider(credentials, policy), keyPair(generateKeyPair()) {
-        process.start(QStringLiteral("python3"), {QStringLiteral(GCS_FIXTURE_PATH)});
-        if (!process.waitForStarted() || !process.waitForReadyRead()) qFatal("gcs fixture failed to start");
-        base = QStringLiteral("http://127.0.0.1:") + QString::fromUtf8(process.readLine()).trimmed();
+        const auto port = test::startFixtureServer(process, {QStringLiteral(GCS_FIXTURE_PATH)});
+        if (port.isEmpty()) qFatal("gcs fixture failed to start");
+        base = QStringLiteral("http://127.0.0.1:") + QString::fromUtf8(port);
         auto settings = gcs::defaults();
         settings["apiUrl"] = base;
         settings["bucket"] = QStringLiteral("gcs.put.gd");
         settings["objectPrefix"] = QStringLiteral("prefix é");
-        settings["requestTimeoutMs"] = 10000;
-        settings["connectTimeoutMs"] = 2000;
+        settings["requestTimeoutMs"] = test::scaled(10000);
+        settings["connectTimeoutMs"] = test::scaled(2000);
         destination = {gcs::providerId, QStringLiteral("fixture-gcs"), QStringLiteral("rev-1"), settings,
                        {{"mode", QStringLiteral("session")}, {"reference", QJsonValue::Null}}};
         const QJsonObject sa{
@@ -100,7 +100,7 @@ public:
         c.values.insert(gcs::serviceAccountKey(), QString::fromUtf8(QJsonDocument(sa).toJson(QJsonDocument::Compact)));
         credentials.setSession(destination.profileId, c);
     }
-    ~GcsFixture() { process.terminate(); process.waitForFinished(); }
+    ~GcsFixture() { test::stopFixtureServer(process); }
 
     QJsonObject control(const QString& path, const QJsonObject& value = {}, bool post = false) {
         return test::httpControl(base, path, value, post);
@@ -153,9 +153,7 @@ public:
         QNetworkAccessManager nam;
         QNetworkRequest req{QUrl(urlText, QUrl::StrictMode)};
         auto* reply = nam.get(req);
-        QEventLoop loop;
-        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        loop.exec();
+        if (!test::waitFor([&] { return reply->isFinished(); }, 15000)) reply->abort();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
         reply->deleteLater();
@@ -553,9 +551,7 @@ private slots:
                 QNetworkRequest r(QUrl(f.base + QStringLiteral("/storage/v1/b/gcs.put.gd/o/prefix%20%C3%A9%2Fver-retry.txt")));
                 r.setRawHeader("Authorization", "Bearer synthetic-gcs-access-token");
                 auto* rep = nam.deleteResource(r);
-                QEventLoop loop;
-                QObject::connect(rep, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-                loop.exec();
+                if (!test::waitFor([&] { return rep->isFinished(); }, 15000)) rep->abort();
                 rep->deleteLater();
             }
             QCOMPARE(f.state()["noncurrent"].toArray().size(), 2);
@@ -636,9 +632,9 @@ private slots:
 
             QJsonObject cleanupOut;
             Error cleanupErr;
-            QEventLoop loop;
-            ops.cleanup([&](Error e, QJsonObject r) { cleanupErr = e; cleanupOut = r; loop.quit(); });
-            loop.exec();
+            bool cleaned = false;
+            ops.cleanup([&](Error e, QJsonObject r) { cleanupErr = e; cleanupOut = r; cleaned = true; });
+            QVERIFY(test::waitFor([&] { return cleaned; }, 30000));
             QVERIFY2(!cleanupErr, qPrintable(cleanupErr.code + ": " + cleanupErr.message));
             QCOMPARE(cleanupOut["abortedUploads"].toInt(), 1);
             QCOMPARE(activeResumables(), 0);

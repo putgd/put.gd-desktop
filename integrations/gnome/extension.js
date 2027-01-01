@@ -4,6 +4,7 @@ import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Mtk from 'gi://Mtk';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -36,10 +37,11 @@ const SOURCES = ['region', 'window', 'desktop', 'clipboard', 'monitor', 'repeat'
 // the scrolling capture selects its own region. Version 28 adds the five remaining
 // command hotkeys: regionencrypted (prepares a region selection), uploadfiles,
 // uploadencrypted, album and albumimages (relayed to open the picker or composer).
-const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten'];
+const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', 'pickcolor', 'ruler', 'pin'];
 const DELAYS = [3, 5, 10];
 const XML = `<node><interface name="${IFACE}">
 <method name="Hello"><arg type="s" direction="out"/></method>
+<method name="PlacePin"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="SetUiProcess"><arg type="u" direction="in"/><arg type="s" direction="out"/></method>
 <method name="InvalidateCopy"><arg type="s" direction="out"/></method>
 <method name="Revision"><arg type="s" direction="out"/></method>
@@ -56,6 +58,8 @@ const XML = `<node><interface name="${IFACE}">
 <method name="SelectArea"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="ShowRecordingFrame"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="HideRecordingFrame"><arg type="s" direction="out"/></method>
+<method name="SetRecordingFrameClear"><arg type="b" direction="in"/><arg type="s" direction="out"/></method>
+<method name="ScreenClear"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="RecordingWindows"><arg type="s" direction="out"/></method>
 <method name="WatchClicks"><arg type="s" direction="out"/></method>
 <method name="UnwatchClicks"><arg type="s" direction="out"/></method>
@@ -63,6 +67,8 @@ const XML = `<node><interface name="${IFACE}">
 <method name="UnwatchPointer"><arg type="s" direction="out"/></method>
 <signal name="Click"><arg type="s"/></signal>
 <signal name="Pointer"><arg type="s"/></signal>
+<signal name="ScreenWanted"><arg type="s"/></signal>
+<signal name="ScreenRead"><arg type="s"/></signal>
 <signal name="Action"><arg type="s"/><arg type="s"/></signal>
 <signal name="ClipboardChanged"><arg type="t"/></signal>
 <signal name="CapabilitiesChanged"/>
@@ -96,6 +102,8 @@ function limitsFrom(json) {
         'bridge_protocol', str('gnome.bridge.invalid_capture_outcome'));
     check(value.regionMode === undefined || value.regionMode === 'screenshot_first',
         'bridge_protocol', str('gnome.bridge.invalid_region_selection_mode'));
+    check(value.tool === undefined || (value.regionMode === 'screenshot_first' &&
+        ['hex', 'rgb', 'hsl', 'ruler'].includes(value.tool)), 'bridge_protocol', str('gnome.bridge.invalid_region_selection_mode'));
     // Capture version 2 (#1363): a delay for a live region, and a repeat's area.
     check(value.delaySeconds === undefined || DELAYS.includes(value.delaySeconds),
         'bridge_protocol', str('gnome.bridge.invalid_delay'));
@@ -104,6 +112,12 @@ function limitsFrom(json) {
     'bridge_protocol', str('gnome.bridge.invalid_repeat_area'));
     check(value.layoutKey === undefined || (typeof value.layoutKey === 'string' && value.layoutKey.length <= 2048),
         'bridge_protocol', str('gnome.bridge.invalid_repeat_layout'));
+    check(value.ownNotificationIds === undefined || (Array.isArray(value.ownNotificationIds) &&
+        value.ownNotificationIds.length <= 64 &&
+        value.ownNotificationIds.every(n => Number.isSafeInteger(n) && n > 0 && n <= 0xffffffff)),
+    'bridge_protocol', str('gnome.bridge.invalid_resource_limits'));
+    check(value.clearScreen === undefined || typeof value.clearScreen === 'boolean',
+        'bridge_protocol', str('gnome.bridge.invalid_resource_limits'));
     return value;
 }
 // Delayed capture (#1363): the countdown pill. A reactive label in the Shell's
@@ -217,6 +231,23 @@ function barPlacement(rect, size, areas, allowOutside = true, gap = 10) {
     }
     return {rect: inside, outside: !overlaps(inside, rect)};
 }
+// The same for a bar someone has dragged (`follow.spot`): it keeps that place by its right edge, whole on
+// that monitor, as on X11. Only a bar that belongs outside the recorded area doesn't stay on it.
+function followedPlacement(follow, rect, size, areas) {
+    const spot = follow?.spot;
+    const middle = spot && [spot[0] + Math.floor(spot[2] / 2), spot[1] + Math.floor(spot[3] / 2), 1, 1];
+    // Pushed over an edge, most of it can be outside.
+    const area = spot && (areas.find(a => contains(a, middle)) ?? areas.find(a => overlaps(a, spot)));
+    if (area) {
+        const kept = [Math.max(area[0], Math.min(spot[0] + spot[2] - size[0], area[0] + area[2] - size[0])),
+            Math.max(area[1], Math.min(spot[1], area[1] + area[3] - size[1])), ...size];
+        if (!follow.outside || !overlaps(kept, rect))
+            return {rect: kept, outside: !overlaps(kept, rect)};
+    }
+    if (follow)
+        follow.spot = null;
+    return barPlacement(rect, size, areas, follow ? follow.outside : true);
+}
 
 // The helper's bar window for as long as the Shell may touch it. A Meta.Window
 // object outlives its window: JS still holds it after Mutter has unmanaged the
@@ -231,6 +262,8 @@ function barPlacement(rect, size, areas, allowOutside = true, gap = 10) {
 class BarWindow {
     constructor(window) {
         this.window = window;
+        this.title = window.get_title();
+        this.pid = window.get_pid();
         this.live = true;
         this.onGone = null;
         this._ids = ['unmanaging', 'unmanaged'].map(signal => window.connect(signal, () => {
@@ -269,10 +302,17 @@ const BEAT_MS = 40;
 // A scroll capture's bar gives the keyboard focus back this often while a
 // mouse button is held on it.
 const FOCUS_WAIT_MS = 50;
+// #4564: wait at most this long for the resident to clear the recording frame and controls
+// before reading pixels (matches RecordingService::screenClearMs).
+const SCREEN_CLEAR_WAIT_MS = 250;
+// Safety restore for a cleared recording frame if the resident stops answering (matches EmptyDrawing::limitMs).
+const FRAME_CLEAR_LIMIT_MS = 3000;
 class RecordingFrame {
     constructor() {
         this._actors = [];
         this._beat = 0;
+        this._beatPixel = null;
+        this._cleared = false;
     }
     show(rect, kind, dimmed, bar, beat = false) {
         this.destroy();
@@ -284,6 +324,7 @@ class RecordingFrame {
                 x: rect[0], y: rect[1], width: 1, height: 1, style: 'background-color: rgba(0, 0, 0, 0);'});
             Main.uiGroup.add_child(pixel);
             this._actors.push(pixel);
+            this._beatPixel = pixel;
             this._beat = GLib.timeout_add(GLib.PRIORITY_DEFAULT, BEAT_MS, () => {
                 pixel.queue_redraw();
                 return true;
@@ -293,6 +334,7 @@ class RecordingFrame {
             if (r[2] <= 0 || r[3] <= 0)
                 return;
             const actor = new St.Widget({reactive: false, can_focus: false, track_hover: false,
+                visible: !this._cleared,
                 x: r[0], y: r[1], width: r[2], height: r[3], style: `background-color: ${color};`});
             Main.uiGroup.add_child(actor);
             this._actors.push(actor);
@@ -314,17 +356,32 @@ class RecordingFrame {
         for (const r of [[x - 1, y - 1, w + 2, 1], [x - 1, y + h, w + 2, 1], [x - 1, y, 1, h], [x + w, y, 1, h]])
             add(r, 'rgba(0, 0, 0, 0.78)');
     }
-    // The bar moved: cut its new spot out of the dim strips.
+    // The bar moved, or is hidden (null): only the place it has now stays out of the dim strips.
     moveBar(bar) {
-        if (this._shown && this._bar && this._shown[2] && (bar[0] !== this._bar[0] || bar[1] !== this._bar[1] || bar[2] !== this._bar[2] || bar[3] !== this._bar[3]))
+        if (this._shown?.[2] && JSON.stringify(bar) !== JSON.stringify(this._bar))
             this.show(...this._shown, bar, this._beating);
-        else if (this._bar)
+        else
             this._bar = bar;
+    }
+    setCleared(cleared) {
+        const next = !!cleared;
+        let changed = false;
+        this._cleared = next;
+        for (const actor of this._actors) {
+            if (actor === this._beatPixel)
+                continue;
+            if (actor.visible !== !next) {
+                actor.visible = !next;
+                changed = true;
+            }
+        }
+        return changed;
     }
     destroy() {
         if (this._beat)
             GLib.source_remove(this._beat);
         this._beat = 0;
+        this._beatPixel = null;
         for (const actor of this._actors)
             actor.destroy();
         this._actors = [];
@@ -370,11 +427,11 @@ const RegionSelection = {
         return b ? Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
             Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)) : 0;
     },
-    // Top centre of the monitor, or its bottom when the selection covers the top.
-    hintPosition(monitor, width, height, region) {
-        const x = monitor.x + Math.floor((monitor.width - width) / 2);
-        const top = {x, y: monitor.y + 16, width, height};
-        const bottom = {x, y: monitor.y + monitor.height - 16 - height, width, height};
+    // Top centre of the work area, or its bottom when the selection covers the top.
+    hintPosition(area, width, height, region) {
+        const x = area.x + Math.floor((area.width - width) / 2);
+        const top = {x, y: area.y + 16, width, height};
+        const bottom = {x, y: area.y + area.height - 16 - height, width, height};
         return this.overlap(top, region) > 0 && this.overlap(bottom, region) === 0 ? [x, bottom.y] : [x, top.y];
     },
     // Just outside the bottom-left corner; above the top-left without room
@@ -410,6 +467,50 @@ const RegionSelection = {
         const right = Math.min(textureWidth, Math.ceil((x + width) * scale));
         const bottom = Math.min(textureHeight, Math.ceil((y + height) * scale));
         return [left, top, Math.max(0, right - left), Math.max(0, bottom - top)];
+    },
+    _gcd(a, b) {
+        let x = Math.abs(Math.round(a)), y = Math.abs(Math.round(b));
+        while (y) {
+            const t = x % y;
+            x = y;
+            y = t;
+        }
+        return x || 1;
+    },
+    // Intersect `selection` with one monitor `[mx, my, mw, mh]` whose full capture
+    // holds `[fullW, fullH]` pixels, expanding outward by at most one integer-pixel
+    // logical step so both capture origin and size land on exact physical pixels.
+    // That makes Mutter's stage capture shift by an exact integer number of pixels,
+    // keeping cropped captures pixel-identical to full-monitor captures at 100%,
+    // 125%, 150%, and mixed-scale multi-monitor layouts. Returns null without overlap.
+    captureArea(selection, [mx, my, mw, mh], fullW, fullH) {
+        const ix = Math.max(selection[0], mx);
+        const iy = Math.max(selection[1], my);
+        const ir = Math.min(selection[0] + selection[2], mx + mw);
+        const ib = Math.min(selection[1] + selection[3], my + mh);
+        if (ir <= ix || ib <= iy)
+            return null;
+        if (!Number.isInteger(mw) || !Number.isInteger(mh) || mw <= 0 || mh <= 0 ||
+            !Number.isInteger(fullW) || !Number.isInteger(fullH) || fullW <= 0 || fullH <= 0)
+            return {logical: [mx, my, mw, mh], pixels: [0, 0, fullW, fullH]};
+        const alignAxis = (origin, span, fullPx, start, end) => {
+            const g = this._gcd(span, fullPx);
+            const step = span / g;
+            const pxStep = fullPx / g;
+            if (step > 32)
+                return {offset: 0, size: span, pxOffset: 0, pxSize: fullPx};
+            const a = Math.max(0, Math.floor((start - origin) / step) * step);
+            const b = Math.min(span, Math.ceil((end - origin) / step) * step);
+            if (b <= a)
+                return {offset: 0, size: span, pxOffset: 0, pxSize: fullPx};
+            return {offset: a, size: b - a, pxOffset: (a / step) * pxStep, pxSize: ((b - a) / step) * pxStep};
+        };
+        const ax = alignAxis(mx, mw, fullW, ix, ir);
+        const ay = alignAxis(my, mh, fullH, iy, ib);
+        return {
+            logical: [mx + ax.offset, my + ay.offset, ax.size, ay.size],
+            pixels: [ax.pxOffset, ay.pxOffset, ax.pxSize, ay.pxSize],
+        };
     },
     // A window's logical rectangle on its head's output pixel grid (#1049): the
     // pixels a desktop capture of that head holds, and their logical extent.
@@ -465,6 +566,376 @@ const RegionSelection = {
     },
 };
 
+// On-demand tile reader over a frozen stage texture for the Color Picker.
+// Full-screen composite_to_stream on 4K blocks the Shell main thread for ~126 ms
+// and takes ~0.8-1.8 s to PNG-encode a buffer that is immediately discarded;
+// reading a 64x64 tile around the pointer takes ~2.4 ms (~0.7 ms sync) and uses
+// the exact same Shell.Screenshot.composite_to_stream color path.
+const COLOR_PICKER_TILE = 64;
+class FrozenPixelSampler {
+    constructor(texture, tileSize = COLOR_PICKER_TILE) {
+        this._texture = texture;
+        this.width = texture.get_width();
+        this.height = texture.get_height();
+        this._tileSize = tileSize;
+        this._tile = null;
+        this._inflight = null;
+        this._wanted = null;
+        this._onReady = null;
+        this._disposed = false;
+    }
+    tileRect(px, py) {
+        const w = Math.min(this._tileSize, this.width);
+        const h = Math.min(this._tileSize, this.height);
+        const x = Math.max(0, Math.min(this.width - w, px - Math.floor(w / 2)));
+        const y = Math.max(0, Math.min(this.height - h, py - Math.floor(h / 2)));
+        return [x, y, w, h];
+    }
+    hasPixel(px, py) {
+        const t = this._tile;
+        return Boolean(t && px >= t.x && py >= t.y && px < t.x + t.width && py < t.y + t.height);
+    }
+    coversLoupe(px, py) {
+        const t = this._tile;
+        if (!t)
+            return false;
+        const left = Math.max(0, px - 4), top = Math.max(0, py - 4);
+        const right = Math.min(this.width - 1, px + 4), bottom = Math.min(this.height - 1, py + 4);
+        return left >= t.x && top >= t.y && right < t.x + t.width && bottom < t.y + t.height;
+    }
+    rgb(px, py) {
+        const t = this._tile;
+        if (!t || px < t.x || py < t.y || px >= t.x + t.width || py >= t.y + t.height)
+            return null;
+        const i = (py - t.y) * t.rowstride + (px - t.x) * t.nChannels;
+        return [t.bytes[i], t.bytes[i + 1], t.bytes[i + 2]];
+    }
+    async _fetch(px, py) {
+        const texture = this._texture;
+        if (this._disposed || !texture)
+            return false;
+        const [x, y, width, height] = this.tileRect(px, py);
+        const stream = Gio.MemoryOutputStream.new_resizable();
+        let pixbuf;
+        try {
+            pixbuf = await Shell.Screenshot.composite_to_stream(texture, x, y, width, height,
+                1, null, 0, 0, 1, stream);
+        } finally {
+            stream.close(null);
+        }
+        if (this._disposed || !pixbuf)
+            return false;
+        this._tile = {
+            x, y, width: pixbuf.width, height: pixbuf.height,
+            rowstride: pixbuf.rowstride, nChannels: pixbuf.n_channels,
+            pixbuf, bytes: pixbuf.get_pixels(),
+        };
+        return true;
+    }
+    request(px, py, onReady) {
+        if (this._disposed)
+            return;
+        if (this.coversLoupe(px, py)) {
+            this._wanted = null;
+            return;
+        }
+        this._wanted = [px, py];
+        this._onReady = onReady;
+        if (!this._inflight)
+            this._pump();
+    }
+    async _pump() {
+        while (!this._disposed && this._wanted) {
+            const [px, py] = this._wanted;
+            this._wanted = null;
+            if (this.coversLoupe(px, py))
+                continue;
+            const task = this._fetch(px, py);
+            this._inflight = task;
+            let loaded = false;
+            try {
+                loaded = await task;
+            } catch {
+                // Ignore transient hover errors; click/Enter awaits load() explicitly.
+            } finally {
+                if (this._inflight === task)
+                    this._inflight = null;
+            }
+            if (!this._disposed && loaded)
+                this._onReady?.();
+        }
+    }
+    async load(px, py) {
+        if (this._disposed)
+            return false;
+        if (this.hasPixel(px, py))
+            return true;
+        // Stop queued hover refreshes from replacing the exact committed tile.
+        this._wanted = null;
+        if (this._inflight) {
+            try {
+                await this._inflight;
+            } catch {
+                // Proceed to fetch the requested coordinate below.
+            }
+        }
+        if (this._disposed)
+            return false;
+        if (this.hasPixel(px, py))
+            return true;
+        const task = this._fetch(px, py);
+        this._inflight = task;
+        try {
+            await task;
+        } finally {
+            if (this._inflight === task)
+                this._inflight = null;
+        }
+        return !this._disposed && this.hasPixel(px, py);
+    }
+    dispose() {
+        this._disposed = true;
+        this._wanted = null;
+        this._onReady = null;
+        this._tile = null;
+        this._texture = null;
+    }
+}
+
+// Screenshot-first tools share RegionSelector's stage, modal grab and cleanup.
+// Pixels are sampled only from the frozen stage texture, never the overlaid stage.
+class ScreenTool {
+    constructor(selector, mode, scale, sampler, layout) {
+        this.selector = selector;
+        this.mode = mode;
+        this.scale = scale;
+        this.layout = layout;
+        this.sampler = sampler;
+        this._committing = false;
+        selector._hint.hide();
+        this.label = selector._size;
+        // Keep the loupe and swatch visible even on a solid patch matching
+        // the sample. CSS padding scales with the theme, actor sizes do not.
+        const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const inset = sampler ? Math.ceil(118 / factor) + 10 : 10;
+        this.label.set_style(this.label.get_style() + ` border-radius: 8px; padding: ${inset}px 10px 10px 10px;`);
+        this.label.show();
+        if (sampler) {
+            this.grid = new St.DrawingArea({width: 150, height: 108, reactive: false});
+            this.grid.connect('repaint', actor => this.drawGrid(actor));
+            selector.add_child(this.grid);
+        }
+        const [x, y] = global.get_pointer();
+        if (!this.move(x, y)) {
+            const [ox, oy, w, h] = layout[0].logical;
+            this.move(ox + w / 2, oy + h / 2);
+        }
+    }
+    dispose() {
+        this._committing = false;
+        this.sampler?.dispose();
+    }
+    rgb(x, y) {
+        return this.sampler?.rgb(x, y) ?? null;
+    }
+    drawGrid(actor) {
+        const ctx = actor.get_context();
+        for (let j = -4; j <= 4; ++j) {
+            for (let i = -4; i <= 4; ++i) {
+                const x = this.px + i, y = this.py + j;
+                if (x < 0 || y < 0 || x >= this.sampler.width || y >= this.sampler.height)
+                    continue;
+                const sample = this.rgb(x, y);
+                if (!sample)
+                    continue;
+                ctx.setSourceRGB(...sample.map(n => n / 255));
+                ctx.rectangle(48 + i * 12, 48 + j * 12, 12, 12);
+                ctx.fill();
+            }
+        }
+        const center = this.rgb(this.px, this.py);
+        if (center) {
+            ctx.setSourceRGB(...center.map(n => n / 255));
+            ctx.rectangle(116, 0, 34, 108);
+            ctx.fill();
+        }
+        for (const v of [0, 1]) {
+            ctx.setSourceRGB(v, v, v);
+            ctx.setLineWidth(v ? 1 : 3);
+            ctx.rectangle(48, 48, 12, 12);
+            ctx.rectangle(116.5, 0.5, 33, 107);
+            ctx.stroke();
+        }
+        ctx.$dispose();
+    }
+    color(r, g, b) {
+        if (this.mode === 'hex')
+            return '#' + [r, g, b].map(n => n.toString(16).padStart(2, '0')).join('').toUpperCase();
+        if (this.mode === 'rgb')
+            return `rgb(${r}, ${g}, ${b})`;
+        const hi = Math.max(r, g, b), lo = Math.min(r, g, b), d = hi - lo;
+        const h = !d ? 0 : hi === r ? (g - b) / d : hi === g ? 2 + (b - r) / d : 4 + (r - g) / d;
+        const s = d ? d / (255 - Math.abs(hi + lo - 255)) : 0;
+        return `hsl(${Math.round(360 + 60 * h) % 360}, ${Math.round(100 * s)}%, ${Math.round((hi + lo) * 100 / 510)}%)`;
+    }
+    _colorReading(px, py, lx, ly, output, [r, g, b]) {
+        const [ox, oy] = output.logical;
+        const s = this.scale;
+        const reading = {rgb: r * 65536 + g * 256 + b, pixels: [px - Math.floor(ox * s), py - Math.floor(oy * s)]};
+        if (s !== 1 || this.layout.length > 1)
+            reading.logical = [lx, ly];
+        return reading;
+    }
+    _refresh() {
+        if (!this.selector._closed && !this._committing && this.last)
+            this.move(...this.last);
+    }
+    _commit() {
+        if (this._committing || !this.sampler || !this.output || !this.last)
+            return;
+        const sample = this.rgb(this.px, this.py);
+        if (sample && this.reading) {
+            this.selector._settle(this.reading);
+            return;
+        }
+        // Freeze the exact click coordinate while awaiting its tile from frozen.texture.
+        const px = this.px, py = this.py, output = this.output;
+        const [lx, ly] = this.last.map(Math.floor);
+        this._committing = true;
+        this.sampler.load(px, py).then(loaded => {
+            if (this.selector._closed)
+                return;
+            const picked = loaded ? this.rgb(px, py) : null;
+            if (!picked) {
+                this.selector._fail(failure('capture_failed', str('gnome.bridge.cannot_freeze_desktop')));
+                return;
+            }
+            this.selector._settle(this._colorReading(px, py, lx, ly, output, picked));
+        }, () => {
+            if (!this.selector._closed)
+                this.selector._fail(failure('capture_failed', str('gnome.bridge.cannot_freeze_desktop')));
+        });
+    }
+    move(x, y, finish = false) {
+        if (this.held || this._committing)
+            return false;
+        const output = this.layout.find(({logical: [ox, oy, w, h]}) => x >= ox && x < ox + w && y >= oy && y < oy + h);
+        if (!output)
+            return false;
+        this.last = [x, y];
+        const [ox, oy, w, h] = output.logical;
+        this.held = finish === true;
+        const lines = [];
+        const word = (key, params) => str('core.screen_tools.' + key, params);
+        const s = this.scale;
+        let displayReading = null;
+        if (this.sampler) {
+            this.px = Math.max(0, Math.min(this.sampler.width - 1, Math.floor(x * s)));
+            this.py = Math.max(0, Math.min(this.sampler.height - 1, Math.floor(y * s)));
+            const sample = this.rgb(this.px, this.py);
+            if (sample) {
+                const [r, g, b] = sample;
+                this.reading = {rgb: r * 65536 + g * 256 + b, pixels: [this.px - Math.floor(ox * s), this.py - Math.floor(oy * s)]};
+                displayReading = this.reading;
+                lines.push(this.color(r, g, b));
+            } else {
+                this.reading = null;
+                displayReading = {pixels: [this.px - Math.floor(ox * s), this.py - Math.floor(oy * s)]};
+            }
+            this.sampler.request(this.px, this.py, () => this._refresh());
+            this.grid.queue_repaint();
+        }
+        x = Math.floor(x);
+        y = Math.floor(y);
+        if (this.start) {
+            const [a, b] = this.start;
+            const same = this.first === output;
+            this.reading = {};
+            if (same || this.first.density === output.density) {
+                const edge = (v, other, base) => (v > other ? Math.ceil : Math.floor)((v - (same ? base : 0)) * s);
+                this.reading.pixels = [edge(a, x, ox), edge(b, y, oy), edge(x, a, ox), edge(y, b, oy)];
+            }
+            displayReading = this.reading;
+            this.selector._outline({x: Math.min(a, x), y: Math.min(b, y),
+                width: Math.max(1, Math.abs(a - x)), height: Math.max(1, Math.abs(b - y))});
+        }
+        if (displayReading && (s !== 1 || this.layout.length > 1))
+            displayReading.logical = [...(this.start ?? []), x, y];
+        for (const [key, unit] of [['pixels', word('pixels')], ['logical', word('logical')]]) {
+            const points = displayReading?.[key];
+            if (!points)
+                continue;
+            const [a, b, endx, endy] = points;
+            if (this.sampler) {
+                lines.push(word('position', {x: a, y: b, unit}));
+            } else {
+                const width = Math.abs(a - endx), height = Math.abs(b - endy);
+                lines.push(word('dimensions', {width, height, unit}),
+                    word('diagonal', {length: Math.hypot(width, height).toFixed(2), unit}),
+                    word('endpoints', {x: a, y: b, endx, endy, unit}));
+            }
+        }
+        lines.push(word(this.sampler ? 'pick_hint' : this.held ? 'copy_hint' : 'drag_hint'));
+        this.label.text = lines.join('\n');
+        this.selector.get_accessible().set_description(this.label.text);
+        const width = this.label.get_preferred_width(-1)[1], height = this.label.get_preferred_height(-1)[1];
+        const left = Math.max(ox, x + width + 20 <= ox + w ? x + 20 : x - width - 20);
+        const top = Math.max(oy, y + height + 20 <= oy + h ? y + 20 : y - height - 20);
+        this.label.set_position(left, top);
+        this.grid?.set_position(left + Math.floor((width - 150) / 2), top + 10);
+        this.output = output;
+        return true;
+    }
+    input(event) {
+        const type = event.type();
+        if (type === Clutter.EventType.KEY_PRESS) {
+            const key = event.get_key_symbol();
+            if (key === Clutter.KEY_Escape)
+                this.selector.cancel();
+            else if (this._committing)
+                return;
+            else if ((this.sampler || this.reading) && (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter ||
+                ((key === Clutter.KEY_c || key === Clutter.KEY_C) && event.get_state() & Clutter.ModifierType.CONTROL_MASK))) {
+                if (this.sampler)
+                    this._commit();
+                else
+                    this.selector._settle(this.reading);
+            } else if (this.sampler) {
+                const step = new Map([[Clutter.KEY_Left, [-1, 0]], [Clutter.KEY_Right, [1, 0]],
+                    [Clutter.KEY_Up, [0, -1]], [Clutter.KEY_Down, [0, 1]]]).get(key);
+                if (step)
+                    this.move((this.px + step[0] + 0.5) / this.scale, (this.py + step[1] + 0.5) / this.scale);
+            }
+        } else if (type === Clutter.EventType.MOTION) {
+            this.move(...event.get_coords());
+        } else if (type === Clutter.EventType.BUTTON_PRESS) {
+            if (event.get_button() === Clutter.BUTTON_SECONDARY)
+                this.selector.cancel();
+            else if (event.get_button() === Clutter.BUTTON_PRIMARY && !this.sampler) {
+                const wasHeld = this.held;
+                this.held = false;
+                if (!this.move(...event.get_coords())) {
+                    this.held = wasHeld;
+                    return;
+                }
+                this.start = this.last.map(Math.floor);
+                this.first = this.output;
+                this.move(...this.start);
+            }
+        } else if (type === Clutter.EventType.BUTTON_RELEASE && event.get_button() === Clutter.BUTTON_PRIMARY) {
+            if (this.sampler) {
+                if (!this._committing) {
+                    this.move(...event.get_coords());
+                    this._commit();
+                }
+            } else if (this.start) {
+                if (!this.move(...event.get_coords(), true))
+                    this.move(...this.last, true);
+            }
+        }
+    }
+}
+
 const RegionSelector = GObject.registerClass(class RegionSelector extends St.Widget {
     // frozen (#629): the stage screenshot taken before selection, drawn as the
     // backdrop; without it the selector is transparent over the live desktop.
@@ -494,10 +965,10 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         this.add_child(this._hint);
         this._size = new St.Label({reactive: false, visible: false, text: '', style});
         this.add_child(this._size);
-        this._instructionText = '';
         this._region = null;
         this._start = null;
         this._finish = null;
+        this._reject = null;
         this._grab = null;
         this._closed = false;
         this.connect('captured-event', (_actor, event) => this._input(event));
@@ -506,6 +977,10 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         this._placeInstructions();
     }
     _input(event) {
+        if (this._tool) {
+            this._tool.input(event);
+            return Clutter.EVENT_STOP;
+        }
         const type = event.type();
         if (type === Clutter.EventType.KEY_PRESS) {
             const key = event.get_key_symbol();
@@ -582,7 +1057,9 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         if (type === Clutter.EventType.BUTTON_RELEASE) {
             if (event.get_button() === Clutter.BUTTON_PRIMARY && this._start) {
                 const rect = this._geometry(event.get_coords().map(Math.floor));
-                this._settle(rect.width > 0 && rect.height > 0 ? rect : null);
+                // A recording takes 4 px, as put.gd's own picker does: less is a slip of the hand. A still image can be one pixel.
+                const smallest = this._recording ? 4 : 1;
+                this._settle(rect.width >= smallest && rect.height >= smallest ? rect : null);
             }
             return Clutter.EVENT_STOP;
         }
@@ -594,7 +1071,6 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
             width: Math.abs(x - this._start[0]), height: Math.abs(y - this._start[1])};
     }
     _update(point) {
-        this._pointer = point;
         this._showRegion(this._geometry(point));
     }
     _monitor() {
@@ -618,7 +1094,10 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
             this._contrast.hide();
         }
         const hintMonitor = this._hintMonitor || monitor;
-        this._hint.set_position(...RegionSelection.hintPosition(hintMonitor, this._hint.get_preferred_width(-1)[1],
+        const hintIndex = Main.layoutManager.monitors.indexOf(hintMonitor);
+        const workArea = hintIndex >= 0 ? Main.layoutManager.getWorkAreaForMonitor?.(hintIndex) : null;
+        const hintArea = workArea?.width > 0 && workArea?.height > 0 ? workArea : hintMonitor;
+        this._hint.set_position(...RegionSelection.hintPosition(hintArea, this._hint.get_preferred_width(-1)[1],
             this._hint.get_preferred_height(-1)[1], selected ? this._region : null));
         const labelMonitor = selected ? RegionSelection.labelMonitor(Main.layoutManager.monitors, this._region) : null;
         if (!labelMonitor) {
@@ -637,7 +1116,6 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         const display = str('gnome.region_selection.display', {number: index + 1});
         // The full keyboard help and outcome stay in the accessible description.
         const instructions = RegionSelection.instructions(rect, this._recording, display, monitor, this._outputList(), !!this._start, this._outcome);
-        this._instructionText = instructions;
         const description = rect && rect.width > 0 && rect.height > 0
             ? str('gnome.region_selection.region', {width: rect.width, height: rect.height, x: rect.x, y: rect.y, instructions})
             : str('gnome.region_selection.no_region', {instructions});
@@ -668,15 +1146,22 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
     selectAsync() {
         return new Promise((resolve, reject) => {
             this._finish = resolve;
+            this._reject = reject;
             try {
                 this.show();
                 this._grab = Main.pushModal(this);
                 check(!this._grab.is_revoked(), 'busy_selecting',
                     str('gnome.bridge.cannot_acquire_selection_grab'));
-                this._hint.ease({opacity: 0, delay: RegionSelection.hintHoldMs, duration: RegionSelection.hintFadeMs,
-                    mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+                // A timer, not ease()'s delay: with animations off the Shell drops
+                // the delay as well, and the hint went before it was drawn (#2861).
+                this._hintTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RegionSelection.hintHoldMs, () => {
+                    this._hintTimer = 0;
+                    this._hint.ease({opacity: 0, duration: RegionSelection.hintFadeMs, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+                    return GLib.SOURCE_REMOVE;
+                });
             } catch (error) {
                 this._finish = null;
+                this._reject = null;
                 this._cleanup();
                 reject(error);
             }
@@ -686,10 +1171,15 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         if (this._closed)
             return;
         this._closed = true;
+        this._tool?.dispose?.();
+        this._tool = null;
         const grab = this._grab;
         this._grab = null;
         if (grab)
             Main.popModal(grab);
+        if (this._hintTimer)
+            GLib.source_remove(this._hintTimer);
+        this._hintTimer = 0;
         this._hint.remove_all_transitions();
         this.hide();
         this.destroy();
@@ -697,8 +1187,16 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
     _settle(value) {
         const finish = this._finish;
         this._finish = null;
+        this._reject = null;
         this._cleanup();
         finish?.(value);
+    }
+    _fail(error) {
+        const reject = this._reject;
+        this._finish = null;
+        this._reject = null;
+        this._cleanup();
+        reject?.(error);
     }
     cancel() {
         this._settle(null);
@@ -933,6 +1431,8 @@ export default class PutgdExtension extends Extension {
         this._revision = 1;
         this._copyEpoch = 0;
         this._frameEpoch = 0;
+        this._frameCleared = false;
+        this._frameClearTimer = 0;
         this._uiProcess = 0;
         this._uiProcessOwner = null;
         this._selection = global.display.get_selection();
@@ -1086,6 +1586,11 @@ export default class PutgdExtension extends Extension {
         request.transferTimer = 0;
         request.error = failure(code, message);
         request.cancellable.cancel();
+        if (request.screenClearResolve) {
+            const resolve = request.screenClearResolve;
+            request.screenClearResolve = null;
+            resolve();
+        }
         if (request.selector) {
             // Cancellation settles the promise and destroys our own actors/grab.
             request.selector.cancel();
@@ -1100,6 +1605,7 @@ export default class PutgdExtension extends Extension {
         request.parts = null;
         request.window = null;
         request.actor = null;
+        request.windowSnapshot = null;
     }
 
     _alive(request) {
@@ -1137,7 +1643,8 @@ export default class PutgdExtension extends Extension {
     HelloAsync(_args, invocation) {
         this._run(invocation, () => ({version: 1, shellMajor: Number(Config.PACKAGE_VERSION.split('.')[0]),
             extensionVersion: this.metadata.version, clipboardRevision: this._revision, uiProcessVersion: 1,
-            recordingVersion: 3, previewVersion: 1, captureVersion: 2, pointerWatchVersion: 1}));
+            recordingVersion: 3, previewVersion: 1, captureVersion: 2, pointerWatchVersion: 1, bannerDismissVersion: 1,
+            pinVersion: 1, screenClearVersion: 1}));
     }
 
     InvalidateCopyAsync(_args, invocation) {
@@ -1146,6 +1653,65 @@ export default class PutgdExtension extends Extension {
 
     RevisionAsync(_args, invocation) {
         this._run(invocation, () => ({clipboardRevision: this._revision}));
+    }
+
+    // A pin lives in a separate putgd-ui child. Match its exact PID, parent
+    // and title, and stop using the Meta.Window as soon as it unmanages.
+    PlacePinAsync([json], invocation) {
+        this._run(invocation, async sender => {
+            const {pid, marker, x, y, drag, opening} = JSON.parse(json);
+            const missing = {placed: false};
+            if (!Number.isInteger(pid) || pid <= 0 || !marker || !Number.isInteger(x) || !Number.isInteger(y))
+                return missing;
+            const pause = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+            const active = () => this._enabled && !Main.sessionMode.isLocked;
+            let window = this._recordingBar(sender, pid, marker);
+            for (let n = 0; opening && !window && active() && n < 40; n++) {
+                await pause(50);
+                if (active())
+                    window = this._recordingBar(sender, pid, marker);
+            }
+            if (!window || !active())
+                return missing;
+            const pin = new BarWindow(window);
+            try {
+                for (let n = 0; pin.live && active() && window.is_hidden() && n < 20; n++)
+                    await pause(50);
+                if (!pin.live || !active() || window.is_hidden())
+                    return missing;
+                if (!window.is_above())
+                    window.make_above();
+                if (opening && global.display.focus_window === window) {
+                    const previous = global.display.get_tab_list(Meta.TabList.NORMAL_ALL, null)
+                        .find(other => other !== window && !other.minimized);
+                    previous?.focus(global.get_current_time());
+                }
+                if (drag) {
+                    // Surface-local motion is relative to the moving window.
+                    // Shell has the pointer in desktop coordinates instead.
+                    for (let n = 0; pin.live && active() && n < 1800; n++) {
+                        const [px, py, mods] = global.get_pointer();
+                        window.move_frame(true, px - x, py - y);
+                        if (!(mods & Clutter.ModifierType.BUTTON1_MASK))
+                            break;
+                        await pause(16);
+                    }
+                } else {
+                    window.move_frame(true, x, y);
+                    if (opening)
+                        await pause(100);
+                }
+                if (!pin.live || !active() || !window.is_above())
+                    return missing;
+                const rect = window.get_frame_rect();
+                return {placed: true, x: rect.x, y: rect.y};
+            } finally {
+                pin.release();
+            }
+        });
     }
 
     SetUiProcessAsync([pid], invocation) {
@@ -1177,6 +1743,9 @@ export default class PutgdExtension extends Extension {
             request.window = window;
             request.actor = actor;
             request.frame = rectangle(window.get_frame_rect());
+            const popups = this._windowPopups(window, sender);
+            if (popups.length > 0)
+                request.windowSnapshot = this._snapshotWindowActors(actor, popups);
         }
         // The monitor under the pointer, frozen with the request like a window's focus.
         if (action === 'monitor')
@@ -1244,7 +1813,7 @@ export default class PutgdExtension extends Extension {
                 return;
             }
             try {
-                await this._prepare(id, ['edit', 'text', 'copyimage', 'regionencrypted'].includes(action) ? 'region' : action, sender);
+                await this._prepare(id, ['edit', 'text', 'copyimage', 'regionencrypted', 'pickcolor', 'ruler', 'pin'].includes(action) ? 'region' : action, sender);
             } catch (error) {
                 const request = this._requests.get(id);
                 if (!request)
@@ -1300,6 +1869,189 @@ export default class PutgdExtension extends Extension {
             new GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, 1000, null).deep_unpack()[0];
     }
 
+    // Only put.gd's own notifications: verified by live FDO id from the resident,
+    // putgd.desktop app identity, or the resident's own PID in FdoNotificationDaemon.
+    // Never matches another application's or GNOME Shell's own notifications.
+    _isOwnNotification(notification, resolvePid, ownIds) {
+        if (!notification)
+            return false;
+        const fdo = Main.notificationDaemon?._fdoNotificationDaemon;
+        if (fdo?._notifications && Array.isArray(ownIds) && ownIds.length > 0) {
+            for (const id of ownIds) {
+                if (fdo._notifications.get(id) === notification)
+                    return true;
+            }
+        }
+        const source = notification.source;
+        if (!source)
+            return false;
+        if (source.app?.get_id?.() === 'putgd.desktop')
+            return true;
+        if (fdo?._sourceForPidAndName && resolvePid) {
+            const pid = resolvePid();
+            if (pid > 0) {
+                const prefix = String(pid);
+                for (const [key, entry] of fdo._sourceForPidAndName) {
+                    if (entry === source && typeof key === 'string' && key.startsWith(prefix)) {
+                        const next = key.charCodeAt(prefix.length);
+                        if (Number.isNaN(next) || next < 48 || next > 57)
+                            return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // Hides put.gd's own on-screen notification banner without destroying the
+    // notification, so every notice (including private-text prompts and errors
+    // with buttons) stays in GNOME's notification list. Never touches Do Not
+    // Disturb or another application's banner. Returns true only when an
+    // on-screen banner was actually dismissed.
+    _dismissOwnBanners(sender, ownIds = null) {
+        const tray = Main.messageTray;
+        if (!tray)
+            return false;
+        let cachedPid = -1;
+        const resolvePid = sender ? () => {
+            if (cachedPid >= 0)
+                return cachedPid;
+            try {
+                cachedPid = this._clientPid(sender) || 0;
+            } catch {
+                cachedPid = 0;
+            }
+            return cachedPid;
+        } : null;
+        // Acknowledge queued put.gd banners first so hiding the active one cannot
+        // immediately pop up another put.gd banner in _updateState().
+        if (Array.isArray(tray._notificationQueue) && tray._notificationQueue.length > 0) {
+            let changed = false;
+            for (const queued of tray._notificationQueue) {
+                if (this._isOwnNotification(queued, resolvePid, ownIds)) {
+                    queued.acknowledged = true;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                tray._notificationQueue = tray._notificationQueue.filter(n => !n.acknowledged);
+                tray.emit?.('queue-changed');
+            }
+        }
+        const active = tray._notification;
+        if (!active || !this._isOwnNotification(active, resolvePid, ownIds))
+            return false;
+        // State.HIDDEN === 0, State.HIDING === 3 in GNOME Shell's messageTray.js.
+        if (!tray._banner && !tray.visible && tray._notificationState === 0)
+            return false;
+        tray._updateNotificationTimeout?.(0);
+        if (tray._notificationState === 3) {
+            tray._bannerBin?.remove_all_transitions?.();
+        } else if (tray._banner && typeof tray._hideNotification === 'function') {
+            tray._pointerInNotification = false;
+            tray._hideNotification(false);
+        }
+        if (tray._banner && tray._notificationState === 3)
+            tray._bannerBin?.remove_all_transitions?.();
+        return true;
+    }
+
+    // Wait for one compositor paint so Shell.Screenshot reads the updated stage.
+    async _waitStagePaint(cancellable = null) {
+        if (!global.stage?.connect)
+            return;
+        await new Promise(resolve => {
+            let done = false;
+            let paintId = 0, timerId = 0, cancelId = 0;
+            const finish = () => {
+                if (done)
+                    return;
+                done = true;
+                if (paintId)
+                    global.stage.disconnect(paintId);
+                if (timerId)
+                    GLib.source_remove(timerId);
+                if (cancelId && cancellable?.disconnect)
+                    cancellable.disconnect(cancelId);
+                resolve();
+            };
+            paintId = global.stage.connect('after-paint', finish);
+            if (cancellable?.connect)
+                cancelId = cancellable.connect(finish);
+            timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
+                timerId = 0;
+                finish();
+                return GLib.SOURCE_REMOVE;
+            });
+            global.stage.queue_redraw?.();
+        });
+    }
+
+    // Wait for one compositor paint after hiding a visible banner so Shell.Screenshot
+    // captures the banner-free stage. Never called when no put.gd banner was on screen.
+    async _waitBannerGone(request) {
+        await this._waitStagePaint(request.cancellable);
+        this._alive(request);
+    }
+
+    // #4564: ask the resident to clear its recording frame and controls before reading
+    // pixels, waiting at most SCREEN_CLEAR_WAIT_MS so a screenshot never fails or stalls.
+    ScreenClearAsync([id], invocation) {
+        this._run(invocation, sender => {
+            check(typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id),
+                'bridge_protocol', str('gnome.bridge.request_id_stale'));
+            const request = this._requests.get(id);
+            // The answer can come after the capture went on without it, or ended.
+            if (request && request.sender === sender && request.screenClearResolve) {
+                const resolve = request.screenClearResolve;
+                request.screenClearResolve = null;
+                resolve();
+            }
+            return {};
+        });
+    }
+
+    async _waitScreenClear(request) {
+        await new Promise(resolve => {
+            let done = false;
+            let timerId = 0, cancelId = 0;
+            const finish = () => {
+                if (done)
+                    return;
+                done = true;
+                if (request.screenClearResolve === finish)
+                    request.screenClearResolve = null;
+                if (timerId)
+                    GLib.source_remove(timerId);
+                if (cancelId && request.cancellable?.disconnect)
+                    request.cancellable.disconnect(cancelId);
+                resolve();
+            };
+            request.screenClearResolve = finish;
+            if (request.cancellable?.connect)
+                cancelId = request.cancellable.connect(finish);
+            timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SCREEN_CLEAR_WAIT_MS, () => {
+                timerId = 0;
+                finish();
+                return GLib.SOURCE_REMOVE;
+            });
+            Gio.DBus.session.emit_signal(request.sender, PATH, IFACE, 'ScreenWanted',
+                new GLib.Variant('(s)', [request.id]));
+        });
+        this._alive(request);
+    }
+
+    _notifyScreenRead(request) {
+        if (!this._enabled || !request.sender)
+            return;
+        try {
+            Gio.DBus.session.emit_signal(request.sender, PATH, IFACE, 'ScreenRead',
+                new GLib.Variant('(s)', [request.id]));
+        } catch {
+            // Best-effort restore signal; the resident also restores when Acquire finishes.
+        }
+    }
+
     // A live region selection shows at the press, ahead of the resident's two
     // journal saves. It returns only geometry, which Acquire takes up once the
     // operation is durable; no pixels are read here. When it cannot start now,
@@ -1311,10 +2063,15 @@ export default class PutgdExtension extends Extension {
             const options = JSON.parse(json);
             check(options.outcome === undefined || (typeof options.outcome === 'string' && options.outcome.length <= 256),
                 'bridge_protocol', str('gnome.bridge.invalid_capture_outcome'));
+            check(options.ownNotificationIds === undefined || (Array.isArray(options.ownNotificationIds) &&
+                options.ownNotificationIds.length <= 64 &&
+                options.ownNotificationIds.every(n => Number.isSafeInteger(n) && n > 0 && n <= 0xffffffff)),
+            'bridge_protocol', str('gnome.bridge.invalid_resource_limits'));
             // A request that already failed, in _prepare for example, keeps its error
             // for Acquire to report; throwing here would drop it.
             if (request.error || !this._enabled || request.action !== 'region' || request.started || request.preview || this._selector)
                 return {version: 1, requestId: id, shown: false};
+            this._dismissOwnBanners(sender, options.ownNotificationIds);
             const selector = new RegionSelector(false, request.layout.map(m => ({x: m.logical[0], y: m.logical[1], width: m.logical[2], height: m.logical[3], density: m.density})), options.outcome ?? '', null, options.appearance ?? {});
             this._selector = request.selector = selector;
             request.stage = 'region-select';
@@ -1357,23 +2114,35 @@ export default class PutgdExtension extends Extension {
                 JSON.stringify(rectangle(request.window.get_frame_rect())) === JSON.stringify(request.frame),
             'capture_target', str('gnome.bridge.frozen_window_disappeared'));
             request.stage = 'window-texture';
-            const actorGeometry = [request.actor.x, request.actor.y, request.actor.width, request.actor.height];
             const head = request.layout[request.window.get_monitor()];
             check(head, 'display_changed', str('gnome.bridge.focused_window_no_monitor'));
-            const content = request.actor.paint_to_content(null);
-            let texture = content.get_texture();
-            // paint_to_content renders at the ceiled resource scale: on a 1.5x
-            // head that is the 2x backing grid (#1049). Resample it, as the
-            // stage does, onto the head's output grid, so a window saves the
-            // same pixels as a desktop capture of that head.
-            const resample = Math.abs(texture.get_width() / Math.ceil(request.actor.width) - head.density) > 1e-6;
-            const grid = resample ? RegionSelection.outputGrid(actorGeometry, head)
-                : {pixels: [texture.get_width(), texture.get_height()], logical: actorGeometry};
+            let texture, grid;
+            const snapshot = request.windowSnapshot;
+            request.windowSnapshot = null;
+            if (snapshot) {
+                grid = RegionSelection.outputGrid(this._unionGeometry(snapshot.map(layer => layer.geometry)), head);
+                const [width, height] = grid.pixels;
+                check(width > 0 && height > 0 && width * height <= limits.imagePixels && width * height * 4 <= limits.imageBytes,
+                    'input_excessive', str('gnome.bridge.frozen_window_exceeds_image_limits'));
+                texture = this._compositeActors(snapshot, head.density, grid);
+            } else {
+                const actorGeometry = [request.actor.x, request.actor.y, request.actor.width, request.actor.height];
+                const content = request.actor.paint_to_content(null);
+                texture = content.get_texture();
+                // paint_to_content renders at the ceiled resource scale: on a 1.5x
+                // head that is the 2x backing grid (#1049). Resample it, as the
+                // stage does, onto the head's output grid, so a window saves the
+                // same pixels as a desktop capture of that head.
+                const resample = Math.abs(texture.get_width() / Math.ceil(request.actor.width) - head.density) > 1e-6;
+                grid = resample ? RegionSelection.outputGrid(actorGeometry, head)
+                    : {pixels: [texture.get_width(), texture.get_height()], logical: actorGeometry};
+                const [width, height] = grid.pixels;
+                check(width > 0 && height > 0 && width * height <= limits.imagePixels && width * height * 4 <= limits.imageBytes,
+                    'input_excessive', str('gnome.bridge.frozen_window_exceeds_image_limits'));
+                if (resample)
+                    texture = this._resample(texture, actorGeometry, head.density, grid);
+            }
             const [width, height] = grid.pixels;
-            check(width > 0 && height > 0 && width * height <= limits.imagePixels && width * height * 4 <= limits.imageBytes,
-                'input_excessive', str('gnome.bridge.frozen_window_exceeds_image_limits'));
-            if (resample)
-                texture = this._resample(texture, actorGeometry, head.density, grid);
             const stream = Gio.MemoryOutputStream.new_resizable();
             request.stage = 'window-encode';
             await Shell.Screenshot.composite_to_stream(texture, 0, 0, width, height, 1, null, 0, 0, 1, stream);
@@ -1412,21 +2181,71 @@ export default class PutgdExtension extends Extension {
                     // Screenshot first (#629): read the whole stage before the
                     // selector opens, so open menus stay in the frame it shows.
                     if (limits.regionMode === 'screenshot_first') {
+                        if (this._dismissOwnBanners(request.sender, limits.ownNotificationIds))
+                            await this._waitBannerGone(request);
                         request.stage = 'region-freeze';
-                        const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
+                        const clear = limits.clearScreen === true;
+                        let content, scale;
+                        try {
+                            if (clear)
+                                await this._waitScreenClear(request);
+                            [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
+                        } finally {
+                            if (clear)
+                                this._notifyScreenRead(request);
+                        }
                         this._alive(request);
                         check(content && Number.isFinite(scale) && scale > 0, 'capture_failed', str('gnome.bridge.cannot_freeze_desktop'));
                         frozen = {content, scale, texture: content.get_texture()};
+                    } else {
+                        this._dismissOwnBanners(request.sender, limits.ownNotificationIds);
+                    }
+                    let sampler;
+                    if (limits.tool && limits.tool !== 'ruler') {
+                        const width = frozen.texture.get_width(), height = frozen.texture.get_height();
+                        check(width > 0 && height > 0, 'capture_failed', str('gnome.bridge.cannot_freeze_desktop'));
+                        check(width * height <= limits.imagePixels && width * height * 4 <= limits.imageBytes,
+                            'input_excessive', str('gnome.bridge.monitor_capture_exceeds_image_limits'));
+                        sampler = new FrozenPixelSampler(frozen.texture);
+                        try {
+                            const [gx, gy] = global.get_pointer();
+                            const inside = request.layout.some(({logical: [ox, oy, w, h]}) =>
+                                gx >= ox && gx < ox + w && gy >= oy && gy < oy + h);
+                            const [ox0, oy0, w0, h0] = request.layout[0].logical;
+                            const initPx = Math.max(0, Math.min(width - 1, Math.floor((inside ? gx : ox0 + w0 / 2) * frozen.scale)));
+                            const initPy = Math.max(0, Math.min(height - 1, Math.floor((inside ? gy : oy0 + h0 / 2) * frozen.scale)));
+                            const loaded = await sampler.load(initPx, initPy);
+                            this._alive(request);
+                            check(loaded, 'capture_failed', str('gnome.bridge.cannot_freeze_desktop'));
+                        } catch (error) {
+                            sampler.dispose();
+                            throw error;
+                        }
                     }
                     const selector = new RegionSelector(false, request.layout.map(m => ({x: m.logical[0], y: m.logical[1], width: m.logical[2], height: m.logical[3], density: frozen ? frozen.scale : m.density})), request.limits.outcome, frozen?.content ?? null, request.limits.appearance ?? {});
                     this._selector = request.selector = selector;
+                    if (limits.tool)
+                        selector._tool = new ScreenTool(selector, limits.tool, frozen.scale, sampler, request.layout);
                     request.stage = 'region-select';
-                    selected = await selector.selectAsync();
-                    request.selector = null;
-                    this._selector = null;
+                    try {
+                        selected = await selector.selectAsync();
+                    } finally {
+                        if (request.selector === selector)
+                            request.selector = null;
+                        if (this._selector === selector)
+                            this._selector = null;
+                    }
                     this._alive(request);
                 }
                 check(selected, 'cancelled', str('gnome.bridge.gnome_region_selection_cancelled'));
+                if (limits.tool) {
+                    check(JSON.stringify(await this._layout(request.cancellable)) === JSON.stringify(request.layout),
+                        'display_changed', str('gnome.bridge.display_layout_changed_during_capture'));
+                    this._alive(request);
+                    request.data = new Uint8Array(0);
+                    request.metadata = {version: 1, requestId: request.id, bytes: 0, reading: selected};
+                    return request.metadata;
+                }
                 selection = rectangle(selected);
                 // Area first, then the countdown, then the pixels (#1363). Screenshot
                 // first never counts down here: its delay ran before the freeze.
@@ -1453,36 +2272,92 @@ export default class PutgdExtension extends Extension {
                 'capture_geometry', str('gnome.bridge.remembered_region_lies_outside_desktop'));
             }
             // selectAsync removes its actors and modal grab before resolving.
-            // Live selection reads the desktop now; Screenshot first cuts each
-            // monitor from the frozen stage texture, with no second capture.
-            // One monitor and a repeat read only the monitors they lie on.
-            const whole = request.action !== 'monitor' && request.action !== 'repeat';
+            // Live selection reads only the aligned selected area on each
+            // overlapping monitor; Screenshot first cuts that same sub-rectangle
+            // from the frozen stage texture, with no second capture.
+            const targets = [];
+            let estimatedPixels = 0;
             for (const monitor of request.layout) {
-                const [x, y, width, height] = monitor.logical;
-                if (!whole && !overlaps(selection, monitor.logical))
+                if (!overlaps(selection, monitor.logical))
                     continue;
-                const density = frozen ? frozen.scale : monitor.density;
-                const estimated = Math.ceil(width * density) * Math.ceil(height * density);
-                check(estimated <= limits.imagePixels - pixelCount && estimated * 4 <= limits.imageBytes - pixelCount * 4,
-                    'input_excessive', str('gnome.bridge.monitor_capture_exceeds_image_limits'));
-                const stream = Gio.MemoryOutputStream.new_resizable();
-                request.stage = 'monitor-capture';
                 if (frozen) {
-                    const [left, top, w, h] = RegionSelection.textureArea([x, y, width, height], frozen.scale,
+                    const [baseLeft, baseTop, fullW, fullH] = RegionSelection.textureArea(monitor.logical, frozen.scale,
                         frozen.texture.get_width(), frozen.texture.get_height());
-                    check(w > 0 && h > 0, 'display_changed', str('gnome.bridge.frozen_desktop_does_not_cover'));
-                    await Shell.Screenshot.composite_to_stream(frozen.texture, left, top, w, h, frozen.scale, null, 0, 0, 1, stream);
+                    check(fullW > 0 && fullH > 0, 'display_changed', str('gnome.bridge.frozen_desktop_does_not_cover'));
+                    const area = RegionSelection.captureArea(selection, monitor.logical, fullW, fullH);
+                    if (!area)
+                        continue;
+                    const [pxOffset, pyOffset, pxWidth, pxHeight] = area.pixels;
+                    check(pxWidth > 0 && pxHeight > 0, 'display_changed', str('gnome.bridge.frozen_desktop_does_not_cover'));
+                    const estimated = pxWidth * pxHeight;
+                    check(estimated <= limits.imagePixels - estimatedPixels && estimated * 4 <= limits.imageBytes - estimatedPixels * 4,
+                        'input_excessive', str('gnome.bridge.monitor_capture_exceeds_image_limits'));
+                    estimatedPixels += estimated;
+                    targets.push({monitor, logical: area.logical,
+                        textureRect: [baseLeft + pxOffset, baseTop + pyOffset, pxWidth, pxHeight]});
                 } else {
-                    await new Shell.Screenshot().screenshot_area(x, y, width, height, stream);
+                    const [fullW, fullH] = this._monitorCaptureSize(monitor.logical, monitor.density);
+                    const area = RegionSelection.captureArea(selection, monitor.logical, fullW, fullH);
+                    if (!area)
+                        continue;
+                    const estimated = area.pixels[2] > 0 && area.pixels[3] > 0
+                        ? area.pixels[2] * area.pixels[3]
+                        : Math.ceil(area.logical[2] * monitor.density) * Math.ceil(area.logical[3] * monitor.density);
+                    check(estimated <= limits.imagePixels - estimatedPixels && estimated * 4 <= limits.imageBytes - estimatedPixels * 4,
+                        'input_excessive', str('gnome.bridge.monitor_capture_exceeds_image_limits'));
+                    estimatedPixels += estimated;
+                    targets.push({monitor, logical: area.logical});
                 }
-                this._alive(request);
-                const data = bytesOf(stream);
+            }
+            check(targets.length > 0, 'capture_geometry', str('gnome.bridge.no_enabled_monitor'));
+            if (!frozen && this._dismissOwnBanners(request.sender, limits.ownNotificationIds))
+                await this._waitBannerGone(request);
+            request.stage = 'monitor-capture';
+            const clear = !frozen && limits.clearScreen === true;
+            const jobs = [];
+            let settled;
+            try {
+                if (clear)
+                    await this._waitScreenClear(request);
+                for (let i = 0; i < targets.length; i++) {
+                    // On multi-monitor captures, yield once between synchronous GPU
+                    // grabs so the Shell main thread never blocks longer than one
+                    // monitor while earlier monitors already PNG-encode off-thread.
+                    if (i > 0) {
+                        await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                            resolve();
+                            return GLib.SOURCE_REMOVE;
+                        }));
+                        this._alive(request);
+                    }
+                    const target = targets[i];
+                    const stream = Gio.MemoryOutputStream.new_resizable();
+                    const task = frozen
+                        ? Shell.Screenshot.composite_to_stream(frozen.texture, target.textureRect[0], target.textureRect[1],
+                            target.textureRect[2], target.textureRect[3], frozen.scale, null, 0, 0, 1, stream)
+                        : new Shell.Screenshot().screenshot_area(target.logical[0], target.logical[1],
+                            target.logical[2], target.logical[3], stream);
+                    task.catch(() => {});
+                    jobs.push({...target, stream, task});
+                }
+                settled = await Promise.allSettled(jobs.map(job => job.task));
+            } finally {
+                if (clear)
+                    this._notifyScreenRead(request);
+            }
+            this._alive(request);
+            for (const outcome of settled) {
+                if (outcome.status === 'rejected')
+                    throw outcome.reason;
+            }
+            for (const job of jobs) {
+                const data = bytesOf(job.stream);
                 const [pixelWidth, pixelHeight] = this._pngSize(data);
                 pixelCount += pixelWidth * pixelHeight;
                 check(pixelCount <= limits.imagePixels && pixelCount * 4 <= limits.imageBytes && data.length <= limits.imageBytes - total,
                     'input_excessive', str('gnome.bridge.monitor_frames_exceed_image_limits'));
-                frames.push({...monitor, native: [0, 0, pixelWidth, pixelHeight], density: pixelWidth / width,
-                    offset: total, length: data.length});
+                frames.push({...job.monitor, logical: job.logical, native: [0, 0, pixelWidth, pixelHeight],
+                    density: pixelWidth / job.logical[2], offset: total, length: data.length});
                 total += data.length;
                 parts.push(data);
             }
@@ -1505,10 +2380,98 @@ export default class PutgdExtension extends Extension {
         return request.metadata;
     }
 
-    // Draws a window snapshot (paint_to_content covers the actor's whole-pixel
-    // logical bounds) onto the output grid with linear filtering, the way the
-    // stage draws a window buffer whose scale differs from its head's.
-    _resample(texture, [x, y, width, height], density, {pixels: [pixelWidth, pixelHeight], logical: [gx, gy]}) {
+    // Wayland xdg_popup surfaces (menus, popovers, submenus, tooltips) and
+    // XWayland override-redirect menus/tooltips live in their own MetaWindowActors
+    // (#3762). Follow the transient chain through popup types only so separate
+    // dialogs, notifications, other apps and put.gd's own windows stay excluded.
+    _isPopupWindowType(window) {
+        const types = Meta.WindowType;
+        if (!types || typeof window?.get_window_type !== 'function')
+            return false;
+        const type = window.get_window_type();
+        return type === types.DROPDOWN_MENU || type === types.POPUP_MENU ||
+            type === types.MENU || type === types.TOOLTIP || type === types.COMBO;
+    }
+
+    _isWindowPopup(candidate, rootWindow) {
+        if (!candidate || candidate === rootWindow || !this._isPopupWindowType(candidate))
+            return false;
+        if (candidate.minimized || (typeof candidate.is_hidden === 'function' && candidate.is_hidden()))
+            return false;
+        let current = candidate;
+        const seen = new Set([current]);
+        for (let depth = 0; depth < 16; depth++) {
+            const parent = typeof current.get_transient_for === 'function' ? current.get_transient_for() : null;
+            if (!parent)
+                break;
+            if (parent === rootWindow)
+                return true;
+            if (seen.has(parent) || !this._isPopupWindowType(parent))
+                return false;
+            seen.add(parent);
+            current = parent;
+        }
+        // XWayland override-redirect menus and tooltips do not always set
+        // WM_TRANSIENT_FOR; match only explicit X11 popup types owned by the
+        // captured X11 window's process.
+        if (current === candidate &&
+            typeof candidate.is_override_redirect === 'function' && candidate.is_override_redirect() &&
+            (!Meta.WindowClientType || (typeof candidate.get_client_type === 'function' &&
+                candidate.get_client_type() === Meta.WindowClientType.X11 &&
+                typeof rootWindow.get_client_type === 'function' &&
+                rootWindow.get_client_type() === Meta.WindowClientType.X11))) {
+            const rootPid = rootWindow.get_pid();
+            if (rootPid > 0 && candidate.get_pid() === rootPid)
+                return true;
+        }
+        return false;
+    }
+
+    _windowPopups(rootWindow, sender) {
+        const actors = global.get_window_actors?.() ?? [];
+        const popups = [];
+        for (const actor of actors) {
+            if (!actor || actor.is_destroyed?.() || actor.visible === false || actor.mapped === false || actor.opacity === 0)
+                continue;
+            if (!(Number.isFinite(actor.x) && Number.isFinite(actor.y) &&
+                Number.isFinite(actor.width) && Number.isFinite(actor.height) &&
+                actor.width > 0 && actor.height > 0))
+                continue;
+            const window = actor.meta_window;
+            if (!this._isWindowPopup(window, rootWindow) || this._residentWindow(window, sender))
+                continue;
+            popups.push(actor);
+        }
+        return popups;
+    }
+
+    _snapshotWindowActors(parentActor, popupActors) {
+        const snap = actor => {
+            const content = actor.paint_to_content(null);
+            const texture = content?.get_texture();
+            if (!texture || texture.get_width() <= 0 || texture.get_height() <= 0)
+                return null;
+            return {content, texture, geometry: [actor.x, actor.y, actor.width, actor.height]};
+        };
+        const parent = snap(parentActor);
+        if (!parent)
+            return null;
+        const popups = popupActors.map(snap).filter(Boolean);
+        return popups.length > 0 ? [parent, ...popups] : null;
+    }
+
+    _unionGeometry(geometries) {
+        const minX = Math.min(...geometries.map(g => Math.floor(g[0])));
+        const minY = Math.min(...geometries.map(g => Math.floor(g[1])));
+        const maxX = Math.max(...geometries.map(g => Math.floor(g[0]) + Math.ceil(g[2])));
+        const maxY = Math.max(...geometries.map(g => Math.floor(g[1]) + Math.ceil(g[3])));
+        return [minX, minY, maxX - minX, maxY - minY];
+    }
+
+    // Draws window snapshots (paint_to_content covers each actor's whole-pixel
+    // logical bounds) onto one transparent output grid with linear filtering,
+    // the way the stage draws window buffers onto a head.
+    _compositeActors(layers, density, {pixels: [pixelWidth, pixelHeight], logical: [gx, gy]}) {
         const context = global.stage.context.get_backend().get_cogl_context();
         const target = Cogl.Texture2D.new_with_size(context, pixelWidth, pixelHeight);
         check(target, 'capture_failed', str('gnome.bridge.cannot_allocate_window_texture'));
@@ -1521,15 +2484,30 @@ export default class PutgdExtension extends Extension {
         }
         framebuffer.clear4f(Cogl.BufferBit.COLOR, 0, 0, 0, 0);
         framebuffer.orthographic(0, 0, pixelWidth, pixelHeight, 0, 1);
-        const pipeline = Cogl.Pipeline.new(context);
-        pipeline.set_layer_texture(0, texture);
-        pipeline.set_layer_filters(0, Cogl.PipelineFilter.LINEAR, Cogl.PipelineFilter.LINEAR);
-        pipeline.set_layer_wrap_mode(0, Cogl.PipelineWrapMode.CLAMP_TO_EDGE);
-        const left = (Math.floor(x) - gx) * density, top = (Math.floor(y) - gy) * density;
-        framebuffer.draw_textured_rectangle(pipeline, left, top,
-            left + Math.ceil(width) * density, top + Math.ceil(height) * density, 0, 0, 1, 1);
+        for (const {texture, geometry: [x, y, width, height]} of layers) {
+            const pipeline = Cogl.Pipeline.new(context);
+            pipeline.set_layer_texture(0, texture);
+            pipeline.set_layer_filters(0, Cogl.PipelineFilter.LINEAR, Cogl.PipelineFilter.LINEAR);
+            pipeline.set_layer_wrap_mode(0, Cogl.PipelineWrapMode.CLAMP_TO_EDGE);
+            const left = (Math.floor(x) - gx) * density, top = (Math.floor(y) - gy) * density;
+            framebuffer.draw_textured_rectangle(pipeline, left, top,
+                left + Math.ceil(width) * density, top + Math.ceil(height) * density, 0, 0, 1, 1);
+        }
         framebuffer.finish();
         return target;
+    }
+
+    _resample(texture, geometry, density, grid) {
+        return this._compositeActors([{texture, geometry}], density, grid);
+    }
+
+    _monitorCaptureSize([x, y, width, height], density) {
+        if (global.stage?.get_capture_final_size) {
+            const [ok, fullW, fullH] = global.stage.get_capture_final_size(new Mtk.Rectangle({x, y, width, height}));
+            if (ok && fullW > 0 && fullH > 0)
+                return [fullW, fullH];
+        }
+        return [Math.round(width * density), Math.round(height * density)];
     }
 
     _pngSize(data) {
@@ -1761,21 +2739,25 @@ export default class PutgdExtension extends Extension {
             }
             if (!bar.live)
                 return none;
-            const frame = window.get_frame_rect();
             const areas = Main.layoutManager.monitors.map((_monitor, index) => rectangle(Main.layoutManager.getWorkAreaForMonitor(index)));
             // A later state of the same frame keeps the first decision, so a bar
             // that had to sit inside stays in the corner as its handle.
             const earlier = followed?.rect.every((v, i) => v === rect[i]) ? followed : null;
-            const target = barPlacement(rect, [frame.width, frame.height], areas, earlier ? earlier.outside : true);
+            // The helper can resize its bar during the waits below, so its place follows from its size now (#2965).
+            const place = () => {
+                const frame = window.get_frame_rect();
+                return followedPlacement(earlier, rect, [frame.width, frame.height], areas);
+            };
+            let target = place(), actual = null;
             if (!window.is_above())
                 window.make_above();
-            let actual = null;
             for (let attempt = 0; attempt < 5; attempt++) {
                 window.move_frame(true, target.rect[0], target.rect[1]);
                 await pause(100);
                 current();
                 if (!bar.live)
                     return none;
+                target = place();
                 actual = rectangle(window.get_frame_rect());
                 if (actual[0] === target.rect[0] && actual[1] === target.rect[1])
                     break;
@@ -1796,19 +2778,36 @@ export default class PutgdExtension extends Extension {
             this._unfollowRecordingBar();
             const follow = this._barFollow = {bar};
             bar.connect('size-changed', () => this._replaceRecordingBar());
+            follow.grab = global.display.connect('grab-op-end', (_display, window) => this._recordingBarDropped(follow, window));
             bar.onGone = () => {
-                if (this._barFollow === follow) {
-                    this._unfollowFocus(follow);
-                    this._barFollow = null;
-                }
+                if (this._barFollow !== follow)
+                    return;
+                this._unfollowFocus(follow);
+                this._recordingFrame?.moveBar(null);
+                // put.gd can hide its bar and show it again. That opens a new window, which Mutter
+                // puts in the middle of the screen, on the recorded area (#2896). `map` comes
+                // before the window is first painted, so it is only ever seen in its place.
+                follow.map = global.window_manager.connect('map', (_wm, actor) => this._recordingBarBack(follow, actor.meta_window));
             };
         }
-        Object.assign(this._barFollow, {rect, outside});
+        if (!this._barFollow.rect?.every((v, i) => v === rect[i]))
+            this._barFollow.spot = null;
+        Object.assign(this._barFollow, {rect, outside, scroll});
         if (scroll && !this._barFollow.focus) {
             const follow = this._barFollow;
             follow.focus = global.display.connect('notify::focus-window', () => this._giveFocusBack(follow));
             this._giveFocusBack(follow);
         }
+    }
+
+    _recordingBarBack(follow, window) {
+        if (this._barFollow !== follow || window.get_title() !== follow.bar.title || window.get_pid() !== follow.bar.pid)
+            return;
+        this._followRecordingBar(new BarWindow(window), follow.rect, follow.outside, follow.scroll);
+        this._barFollow.spot = follow.spot;
+        if (!window.is_above())
+            window.make_above();
+        this._replaceRecordingBar();
     }
 
     // A scroll capture's bar never keeps the keyboard focus (#1515's
@@ -1843,14 +2842,30 @@ export default class PutgdExtension extends Extension {
         follow.focus = follow.focusWait = 0;
     }
 
+    _followedTarget(follow, frame) {
+        const areas = Main.layoutManager.monitors.map((_monitor, index) => rectangle(Main.layoutManager.getWorkAreaForMonitor(index)));
+        return followedPlacement(follow, follow.rect, [frame.width, frame.height], areas);
+    }
+
+    // Someone moved the bar (Super and drag, or the keyboard): that is its place from now on.
+    _recordingBarDropped(follow, window) {
+        if (this._barFollow !== follow || !follow.bar.live || window !== follow.bar.window)
+            return;
+        const frame = window.get_frame_rect();
+        const [x, y] = this._followedTarget(follow, frame).rect;
+        if (frame.x === x && frame.y === y)
+            return;
+        follow.spot = rectangle(frame);
+        this._replaceRecordingBar();
+    }
+
     _replaceRecordingBar() {
         const follow = this._barFollow;
         if (!follow || !follow.bar.live || !this._enabled)
             return;
         const window = follow.bar.window;
         const frame = window.get_frame_rect();
-        const areas = Main.layoutManager.monitors.map((_monitor, index) => rectangle(Main.layoutManager.getWorkAreaForMonitor(index)));
-        const target = barPlacement(follow.rect, [frame.width, frame.height], areas, follow.outside);
+        const target = this._followedTarget(follow, frame);
         if (frame.x !== target.rect[0] || frame.y !== target.rect[1])
             window.move_frame(true, target.rect[0], target.rect[1]);
         this._recordingFrame?.moveBar(target.rect);
@@ -1859,6 +2874,10 @@ export default class PutgdExtension extends Extension {
     _unfollowRecordingBar() {
         if (this._barFollow)
             this._unfollowFocus(this._barFollow);
+        if (this._barFollow?.map)
+            global.window_manager.disconnect(this._barFollow.map);
+        if (this._barFollow?.grab)
+            global.display.disconnect(this._barFollow.grab);
         this._barFollow?.bar.release();
         this._barFollow = null;
     }
@@ -1885,6 +2904,7 @@ export default class PutgdExtension extends Extension {
             }, scroll);  // `beat` comes only with a scroll capture's frame (GnomeAdapter)
             check(this._enabled && !Main.sessionMode.isLocked, 'helper_unavailable', str('gnome.bridge.gnome_user_session_unavailable'));
             this._recordingFrame ??= new RecordingFrame();
+            this._recordingFrame._cleared = !!this._frameCleared;
             this._recordingFrame.show(rect, frame.kind, !scroll || frame.state !== 'ready', bar.placed ? bar.rect : null, scroll);
             return {version: 1, bar};
         });
@@ -2036,6 +3056,29 @@ export default class PutgdExtension extends Extension {
         clicks.windows.clear();
     }
 
+    SetRecordingFrameClearAsync([clear], invocation) {
+        this._run(invocation, async () => {
+            check(typeof clear === 'boolean', 'bridge_protocol', str('gnome.bridge.invalid_recording_frame'));
+            if (this._frameClearTimer) {
+                GLib.source_remove(this._frameClearTimer);
+                this._frameClearTimer = 0;
+            }
+            this._frameCleared = clear;
+            if (clear) {
+                this._frameClearTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FRAME_CLEAR_LIMIT_MS, () => {
+                    this._frameClearTimer = 0;
+                    this._frameCleared = false;
+                    this._recordingFrame?.setCleared(false);
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+            const changed = this._recordingFrame?.setCleared(clear) ?? false;
+            if (clear && changed)
+                await this._waitStagePaint();
+            return {clear};
+        });
+    }
+
     HideRecordingFrameAsync(_args, invocation) {
         this._run(invocation, () => {
             this._hideRecordingFrame();
@@ -2045,6 +3088,11 @@ export default class PutgdExtension extends Extension {
 
     _hideRecordingFrame() {
         this._frameEpoch = (this._frameEpoch ?? 0) + 1;
+        this._frameCleared = false;
+        if (this._frameClearTimer) {
+            GLib.source_remove(this._frameClearTimer);
+            this._frameClearTimer = 0;
+        }
         this._unfollowRecordingBar();
         this._recordingFrame?.destroy();
         this._recordingFrame = null;
@@ -2077,9 +3125,11 @@ export default class PutgdExtension extends Extension {
                         status.error = 'shortcut_conflict';
                     } else {
                         this._bindings.set(id, action);
-                        // POPUP too: a Shell menu that is open, such as the tray
-                        // menu, must not swallow a capture shortcut (#341).
-                        Main.wm.allowKeybinding(Meta.external_binding_name_for_action(id), Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP);
+                        // POPUP and OVERVIEW too: an open Shell menu (such as
+                        // the tray menu, #341) or the Activities overview
+                        // (#3765) must not swallow a capture shortcut.
+                        Main.wm.allowKeybinding(Meta.external_binding_name_for_action(id),
+                            Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP | Shell.ActionMode.OVERVIEW);
                         status.bound = true;
                         status.actual = status.requested;
                     }

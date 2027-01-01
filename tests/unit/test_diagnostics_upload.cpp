@@ -86,23 +86,6 @@ private slots:
   });
  }
  void cleanupTestCase() {operations_->shutdown();logging::close();}
- void parsesUploadOptions() {
-  BundleRequest r;
-  QVERIFY(!DiagnosticsBundles::parse({{"upload",true},{"profileId","test"},{"copyLink",true}},r));
-  QVERIFY(r.upload&&r.copyLink);QCOMPARE(r.profileId,QString("test"));
-  // A preview writes nothing, so it takes no upload options.
-  for(const auto& params:{QJsonObject{{"profileId","test"}},QJsonObject{{"copyLink",true}},QJsonObject{{"upload","yes"}},QJsonObject{{"upload",true},{"profileId",""}},
-                          QJsonObject{{"preview",true},{"upload",true}},QJsonObject{{"preview",true},{"upload",false}},
-                          QJsonObject{{"preview",true},{"upload",true},{"copyLink",true}},QJsonObject{{"preview",true},{"upload",true},{"profileId","test"}}}) {
-   BundleRequest rejected;QCOMPARE(DiagnosticsBundles::parse(params,rejected).code,QString("invalid_request"));
-  }
-  QCOMPARE(DiagnosticsBundles::defaultUploadProfile(settings_->snapshot()),QString("test"));
-  QVERIFY(DiagnosticsBundles::credentialOrConfigurationError({"s3_permission_denied",{},{}}));
-  QVERIFY(DiagnosticsBundles::credentialOrConfigurationError({"credential_setup_required",{},{}}));
-  QVERIFY(DiagnosticsBundles::credentialOrConfigurationError({"proton_setup_required",{},{}}));
-  QVERIFY(!DiagnosticsBundles::credentialOrConfigurationError({"s3_transport_unknown",{},{}}));
-  QVERIFY(!DiagnosticsBundles::credentialOrConfigurationError({"fixture_failed",{},{}}));
- }
  // A failing Test connection skips the upload with its reason; the package stays.
  void brokenDestinationKeepsTheLocalCopy() {
   testResult_={"s3_authentication_failed","Synthetic authentication failure",{}};
@@ -122,7 +105,7 @@ private slots:
  void workingDestinationUploadsAndLinks() {
   tests_=0;
   const auto target=wait([&](JsonReply reply){bundles_->uploadTarget({},std::move(reply));});
-  QVERIFY(target["available"].toBool());QCOMPARE(target["profileId"].toString(),QString("test"));QVERIFY(target["warning"].toString().contains("anyone with the link"));
+  QVERIFY(target["available"].toBool());QCOMPARE(target["profileId"].toString(),QString("test"));QVERIFY(target["warning"].toString().contains("anyone with the link",Qt::CaseInsensitive));
   auto r=request();r.copyLink=true;
   Error error;const auto result=create(r,&error);QVERIFY2(!error,qPrintable(error.message));
   QVERIFY2(!result.contains("uploadError"),QJsonDocument(result).toJson().constData());

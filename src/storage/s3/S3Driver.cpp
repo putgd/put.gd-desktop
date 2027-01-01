@@ -1255,8 +1255,9 @@ struct NetworkS3Driver::State {
         effective["endpoint"] = endpointText;
         const QUrl endpointUrl(endpointText);
         if (s3CloudflareR2Endpoint(effective["endpoint"].toString())) effective["region"] = QStringLiteral("auto");
-        const auto key = QJsonDocument(effective).toJson(QJsonDocument::Compact) + QByteArray::number(credential->generation);
-        if (clients.contains(key)) return clients[key];
+        const bool ephemeral = (credential->generation & ephemeralCredentialGenerationBit) != 0;
+        const auto key = ephemeral ? QByteArray{} : (QJsonDocument(effective).toJson(QJsonDocument::Compact) + QByteArray::number(credential->generation));
+        if (!ephemeral && clients.contains(key)) return clients[key];
         // Validation and credential lookup above are Qt-only. Initialize before
         // client configuration touches SDK endpoint, crypto and HTTP globals.
         SdkRuntime::ensureInitialized();
@@ -1282,8 +1283,10 @@ struct NetworkS3Driver::State {
         config.payloadSigningPolicy = Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Always;
         config.checksumConfig.requestChecksumCalculation = Aws::Client::RequestChecksumCalculation::WHEN_REQUIRED;
         auto value = std::make_shared<Client>(Aws::Auth::AWSCredentials(aws(credential->accessKey), aws(credential->secretKey), aws(credential->sessionToken)), nullptr, config);
-        if (clients.size() >= 8) clients.erase(clients.begin());
-        clients.insert(key, value);
+        if (!ephemeral) {
+            if (clients.size() >= 8) clients.erase(clients.begin());
+            clients.insert(key, value);
+        }
         return value;
     }
 };
@@ -1540,7 +1543,9 @@ void NetworkS3Driver::upload(const UploadRequest& request, std::function<void(Up
         if (synthetic) once.emplace();
         const auto outcome = client->PutObject(put);
         once.reset();
-        report("finalizing", transferred);
+        // Finalizing shows as a full tray icon, so only a file that was sent whole gets there:
+        // never one whose request Cancel cut or that broke off on the way (#4445).
+        if (!cut && transferred == request.artifact.bytes) report("finalizing", transferred);
         if (outcome.IsSuccess()) {
             if (!conditional) state_->refused.add(request.destination, RefusedConditions::Put, header);
             reply({"uploaded", receipt(request.destination, key, request.publicationId, request.artifact.sha256, request.artifact.bytes,
@@ -1678,7 +1683,6 @@ void NetworkS3Driver::remove(const DeleteRequest& request, DurableCheckpoint sav
         // A marker has no publication metadata. A missing current object cannot
         // attribute its marker to this operation rather than an external delete.
         // Retain the exact intent and never issue another marker-creating DELETE.
-        head(*client, destination, key);
         finish("unknown", {"delete_unknown", putgd::strings::storage::s3_driver::s3_may_have_added_a(), {}});
         return;
     }

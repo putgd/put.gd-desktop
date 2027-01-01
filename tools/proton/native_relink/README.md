@@ -6,7 +6,10 @@ a checkout of `fe463abedd8f3ab5e7d9b799ce71a00f7cdca199`, the last commit whose
 `../notices/SOURCES.json`, `../runtime-lock.json` and helper overlay describe
 Bun 1.4.4.
 
-Run on d69 or another authorized builder, using a new private directory. This
+Use a private Kubernetes build job. The earlier Docker commands below
+document the build inputs. Do not mount a host socket or run them on a node.
+Check [workload support](https://github.com/putgd/lab/blob/main/docs/workloads.md) and report a gap
+if a required step cannot run in a container. This
 adapts the published 1.4.2 supplement to the current source packet. The original
 sealed packets and historical receipts remain unchanged. No account, keychain,
 Proton session, user payload, host directory mount or Docker socket enters the
@@ -29,9 +32,12 @@ python3 tools/proton/native_relink/prepare.py \
 before creating its output. The stage contains the current Bun/helper source
 packets, the unchanged historical supplement's portable fixtures, and these
 current build/marker/proof scripts. The image installs version-pinned LLVM
-23.1.5 distro packages and four checksum-pinned Rust nightly 2026-09-15
+23.1.8 packages from apt.llvm.org and four checksum-pinned Rust nightly 2026-09-15
 components inside the disposable environment. No host compiler is installed.
-LLVM 23.1.5 satisfies upstream's 23.1.x toolchain range. Supporting distro
+LLVM 23.1.8 satisfies upstream's 23.1.x toolchain range. apt.llvm.org drops older
+builds of a series, so a later replay can find the pinned one gone (23.1.5 was,
+on 2027-01-01): pin the 23.1.x build it serves then, and say so in
+the receipt. Supporting distro
 packages are recorded; this is not a hermetic distro snapshot.
 Upstream probes an optional `bun-ninja` download. In the network-disabled
 container that probe fails and the build uses distro Ninja; preserve that log
@@ -99,6 +105,30 @@ source markers. Its exact source commit is the pinned Bun 1.4.4 commit; this
 proof does not substitute that marked native executable for the production Bun.
 
 
+## Bun 1.4.5 run for helper 47e0c9c7 (#3982)
+
+On 2027-01-01 the recipe ran for helper `47e0c9c7` (#3982's upload limits) in one
+private Kubernetes pod on lab69 with 4 CPUs and 12 GiB of memory. The pod used the
+Dockerfile's base image and ran the Dockerfile's steps in place. The build and the
+proof then ran as uid 1000, without capabilities, in a network namespace that had
+only loopback. The transport was downloaded again from the release's public URLs,
+and both parts, the combined archive and all six packets matched
+`../notices/SOURCES.json`.
+
+Two things differ from the earlier runs. LLVM is 23.1.8, because apt.llvm.org no
+longer serves 23.1.5. And the build was resumed once: `npm ci` for
+`src/node-fallbacks` hung for 46 minutes with every package present. The cause is
+not known. That process was ended, the same step passed alone in under 3 seconds,
+and `resume_build.py` built the rest in the same tree. If a build's log stands
+still and no compiler runs, look for a waiting `npm ci` first.
+
+The marker patch matches the earlier runs byte for byte. The relinked helper calls
+both native markers and compiles and runs TinyCC code. The run passed 114 helper
+tests (1,038 assertions), 12 compiled stdio cases, 3 session cases, the
+1,048,337-byte stdout drain and the modified Argon/OpenPGP fixture. See
+[the receipt](evidence/native-proof-47e0c9c7.json) and
+[retention.json](evidence/retention.json) for what is kept.
+
 ## Bun 1.4.5 run for helper 51b50c9c (#2459)
 
 On 2026-12-08 the run below was repeated for helper `51b50c9c` (#2459's reads
@@ -114,8 +144,8 @@ helper relinked from the current overlay calls both native markers and compiles
 and runs TinyCC code. The run passed 104 helper tests (963 assertions), 12
 compiled stdio cases, 3 session cases, the 1,048,337-byte stdout drain and the
 modified Argon/OpenPGP fixture. See [the receipt](evidence/native-proof-51b50c9c.json).
-Its archive is kept on aurora, and the superseded 148d4c62 archive is retired
-(#1504); see [retention.json](evidence/retention.json).
+Its archive is superseded by the 47e0c9c7 run, and the 148d4c62 archive is
+retired (#1504); see [retention.json](evidence/retention.json).
 
 ## Bun 1.4.5 run for helper 148d4c62 (#592, #2378)
 
@@ -202,7 +232,7 @@ From 2026-12-08 the application keeps a session's Proton helper for 90 seconds
 after the last Proton action (`ProtonProvider::KeptHelperMs`, see "the session"
 in [../README.md](../README.md)). A P6 idle window that begins inside that time
 sees a second process and fails its one-process and no-helper gates although
-nothing is wrong. On every host, after the last Proton case and the normal UI
+nothing is wrong. In each authorized desktop job, after the last Proton case and the normal UI
 exit and before the 180-second settle, run the wait as its own step against
 the same resident:
 
@@ -228,22 +258,32 @@ evidence and `evidence/p6/replay.py` stay as they are, as do the windows' gates
 (one process, no helper, 40 MiB RSS and PSS, CPU below 0.5% of one core, no
 swap, at least 300 seconds).
 
-Before taking the quiet lease for the wait, the settle and the windows, check
-that the one-minute load is below 1, that no compiler, build tool or test
-runner (`cc1plus`, `clang`, `gcc`, `rustc`, `cmake`, `ninja`, `ctest`) is running
-and that no put.gd process other than the resident is there (the evidence
-record's `drivers/pre_quiet.py`). Wait for that, checking again every 30
-seconds for up to 6 minutes, with the resident left running: put.gd's own
-just-finished functional run keeps the load above 1 for about a minute. A lease
-stops only work that starts after it, not a build already running.
+Use an otherwise idle worker throughout the wait, settle and measurement.
+Check [lab workload limits](https://github.com/putgd/lab/blob/main/docs/workloads.md) and retain
+evidence of any contention. If isolation cannot be verified, mark timing
+unverified. Never stop competing processes.
 
 The P6 drivers of record are not in this repository: #2025's
 `drivers/proton_accept.py` and `drivers/idle.py` (evidence record
 `2026-11-25-proton-helper-7fc568ce`), whose method #2322 and #2378 reused;
 #2459's copies, with the changes below, are in the evidence record
-`2026-12-08-proton-helper-51b50c9c`. Two of their checks assume the helper ends
-with its operation and need this change before they run against a build that
-keeps helpers:
+`2026-12-08-proton-helper-51b50c9c`. The smaller run for `47e0c9c7` used its own
+scripts, which are in the record `2027-01-01-proton-helper-47e0c9c7`. What it
+showed for any driver:
+
+- Don't take HTTP 200 as proof that a link works. Proton's share page answers 200 even
+  for a link that never existed. Open the link in a browser profile without an account
+  and read the page, or download the file and compare it. After a revoke, the page must
+  say that the link is gone. The scripts in that record leave gaps here: also check that
+  the file's name is absent after the revoke, and that the password page is the link's
+  own and not a sign-in page.
+- Check that the window exited normally (`code` 0) before the idle windows, and count
+  the helpers after the editor upload. The scripts in that record do neither.
+- On a desktop that logs in automatically the keychain can be locked. Unlock it before
+  the sign-in, because put.gd can't reach the saved login otherwise.
+
+Two checks of the older drivers assume the helper ends with its operation and need
+this change before they run against a build that keeps helpers:
 
 - `proton_accept.py` passes an upload case only when `helpers_gone(15)` finds
   no `putgd-proton-runtime` process within 15 seconds of the operation's end.
@@ -266,9 +306,11 @@ keeps helpers:
 ## Historical desktop/resource acceptance (helper 9fd4d72f)
 
 This section and its receipt describe an earlier helper, not the current helper
-`51b50c9c`. The current desktop/resource and package acceptance (P6) for `51b50c9c`
-is [desktop-resource-51b50c9c.json](evidence/desktop-resource-51b50c9c.json) (#2459),
-bound in `../notices/SOURCES.json`. The P6 receipts of helper `148d4c62`
+`47e0c9c7`. The current desktop/resource and package acceptance (P6) is
+[desktop-resource-47e0c9c7.json](evidence/desktop-resource-47e0c9c7.json) (#3310),
+bound in `../notices/SOURCES.json`. The P6 receipts of helper `51b50c9c`
+([desktop-resource-51b50c9c.json](evidence/desktop-resource-51b50c9c.json), #2459),
+helper `148d4c62`
 ([desktop-resource-148d4c62.json](evidence/desktop-resource-148d4c62.json), #592,
 #2378) and earlier helpers are history.
 

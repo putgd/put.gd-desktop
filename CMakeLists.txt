@@ -37,7 +37,7 @@ include(GNUInstallDirs)
 include(cmake/BuildVersion.cmake)
 include(cmake/Dependencies.cmake)
 set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTOUIC ON)
+set(CMAKE_AUTOUIC OFF)
 set(CMAKE_AUTORCC ON)
 
 # The build, in order: each file below uses the targets and variables of the ones before it.
@@ -59,6 +59,8 @@ include(cmake/Platform.cmake)
 include(cmake/Ui.cmake)
 # The product executables and their install rules, apart from the helpers with their own file.
 include(cmake/Executables.cmake)
+# putgd_add_test_parts, which runs one long test program as several tests.
+include(cmake/TestParts.cmake)
 # The putgd-record helper and the tests built from its sources.
 include(cmake/Recording.cmake)
 # The putgd-ocr text recognition helper.
@@ -114,9 +116,9 @@ if(BUILD_TESTING)
   include(cmake/TestsRecordingService.cmake)
   # Settings, logging, crash handler and diagnostics tests.
   include(cmake/TestsDiagnostics.cmake)
+  # History and Settings views, login startup, file uploads, local IPC, and the Qt Network links.
+  include(cmake/TestsHistoryUploads.cmake)
 endif()
-# History and Settings views, login startup, file uploads, local IPC, and the Qt Network links.
-include(cmake/TestsHistoryUploads.cmake)
 # The Proton Drive destination.
 include(cmake/Proton.cmake)
 # The Backblaze B2 tests.

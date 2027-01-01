@@ -404,7 +404,7 @@
       }
     },
     "inspection": {
-      "host": "Debian 13 physical builder 192.168.68.69 (SSH only)",
+      "host": "Debian 13 physical builder (SSH only)",
       "package": {
         "tag": "v26.1031.3384-nightly",
         "file": "putgd-26.1031.3384-nightly-x86_64.AppImage",
@@ -518,7 +518,7 @@
       "source": "v26.1130.7495-nightly AppImage (sha256 cb4edc9a4854ef044979143d5ca3ef565a5ec755a4d55669eb2132b686ca3336)"
     },
     "scan": {
-      "host": "Debian 13 physical builder 192.168.68.69 (SSH only)",
+      "host": "Debian 13 physical builder (SSH only)",
       "sbom": "putgd-26.1130.7495-nightly-appimage.cdx.json",
       "sbomSha256": "73befacc0f715d212d908b394928c1612a806820b8b211bd683f7550f539643e",
       "grype": "0.122.1",
@@ -592,7 +592,7 @@
   "validation": {
     "record": "Historical: the 2026-11-07 dry run of the #1249 package (Qt 6.12.0, SQLite 3.53.4) and the policy of that date. The SQLite 3.54.1 scan of the current policy is under sqlite.scan.",
     "state": "passed",
-    "host": "Debian 13 physical builder 192.168.68.69 (SSH only)",
+    "host": "Debian 13 physical builder (SSH only)",
     "class": "Exact development-package vulnerability-policy dry run; no stable publication or graphical acceptance",
     "extraction": "SHA-256 verified CI AppImage (matches appimage-build.json), type2 --appimage-extract; product entrypoints not launched",
     "database": {
@@ -655,7 +655,7 @@
       "appimageSbomSha256": "e46e86b4cbe948a84f4402ed16d142b209c8faf3e6f30a2120187c933451b8b0"
     },
     "retainedEvidence": {
-      "builder": "/home/patrick/work/ff9-sbom-1249"
+      "builder": "~/work/ff9-sbom-1249"
     },
     "remainingGates": "CI on this PR, fingerprint checks on each new package, and a current exact stable-draft scan plus release acceptance."
   }

@@ -1,18 +1,6 @@
 # settings: The Settings window and its pages: src/ui/Settings*, the destination panels, ErrorLogPage, ShortcutEditor.
 # Every id here starts with settings. The entry format is in tools/strings/generate.py.
 
-[settings.error_log.clear_resolved]
-one = "Clear %{count} resolved entry from the error log?"
-other = "Clear %{count} resolved entries from the error log?"
-count = "count"
-params = {count = "int"}
-context = "Confirmation in the error log before it removes resolved entries."
-
-[settings.memory.limit]
-text = "Images waiting to be encoded can use up to %{size}."
-params = {size = "size"}
-context = "Settings description of the image memory limit. size is in bytes."
-
 [settings.catbox_panel.delete_after]
 text = "Delete after"
 context = "Label and accessible name of the Litterbox file lifetime selector in Destinations."
@@ -404,10 +392,6 @@ context = "Short label in WebDAV and Nextcloud in Destinations."
 [settings.dav_destination_panel.missing_folder]
 text = "Missing folder"
 context = "Short label in WebDAV and Nextcloud in Destinations."
-
-[settings.dav_destination_panel.nextcloud_account]
-text = "Nextcloud account"
-context = "Accessible name for a control in WebDAV and Nextcloud in Destinations."
 
 [settings.dav_destination_panel.open_browser_again]
 text = "Open browser again"
@@ -1509,10 +1493,6 @@ context = "Text shown to users in Imgur in Destinations."
 text = "Imgur may remove anonymous images. Sign in to keep them."
 context = "Text shown to users in Imgur in Destinations."
 
-[settings.imgur_panel.imgur_sign_in]
-text = "Imgur sign-in"
-context = "Accessible name for a control in Imgur in Destinations."
-
 [settings.imgur_panel.signed_in]
 text = "Signed in"
 context = "Short label in Imgur in Destinations."
@@ -1856,7 +1836,7 @@ text = "action is inspect, set, clear, restore or check."
 context = "Command feedback for users and agents in Hotkeys in Settings."
 
 [settings.settings_window.action_is_inspect_show_page]
-text = "Set action to inspect or show. Set page to General, Capture, Output, Shorteners, Text, Shortcuts, Advanced or Errors."
+text = "Set action to inspect, show or unsaved. Set page to General, Capture, Output, Shorteners, Text, Shortcuts, Advanced or Errors."
 context = "Command feedback for users and agents in Settings."
 
 [settings.settings_window.add_a_unique_suffix]
@@ -2231,10 +2211,6 @@ context = "Short label in capture style settings."
 text = "Colors"
 context = "Short label in capture style settings."
 
-[settings.settings_window.commands_that_move_to_the]
-text = "Commands that move to the other channel"
-context = "Accessible name for a control in Updates in Settings."
-
 [settings.settings_window.commands_to_your_systems_apt]
 text = "Commands to switch your system's apt or dnf repository to the other channel and install its package. Run them in a terminal yourself."
 context = "Text shown to users in Settings."
@@ -2242,10 +2218,6 @@ context = "Text shown to users in Settings."
 [settings.settings_window.configuration_file]
 text = "Configuration file"
 context = "Short label in Advanced settings."
-
-[settings.settings_window.configuration_file_status]
-text = "Configuration file status"
-context = "Accessible name for a control in Destinations."
 
 [settings.settings_window.connect_account]
 text = "Connect account…"
@@ -2463,10 +2435,6 @@ context = "Short label in Destinations."
 text = "Destination name"
 context = "Short label in Settings and Destinations."
 
-[settings.settings_window.destination_status]
-text = "Destination status"
-context = "Accessible name for a control in Destinations."
-
 [settings.settings_window.destination_uploads_no_destination_to]
 text = "Destination for uploads, or No destination to turn uploads off. Local copies are set separately below. Captures are unavailable if both uploads and local copies are off."
 context = "Text shown to users in Settings."
@@ -2519,6 +2487,10 @@ context = "Accessible name for a control in Text & redaction settings."
 text = "Download the Apache-2.0 %{pack_name} model pack and verify its SHA-256 digests."
 params = {pack_name = "string"}
 context = "Tooltip in Text & redaction settings. pack_name is the model pack name."
+
+[settings.settings_window.not_removed_keychain_locked]
+text = "The destination wasn't removed, because the system keychain is locked and still holds its login. Unlock the keychain, then remove the destination again."
+context = "Remove destination, when its saved login can't be deleted."
 
 [settings.settings_window.not_downloaded]
 text = "Not downloaded"
@@ -2635,10 +2607,6 @@ context = "Text shown to users in Destinations."
 [settings.settings_window.endpoint_field]
 text = "Endpoint"
 context = "Short label in Destinations."
-
-[settings.settings_window.endpoint_in_use]
-text = "Endpoint in use"
-context = "Accessible name for a control in Destinations."
 
 [settings.settings_window.enter_a_dropbox_app_key]
 text = "Enter a Dropbox App key first."
@@ -3112,6 +3080,18 @@ context = "Text shown to users in Settings and Destinations."
 text = "Log status isn't available yet."
 context = "Text shown to users in logging in Advanced settings."
 
+[settings.settings_window.couldnt_confirm_proton_signed_out]
+text = "Couldn't confirm that Proton signed put.gd out. In your Proton account under Security → Session management, end the \"Proton Drive Generic Client\" session that started when you connected put.gd, if it's still there."
+context = "Shown after a Proton Drive destination was removed and its login deleted, when Proton didn't confirm the sign-out. Proton Drive Generic Client is the name Proton's own list gives put.gd's session, beside the time it started."
+
+[settings.settings_window.signing_out_of_proton]
+text = "Signing out of Proton Drive…"
+context = "Shown while a Proton Drive destination is being removed."
+
+[settings.settings_window.login_may_be_in_keychain]
+text = "The saved login may still be in the system keychain."
+context = "Shown after a destination was removed although deleting its login failed. Can follow a sentence about the service."
+
 [settings.settings_window.login_name]
 text = "Login name"
 context = "Credential or sign-in control in Destinations."
@@ -3419,7 +3399,7 @@ text = "Other S3-compatible"
 context = "Bucket configuration in Destinations."
 
 [settings.settings_window.overall_proton_request_timeout_in]
-text = "Overall Proton request timeout in seconds, with millisecond precision (default: 120 seconds). Allow enough time for large files. Check Proton Drive before retrying after a timeout."
+text = "Limit in seconds for Proton requests (default: 120 seconds). Uploads allow at least 5 minutes without progress and 5 minutes to finish. Check Proton Drive before retrying after a timeout."
 context = "Setting description and default in Settings."
 
 [settings.settings_window.package_contents]
@@ -3455,10 +3435,6 @@ context = "Remove only the separate user-installed model."
 text = "PaddleOCR only"
 context = "Choice in Text & redaction settings."
 
-[settings.settings_window.paddleocr_language_note]
-text = "PaddleOCR language note"
-context = "Accessible name for a control in Text & redaction settings."
-
 [settings.settings_window.paddleocr_model]
 text = "Delete PaddleOCR model"
 context = "Accessible name for a control in Text & redaction settings."
@@ -3467,18 +3443,10 @@ context = "Accessible name for a control in Text & redaction settings."
 text = "PaddleOCR model download progress"
 context = "Accessible name for a control in Text & redaction settings."
 
-[settings.settings_window.paddleocr_model_status]
-text = "PaddleOCR model status"
-context = "Accessible name for a control in Text & redaction settings."
-
 [settings.settings_window.paddle_languages]
 text = "PaddleOCR (%{pack_name}) covers English, Simplified Chinese, and Latin-script languages. Your system language (%{uncovered_label}) isn't covered. Switch to Tesseract for other scripts."
 params = {pack_name = "string", uncovered_label = "string"}
 context = "Text shown to users in Text & redaction settings. pack_name is the model pack name."
-
-[settings.settings_window.paddleocr_status_warning]
-text = "PaddleOCR status warning"
-context = "Accessible name for a control in Text & redaction settings."
 
 [settings.settings_window.password]
 text = "Password"
@@ -3579,7 +3547,7 @@ context = "Label in Save & share in Settings."
 
 [settings.settings_window.recordings]
 text = "Recordings"
-context = "Short label in the Local copies section of Save & share."
+context = "Row label in both Local copies and File names under Save & share."
 
 [settings.settings_window.records_arrived_faster_than_they]
 text = "records arrived faster than they could be written"
@@ -3710,7 +3678,7 @@ text = "Reset limits to defaults"
 context = "Button label in Advanced settings. The window's topic: core.window.title puts it in the window title, and a dialog drawn without a title bar shows it as its heading."
 
 [settings.settings_window.reset_resource_history_limits]
-text = "Reset resource and history limits…"
+text = "Reset resource, history and log limits…"
 context = "Button label in Advanced settings."
 
 [settings.settings_window.reset_to_the_diagnostics_folder]
@@ -3718,7 +3686,7 @@ text = "Reset to the default diagnostics folder"
 context = "Tooltip in the diagnostics package dialog."
 
 [settings.settings_window.reset_upload_image_clipboard_memory]
-text = "Reset upload, image, clipboard, memory, cache, and history limits to their defaults?"
+text = "Reset resource, history and log limits to their defaults? This can delete older logs and false-alarm reports."
 context = "Question for the user in Advanced settings."
 
 [settings.settings_window.resource_limits]
@@ -3734,7 +3702,7 @@ text = "Restarting…"
 context = "Action or status in Updates in Settings."
 
 [settings.settings_window.restore_upload_image_memory_cache]
-text = "Restore default upload, image, memory, cache, and history limits"
+text = "Restore default resource, history and log limits"
 context = "Tooltip in Advanced settings."
 
 [settings.settings_window.result_of_the_last_update]
@@ -3906,10 +3874,6 @@ context = "Instructions in Destinations."
 text = "While selecting"
 context = "Short label in Capture settings."
 
-[settings.settings_window.sensitive_text_check_status]
-text = "Sensitive-text check status"
-context = "Accessible name for a control in Text & redaction settings."
-
 [settings.settings_window.service_account]
 text = "Service account"
 context = "Credential or sign-in control in Destinations."
@@ -3969,10 +3933,6 @@ context = "Error returned to an agent changing a hotkey after closing Settings."
 [settings.settings_window.settings_reloaded_from_file]
 text = "Settings reloaded from file."
 context = "Status after reloading Settings or Destinations from disk."
-
-[settings.settings_window.settings_status]
-text = "Settings status"
-context = "Accessible name for the status line in Settings."
 
 [settings.settings_window.settings_without_credentials]
 text = "settings without credentials"
@@ -4038,6 +3998,46 @@ context = "Short label in capture style settings."
 text = "Some changes aren’t saved yet. Finish or undo them, then try again."
 context = "Text shown to users in Destinations."
 
+[settings.settings_window.unsaved_destination_blocks_action]
+text = "%{name} has unfinished changes: %{reason} Finish or undo them, then try again."
+params = {name = "string", reason = "string"}
+context = "Notice shown when starting a capture, recording or upload that uses a destination with unfinished changes."
+
+[settings.settings_window.unsaved_destination_blocks_generic]
+text = "%{name} has unsaved changes. Finish or undo them, then try again."
+params = {name = "string"}
+context = "Notice shown when starting a capture, recording or upload that uses a destination with unsaved changes and no specific field reason."
+
+[settings.settings_window.unsaved_setting_blocks_action]
+text = "%{setting} isn’t saved yet: %{reason} Finish or undo it, then try again."
+params = {setting = "string", reason = "string"}
+context = "Notice shown when starting a capture, recording or upload while a non-destination setting has an unfinished change."
+
+[settings.settings_window.unsaved_setting_blocks_generic]
+text = "%{setting} isn’t saved yet. Finish or undo it, then try again."
+params = {setting = "string"}
+context = "Notice shown when starting a capture, recording or upload while a non-destination setting is unsaved with no specific reason."
+
+[settings.settings_window.unsaved_credentials_in_destination]
+text = "%{name} has typed credentials that aren’t saved yet. Save or clear them before taking a screen capture."
+params = {name = "string"}
+context = "Notice shown when starting a screen capture while a destination has unsaved typed credentials that closing the window would clear."
+
+[settings.settings_window.unsaved_passphrase_in_destination]
+text = "%{name} has a typed encryption passphrase that isn’t saved yet. Save or clear it before taking a screen capture."
+params = {name = "string"}
+context = "Notice shown when starting a screen capture while a destination has an unsaved encryption passphrase that closing the window would clear."
+
+[settings.settings_window.open_unfinished_destination]
+text = "Open %{name}"
+params = {name = "string"}
+context = "Button on the unsaved-changes notice that opens Destinations at the unfinished destination and field."
+
+[settings.settings_window.open_unfinished_setting]
+text = "Open %{page}"
+params = {page = "string"}
+context = "Button on the unsaved-changes notice that opens Settings at the unfinished page and field."
+
 [settings.settings_window.space_queued_files]
 text = "Space for queued files"
 context = "Short label in Advanced settings."
@@ -4102,10 +4102,6 @@ context = "Short label in Destinations."
 text = "Store link password"
 context = "Button label in Destinations."
 
-[settings.settings_window.stored_credential_identification]
-text = "Stored credential identification"
-context = "Accessible name for a control in Destinations."
-
 [settings.settings_window.stored_login]
 text = "Stored login"
 context = "Credential or sign-in control in Destinations."
@@ -4142,8 +4138,8 @@ context = "Text shown to users in the diagnostics package dialog."
 text = "System keychain"
 context = "Credential or sign-in control in Destinations."
 
-[settings.settings_window.takes_about_1_second_per]
-text = "Takes about 1 second per capture (default: off) and can miss small or low-contrast text. It checks screenshots, clipboard images and PNG or JPEG files before they upload, but not recordings or images from Capture region & edit."
+[settings.settings_window.takes_a_second_or_two]
+text = "Takes a second or two on most captures, longer on 4K (default: off), and can miss small or low-contrast text. It checks screenshots, clipboard images and PNG or JPEG files before they upload, but not recordings or images from Capture region & edit."
 context = "Setting description and default in Text & redaction settings."
 
 [settings.settings_window.tesseract_built_in]
@@ -4190,10 +4186,6 @@ context = "Text shown to users in Text & redaction settings."
 text = "Text recognition languages, your redaction list and the sensitive-text check."
 context = "Text shown to users in Settings."
 
-[settings.settings_window.text_recognition_status]
-text = "Text recognition status"
-context = "Accessible name for a control in Text & redaction settings."
-
 [settings.settings_window.that_doesnt_look_like_a]
 text = "That doesn't look like a Catbox userhash. Copy it again from your Catbox account page."
 context = "Text shown to users in Destinations."
@@ -4225,10 +4217,6 @@ context = "Short label in Text & redaction settings."
 [settings.settings_window.third_party_proton_drive_integration]
 text = "Third-party Proton Drive integration. Share links open a Proton page."
 context = "Text shown to users in Destinations."
-
-[settings.settings_window.thumbnail_cache]
-text = "Thumbnail cache"
-context = "Short label in Settings and Destinations."
 
 [settings.settings_window.to_an_older_version_topic]
 text = "Switch to an older version"
@@ -4274,6 +4262,11 @@ context = "Text shown to users in General settings."
 text = "Unlocking saved credentials…"
 context = "Credential or sign-in control in Destinations."
 
+[settings.settings_window.test_credentials_not_saved]
+text = "%{result} Select %{action} to keep the credentials you entered."
+params = {result = "string", action = "string"}
+context = "Success feedback in Destinations after testing with typed credentials that have not been saved yet. result is the connection test summary. action is the exact credential save button label (Save to keychain or Use for this session)."
+
 [settings.settings_window.update_available_pack_name_size]
 text = "Update available (%{pack_name}, %{size_label})"
 params = {pack_name = "string", size_label = "string"}
@@ -4289,14 +4282,6 @@ context = "Accessible name for a control in Updates in Settings."
 
 [settings.settings_window.update_install_progress]
 text = "Update install progress"
-context = "Accessible name for a control in Updates in Settings."
-
-[settings.settings_window.update_install_status]
-text = "Update install status"
-context = "Accessible name for a control in Updates in Settings."
-
-[settings.settings_window.update_status]
-text = "Update status"
 context = "Accessible name for a control in Updates in Settings."
 
 [settings.settings_window.update_status_isnt_available_yet]
@@ -4595,10 +4580,6 @@ context = "Text shown to users in SFTP in Destinations."
 text = "put.gd doesn't take a password in the address, so it was left out. Enter it in Password instead."
 context = "Text shown to users in SFTP in Destinations."
 
-[settings.sftp_panel.resolved_connection]
-text = "Resolved connection"
-context = "Accessible name for a control in SFTP in Destinations."
-
 [settings.sftp_panel.server]
 text = "Server"
 context = "Short label in SFTP in Destinations."
@@ -4706,9 +4687,17 @@ context = "Short label in Hotkeys in Settings."
 text = "Checked again. Hotkeys are still declined in your desktop's dialog."
 context = "Text shown to users in Hotkeys in Settings."
 
+[settings.shortcut_editor.checking]
+text = "Checking…"
+context = "Action label on the unavailable-hotkeys banner in Hotkeys in Settings while rechecking desktop hotkeys."
+
 [settings.shortcut_editor.checking_desktop_hotkeys]
 text = "Checking desktop hotkeys"
 context = "Screen reader description in Hotkeys in Settings."
+
+[settings.shortcut_editor.checking_desktop_hotkeys_status]
+text = "Checking desktop hotkeys…"
+context = "Status line in Hotkeys in Settings while rechecking desktop hotkeys."
 
 [settings.shortcut_editor.clear_label_hotkey]
 text = "Clear %{label} hotkey"
@@ -4749,7 +4738,11 @@ context = "Text shown to users in Hotkeys in Settings."
 
 [settings.shortcut_editor.desktop_doesnt_let_apps_hotkeys]
 text = "This desktop doesn't let apps register hotkeys. Captures and uploads still work from this window and the tray. Your saved keys are kept for sessions that support them."
-context = "Text shown to users in Hotkeys in Settings."
+context = "Text shown to users in Hotkeys in Settings when the desktop doesn't let apps register hotkeys and screen capture is available."
+
+[settings.shortcut_editor.desktop_doesnt_let_apps_hotkeys_no_capture]
+text = "This desktop doesn't let apps register hotkeys. Uploads still work from this window and the tray. Your saved keys are kept for sessions that support them."
+context = "Text shown to users in Hotkeys in Settings when the desktop supports neither app hotkeys nor screen capture."
 
 [settings.shortcut_editor.draft_display_isnt_on_your]
 text = "%{draft_display} isn't on your keyboard layout. Choose another key."
@@ -5229,9 +5222,9 @@ params = {account = "string"}
 context = "Nextcloud setup result when public sharing is off. account is the Nextcloud account name."
 
 [settings.settings_dav.revoke_failed]
-text = "Signed out here, but put.gd couldn't revoke its app password on the server (%{reason}). Revoke it in Nextcloud under Personal settings → Security."
+text = "Signed out here, but put.gd couldn't revoke its app password on the server. %{reason} Revoke the app password in Nextcloud under Personal settings → Security."
 params = {reason = "string"}
-context = "Nextcloud sign-out result when revoking failed. reason is the server's error message."
+context = "Nextcloud sign-out result when revoking failed. reason is an error message, whole sentences."
 
 [settings.settings_dropbox.signed_in_switched]
 text = "Signed in as %{account}. Switched Dropbox account, so the upload folder was reset to App folder (/Apps/put.gd)."
@@ -5244,9 +5237,9 @@ params = {name = "string"}
 context = "Confirmation in Destinations and the command reply. name is the folder created and selected on the server."
 
 [settings.settings_dropbox.revoke_failed]
-text = "Signed out locally, but couldn't revoke access on Dropbox's servers (%{reason}). You can disconnect put.gd in Dropbox under Settings → Connected apps."
+text = "Signed out locally, but couldn't revoke access on Dropbox's servers. %{reason} You can disconnect put.gd in Dropbox under Settings → Connected apps."
 params = {reason = "string"}
-context = "Dropbox sign-out result when revoking failed. reason is Dropbox's error message."
+context = "Dropbox sign-out result when revoking failed. reason is an error message, whole sentences."
 
 [settings.settings_gdrive.signed_in_switched]
 text = "Signed in as %{account}. Switched Google account, so the upload folder was cleared — choose or create a folder."
@@ -5254,9 +5247,9 @@ params = {account = "string"}
 context = "Google Drive sign-in result after switching accounts. account is the new account name."
 
 [settings.settings_gdrive.revoke_failed]
-text = "Signed out locally, but couldn't revoke access on Google's servers (%{reason}). You can remove put.gd in your Google Account under Security → Third-party apps & services."
+text = "Signed out locally, but couldn't revoke access on Google's servers. %{reason} You can remove put.gd in your Google Account under Security → Third-party apps & services."
 params = {reason = "string"}
-context = "Google Drive sign-out result when revoking failed. reason is Google's error message."
+context = "Google Drive sign-out result when revoking failed. reason is an error message, whole sentences."
 
 [settings.settings_imgur.check_asked]
 text = "Imgur's upload page opened, and Imgur is asking to check that a person is uploading. Your next upload opens a window for it. Nothing was uploaded."
@@ -5942,10 +5935,6 @@ text = "Default: %{value} %{unit}"
 params = {value = "string", unit = "string"}
 context = "Settings: tooltip of a Reset button. value is the default number, unit its unit such as MB or seconds."
 
-[settings.settings_window.log_summary_name]
-text = "Log folder size, file count and oldest record"
-context = "Settings › Advanced › Diagnostics: accessible name of the log summary line."
-
 [settings.settings_window.add_destination]
 text = "Add destination"
 context = "Destinations: button that adds a destination."
@@ -6181,10 +6170,14 @@ context = "Remove destination confirmation: what happens to the files already up
 text = "Remove destination"
 context = "Remove destination confirmation title. The window's topic: core.window.title puts it in the window title, and a dialog drawn without a title bar shows it as its heading."
 
+[settings.settings_window.removal_signs_out_of_proton]
+text = "put.gd will be signed out at Proton."
+context = "Remove destination confirmation, after the sentence about the files already uploaded, for a Proton Drive destination whose login no other destination uses."
+
 [settings.settings_window.remove_destination_body]
 text = "Remove \"%{name}\" from Destinations?\n%{files}"
 params = {name = "string", files = "string"}
-context = "Remove destination confirmation. name is the destination's name; files is a sentence about the files already uploaded there."
+context = "Remove destination confirmation. name is the destination's name; files is a sentence about the files already uploaded there, and for Proton Drive also says that put.gd will be signed out."
 
 [settings.settings_window.configuration_metadata]
 text = "Configuration: %{path}\nAccepted revision: %{accepted}\nObserved file revision: %{observed}"
@@ -6212,7 +6205,7 @@ context = "Settings: shown after a save replaced a configuration file put.gd cou
 
 [settings.settings_window.enter_bucket_name]
 text = "Enter a bucket name to finish setting up this destination."
-context = "S3 destination: error under Bucket when it's empty."
+context = "S3 destination: error under Bucket when it's empty. S3, Backblaze B2 and Google Cloud Storage: why the credentials can't be saved yet."
 
 [settings.settings_window.bucket_name_only]
 text = "Enter only the bucket name, without a URL, folder path or spaces."
@@ -6984,6 +6977,14 @@ context = "Destination credentials hint, one part of a · separated line."
 text = "For this session"
 context = "Destination credentials hint: where credentials are kept, one part of a · separated line."
 
+[settings.settings_window.cred.checking]
+text = "Checking…"
+context = "Destination credentials hint, until put.gd knows which login is stored."
+
+[settings.settings_window.cred.not_checked]
+text = "Couldn't check"
+context = "Destination credentials hint when put.gd couldn't find out which login is stored."
+
 [settings.settings_window.cred.none_stored]
 text = "None stored"
 context = "Destination credentials hint."
@@ -7056,11 +7057,31 @@ context = "Object storage destination credentials hint, one part of a · separat
 
 [settings.settings_window.cred.type_new_key_id]
 text = "Type a new key ID to replace it"
-context = "Destination credentials: placeholder of the access key field when one is stored."
+context = "Object storage destination credentials: placeholder of the key ID field when one is stored."
 
 [settings.settings_window.cred.type_new_secret]
 text = "Type a new secret to replace it"
-context = "Destination credentials: placeholder of the secret field when one is stored."
+context = "S3 and Cloudflare R2 destination credentials: placeholder of the Secret access key field when one is stored."
+
+[settings.settings_window.cred.type_new_application_key]
+text = "Type a new application key to replace it"
+context = "Backblaze B2 destination credentials: placeholder of the Application key field when one is stored."
+
+[settings.settings_window.cred.type_new_user]
+text = "Type a new user to replace it"
+context = "WebDAV destination credentials: placeholder of the User field when a login is stored."
+
+[settings.settings_window.cred.type_new_password]
+text = "Type a new password to replace it"
+context = "WebDAV destination credentials: placeholder of the Password field when a login is stored."
+
+[settings.settings_window.cred.type_new_login_name]
+text = "Type a new login name to replace it"
+context = "Nextcloud destination credentials: placeholder of the Login name field when a login is stored."
+
+[settings.settings_window.cred.type_new_app_password]
+text = "Type a new app password to replace it"
+context = "Nextcloud destination credentials: placeholder of the App password field when a login is stored."
 
 [settings.settings_window.cred.type_new_token]
 text = "Type a new token to replace it"
@@ -7451,6 +7472,11 @@ text = "Template for screen captures. Tokens: %{tokens}. Put a dot before %{ext}
 params = {tokens = "code", ext = "code"}
 context = "File names: help of the screen capture name template. tokens lists the literal tokens such as {name}; ext is the literal {ext}."
 
+[settings.settings_window.template_help_recordings]
+text = "Name screen recordings with %{tokens}. Put a dot before %{ext}. Leave out folder names."
+params = {tokens = "code", ext = "code"}
+context = "Help for the recording file name. The list contains literal tokens and ext is the extension token."
+
 [settings.settings_window.template_help_images]
 text = "Template for clipboard images. Tokens: %{tokens}. Put a dot before %{ext}, with no folders or unknown tokens."
 params = {tokens = "code", ext = "code"}
@@ -7526,6 +7552,50 @@ context = "Text › My redaction list: note under the regular expressions box. (
 [settings.settings_window.unit_gb]
 text = "GB"
 context = "Settings' Resources page: the unit beside a limit set in gigabytes (1024 MB), and in its Reset button's \"Default: 4 GB\"."
+
+[settings.settings_window.animation_exports]
+text = "Animated GIF and WebP"
+context = "Heading for animation limits on exported recordings."
+
+[settings.settings_window.animation_duration]
+text = "Maximum duration"
+context = "Time limit for animated recordings after cuts."
+
+[settings.settings_window.animation_duration_help]
+text = "The default limit is 60 seconds. Choose 1 to 86,400 seconds. Trim a longer recording before you export it as GIF or WebP."
+context = "Help for the animation duration limit."
+
+[settings.settings_window.animation_edge]
+text = "Longest side"
+context = "Size limit for GIF and WebP exports."
+
+[settings.settings_window.animation_edge_help]
+text = "The longest side defaults to 1,280 pixels. Choose 16 to 16,384 pixels. put.gd scales larger animations down to fit."
+context = "Help for the longer side of an animation."
+
+[settings.settings_window.unit_pixels]
+text = "pixels"
+context = "Unit beside the longest side of an animation."
+
+[settings.settings_window.log_limits_consequence]
+text = "Lower limits can delete older logs and false-alarm reports."
+context = "Warning beside the two limits in Advanced settings."
+
+[settings.settings_window.log_days]
+text = "Keep logs for"
+context = "Label before the number of days to keep logs."
+
+[settings.settings_window.log_days_help]
+text = "By default, put.gd keeps logs and false-alarm reports for 14 days. Choose 1 to 365 days. The size limit can remove them sooner."
+context = "Help for log retention."
+
+[settings.settings_window.log_size]
+text = "Space per folder"
+context = "Maximum size of each of two folders, one for logs and one for reports."
+
+[settings.settings_window.log_size_help]
+text = "Each folder holds up to 50 MB by default. Choose 1 to 1,024 MB. When a folder fills up, put.gd deletes the oldest logs or reports first."
+context = "Help for the log and false-alarm report folders."
 
 [settings.settings_window.unit_mb]
 text = "MB"
@@ -7614,6 +7684,14 @@ context = "Settings → General → Command line: inline status when running wit
 [settings.settings_window.command_line_error]
 text = "Couldn't update commands in ~/.local/bin."
 context = "Settings → General → Command line: fallback inline error when updating ~/.local/bin failed without a specific message."
+
+[settings.settings_window.no_tray]
+text = "This desktop has no tray icon. put.gd keeps running when you close this window. Open it from your apps to bring the window back, or select Quit put.gd in ☰."
+context = "Settings → General → Startup and notifications: note shown as the last row when the desktop has no system tray."
+
+[settings.settings_window.no_tray_gnome]
+text = "This desktop has no tray icon. To get one on GNOME, install the AppIndicator extension (gnome-shell-extension-appindicator on Fedora), log out and back in, then turn it on."
+context = "Settings → General → Startup and notifications: note shown as the last row on GNOME when no system tray extension is active."
 
 [settings.settings_window.start_destinations]
 text = "Where should captures go?"

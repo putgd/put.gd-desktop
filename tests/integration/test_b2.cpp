@@ -5,6 +5,7 @@
 #include "fixtures/U2Fixtures.h"
 #include "fixtures/ChildProcesses.h"
 #include "fixtures/Waits.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include <csignal>
 #include <QCryptographicHash>
@@ -39,19 +40,19 @@ public:
     QString base;
     Destination destination;
     explicit B2Fixture(b2::UploadPolicy policy = {6 * mib, 5 * mib}) : provider(credentials, policy) {
-        process.start("python3", {B2_FIXTURE_PATH});
-        if (!process.waitForStarted() || !process.waitForReadyRead()) qFatal("fixture failed to start");
-        base = "http://127.0.0.1:" + QString::fromUtf8(process.readLine()).trimmed();
+        const auto port = test::startFixtureServer(process, {B2_FIXTURE_PATH});
+        if (port.isEmpty()) qFatal("fixture failed to start");
+        base = "http://127.0.0.1:" + QString::fromUtf8(port);
         auto settings = b2::defaults();
         settings["apiUrl"] = base;
         settings["bucket"] = "putgd-fixture-public";
         settings["objectPrefix"] = "prefix é";
-        settings["requestTimeoutMs"] = 5000;
-        settings["connectTimeoutMs"] = 1000;
+        settings["requestTimeoutMs"] = test::scaled(5000);
+        settings["connectTimeoutMs"] = test::scaled(1000);
         destination = {"backblaze-b2", "fixture-profile", "revision-one", settings, {{"mode", "session"}, {"reference", QJsonValue::Null}}};
         credentials.setSession(destination.profileId, {"PUTGD_SYNTHETIC_B2_KEY_ID", "putgd-synthetic-b2-application-key-not-real", {}});
     }
-    ~B2Fixture() { process.terminate(); process.waitForFinished(); }
+    ~B2Fixture() { test::stopFixtureServer(process); }
     QJsonObject control(const QString& path, const QJsonObject& value = {}, bool post = false) { return test::httpControl(base, path, value, post); }
     void reset(const QJsonObject& value = {}) { control("/__reset", value, true); }
     void rules(const QJsonArray& rules) { control("/__rules", {{"rules", rules}}, true); }
@@ -622,14 +623,15 @@ private slots:
             "    sys.stdout.flush()\n"
             "    fault = msg.get('fault', '')\n"
             "    if fault == 'hang':\n"
+            "        print(json.dumps({'event':'progress','nonce':boot['nonce'],'seq':seq,'phase':'uploading'}), flush=True)\n"
             "        time.sleep(30)\n"
             "        sys.exit(0)\n"
             "    sys.stdout.write(json.dumps({'nonce':boot['nonce'],'seq':seq,'ok':True,'result':{'pid':os.getpid(),'seq':seq}}) + '\\n')\n"
             "    sys.stdout.flush()\n"
-            "    if fault == 'exit_before_idle':\n"
-            "        sys.exit(0)\n"
             "    ack = json.loads(sys.stdin.readline())\n"
             "    if ack.get('event') == 'resultAck':\n"
+            "        if fault == 'exit_before_idle':\n"
+            "            sys.exit(0)\n"
             "        sys.stdout.write(json.dumps({'event':'idle','nonce':boot['nonce'],'seq':seq}) + '\\n')\n"
             "        sys.stdout.flush()\n";
         const auto goodHelper = writeHelper("good_helper", script);
@@ -664,7 +666,8 @@ private slots:
             QCOMPARE(pool.retainedWorkers(), 0);
         }
 
-        // 2. Result without idle is discarded (no silent wrong outcome); wrong nonce on activated rejected.
+        // 2. The helper reads resultAck before exiting without idle. Discard that result
+        // and reject a wrong nonce on activated.
         {
             const auto session = pool.openSession("scope-fault");
             Error e;
@@ -709,16 +712,15 @@ private slots:
             QVERIFY(!uncertain);
             QCOMPARE(pool.retainedWorkers(), 0);
 
+            // Progress is delivered only after the supervisor accepts activation.
             auto lateCancel = std::make_shared<std::atomic_bool>(false);
-            std::thread trigger([lateCancel] {
-                std::this_thread::sleep_for(std::chrono::milliseconds(80));
-                lateCancel->store(true);
-            });
             e = {};
             uncertain = false;
-            QVERIFY(pool.exchange(goodHelper, "upload", {{"schemaVersion", 1}, {"method", "upload"}, {"fault", "hang"}},
-                                  1000, policy, stopping, e, &uncertain, "scope-hang", "id-1", "ev-1", true, lateCancel).isEmpty());
-            trigger.join();
+            const auto cancelled = pool.exchange(goodHelper, "upload",
+                {{"schemaVersion", 1}, {"method", "upload"}, {"fault", "hang"}},
+                1000, policy, stopping, e, &uncertain, "scope-hang", "id-1", "ev-1", true,
+                lateCancel, [lateCancel](const UploadProgress&) { lateCancel->store(true); });
+            QVERIFY(cancelled.isEmpty());
             QCOMPARE(e.code, QString("test_transport_unknown"));
             QCOMPARE(e.details["reason"].toString(), QString("cancelled"));
             QVERIFY(uncertain);

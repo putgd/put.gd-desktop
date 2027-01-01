@@ -39,10 +39,13 @@ class NativeInventoryTests(unittest.TestCase):
                      "wlr-foreign-toplevel-management-unstable-v1", "hyprland-global-shortcuts-v1",
                      "hyprland-toplevel-mapping-v1", "wlr-layer-shell-unstable-v1",
                      # The scrolling capture's input protocols (#1376).
-                     "wlr-virtual-pointer-unstable-v1", "fake-input"):
+                     "wlr-virtual-pointer-unstable-v1", "fake-input",
+                     # An area recording on Hyprland (#3505).
+                     "wlr-screencopy-unstable-v1"):
             self.write(f"usr/share/doc/putgd/wayland-{name}.xml", "protocol")
         for asset in audit.DESKTOP_ASSETS:
             self.write("usr/" + asset, "asset")
+        self.write(audit.UPDATE_SCRIPT, "script")
         for name in audit.PROGRAMS:
             self.write("usr/bin/" + name, "binary", 0o755)
         # ssh's askpass for the SFTP destination (#1871): shipped, C library only, not a Qt program.
@@ -126,6 +129,12 @@ class NativeInventoryTests(unittest.TestCase):
         result = audit.validate_inventory(self.root, self.manifest)
         self.assertEqual(result["manifest"], self.manifest)
         self.assertEqual(result["privateLibraryDirectory"], "usr/lib64/putgd")
+
+    def test_only_an_appimage_goes_without_the_update_script(self):
+        (self.root / audit.UPDATE_SCRIPT).unlink()
+        with self.assertRaisesRegex(ValueError, "Required release file.*package-updated"):
+            audit.validate_inventory(self.root, self.manifest)
+        audit.validate_inventory(self.root, self.manifest, appimage=True)
 
     def test_previous_s3_contract_is_rejected(self):
         path = self.root / "usr/share/putgd/aws-runtime-manifest.json"

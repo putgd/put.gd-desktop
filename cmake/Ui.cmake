@@ -21,27 +21,48 @@ endif()
 add_library(putgd_ui_state STATIC src/ui/ViewState.cpp)
 target_include_directories(putgd_ui_state PUBLIC src)
 target_link_libraries(putgd_ui_state PUBLIC Qt6::Core putgd_build_options putgd_strings)
-add_library(putgd_visual STATIC src/ui/Ui.cpp src/ui/Dialog.cpp src/ui/RoundedBox.cpp src/ui/IconArt.cpp src/ui/Theme.cpp src/ui/WindowButtons.cpp)
+# Shared by the editor model and widgets. Both drawing helpers need only Qt Gui.
+add_library(putgd_drawing STATIC src/core/ColorEmojiFont.cpp src/core/RoundedPath.cpp)
+target_include_directories(putgd_drawing PUBLIC src)
+target_link_libraries(putgd_drawing PUBLIC Qt6::Gui putgd_build_options)
+set_target_properties(putgd_drawing PROPERTIES AUTOMOC OFF)
+add_library(putgd_visual STATIC src/ui/Ui.cpp src/ui/ScreenFit.cpp src/ui/Dialog.cpp src/ui/RoundedBox.cpp src/ui/IconArt.cpp src/ui/Theme.cpp src/ui/WindowActivation.cpp src/ui/WindowButtons.cpp)
 target_include_directories(putgd_visual PUBLIC src)
-target_link_libraries(putgd_visual PUBLIC Qt6::Widgets putgd_build_options putgd_strings)
+target_link_libraries(putgd_visual PUBLIC Qt6::Widgets putgd_build_options putgd_strings PRIVATE putgd_drawing)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # The time of a hotkey's press, with the request to bring a window forward (#3536).
+  target_compile_definitions(putgd_visual PRIVATE PUTGD_X11_ACTIVATION=1)
+  target_link_libraries(putgd_visual PRIVATE PkgConfig::PUTGD_XCB putgd_host_environment)
+endif()
 # Links and folders opened on the host (#326): the desktop portal and the file
 # manager over D-Bus, else a launcher with the host's environment. The resident
 # and putgd-ui share it.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_library(putgd_host_open STATIC src/platform/HostOpen.cpp)
-  target_link_libraries(putgd_host_open PUBLIC putgd_core Qt6::DBus)
-else()
-  add_library(putgd_host_open STATIC src/platform/HostOpenDesktopServices.cpp)
-  target_link_libraries(putgd_host_open PUBLIC putgd_core)
+add_library(putgd_host_open STATIC src/platform/HostOpen.cpp)
+target_link_libraries(putgd_host_open PUBLIC putgd_core Qt6::DBus)
+# How long the desktop keeps showing what has closed; the tray and putgd-ui share it.
+add_library(putgd_closing_fade STATIC src/ui/ClosingFade.cpp src/ui/PanelTone.cpp)
+target_link_libraries(putgd_closing_fade PUBLIC putgd_visual putgd_core)
+# A minimised window on Budgie (#3570).
+if(TARGET putgd_minimized_window)
+  target_compile_definitions(putgd_visual PRIVATE PUTGD_WAYLAND_RESTORE=1)
+  target_link_libraries(putgd_visual PRIVATE putgd_minimized_window)
 endif()
-add_library(putgd_tray STATIC src/ui/TrayController.cpp src/ui/TrayMenu.cpp src/ui/TrayMenuSettle.cpp src/ui/PanelTone.cpp src/ui/TrayCalendar.cpp)
-target_link_libraries(putgd_tray PUBLIC putgd_app putgd_visual putgd_host_open)
+# Bringing a window forward on Hyprland when misc:focus_on_activate is off (#3550).
+if(TARGET putgd_hyprland_ipc)
+  target_compile_definitions(putgd_visual PRIVATE PUTGD_HYPRLAND_ACTIVATION=1)
+  target_link_libraries(putgd_visual PRIVATE putgd_hyprland_ipc)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_libraries(putgd_closing_fade PUBLIC Qt6::DBus PRIVATE putgd_hyprland_ipc)
+endif()
+add_library(putgd_tray STATIC src/ui/TrayController.cpp src/ui/TrayMenu.cpp src/ui/TrayMenuSettle.cpp src/ui/TrayCalendar.cpp)
+target_link_libraries(putgd_tray PUBLIC putgd_app putgd_visual putgd_host_open putgd_closing_fade)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(putgd_tray PRIVATE src/ui/NativeTray.cpp)
   target_link_libraries(putgd_tray PUBLIC Qt6::DBus)
 endif()
-add_library(putgd_about STATIC src/ui/AboutWindow.cpp)
-target_link_libraries(putgd_about PUBLIC putgd_visual putgd_build_identity PRIVATE putgd_host_open putgd_fonts)
+add_library(putgd_about STATIC src/ui/AboutWindow.cpp src/ui/about_artwork.qrc)
+target_link_libraries(putgd_about PUBLIC putgd_visual putgd_build_identity PRIVATE putgd_open_link putgd_fonts)
 # The appearance setting resolved against the desktop's preference (#60). The
 # interface and the resident (for putgd-record's overlays, #198) share it.
 add_library(putgd_appearance STATIC src/ui/Appearance.cpp)
@@ -66,6 +87,22 @@ target_link_libraries(putgd_shortcut_keyboard PUBLIC Qt6::Gui putgd_build_option
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(putgd_shortcut_keyboard PRIVATE PUTGD_SHORTCUT_KEYBOARD=1)
   target_link_libraries(putgd_shortcut_keyboard PRIVATE putgd_keyboard_map PkgConfig::PUTGD_XKBCOMMON PkgConfig::PUTGD_WAYLAND PkgConfig::PUTGD_XCB)
+endif()
+# Links opened from put.gd's windows, with the desktop's permission to bring the browser forward (#3127).
+add_library(putgd_open_link STATIC src/ui/OpenLink.cpp)
+target_link_libraries(putgd_open_link PUBLIC putgd_host_open Qt6::Gui)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(xdg_activation_protocol "${PUTGD_WAYLAND_PROTOCOLS_DIR}/staging/xdg-activation/xdg-activation-v1.xml")
+  add_custom_command(OUTPUT "${protocol_dir}/xdg-activation-v1-client-protocol.h"
+    COMMAND "${PUTGD_WAYLAND_SCANNER}" client-header "${xdg_activation_protocol}" "${protocol_dir}/xdg-activation-v1-client-protocol.h"
+    DEPENDS "${xdg_activation_protocol}" VERBATIM)
+  add_custom_command(OUTPUT "${protocol_dir}/xdg-activation-v1-protocol.c"
+    COMMAND "${PUTGD_WAYLAND_SCANNER}" private-code "${xdg_activation_protocol}" "${protocol_dir}/xdg-activation-v1-protocol.c"
+    DEPENDS "${xdg_activation_protocol}" VERBATIM)
+  target_sources(putgd_open_link PRIVATE "${protocol_dir}/xdg-activation-v1-client-protocol.h" "${protocol_dir}/xdg-activation-v1-protocol.c")
+  target_include_directories(putgd_open_link PRIVATE "${protocol_dir}")
+  target_compile_definitions(putgd_open_link PRIVATE PUTGD_XDG_ACTIVATION=1)
+  target_link_libraries(putgd_open_link PRIVATE PkgConfig::PUTGD_WAYLAND)
 endif()
 # The bundled IBM Plex fonts (OFL), for the interface and recording helper only.
 add_library(putgd_fonts STATIC src/ui/Fonts.cpp src/ui/fonts.qrc)
@@ -98,9 +135,12 @@ target_link_libraries(putgd_dialog_attachment PUBLIC Qt6::Core putgd_build_optio
 add_library(putgd_preview_reader STATIC src/ui/PreviewReader.cpp)
 target_include_directories(putgd_preview_reader PUBLIC src)
 target_link_libraries(putgd_preview_reader PUBLIC Qt6::Gui putgd_build_options)
-add_library(putgd_ui STATIC src/ui/MainWindow.cpp src/ui/ErrorLogPage.cpp src/ui/UiWindow.cpp src/ui/WindowActivation.cpp src/ui/UiSession.cpp src/ui/SettingsWindow.cpp src/ui/ShortenersPanel.cpp src/ui/AnnotationPreferences.cpp src/ui/ActivityStrip.cpp src/ui/CustomUploaderPanel.cpp src/ui/SftpPanel.cpp src/ui/GcsPanel.cpp src/ui/GDrivePanel.cpp src/ui/SettingsGDrive.cpp src/ui/DropboxPanel.cpp src/ui/SettingsDropbox.cpp src/ui/UguuPanel.cpp src/ui/CatboxPanel.cpp src/ui/ImgurPanel.cpp src/ui/OtherUploadsCard.cpp src/ui/SettingsImgur.cpp src/ui/EncryptedLinksPanel.cpp src/ui/DavDestinationPanel.cpp src/ui/SettingsDav.cpp src/ui/ShortcutEditor.cpp
-  src/ui/HistoryWindow.cpp src/ui/HistoryModel.cpp src/ui/HistoryDrag.cpp src/ui/QrCodeWindow.cpp src/ui/PageComposer.cpp)
-target_link_libraries(putgd_ui PUBLIC putgd_core putgd_client putgd_ui_state putgd_visual putgd_fonts putgd_appearance putgd_file_dialog putgd_encrypt_page PRIVATE putgd_editor putgd_capture_style_render putgd_s3_wire putgd_host_open putgd_shortcut_keyboard putgd_preview_reader)
+add_library(putgd_ui_window STATIC src/ui/UiWindow.cpp)
+target_link_libraries(putgd_ui_window PUBLIC putgd_visual PRIVATE putgd_fonts)
+set_target_properties(putgd_ui_window PROPERTIES AUTOMOC OFF)
+add_library(putgd_ui STATIC src/ui/MainWindow.cpp src/ui/ErrorLogPage.cpp src/ui/UiSession.cpp src/ui/SettingsWindow.cpp src/ui/ShortenersPanel.cpp src/ui/AnnotationPreferences.cpp src/ui/ActivityStrip.cpp src/ui/CustomUploaderPanel.cpp src/ui/SftpPanel.cpp src/ui/GcsPanel.cpp src/ui/OAuthSignInController.cpp src/ui/OAuthFolderPanel.cpp src/ui/GDrivePanel.cpp src/ui/SettingsGDrive.cpp src/ui/DropboxPanel.cpp src/ui/SettingsDropbox.cpp src/ui/UguuPanel.cpp src/ui/CatboxPanel.cpp src/ui/ImgurPanel.cpp src/ui/OtherUploadsCard.cpp src/ui/SettingsImgur.cpp src/ui/EncryptedLinksPanel.cpp src/ui/DavDestinationPanel.cpp src/ui/SettingsDav.cpp src/ui/ShortcutEditor.cpp
+  src/ui/HistoryWindow.cpp src/ui/HistoryModel.cpp src/ui/HistoryDrag.cpp src/ui/QrCodeWindow.cpp src/ui/ViewerDialog.cpp src/ui/PageComposer.cpp src/ui/hml_artwork.qrc)
+target_link_libraries(putgd_ui PUBLIC putgd_core putgd_ui_window putgd_client putgd_ui_state putgd_visual putgd_fonts putgd_appearance putgd_file_dialog putgd_encrypt_page PRIVATE putgd_editor_model putgd_capture_style_render putgd_s3_wire putgd_host_open putgd_open_link putgd_shortcut_keyboard putgd_preview_reader)
 # Editing model and canvas for the on-demand editor helper; no storage or IPC.
 # #1941: Quick redact's matcher (Qt Core and Gui, no widgets), so the resident can withhold a decoded code
 # that holds a secret from text.inspect; #2134: and the false-alarm report builder the editor helper runs on its
@@ -108,10 +148,16 @@ target_link_libraries(putgd_ui PUBLIC putgd_core putgd_client putgd_ui_state put
 add_library(putgd_quick_redact STATIC src/editor/QuickRedact.cpp src/editor/FalseAlarmReport.cpp)
 target_include_directories(putgd_quick_redact PUBLIC src)
 target_link_libraries(putgd_quick_redact PUBLIC Qt6::Gui putgd_build_options putgd_strings)
-add_library(putgd_editor STATIC src/editor/EditDocument.cpp src/editor/EditorCommands.cpp src/editor/EditorCanvas.cpp src/editor/HighlightFilter.cpp src/editor/TextLayer.cpp)
-target_include_directories(putgd_editor PUBLIC src)
-target_link_libraries(putgd_editor PUBLIC Qt6::Widgets putgd_build_options putgd_visual putgd_capture_style_render putgd_quick_redact)
-add_library(putgd_editor_window STATIC src/ui/EditorWindow.cpp src/ui/EditorText.cpp src/ui/AccountName.cpp src/ui/QuickRedactRunner.cpp src/ui/SensitivePrompt.cpp src/ui/TooLargePrompt.cpp)
-target_link_libraries(putgd_editor_window PUBLIC putgd_editor putgd_ui putgd_visual PRIVATE putgd_host_open)
-add_library(putgd_ui_application STATIC src/ui/UiApplicationController.cpp)
-target_link_libraries(putgd_ui_application PUBLIC putgd_ui putgd_about putgd_ui_control)
+add_library(putgd_editor_model STATIC src/editor/EditDocument.cpp src/editor/EditorCommands.cpp src/editor/HighlightFilter.cpp src/editor/TextLayer.cpp)
+target_include_directories(putgd_editor_model PUBLIC src)
+target_link_libraries(putgd_editor_model PUBLIC Qt6::Gui putgd_build_options putgd_capture_style_render putgd_quick_redact PRIVATE putgd_drawing putgd_fast_png)
+set_target_properties(putgd_editor_model PROPERTIES AUTOMOC OFF)
+add_library(putgd_editor_canvas STATIC src/editor/EditorCanvas.cpp)
+target_link_libraries(putgd_editor_canvas PUBLIC putgd_editor_model putgd_visual Qt6::Widgets)
+add_library(putgd_editor_window STATIC src/ui/EditorWindow.cpp src/ui/EditorInsert.cpp src/ui/EditorText.cpp src/ui/AccountName.cpp src/ui/QuickRedactRunner.cpp src/ui/SensitivePrompt.cpp src/ui/TooLargePrompt.cpp)
+target_link_libraries(putgd_editor_window PUBLIC putgd_editor_canvas putgd_core putgd_ui_window putgd_file_dialog putgd_visual PRIVATE putgd_host_open putgd_open_link)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_libraries(putgd_editor_window PRIVATE Qt6::DBus)
+endif()
+add_library(putgd_ui_application STATIC src/ui/UiApplicationController.cpp src/ui/PopupBlank.cpp)
+target_link_libraries(putgd_ui_application PUBLIC putgd_ui putgd_about putgd_ui_control PRIVATE putgd_closing_fade)

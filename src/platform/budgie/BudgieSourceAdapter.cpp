@@ -1,4 +1,5 @@
 #include "BudgieSourceAdapter.h"
+#include "LabwcSession.h"
 #include "platform/wayland/CaptureCompose.h"
 #include "platform/wayland/SurfaceVisibility.h"
 #include "platform/SessionLock.h"
@@ -18,6 +19,8 @@ void BudgieSourceAdapter::queryVisibility(std::function<void(bool)> reply){
 }
 bool BudgieSourceAdapter::ownAppId(const QString& appId){return putgdAppId(appId);}
 BudgieSourceAdapter::BudgieSourceAdapter(QObject* parent):WaylandCaptureAdapter(parent){
+ // labwc can map the selector while a GTK popup still owns the seat (#3922).
+ region_.setCheckInputFocus(runningLabwc().has_value());
  connect(&shortcuts_,&BudgieShortcuts::changed,this,&BudgieSourceAdapter::capabilitiesChanged);
  connect(&shortcuts_,&BudgieShortcuts::activated,this,&BudgieSourceAdapter::prestartSelector);
  connect(&shortcuts_,&BudgieShortcuts::activated,this,&BudgieSourceAdapter::actionRequested);
@@ -53,7 +56,7 @@ QJsonObject BudgieSourceAdapter::capabilities()const{
  QJsonObject delay{{"available",region["available"].toBool()},{"seconds",QJsonArray{3,5,10}},{"indicator","layer-surface"}};if(!region["available"].toBool())delay["error"]=region["error"];
  region["helper"]=helper;
  return {{"adapter","budgie-wayland"},{"resident","qt-core"},{"captureHelper",helper},{"outputs",outputs},{"imageCopy",pixels},
-  {"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},
+  {"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pickcolor",region},{"ruler",region},{"pin",region},{"window",window},{"desktop",desktop},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard_.status()},
   {"shortcuts",shortcuts_.capabilities()}};
 }
 void BudgieSourceAdapter::captureActiveWindow(const ResourceLimits& limits,quint64 generation,std::function<void(QImage,Error)> complete){
@@ -78,6 +81,8 @@ void BudgieSourceAdapter::captureActiveWindow(const ResourceLimits& limits,quint
  });
 }
 void BudgieSourceAdapter::probePointer(const QList<CaptureFrame>& frozen,std::function<void(QRectF,Error)> reply){
+ // labwc reports the pointer only while it is shown, and an app may hide it (#3463). The only monitor needs no pointer.
+ if(frozen.size()==1){reply(frozen.first().logicalRect,{});return;}
  pointer_.probe([frozen,reply=std::move(reply)](QList<CursorOutputProbe::Position> positions,Error error){
   if(error){reply({},std::move(error));return;}
   // The cursor image can straddle two outputs; the hotspot lies in one buffer.

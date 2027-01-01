@@ -1,6 +1,7 @@
 #pragma once
 #include "ArtifactStore.h"
 #include "LocalArchive.h"
+#include "Settings.h"
 #include "StorageProvider.h"
 #include <QJsonArray>
 namespace putgd {
@@ -104,7 +105,7 @@ struct Operation {
  Error error;
  QJsonObject toJson() const;
  QJsonObject publicJson() const;
- static Operation fromJson(const QJsonObject&);
+ static Operation fromJson(const QJsonObject&,bool includeSettings=true);
  static bool activeState(const QString&);
  OperationState state() const {return state_;}
  QString stateName() const;

@@ -2,6 +2,7 @@
 #include "core/Log.h"
 #include "Theme.h"
 #include <QSettings>
+#include "ClosingFade.h"
 #include "Dialog.h"
 #include "FileDialog.h"
 #include "SettingsWindow.h"
@@ -9,6 +10,7 @@
 #include "MainWindow.h"
 #include "AboutWindow.h"
 #include "PageComposer.h"
+#include "PopupBlank.h"
 #include "ViewState.h"
 #include "WindowActivation.h"
 #include <QApplication>
@@ -25,8 +27,8 @@
 #include "putgd/strings/ui.h"
 namespace putgd {
 UiApplicationController::UiApplicationController(UiSession& session,UiControl& control,QJsonObject state,QObject* parent)
- :QObject(parent),session_(session),control_(control),saved_(std::move(state)) {
- captureDelay_.setSingleShot(true);captureDelay_.setInterval(200);connect(&captureDelay_,&QTimer::timeout,this,&UiApplicationController::invokeAction);
+ :QObject(parent),session_(session),control_(control),saved_(std::move(state)),popupWatch_(std::make_unique<PopupBlank>(menuClosed_)) {
+ captureDelay_.setSingleShot(true);captureDelay_.setTimerType(Qt::PreciseTimer);connect(&captureDelay_,&QTimer::timeout,this,&UiApplicationController::invokeAction);
  actionDelay_.setSingleShot(true);actionDelay_.setInterval(40);connect(&actionDelay_,&QTimer::timeout,this,&UiApplicationController::prepareAction);
  quitDelay_.setSingleShot(true);quitDelay_.setInterval(40);connect(&quitDelay_,&QTimer::timeout,this,&UiApplicationController::requestQuit);
  recordingDeadline_.setSingleShot(true);recordingDeadline_.setInterval(12000);
@@ -102,10 +104,10 @@ void UiApplicationController::uploadFiles(const QStringList& paths,bool encrypt)
 }
 void UiApplicationController::requestUploadFiles(bool encrypt){
  if(exiting_||quitting_||closing_||uploadFilesWaiting_)return;
- // Sol L3: as prepareAction, a pending settings autosave is waited for, and one that can't be saved refuses Upload files….
+ // Sol L3: as prepareAction, a pending settings autosave is waited for; only unsaved changes that affect this upload stop it (#4673).
  if(main_&&main_->existingSettings()&&!main_->existingSettings()->flushAutosave()){
   uploadFilesWaiting_=true;QTimer::singleShot(actionDelay_.interval(),this,[this,encrypt]{uploadFilesWaiting_=false;requestUploadFiles(encrypt);});return;}
- if(main_&&main_->existingSettings())if(const auto error=main_->existingSettings()->actionSaveError();error){notify(error);return;}
+ if(main_&&main_->existingSettings())if(const auto block=main_->existingSettings()->actionBlock(encrypt?Settings::uploadEncryptedActionName():Settings::uploadFilesActionName(),false);block){showActionBlock(block);return;}
  QJsonObject params{{"view","uploadFiles"}};if(encrypt)params["encrypt"]=true;
  session_.request("ui.show",params,this,[this](Error error,QJsonObject){if(error&&!exiting_&&error.code!="encrypt_check_required")uploadRefused(error);});
 }
@@ -152,7 +154,7 @@ void UiApplicationController::addAlbumImages(const QStringList& paths){
   const QPointer<QWidget> focused=page->focusWidget();page->hide();page->show();page->raise();page->activateWindow();if(focused)focused->setFocus(Qt::ActiveWindowFocusReason);});
 }
 QWidget* UiApplicationController::view(const QString& name){
- if(name.startsWith("historyCancelAll:")||name=="historyFailed"||name.startsWith("actionRecovery:")||name.startsWith("errors:")||name.startsWith("encryptedLinks:")||name.startsWith("otherUploads:")||name.startsWith("uploadRefused:")||QStringList{"settings","updates","history","activity","destinations","editFile","captureSettings","errors","uploadFiles","uploadFiles:encrypted","albumImages"}.contains(name)){
+ if(name.startsWith("historyCancelAll:")||name=="historyFailed"||name.startsWith("history:")||name.startsWith("actionRecovery:")||name.startsWith("errors:")||name.startsWith("encryptedLinks:")||name.startsWith("otherUploads:")||name.startsWith("uploadRefused:")||QStringList{"settings","updates","history","activity","destinations","editFile","captureSettings","errors","uploadFiles","uploadFiles:encrypted","albumImages"}.contains(name)){
   if(!main_){
    main_=std::make_unique<MainWindow>(session_);
    connect(main_.get(),&MainWindow::settingsCreated,this,[this](SettingsWindow* settings){
@@ -174,8 +176,10 @@ QWidget* UiApplicationController::view(const QString& name){
     if(!saved_.contains("history")){
      const auto mode=layout->value("view").toString();
      if(mode=="gallery"||mode=="filmstrip")history->chooseView(mode);
+     history->startWithDetails(layout->value("details",true).toBool());
     }
     connect(history,&HistoryWindow::viewChosen,layout,[layout](const QString& mode){layout->setValue("view",mode);});
+    connect(history,&HistoryWindow::detailsChosen,layout,[layout](bool wanted){layout->setValue("details",wanted);});
    }
    if(saved_.contains("history")&&!main_->history()->restoreViewState(saved_["history"].toObject()))notify({"ui_state_invalid",putgd::strings::ui::ui_application_controller::couldnt_restore_your_saved_history(),{}});
    if(saved_.contains("main"))main_->restoreViewState(saved_["main"].toObject(),name=="editFile");
@@ -227,6 +231,8 @@ QWidget* UiApplicationController::view(const QString& name){
   if(name.startsWith("otherUploads:")){showOtherUploads(name.mid(13));return main_.get();}
   // A destination rule's refusal no notification server could show: the non-error dialog, over the main window.
   if(name.startsWith("uploadRefused:")){const auto data=QJsonDocument::fromJson(name.mid(14).toUtf8()).object();QTimer::singleShot(0,this,[this,data]{if(main_)showUploadRefused(main_.get(),data["message"].toString(),data["profileId"].toString());});return main_.get();}
+  // "history:<history id>": a click on the notice about that item (#4528).
+  if(name.startsWith("history:")){main_->navigate("history");main_->history()->showNoticeItem(name.mid(8));return main_.get();}
   if(name=="historyFailed"){main_->navigate("history");main_->history()->showFailedUploads();return main_.get();}
   // Settings → Error log (#1753); "errors:<target JSON>" opens it on one entry.
   if(name=="errors"||name.startsWith("errors:")){const auto target=name=="errors"?QJsonObject{}:QJsonDocument::fromJson(name.mid(7).toUtf8()).object();main_->navigate("settings");QTimer::singleShot(0,main_.get(),[main=QPointer<MainWindow>(main_.get()),target]{if(main)main->showErrorLog(target);});return main_.get();}
@@ -282,6 +288,33 @@ QMessageBox* UiApplicationController::errorNotice(QWidget* parent,const Error& e
  auto* notice=Ui::notice(parent,putgd::strings::core::window::title(putgd::strings::ui::ui_application_controller::error_topic()),error.message,Ui::DialogTone::Error);
  notice->setObjectName("errorNotice");notice->setWindowModality(Qt::NonModal);return notice;
 }
+void UiApplicationController::showActionBlock(const SettingsWindow::ActionBlock& block){
+ actionBlock_=block;
+ if(actionBlockNotice_&&actionBlockNotice_->isVisible()){
+  actionBlockNotice_->setText(block.error.message);
+  if(actionBlockGo_&&!block.buttonText.isEmpty())actionBlockGo_->setText(block.buttonText);
+  actionBlockNotice_->raise();actionBlockNotice_->activateWindow();return;
+ }
+ QWidget* parent=closing_?closing_.data():QApplication::activeWindow();
+ if(!parent)parent=main_?static_cast<QWidget*>(main_.get()):about_.get();
+ auto* box=errorNotice(parent,block.error);
+ box->setObjectName("actionBlockNotice");
+ if(!block.buttonText.isEmpty()){
+  auto* go=box->addButton(block.buttonText,QMessageBox::AcceptRole);
+  go->setObjectName("actionBlockOpenTarget");
+  connect(go,&QPushButton::clicked,this,[this]{
+   if(!main_)return;
+   main_->navigate(actionBlock_.tab=="destinations"?QStringLiteral("destinations"):QStringLiteral("settings"));
+   main_->settings()->openActionBlock(actionBlock_);
+   openViews_.insert(main_.get());
+   main_->show();main_->raise();main_->activateWindow();
+  });
+  box->setDefaultButton(go);
+  actionBlockGo_=go;
+ }
+ actionBlockNotice_=box;
+ box->show();
+}
 void UiApplicationController::allowClose(){
  exiting_=true;actionDelay_.stop();captureDelay_.stop();pendingAction_.clear();checkpointDelay_.stop();closeDeadline_.stop();
  if(main_&&main_->existingSettings())main_->existingSettings()->clearCredentialInputs();
@@ -322,6 +355,40 @@ void UiApplicationController::receive(const QString& type,const QString& sequenc
   auto answer=[guard=QPointer<UiApplicationController>(this),sequence](Error error,QJsonObject result){if(guard&&!guard->exiting_)guard->control_.send("commandResult",{{"replyTo",sequence},{"error",error.toJson()},{"result",result}});};
   Error error;QJsonObject result;
   if(payload["version"]!=1)error={"ui_command_unsupported",putgd::strings::ui::ui_application_controller::window_does_not_support_that(),{{"version",payload["version"]}}};
+  else if(name=="handoverCheck"){
+   // Live check before AppImage handover (#2976): refuses handover when the UI
+   // holds unsaved edits, typed credentials, an open dialog or a pending action.
+   QString busyPart;
+   if(exiting_||quitting_||closing_||!pendingAction_.isEmpty()||actionDispatching_||uploadFilesWaiting_||!recordingRequests_.isEmpty())
+    busyPart=QStringLiteral("ui_action");
+   else if(uploadPickerPending_||albumPickerPending_||QApplication::activeModalWidget()||QGuiApplication::modalWindow())
+    busyPart=QStringLiteral("open_dialog");
+   if(busyPart.isEmpty()){
+    for(auto* widget:QApplication::topLevelWidgets())
+     if(auto* dialog=qobject_cast<QDialog*>(widget);dialog&&dialog!=about_.get()&&dialog->isVisible()){busyPart=QStringLiteral("open_dialog");break;}
+   }
+   if(busyPart.isEmpty()){
+    for(auto* root:QList<QWidget*>{main_.get(),about_.get(),page_.get()}){
+     if(!root)continue;
+     for(auto* chooser:root->findChildren<FileDialog*>())if(chooser->isOpen()){busyPart=QStringLiteral("open_dialog");break;}
+     if(!busyPart.isEmpty())break;
+    }
+   }
+   if(busyPart.isEmpty()){
+    if(main_&&main_->existingSettings()){
+     if(main_->existingSettings()->hasUnsavedEdits())busyPart=QStringLiteral("unsaved_settings");
+    }else{
+     const auto settingsState=saved_.value("settings").toObject();
+     bool unsaved=settingsState["dirty"].toBool()||settingsState["conflict"].toBool()||settingsState["autosaveBlocked"].toBool()||!settingsState["provisionalProfile"].toObject().isEmpty();
+     for(const auto& editor:settingsState["profileEditors"].toArray())unsaved|=editor.toObject()["providers"].toObject().size()>1;
+     if(unsaved)busyPart=QStringLiteral("unsaved_settings");
+    }
+   }
+   if(busyPart.isEmpty()&&page_&&page_->hasUnsavedEdits())busyPart=QStringLiteral("unsaved_album");
+   QJsonObject out{{"busy",!busyPart.isEmpty()}};
+   if(!busyPart.isEmpty())out["part"]=busyPart;
+   answer({},out);return;
+  }
   else if(!QStringList{"moveDestination","diagnostics","historySaveDiagnostics","history","historyQr","fileDialog","customUploader","r2Destination","davDestination","sftpDestination","gcsDestination","gdriveDestination","dropboxDestination","catboxDestination","protonDestination","errorLog","encryptedLinks","settingsPage","hotkeys","page","uguuDestination","imgurDestination"}.contains(name))error={"ui_command_unknown",putgd::strings::ui::ui_application_controller::unsupported_window_command(),{}};
   // #2179: ui.page drives the composer; the resident opens it first for open and editPage.
   else if(name=="page"){
@@ -367,7 +434,15 @@ void UiApplicationController::receive(const QString& type,const QString& sequenc
   // #1753: Settings → Error log, its rows, filters, next steps and Clear.
   else if(name=="errorLog"){if(params["action"]!="inspect")main_->navigate("settings");main_->settings()->errorLogCommand(params,answer);return;}
   // #2151: a Settings page by key, shown or read as a user sees it; inspect changes nothing on screen.
-  else if(name=="settingsPage"){if(params["action"]=="show")main_->navigate("settings");main_->settings()->settingsPageCommand(params,answer);return;}
+  else if(name=="settingsPage"){
+   if(params["action"]=="show")main_->navigate("settings");
+   else if(params["action"]=="unsaved"&&params["open"].toBool()){
+    const auto forAction=params["forAction"].toString();
+    const bool screen=params.value("screen").toBool(forAction!="clipboard"&&forAction!=Settings::uploadFilesActionName()&&forAction!=Settings::uploadEncryptedActionName());
+    if(const auto block=main_->settings()->actionBlock(forAction,screen);block)main_->navigate(block.tab=="destinations"?QStringLiteral("destinations"):QStringLiteral("settings"));
+   }
+   main_->settings()->settingsPageCommand(params,answer);return;
+  }
   // Settings → Hotkeys: inspect rows and page state, or set, clear, restore or check hotkeys through the page's path.
   else if(name=="hotkeys"){main_->settings()->hotkeysCommand(params,answer);return;}
   // #1428: history.qr show, after the resident refreshed the link.
@@ -433,6 +508,7 @@ void UiApplicationController::receive(const QString& type,const QString& sequenc
 bool UiApplicationController::eventFilter(QObject* object,QEvent* event){
  auto* window=qobject_cast<QWidget*>(object);
  if(!window||exiting_)return QObject::eventFilter(object,event);
+ if(event->type()==QEvent::Show&&!event->spontaneous()&&window->isWindow()&&window->windowOpacity()<1)window->setWindowOpacity(1);
  if(event->type()==QEvent::Move||event->type()==QEvent::Resize||event->type()==QEvent::WindowStateChange){dirtyCheckpoint_=true;checkpointDelay_.start();}
  if(event->type()==QEvent::Hide&&window==about_.get()&&!event->spontaneous()&&openViews_.remove(window)){
   // QDialog::accept/reject hides directly, bypassing QCloseEvent. Defer until
@@ -443,14 +519,14 @@ bool UiApplicationController::eventFilter(QObject* object,QEvent* event){
  auto* close=static_cast<QCloseEvent*>(event);
  if(window==main_.get()&&!actionDispatching_&&!pendingAction_.isEmpty())clearPendingAction(true);
  if(closing_){close->ignore();return true;}
- if(window==main_.get()&&main_->existingSettings()&&!main_->existingSettings()->flushAutosave()){close->ignore();QTimer::singleShot(40,this,[guard=QPointer<QWidget>(window)]{if(guard)guard->close();});return true;}
+ if(window==main_.get()&&main_->existingSettings()&&!main_->existingSettings()->flushForClose()){close->ignore();QTimer::singleShot(40,this,[guard=QPointer<QWidget>(window)]{if(guard)guard->close();});return true;}
  // Native dialogs and transient children must finish before their owning view.
  if(QApplication::activeModalWidget()||QGuiApplication::modalWindow()){close->ignore();return true;}
  for(auto* child:window->findChildren<QWidget*>())if(child->isWindow()&&child->isVisible()){close->ignore();return true;}
  if(auto* native=window->windowHandle())for(auto* child:QGuiApplication::allWindows())
   if(child->isVisible())for(auto* parent=child->transientParent();parent;parent=parent->transientParent())
    if(parent==native){close->ignore();return true;}
- if(window==main_.get()){if(auto* settings=main_->existingSettings())settings->clearCredentialInputs();main_->history()->releasePreview();}
+ if(window==main_.get()){mainClosedByUser_=!closingForAction_;if(auto* settings=main_->existingSettings())settings->clearCredentialInputs();main_->history()->releasePreview();}
  if(openViews_.size()>(openViews_.contains(window)?1:0)){
   openViews_.remove(window);dirtyCheckpoint_=true;checkpointDelay_.start();return QObject::eventFilter(object,event);
  }
@@ -474,20 +550,30 @@ void UiApplicationController::requestEdit(const QString& source,const QString& p
 void UiApplicationController::prepareAction(){
  if(exiting_||quitting_||closing_||pendingAction_.isEmpty()){pendingAction_.clear();return;}
  if(main_&&main_->existingSettings()&&!main_->existingSettings()->flushAutosave()){actionDelay_.start();return;}
- if(main_&&main_->existingSettings())if(const auto error=main_->existingSettings()->actionSaveError();error){pendingAction_.clear();notify(error);return;}
  // Clipboard and file sources capture nothing, so windows stay in place.
  const bool screen=pendingAction_!="clipboard"&&!pendingOptions_.contains("source");
- if(screen&&main_&&main_->existingSettings()&&main_->existingSettings()->hasCredentialInputs()){
-  pendingAction_.clear();notify({"credentials_not_stored",putgd::strings::ui::ui_application_controller::save_clear_unfinished_credentials_in(),{}});return;
- }
+ if(main_&&main_->existingSettings())if(const auto block=main_->existingSettings()->actionBlock(pendingAction_,screen);block){pendingAction_.clear();showActionBlock(block);return;}
  if(const auto error=validateUiState(snapshot());error){pendingAction_.clear();notify(error);return;}
  if(!screen){invokeAction();return;}
  for(auto* widget:QApplication::topLevelWidgets())if(auto* dialog=qobject_cast<QDialog*>(widget);dialog&&dialog!=about_.get()&&dialog->isVisible()){
   pendingAction_.clear();dialog->raise();dialog->activateWindow();return;
  }
- for(auto* window:QList<QWidget*>{about_.get(),main_.get(),page_.get()})if(window&&window->isVisible()){actionWindows_.append(window);window->hide();}
+ for(auto* window:QList<QWidget*>{about_.get(),main_.get(),page_.get()})if(window&&window->isVisible()){
+  actionWindows_.append(window);
+  // An X11 desktop that fades a closed window out fades nothing when it is
+  // transparent already (#3076). The next show makes it opaque again.
+  // Qt cannot do this on Wayland.
+  if(!QGuiApplication::platformName().startsWith(QLatin1String("wayland")))window->setWindowOpacity(0);
+  window->hide();
+ }
  // Let the compositor unmap our windows and restore the external focus.
- captureDelay_.start();
+ captureDelay_.start(closingMs());
+}
+int UiApplicationController::closingMs()const{
+ const auto desktop=closingfade::readInputs();
+ int wait=qMax(200,closingfade::windowFade(desktop).ms);
+ if(menuClosed_.isValid())wait=qMax(wait,closingfade::remainingMs(closingfade::fade(desktop),menuClosed_.elapsed()));
+ return wait;
 }
 void UiApplicationController::invokeAction(){
  if(exiting_||quitting_||closing_||pendingAction_.isEmpty()||actionDispatching_)return;
@@ -500,13 +586,13 @@ void UiApplicationController::invokeAction(){
   actionDispatching_=false;if(exiting_||quitting_||closing_){clearPendingAction(false);return;}
   if(error){clearPendingAction(true);notify(error);return;}
   clearPendingAction(false);
-  if(screen){if(about_)about_->close();if(page_)page_->close();if(main_)main_->close();}
+  if(screen){closingForAction_=true;if(about_)about_->close();if(page_)page_->close();if(main_)main_->close();closingForAction_=false;}
  });
 }
 void UiApplicationController::requestQuit(){
  if(quitting_||exiting_)return;
  if(!actionDispatching_)clearPendingAction(true);
- if(main_&&main_->existingSettings()&&!main_->existingSettings()->flushAutosave()){quitDelay_.start();return;}
+ if(main_&&main_->existingSettings()&&!main_->existingSettings()->flushForClose()){quitDelay_.start();return;}
  quitting_=true;
  session_.request("ui.quit",{},this,[this](Error error,QJsonObject){if(error){quitting_=false;notify(error);}});
 }
@@ -524,7 +610,8 @@ void UiApplicationController::submitClose(){
   closeDeadline_.stop();if(closing_){closing_->setEnabled(true);closing_->show();openViews_.insert(closing_);}
   closing_.clear();notify(error);return;
  }
- closeSequence_=control_.send("closeRequested",{{"state",state}});
+ QJsonObject payload{{"state",state}};if(mainClosedByUser_)payload["mainClosed"]=true;
+ closeSequence_=control_.send("closeRequested",payload);
  closeDeadline_.start();
 }
 }

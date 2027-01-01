@@ -22,6 +22,7 @@ public:
  QList<CaptureFrame> layout() const;
  quint64 revision() const;
  QJsonObject status() const;
+ bool reconnectActive() const;
  // Shared normalization of completed native metadata, also used by contract
  // tests. Partial protocol batches never reach this function in production.
  static QList<CaptureFrame> framesFromMetadata(const QList<Metadata>&,QString* error=nullptr);

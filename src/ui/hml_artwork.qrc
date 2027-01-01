@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/hml">
+    <file alias="concert.jpg">artwork/hannah-montana-concert.jpg</file>
+  </qresource>
+</RCC>

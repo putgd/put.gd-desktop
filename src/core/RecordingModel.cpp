@@ -154,6 +154,7 @@ Error checkTransition(RecordingState state, const QString& command) {
         {"resume", {S::Paused}},
         {"stop", {S::Recording, S::Paused}},
         {"cancel", live},
+        {"askDiscard", {S::Recording, S::Paused, S::Reviewing}},
         // Completes an open region selection with a rectangle, as a drag would.
         {"select", {S::Preparing}},
         {"edit", {S::Reviewing}},
@@ -169,6 +170,8 @@ Error checkTransition(RecordingState state, const QString& command) {
         {"audio", {S::Ready}}};
     if (!allowed.contains(command)) return {"unknown_method", putgd::strings::core::recording_model::unknown_recording_command(), {}};
     const auto name = stateName(state);
+    if (command=="askDiscard" && !allowed[command].contains(state))
+        return {"recording_state", putgd::strings::core::recording_model::discard_unavailable(), {{"state",name}}};
     if (!allowed[command].contains(state)) return {"recording_state", command == QLatin1String("audio") ? putgd::strings::core::recording_model::audio_sources_can_only_be(name)
                                                                                                          : putgd::strings::core::recording_model::cannot_command_a_recording_that(command, name), {{"state", name}, {"command", command}}};
     return {};
@@ -189,22 +192,6 @@ QString phaseName(HelperPhase phase) {
     }
     return {};
 }
-std::optional<RecordingState> residentState(HelperPhase phase) {
-    switch (phase) {
-    case HelperPhase::Idle: return std::nullopt;
-    case HelperPhase::Preparing: return RecordingState::Preparing;
-    case HelperPhase::Ready: return RecordingState::Ready;
-    case HelperPhase::Starting: return RecordingState::Starting;
-    case HelperPhase::Recording: return RecordingState::Recording;
-    case HelperPhase::Paused: return RecordingState::Paused;
-    case HelperPhase::Stopping: return RecordingState::Stopping;
-    case HelperPhase::Recorded: return RecordingState::Reviewing;
-    case HelperPhase::Exporting: return RecordingState::Exporting;
-    case HelperPhase::Cancelled: return RecordingState::Cancelled;
-    case HelperPhase::Failed: return RecordingState::Failed;
-    }
-    return std::nullopt;
-}
 Error checkHelperCommand(HelperPhase phase, const QString& command) {
     using P = HelperPhase;
     static const QList<P> prepared{P::Ready, P::Starting, P::Recording, P::Paused, P::Stopping, P::Recorded, P::Exporting, P::Cancelled, P::Failed};
@@ -216,6 +203,7 @@ Error checkHelperCommand(HelperPhase phase, const QString& command) {
         {"resume", {P::Paused}},
         {"stop", {P::Recording, P::Paused}},
         {"cancel", {P::Preparing, P::Ready, P::Starting, P::Recording, P::Paused, P::Stopping, P::Recorded, P::Exporting}},
+        {"askDiscard", {P::Recording, P::Paused, P::Recorded}},
         {"audio", {P::Ready}},
         {"raise", {P::Ready, P::Starting, P::Recording, P::Paused, P::Stopping, P::Recorded, P::Exporting}},
         {"overlay", {P::Ready, P::Starting, P::Recording, P::Paused}},
@@ -225,9 +213,12 @@ Error checkHelperCommand(HelperPhase phase, const QString& command) {
         {"setEdit", {P::Recorded}},
         {"export", {P::Recorded}},
         {"savedCopy", prepared},
+        {"copyPath", {P::Recorded, P::Exporting}},
         {"notice", prepared},
         {"click", prepared}};
     if (!accepted.contains(command)) return {"unknown_method", putgd::strings::core::recording_model::unknown_recording_helper_command(), {}};
+    if (command=="askDiscard" && !accepted[command].contains(phase))
+        return {"recording_state", putgd::strings::core::recording_model::discard_unavailable(), {{"phase",phaseName(phase)}}};
     if (!accepted[command].contains(phase)) return {"recording_state", putgd::strings::core::recording_model::the_recording_helper_cannot_command(command, phaseName(phase)), {{"phase", phaseName(phase)}, {"command", command}}};
     return {};
 }

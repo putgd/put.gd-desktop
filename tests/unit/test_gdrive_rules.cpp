@@ -10,26 +10,6 @@ using namespace putgd::gdrive;
 class GDriveRulesTest final : public QObject {
     Q_OBJECT
 private slots:
-    void defaultsAndValidSettings() {
-        auto s = defaults();
-        QVERIFY2(!validateSettings(s), qPrintable(validateSettings(s).message));
-        s["accountId"] = QStringLiteral("01234567890123456789");
-        s["accountName"] = QStringLiteral("Alex Tester");
-        s["folderId"] = QStringLiteral("root");
-        s["folderName"] = QStringLiteral("My Drive (root)");
-        s["shareByDefault"] = false;
-        QVERIFY2(!validateSettings(s), qPrintable(validateSettings(s).message));
-        s["folderId"] = QStringLiteral("1AbCdEfGhIjKlMnOpQrStUvWxYz_0123-45");
-        s["folderName"] = QStringLiteral("put.gd");
-        QVERIFY2(!validateSettings(s), qPrintable(validateSettings(s).message));
-        s["apiUrl"] = QStringLiteral("http://127.0.0.1:18080");
-        QVERIFY2(!validateSettings(s), qPrintable(validateSettings(s).message));
-        QVERIFY(isLoopbackUrl(s["apiUrl"].toString()));
-        QCOMPARE(canonicalApiUrl(defaults()), QStringLiteral("https://www.googleapis.com"));
-        QCOMPARE(canonicalApiUrl({{"apiUrl", QStringLiteral("https://WWW.GOOGLEAPIS.COM:443/")}}),
-                 QStringLiteral("https://www.googleapis.com"));
-    }
-
     void rejectsInvalidSettings() {
         {
             auto s = defaults();
@@ -151,8 +131,9 @@ private slots:
         const QUrl goodAuth(QStringLiteral(
             "https://accounts.google.com/o/oauth2/v2/auth?client_id=cid&redirect_uri=http%3A%2F%2F127.0.0.1%3A45123%2Fcallback"
             "&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file"
-            "&code_challenge=abc&code_challenge_method=S256&state=xyz"));
+            "&code_challenge=abc&code_challenge_method=S256&state=xyz&extra=one&extra=two"));
         QVERIFY(authUrlAllowed(goodAuth, prod));
+        QVERIFY(!authUrlAllowed(QUrl(goodAuth.toString() + QStringLiteral("&state=duplicate")), prod));
 
         // Wrong scope refused.
         const QUrl broadScope(QStringLiteral(

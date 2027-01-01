@@ -2,10 +2,10 @@
 #include "DropboxCommon.h"
 #include "core/StorageProvider.h"
 #include "secrets/CredentialStore.h"
+#include "storage/oauth/OAuthSessionCoordinator.h"
 #include "storage/worker/ProviderExchange.h"
 #include <QHash>
 #include <atomic>
-#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -102,31 +102,13 @@ private:
         QString supersededRefreshToken;
         dropbox::OAuthSession rotatedSession;
     };
-    struct CredentialCoord {
-        bool refreshInFlight = false;
-        int signOutCount = 0;
-        int admittedOps = 0;
-    };
-    struct CoordTable {
-        std::mutex mutex;
-        std::condition_variable cv;
-        QHash<QString, CredentialCoord> map;
-    };
 
-    static QString credentialKey(const Destination& destination);
     static QString sessionScope(const Destination& destination);
     bool validateAppKeyForSession(const QString& appKeyOverride, const dropbox::OAuthSession& session, Error& err) const;
     static bool pendingMatchesSession(const PendingRotation& pending, const dropbox::OAuthSession& cachedSession);
     void clearLiveSession(const QString& key, std::optional<quint64> expectedGen = std::nullopt);
     bool hasPendingRotation(const QString& key, const dropbox::OAuthSession& cachedSession) const;
     bool acquireRefreshSlot(const QString& key, Error& error);
-    void releaseRefreshSlot(const QString& key);
-    void releaseAdmittedOp(const QString& key);
-    bool hasRefreshInFlight(const QString& key) const;
-    bool hasActiveWork(const QString& key) const;
-    bool isSigningOut(const QString& key) const;
-    std::shared_ptr<void> enterSignOut(const QString& key);
-    bool waitForCoordToSettle(const QString& key, int timeoutMs);
     bool applyUpdatedSession(const QString& key, const Destination& destination, quint64& generationInOut,
                              QString& appKeyInOut, const dropbox::OAuthSession& previous,
                              const dropbox::OAuthSession& updated, Error& error);
@@ -152,10 +134,10 @@ private:
     std::function<void(const QString& method)> afterWorkerAdmissionHook_;
     std::optional<QString> builtInAppNamespaceOverride_;
     mutable std::mutex cacheMutex_;
-    std::shared_ptr<CoordTable> coord_ = std::make_shared<CoordTable>();
     QHash<QString, LiveSession> liveSessions_;
     QHash<QString, PendingRotation> pendingRotations_;
     std::atomic_int active_{0};
     std::atomic_bool stopping_{false};
+    OAuthSessionCoordinator coord_{credentials_, stopping_};
 };
 }

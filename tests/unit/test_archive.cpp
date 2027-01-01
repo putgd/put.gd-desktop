@@ -1,4 +1,5 @@
 #include "core/LocalArchive.h"
+#include "core/Settings.h"
 #include <QTemporaryDir>
 #include <QFile>
 #include <QTest>

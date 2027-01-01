@@ -4,13 +4,18 @@
 #include "NativeRegionOverlay.h"
 #include "ui/RegionOverlay.h"
 #include "ui/CountdownPill.h"
+#include "ui/SelectionOutline.h"
+#include "core/ScreenReading.h"
 #include "platform/SessionLock.h"
 #include <QCursor>
+#include <QTimer>
 #include <QScreen>
 #include <QThread>
 #include <QJsonArray>
 #include <QGuiApplication>
+#include <algorithm>
 #include <cmath>
+#include "putgd/strings/core.h"
 #include "putgd/strings/platform.h"
 namespace putgd {
 namespace {
@@ -23,8 +28,17 @@ Error selectionError(const X11Target& target,const QRectF& rectangle,const Resou
  if(!std::isfinite(width)||!std::isfinite(height)||width*height>std::min(limits.imagePixels,limits.imageBytes/4))return {"image_limit",putgd::strings::platform::failure::pixel_limit(),{}};
  return {};
 }
+// How long a region picture waits for the selector's outline to leave the screen. A busy Plasma took up to 0.3 s. It is
+// also what a region costs whose own border looks just like the outline.
+constexpr int outlineLimitMs=700,outlineRetryMs=20;
+bool outlineShown(const QList<CaptureFrame>& frames,const QRectF& selection){
+ return std::ranges::any_of(frames,[&](const CaptureFrame& frame){
+  const auto part=selection.intersected(frame.logicalRect);
+  return selectionOutlineShown(frame.pixels,{(part.topLeft()-frame.logicalRect.topLeft())*frame.density,part.size()*frame.density},frame.density);
+ });
+}
 bool sameTarget(const X11Target& a,const X11Target& b){
- if(a.action!=b.action||a.rememberRegion!=b.rememberRegion||a.screenshotFirst!=b.screenshotFirst||a.window!=b.window||a.nativeWindowRect!=b.nativeWindowRect||a.nativeArea!=b.nativeArea||a.logicalSelection!=b.logicalSelection||a.layout.size()!=b.layout.size())return false;
+ if(a.tool!=b.tool||a.action!=b.action||a.rememberRegion!=b.rememberRegion||a.screenshotFirst!=b.screenshotFirst||a.window!=b.window||a.nativeWindowRect!=b.nativeWindowRect||a.nativeArea!=b.nativeArea||a.logicalSelection!=b.logicalSelection||a.layout.size()!=b.layout.size())return false;
  for(int i=0;i<a.layout.size();++i){const auto& x=a.layout[i];const auto& y=b.layout[i];if(x.identity!=y.identity||x.logicalRect!=y.logicalRect||x.nativeRect!=y.nativeRect||x.density!=y.density||x.rotation!=y.rotation)return false;}
  return true;
 }
@@ -53,14 +67,14 @@ QJsonObject X11SourceAdapter::capabilities()const {
  const auto captureStatus=QJsonObject{{"available",capture_.available()},{"mode","visible-pixels"},{"consent","none"}};
  const auto clipboardStatus=QJsonObject{{"available",clipboard_.available()},{"types",QJsonArray{"files","image","text"}},{"import","asynchronous-x11-selection"},{"result","qt-ownership"}};
  auto repeat=captureStatus;repeat["remembered"]=lastRegion_.has_value();
- return {{"adapter","cinnamon-x11"},{"capture",QJsonObject{{"region",captureStatus},{"text",captureStatus},{"copyimage",captureStatus},{"window",captureStatus},{"desktop",captureStatus},{"monitor",captureStatus},{"repeat",repeat}}},{"delay",QJsonObject{{"available",capture_.available()},{"seconds",QJsonArray{3,5,10}},{"indicator","window"}}},{"clipboard",clipboardStatus},{"shortcuts",QJsonObject{{"holder","x11"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()},{"keyPaths",shortcuts_.keyPaths()}}}};
+ return {{"adapter","cinnamon-x11"},{"capture",QJsonObject{{"region",captureStatus},{"text",captureStatus},{"copyimage",captureStatus},{"pickcolor",captureStatus},{"ruler",captureStatus},{"pin",captureStatus},{"window",captureStatus},{"desktop",captureStatus},{"monitor",captureStatus},{"repeat",repeat}}},{"delay",QJsonObject{{"available",capture_.available()},{"seconds",QJsonArray{3,5,10}},{"indicator","window"}}},{"clipboard",clipboardStatus},{"shortcuts",QJsonObject{{"holder","x11"},{"available",shortcuts_.available()},{"bindings",shortcuts_.status()},{"keyPaths",shortcuts_.keyPaths()}}}};
 }
 SourceAdapter::PreparedAcquisition X11SourceAdapter::prepareAcquisition(const QString& requested) {
  const bool text=SourceAdapter::regionOnly(requested);const QString action=text?QStringLiteral("region"):requested;
  QPointer<X11SourceAdapter> guard(this);
  if(action=="clipboard"){const auto revision=clipboard_.revision();return [guard,revision](const ResourceLimits& limits,std::function<void(PayloadResult)> cb){if(guard)guard->clipboard_.acquire(limits,std::move(cb),revision);else cb({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});};}
  // Repeat last region (#1363): the remembered rectangle on an unchanged layout.
- Error error;auto target=capture_.freeze(action=="repeat"?QStringLiteral("region"):action,error);target.outcome=captureOutcome_;target.rememberRegion=!text;target.screenshotFirst=action=="region"&&regionScreenshotFirst_;
+ Error error;auto target=capture_.freeze(action=="repeat"?QStringLiteral("region"):action,error);target.outcome=captureOutcome_;target.tool=screenToolMode(requested);target.rememberRegion=!text;target.screenshotFirst=action=="region"&&regionScreenshotFirst_;
  target.delaySeconds=action=="region"&&!regionScreenshotFirst_?captureDelay_:0;
  if(action=="repeat"&&!error){
   if(!lastRegion_)error=noLastRegion();
@@ -76,7 +90,22 @@ void X11SourceAdapter::capture(const X11Target& target,const ResourceLimits& lim
  qint64 pixels=0;for(const auto& frame:target.layout){const qint64 count=qint64(frame.nativeRect.width())*frame.nativeRect.height();if(count>limits.imagePixels-pixels){cb({{},{"image_limit",putgd::strings::platform::x11_source_adapter::the_combined_monitor_layout_exceeds(),{}}});return;}pixels+=count;}
  Error error;if(!capture_.unchanged(target,error)){cb({{},error});return;}
  if(target.action=="repeat"){acquireRepeatFrozen(target,limits,std::move(cb));return;}
- if(target.action!="region"){auto frames=capture_.frames(target,error);if(error){cb({{},error});return;}compose(std::move(frames),target.logicalSelection,limits,std::move(cb));return;}
+ if(target.action!="region"){
+  // The root shows what the compositor last drew. A busy Cinnamon keeps a menu or
+  // window of ours there after it closed (#2081, #3076). It writes a picture while it
+  // draws and shows that drawing afterwards, so once a second picture is written the
+  // first drawing is on the screen.
+  clearScreen([guard=QPointer<X11SourceAdapter>(this),target,limits,generation=generation_,cb=std::move(cb)](ClearScreen clear)mutable{
+   if(!guard||guard->generation_!=generation){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
+   guard->afterCinnamonDraws(guard->capture_.cinnamonCompositor()?2:0,QDeadlineTimer(1000),target,limits,generation,[adapter=guard.data(),target,limits,clear=std::move(clear),cb=std::move(cb)](Error error)mutable{
+    QList<CaptureFrame> frames;if(!error)frames=adapter->capture_.frames(target,error);
+    clear.reset();
+    if(error){cb({{},error});return;}
+    adapter->compose(std::move(frames),target.logicalSelection,limits,std::move(cb));
+   });
+  });
+  return;
+ }
  selectRegionFrozen(target,limits,[this,target,limits,cb=std::move(cb)](RegionSelectionResult selection)mutable{
   if(selection.error){cb({{},selection.error});return;}
   if(!target.delaySeconds){acquireSelectedRegionFrozen(target,selection,limits,std::move(cb));return;}
@@ -86,6 +115,21 @@ void X11SourceAdapter::capture(const X11Target& target,const ResourceLimits& lim
    acquireSelectedRegionFrozen(target,selection,limits,std::move(cb));
   });
  });
+}
+void X11SourceAdapter::afterCinnamonDraws(int drawings,QDeadlineTimer deadline,const X11Target& target,const ResourceLimits& limits,quint64 generation,std::function<void(Error)> cb){
+ if(drawings<=0){cb({});return;}
+ // One pixel each: a whole picture takes 150 ms at 1280x800 and grows with the screen.
+ auto pixel=target.layout.first();pixel.nativeRect.setSize({1,1});
+ auto* request=new CinnamonRegionCapture({pixel},limits,this);regionCaptures_.insert(request);
+ connect(request,&CinnamonRegionCapture::acquired,this,[this,request,drawings,deadline,target,limits,generation,cb=std::move(cb)](QList<CaptureFrame>,Error error)mutable{
+  regionCaptures_.remove(request);
+  if(generation!=generation_){cb({"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}});return;}
+  // Without an answer in time, the capture reads the screen as it is.
+  if(error){qWarning("Cinnamon did not draw on request (%s); capturing without waiting",qPrintable(error.code));cb({});return;}
+  afterCinnamonDraws(drawings-1,deadline,target,limits,generation,std::move(cb));
+ });
+ QTimer::singleShot(int(deadline.remainingTime()),request,&CinnamonRegionCapture::cancel);
+ request->start();
 }
 void X11SourceAdapter::acquireRepeatFrozen(const X11Target& target,const ResourceLimits& limits,std::function<void(PayloadResult)> cb){
  if(overlay_){cb({{},{"busy_selecting",putgd::strings::platform::failure::selection_active(),{}}});return;}
@@ -139,27 +183,36 @@ void X11SourceAdapter::selectRegionFrozen(const X11Target& target,const Resource
 }
 void X11SourceAdapter::regionPointerReleased(QList<NativeRegionOverlay::HeldButton> buttons){if(auto* native=qobject_cast<NativeRegionOverlay*>(overlay_.data()))native->pointerReleased(std::move(buttons));}
 void X11SourceAdapter::captureLayout(const X11Target& target,const ResourceLimits& limits,quint64 generation,std::function<void(QList<CaptureFrame>,Error)> cb){
- if(!capture_.cinnamonCompositor()){Error error;auto frames=capture_.frames(target,error);cb(std::move(frames),error);return;}
- auto* request=new CinnamonRegionCapture(target.layout,limits,this);regionCaptures_.insert(request);
- connect(request,&CinnamonRegionCapture::acquired,this,[this,request,target,generation,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
-  regionCaptures_.remove(request);
-  if(generation!=generation_){cb({},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}});return;}
-  if(!error)capture_.unchanged(target,error);
+ clearScreen([guard=QPointer<X11SourceAdapter>(this),target,limits,generation,cb=std::move(cb)](ClearScreen clear)mutable{
+  if(!guard||guard->generation_!=generation){cb({},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}});return;}
+  guard->readLayout(target,limits,generation,[clear=std::move(clear),cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{clear.reset();cb(std::move(frames),std::move(error));});
+ });
+}
+void X11SourceAdapter::readLayout(const X11Target& target,const ResourceLimits& limits,quint64 generation,std::function<void(QList<CaptureFrame>,Error)> cb){
+ const bool cinnamon=capture_.cinnamonCompositor();
+ if(cinnamon)QGuiApplication::sync();
+ // The root shows what the compositor last drew. On Cinnamon, wait for two
+ // 1x1 drawings so a closed menu, window or outline is off the screen before
+ // reading the root directly (#2081, #3076), instead of asking Cinnamon to
+ // write a full-screen PNG for every monitor.
+ afterCinnamonDraws(cinnamon?2:0,QDeadlineTimer(1000),target,limits,generation,[this,target,generation,cb=std::move(cb)](Error error)mutable{
+  if(!error&&generation!=generation_)error={"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}};
+  QList<CaptureFrame> frames;if(!error)frames=capture_.frames(target,error);
   cb(error?QList<CaptureFrame>{}:std::move(frames),error);
  });
- request->start();
 }
 void X11SourceAdapter::openSelector(const X11Target& target,const ResourceLimits& limits,quint64 generation,QList<CaptureFrame> frozen,std::function<void(RegionSelectionResult)> cb){
  if(overlay_){cb({{},0,{"busy_selecting",putgd::strings::platform::failure::selection_active(),{}}});return;}
  const bool screenshot=!frozen.isEmpty();
  auto layout=screenshot?frozen:target.layout;
  RegionSelector* overlay=nullptr;
- if(nativeRegionSelector_&&NativeRegionOverlay::supportsLayout(target.layout)){
+ if(target.tool.isEmpty()&&nativeRegionSelector_&&NativeRegionOverlay::supportsLayout(target.layout)){
   auto* native=new NativeRegionOverlay(layout,this,residentRegionCursor_,target.outcome,screenshot);overlay=native;
   if(releasePointer_)native->setPointerHandoff(handoffCursor_,std::exchange(releasePointer_,{}));
   if(cursorObserver_)native->setCursorObserver(std::exchange(cursorObserver_,{}));
  }else{
-  overlay=new RegionOverlay(layout,this,target.outcome,screenshot);
+  auto* widget=new RegionOverlay(layout,this,target.outcome,screenshot);
+  widget->setTool(target.tool);overlay=widget;
   if(releasePointer_)std::exchange(releasePointer_,{})();
  }
  overlay_=overlay;
@@ -168,13 +221,14 @@ void X11SourceAdapter::openSelector(const X11Target& target,const ResourceLimits
  connect(overlay,&RegionSelector::selected,this,[this,overlay,target,limits,callback,generation,pixels](const QRectF& rectangle){
   // Both selector implementations withdraw before emitting; wait for object
   // destruction too, so no later acquisition can include a selector surface.
-  connect(overlay,&QObject::destroyed,this,[this,overlay,target,rectangle,limits,callback,generation,pixels]{
+  const auto reading=target.tool.isEmpty()?QJsonObject{}:static_cast<RegionOverlay*>(overlay)->reading();
+  connect(overlay,&QObject::destroyed,this,[this,overlay,target,rectangle,limits,callback,generation,pixels,reading]{
    if(overlay_==overlay)overlay_=nullptr;
    if(generation!=generation_){(*callback)({{},0,{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
-   const auto error=selectionError(target,rectangle,limits);if(error){(*callback)({{},0,error});return;}
+   const auto error=target.tool.isEmpty()?selectionError(target,rectangle,limits):Error{};if(error){(*callback)({{},0,error});return;}
    selectedGeneration_=generation;selectedTarget_=target;frozenFrames_=std::move(*pixels);
    for(auto& frame:selectedTarget_.layout)frame.pixels={};
-   (*callback)({rectangle,generation,{}});
+   (*callback)({rectangle,generation,{},reading});
   });
   overlay->deleteLater();
  });
@@ -194,9 +248,16 @@ void X11SourceAdapter::acquireSelectedRegionFrozen(const X11Target& target,const
  selectedGeneration_=0;selectedTarget_={};frozenFrames_.clear();
  if(!matchingTarget){cb({{},{"capture_target",putgd::strings::platform::x11_source_adapter::region_selection_target_changed(),{}}});return;}
  qint64 pixels=0;for(const auto& frame:target.layout){const qint64 count=qint64(frame.nativeRect.width())*frame.nativeRect.height();if(count<=0||count>limits.imagePixels-pixels){cb({{},{"image_limit",putgd::strings::platform::x11_source_adapter::the_combined_monitor_layout_exceeds(),{}}});return;}pixels+=count;}
+ if(!target.tool.isEmpty()){
+  Error changed;
+  if(!capture_.unchanged(target,changed)){cb({{},changed});return;}
+  if(!screen::valid(selection.reading,target.tool)){cb({{},{"capture_protocol",strings::core::screen_tools::failed(),{}}});return;}
+  cb(screen::payload(selection.reading));return;
+ }
  const auto error=selectionError(target,selection.rectangle,limits);if(error){cb({{},error});return;}
  // Repeat last region (#1363) remembers a region that was captured, here in memory only.
  cb=[this,target,rectangle=selection.rectangle,cb=std::move(cb)](PayloadResult result)mutable{
+  result.payload.selection=rectangle;
   if(!result.error&&target.rememberRegion){auto layout=target.layout;for(auto& frame:layout)frame.pixels={};lastRegion_=RegionMemory{rectangle,std::move(layout)};}
   cb(std::move(result));
  };
@@ -206,6 +267,12 @@ void X11SourceAdapter::acquireSelectedRegionFrozen(const X11Target& target,const
  captureSelected(target,selection.rectangle,limits,std::move(cb),selection.generation);
 }
 void X11SourceAdapter::captureSelected(const X11Target& target,QRectF selection,const ResourceLimits& limits,std::function<void(PayloadResult)> cb,quint64 generation){
+ clearScreen([guard=QPointer<X11SourceAdapter>(this),target,selection,limits,generation,cb=std::move(cb)](ClearScreen clear)mutable{
+  if(!guard){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
+  guard->readSelected(target,selection,limits,std::move(cb),generation,std::move(clear));
+ });
+}
+void X11SourceAdapter::readSelected(const X11Target& target,QRectF selection,const ResourceLimits& limits,std::function<void(PayloadResult)> cb,quint64 generation,ClearScreen clear,QElapsedTimer sinceSelector){
  if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
  Error error;if(!capture_.unchanged(target,error)){cb({{},error});return;}
  if(!capture_.cinnamonCompositor()){
@@ -214,11 +281,18 @@ void X11SourceAdapter::captureSelected(const X11Target& target,QRectF selection,
   QGuiApplication::sync();
   QList<QRect> areas;
   for(const auto& frame:target.layout){const auto part=selection.intersected(frame.logicalRect);if(!part.isEmpty())areas.append(QRectF(QPointF(frame.nativeRect.topLeft())+(part.topLeft()-frame.logicalRect.topLeft())*frame.density,part.size()*frame.density).toAlignedRect());}
+  if(!sinceSelector.isValid())sinceSelector.start();
   auto* settle=new X11CompositorSettle(areas,this);settles_.insert(settle);
-  connect(settle,&X11CompositorSettle::settled,this,[this,settle,target,selection,limits,generation,cb=std::move(cb)]()mutable{
+  connect(settle,&X11CompositorSettle::settled,this,[this,settle,target,selection,limits,generation,sinceSelector,clear=std::move(clear),cb=std::move(cb)]()mutable{
    settles_.remove(settle);settle->deleteLater();
    if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
-   Error error;auto frames=capture_.frames(target,error);if(error){cb({{},error});return;}
+   Error error;auto frames=capture_.frames(target,error);if(error){clear.reset();cb({{},error});return;}
+   // A busy compositor is also quiet when it hasn't drawn yet, and the selector's outline is still on the screen (#54).
+   if(target.action=="region"&&!sinceSelector.hasExpired(outlineLimitMs)&&outlineShown(frames,selection)){
+    QTimer::singleShot(outlineRetryMs,this,[this,target,selection,limits,generation,sinceSelector,clear=std::move(clear),cb=std::move(cb)]()mutable{readSelected(target,selection,limits,std::move(cb),generation,std::move(clear),sinceSelector);});
+    return;
+   }
+   clear.reset();
    compose(std::move(frames),selection,limits,std::move(cb));
   });
   settle->start();
@@ -229,8 +303,8 @@ void X11SourceAdapter::captureSelected(const X11Target& target,QRectF selection,
  QGuiApplication::sync();
  if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
  auto* request=new CinnamonRegionCapture(target.layout,limits,this);regionCaptures_.insert(request);
- connect(request,&CinnamonRegionCapture::acquired,this,[this,request,target,selection,limits,generation,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
-  regionCaptures_.remove(request);
+ connect(request,&CinnamonRegionCapture::acquired,this,[this,request,target,selection,limits,generation,clear=std::move(clear),cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
+  regionCaptures_.remove(request);clear.reset();
   if(generation!=generation_){cb({{},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}}});return;}
   if(error){cb({{},error});return;}
   if(!capture_.unchanged(target,error)){cb({{},error});return;}

@@ -36,7 +36,7 @@ session only** under **Credential storage** before you sign in. Nextcloud lists 
 **Personal settings → Security → Devices & sessions** as `put.gd (computer name)`.
 
 **Sign out** tries to revoke that app password on the server, then forgets it here. Removing a
-Nextcloud destination does the same first. When the server can't be reached put.gd says so, but
+Nextcloud destination does the same first, unless another destination uses the same saved login. When the server can't be reached put.gd says so, but
 when the server refuses (for example, the password was already revoked) the destination's page shows only **Signed out**. Remove any put.gd entry left under **Devices & sessions**.
 
 The app password works only for the server address (scheme, host and port) and account it was
@@ -124,8 +124,9 @@ Besides the upload, the link and the cleanup, Test checks two things the server 
 the server gives uploads a usable ETag (without one it skips both and warns):
 
 - refuse a second upload to the same name (`If-None-Match: *`). put.gd checks names before each
-  upload, but a server that ignores this could let two uploads of the same name at the same
-  moment replace each other.
+  upload, and uploads this put.gd sends never replace each other. But on a server that ignores this,
+  another program or computer uploading the same name at the same moment could still replace the
+  file, or have its own replaced.
 - refuse a deletion whose ETag doesn't match (`If-Match`). A server that ignores this could
   delete a file that was replaced on the server since its upload.
 
@@ -158,7 +159,8 @@ Delete is unavailable for that upload, and Test leaves its test file on the serv
   suffix** or **Skip duplicate names** under Settings → Save & share → File names → **When a name
   exists**; **Replace the checked object**
   fails with `unsupported_capability`. On a WebDAV server that ignores `If-None-Match` (Test
-  warns), two uploads of one name at the same moment could still replace each other.
+  warns), uploads this put.gd sends still never replace each other, but an upload from another program or
+  computer at the same moment could replace one, or be replaced.
 
 ## Limits
 

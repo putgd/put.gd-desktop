@@ -151,6 +151,22 @@ else:
             self.assertIn('Atomic', out)
             self.assertIn('stable / appimage', out)
 
+    def test_hannah_montana_uses_the_reported_debian_base(self):
+        # The upstream 26.1 and 26.1.1 images use the same release metadata.
+        self.os_release.write_text('PRETTY_NAME="Hannah Montana Linux 26"\nNAME="Hannah Montana Linux"\n'
+                                   'VERSION_ID="26.0"\nVERSION="26.0"\nDEBIAN_VERSION_FULL=13.5\n'
+                                   'ID=hml\nID_LIKE=debian\n'
+                                   'HOME_URL="https://gitlab.com/DecaCagle/HannahMontanaLinux26"\n')
+        self.assertIn('stable / debian13', self.run_script('--dry-run'))
+        self.assertIn('stable / appimage', self.run_script('--dry-run', '--appimage'))
+        for release in ('ID=hml\nID_LIKE=debian\n',
+                        'ID=hml\nID_LIKE=debian\nDEBIAN_VERSION_FULL=12.13\n',
+                        'ID=hml\nID_LIKE=debian\nDEBIAN_VERSION_FULL=14.0\n',
+                        'ID=other\nID_LIKE=debian\nDEBIAN_VERSION_FULL=13.5\n'):
+            with self.subTest(release=release):
+                self.os_release.write_text(release)
+                self.assertIn('stable / appimage', self.run_script('--dry-run'))
+
     def test_fallback_only_for_missing_stable_release(self):
         self.env['STABLE'] = '404'
         out = self.run_script('--dry-run')

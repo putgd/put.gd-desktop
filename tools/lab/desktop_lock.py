@@ -8,14 +8,12 @@ session family. The builder's clock decides expiry and staleness. The rules are
 in docs/lab/remote-builders.md, "Sharing the lab between concurrent sessions".
 
 `--resource proton` locks the builder's put.gd Proton session instead: one user
-at a time (the lab profile's app, a VM borrowing it through
-tools/lab/proton_lab.py lend, or a refresh), because every refresh rotates its
+at a time (the lab profile's app or a refresh), because every refresh rotates its
 token. It is independent of the desktop lock and has no cleanup inventory.
 
 A GNOME builder's desktop is locked only while its tray host is serving: the
 AppIndicator extension enabled and active, and a StatusNotifierWatcher with a
-registered host on the desktop session bus (tools/lab/gnome_tray_host.py, the
-check the nightly's Fedora GNOME guest runs). A test of the no-tray path on
+registered host on the desktop session bus (tools/lab/gnome_tray_host.py). A test of the no-tray path on
 purpose passes `--no-tray-host REASON`, which the lock's purpose records.
 
 `--resource quiet` is the builder's quiet lease: "don't load this host's CPU".
@@ -57,6 +55,13 @@ The lock stays held after CMD unless --release is given (which releases it as
 Lab helpers that install packages or drive a desktop call refuse_unless_held()
 before they change anything.
 
+The builders' addresses, account and key are not in this repository. Set them in
+the environment:
+
+  PUTGD_LAB_HOSTS     name=address pairs with spaces between them: 'k72=192.0.2.72 m74=192.0.2.74'
+  PUTGD_LAB_SSH_KEY   the private key file for the builders
+  PUTGD_LAB_USER      the account on the builders; your own login name when it is not set
+
 The script sends itself to the builder (`ssh ... python3 -`) and runs the lock
 operation there. Exit codes: 0 done, 1 refused, 2 usage, 3 host unreachable.
 """
@@ -75,17 +80,18 @@ import subprocess
 import sys
 import time
 
-HOSTS = {
-    'f44': ('192.168.68.70', 'Fedora 44 GNOME Wayland'),
-    'd69': ('192.168.68.69', 'Debian 13 Plasma Wayland'),
-    'k72': ('192.168.68.72', 'Kubuntu 26.04 Plasma Wayland'),
-    'm74': ('192.168.68.74', 'Linux Mint 22.3 Cinnamon X11'),
-    'aurora-amd': ('192.168.68.71', 'Aurora Fedora 45 Plasma Wayland'),
-    'nixos66': ('192.168.68.66', 'NixOS 26.11 Hyprland Wayland'),
-}
+ADDRESSES = dict(entry.split('=', 1) for entry in os.environ.get('PUTGD_LAB_HOSTS', '').split() if '=' in entry)
+HOSTS = {host: (ADDRESSES.get(host), desktop) for host, desktop in {  # the address is None when it is not set
+    'f44': 'Fedora 44 GNOME Wayland',
+    'd69': 'Debian 13 Plasma Wayland',
+    'k72': 'Kubuntu 26.04 Plasma Wayland',
+    'm74': 'Linux Mint 22.3 Cinnamon X11',
+    'aurora-amd': 'Aurora Fedora 45 Plasma Wayland',
+    'nixos66': 'NixOS 26.11 Hyprland Wayland',
+}.items()}
 GNOME_HOSTS = frozenset(host for host, (_, desktop) in HOSTS.items() if 'GNOME' in desktop)
-USER = 'patrick'
-IDENTITY = Path.home() / '.ssh/awskey_110724'
+USER = os.environ.get('PUTGD_LAB_USER') or os.environ.get('USER', '')
+IDENTITY = Path(os.environ['PUTGD_LAB_SSH_KEY']).expanduser() if os.environ.get('PUTGD_LAB_SSH_KEY') else None
 PINS = Path.home() / 'work/put.gd/work/remote-builders'  # <host>/known_hosts
 LOCK_DIR = '~/putgd-lab/locks'
 RECEIPT_NAME = re.compile(r'(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z)-(?:(?:proton|quiet)-)?(?:release|break)(?:-([1-9][0-9]?))?\.json')  # receipt()
@@ -227,6 +233,17 @@ def process_start(pid):
         return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[19]
     except (OSError, IndexError):
         return ''
+
+
+def process_ended(pid, proc=Path('/proc')):
+    """True for a process that has ended and is only still listed because its parent hasn't collected
+    it (state Z). A main thread that ended before its other threads is in state Z too: that process
+    still runs. False when PID can't be read."""
+    try:
+        fields = (proc / str(pid) / 'stat').read_bytes().rpartition(b')')[2].split()
+        return fields[0] == b'Z' and int(fields[17]) <= 1  # its state and its number of threads
+    except (OSError, IndexError, ValueError):
+        return False
 
 
 def process_environment(pid):
@@ -412,14 +429,15 @@ def published_package(item, source, version, run):
 
 
 def collect_inventory(home, run=execute, own=None, environment=process_environment, orphaned=process_orphaned,
-                      parent=process_parent, tmp=tmp_usage, memory=mem_available, cgroup=process_cgroup):
+                      parent=process_parent, tmp=tmp_usage, memory=mem_available, cgroup=process_cgroup,
+                      ended=process_ended):
     """List what a desktop session can leave on this host: matching processes in the desktop
     session (or that can't be told apart, unless the nearest readable parent shows an SSH
     login), input agents, test patterns and cover players, orphaned lab test X servers, Flatpak instances, user desktop entries, extension copies and
     data, a putgd package, and our large entries in a RAM-backed /tmp. Other matching processes
     without DISPLAY or WAYLAND_DISPLAY are shared SSH work (builds, syncs, collectors), and so is a
     lab test X server whose test still runs. Processes in a HOST_SERVICES unit's cgroup are the
-    host's standing activity and are only noted."""
+    host's standing activity and are only noted, and so are processes that have already ended."""
     own = {os.getpid(), os.getppid()} if own is None else own
     items, notes = [], []
 
@@ -430,10 +448,13 @@ def collect_inventory(home, run=execute, own=None, environment=process_environme
     code, output = run(['pgrep', '-u', str(os.getuid()), '-af', PROCESS_PATTERN])
     if code is None or code > 1:
         raise LockError('Cleanup check could not run pgrep on this host')
-    shared, services = [], {}
+    shared, services, over = [], {}, []
     for line in output.splitlines():
         pid, _, command = line.strip().partition(' ')
         if not pid.isdigit() or int(pid) in own:
+            continue
+        if ended(pid):
+            over.append(pid)
             continue
         service = host_service(cgroup(pid))
         if service:
@@ -465,6 +486,9 @@ def collect_inventory(home, run=execute, own=None, environment=process_environme
     for service, pids in services.items():
         notes.append(f'{len(pids)} process(es) of the host service {service} (standing host activity): ' +
                      ' '.join(pids[:8]) + (' ...' if len(pids) > 8 else ''))
+    if over:
+        notes.append(f'{len(over)} process(es) left out: ended, but not collected by their parent (state Z): ' +
+                     ' '.join(over[:8]) + (' ...' if len(over) > 8 else ''))
     code, output = run(['flatpak', 'ps', '--columns=instance,pid,application'])
     if code is None:
         notes.append('flatpak is not installed')
@@ -825,47 +849,6 @@ def quiet_holder(directory=None, session=None, clock=None):
             f'for it. Your own lease: set {SESSION_VARIABLE} to its session')
 
 
-def refuse_while_quiet(what, directory=None, session=None):
-    """The one check the lab's recording, replay, benchmark and race-loop helpers make before they start:
-    exit with the reason while another session holds this host's quiet lease."""
-    reason = quiet_holder(directory, session)
-    if reason:
-        raise SystemExit(f'{what} not started: {reason}')
-
-
-def lock_problem(directory=None, session=None, clock=None, resource='desktop'):
-    """Return why this host's lock is not the caller's, or None.
-
-    The caller is `session`, by default $PUTGD_LAB_SESSION (which `run` sets). A host with no lock
-    directory is not a shared builder (a VM guest, a sandbox) and has no lock to hold: None."""
-    session = os.environ.get(SESSION_VARIABLE, '') if session is None else session
-    directory = Path(directory or LOCK_DIR).expanduser()
-    if not directory.is_dir():
-        return None
-    if not session:
-        return f'{SESSION_VARIABLE} is not set to the session that holds this host\'s {RESOURCES[resource]} lock'
-    try:
-        Desktop(directory, socket.gethostname(), clock or now_utc, resource=resource).held(session)
-    except LockError as error:
-        return str(error)
-    return None
-
-
-def refuse_unless_held(what, directory=None, session=None, resource='desktop'):
-    """The check the lab's package-installing and desktop-driving helpers make before they change
-    anything on a builder: exit with the reason unless the caller holds this host's lock."""
-    reason = lock_problem(directory, session, resource=resource)
-    if reason:
-        raise SystemExit(f'{what} not started: {reason}. Run it through desktop_lock.py run HOST ... -- CMD')
-
-
-def held_check_script(session, resource='desktop'):
-    """A shell script printing lock_problem() for `session` as JSON on the host it runs on, for a
-    workstation driver to send through its own transport to the host it will change."""
-    check = f'print(json.dumps({{"problem": lock_problem(session={session!r}, resource={resource!r})}}))'
-    return "python3 - <<'PUTGD_LOCK'\n" + Path(__file__).read_text() + '\n' + check + '\nPUTGD_LOCK\n'
-
-
 def remote(payload):
     """Run one lock operation on this host and print its JSON reply."""
     probe = payload.get('tray_probe')
@@ -906,26 +889,41 @@ def remote(payload):
     return 0
 
 
-def ssh_command(host, identity=IDENTITY, pins=PINS, remote_command=('python3', '-')):
+def ssh_login(host, identity):
+    """USER@ADDRESS of HOST. Says which setting is missing instead of trying a login that can't work."""
+    missing = [name for name, value in (('PUTGD_LAB_HOSTS (no address for %s)' % host, HOSTS[host][0]),
+                                        ('PUTGD_LAB_USER', USER), ('PUTGD_LAB_SSH_KEY', identity)) if not value]
+    if missing:
+        raise LockError('Set ' + ' and '.join(missing) + ' in the environment first; see desktop_lock.py --help')
+    return f'{USER}@{HOSTS[host][0]}'
+
+
+def ssh_command(host, identity=None, pins=None, remote_command=('python3', '-')):
+    identity, pins = identity or IDENTITY, pins or PINS
+    login = ssh_login(host, identity)
     return ['ssh', '-i', str(identity), '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8',
             '-o', 'UserKnownHostsFile=' + str(Path(pins) / host / 'known_hosts'),
-            f'{USER}@{HOSTS[host][0]}', *remote_command]
+            login, *remote_command]
 
 
 def remote_script(payload):
     return Path(__file__).read_text() + '\nraise SystemExit(remote(json.loads(%r)))\n' % json.dumps(payload)
 
 
-def call(host, payload, identity=IDENTITY, pins=PINS, run=subprocess.run, command=None, timeout=90):
+def call(host, payload, identity=None, pins=None, run=subprocess.run, command=None, timeout=90):
     """Send this script to HOST over pinned SSH and return its reply."""
     failed = {'ok': False, 'unreachable': True, 'host': host, 'action': payload['action']}
-    known_hosts = Path(pins) / host / 'known_hosts'
+    known_hosts = Path(pins or PINS) / host / 'known_hosts'
     if command is None and not known_hosts.is_file():
         return dict(failed, message=f'No pinned host key at {known_hosts}. Recover the verified pin '
                                     '(docs/lab/remote-builders.md); never trust on first use')
     try:
-        result = run(command or ssh_command(host, identity, pins), input=remote_script(dict(payload, host=host)),
+        command = command or ssh_command(host, identity, pins)
+    except LockError as error:
+        return dict(failed, message=str(error))
+    try:
+        result = run(command, input=remote_script(dict(payload, host=host)),
                      capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return dict(failed, message=f'SSH to {host} timed out')

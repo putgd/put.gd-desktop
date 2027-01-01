@@ -26,7 +26,8 @@ public:
     }
     QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) const override {
         const QFontMetrics title(Ui::font()), description(Ui::font(Ui::Type::metadata));
-        return {std::max(title.horizontalAdvance(index.data(FormatTitleRole).toString()), description.horizontalAdvance(tradeoff(index))) + 2 * Ui::space(Ui::Space::m), title.height() + description.height() + Ui::space(Ui::Space::xs) + 2 * Ui::space(Ui::Space::s)};
+        // One pixel more: the text is painted, and cut, by its exact width.
+        return {std::max(title.horizontalAdvance(index.data(FormatTitleRole).toString()), description.horizontalAdvance(tradeoff(index))) + 1 + 2 * Ui::space(Ui::Space::m), title.height() + description.height() + Ui::space(Ui::Space::xs) + 2 * Ui::space(Ui::Space::s)};
     }
     void paint(QPainter* painter, const QStyleOptionViewItem& base, const QModelIndex& index) const override {
         auto option = base; initStyleOption(&option, index); option.text.clear();
@@ -47,7 +48,9 @@ public:
     explicit FormatBox(QWidget* parent = nullptr) : QComboBox(parent) {
         Ui::leaveWheelToPane(this);
         setItemDelegate(new FormatDelegate(this));
-        const auto describe = [this] { setToolTip(currentData(Qt::ToolTipRole).toString()); setAccessibleDescription(currentText() + "\n" + toolTip()); };
+        // The accessible name of a drop-down is its chosen text on Linux, so the description says its title (#2962). It
+        // leaves out the tooltip's first line, that same text: Orca skips a description that repeats the name.
+        const auto describe = [this] { setToolTip(currentData(Qt::ToolTipRole).toString()); setAccessibleDescription(accessibleName() + "\n" + toolTip().section(QLatin1Char('\n'), 1)); };
         connect(this, &QComboBox::currentIndexChanged, this, describe);
         connect(model(), &QAbstractItemModel::dataChanged, this, describe);
     }
@@ -68,9 +71,8 @@ public:
         return size;
     }
     void showPopup() override {
-        int width = 0;
-        for (int i = 0; i < count(); ++i) width = std::max(width, fontMetrics().horizontalAdvance(itemText(i)));
-        view()->setMinimumWidth(width + Ui::scaled(40));
+        // As wide as its widest row, measured the way the delegate paints it (#4506).
+        view()->setMinimumWidth(view()->sizeHintForColumn(modelColumn()) + 2 * view()->frameWidth());
         QComboBox::showPopup();
     }
     QString displayedText() const {

@@ -40,6 +40,18 @@ inline bool paintedPointerClear(double x, double y, int width, int height) {
            (x + 24 <= -2 || y + 32 <= -2 || x - 2 >= width + 2.0 || y - 2 >= height + 2.0);
 }
 
+// Where a painted pointer is for the place of put.gd's bar while the bar is cleared
+// (ScrollBar::setClear). On the bar none is painted then. Beside it even a large
+// one must not reach in: an arrow of size 96 is 80 pixels high. At the edge nobody
+// can say who has it.
+enum class PointerAtBar { Near, On, Away };
+inline PointerAtBar pointerAtBar(double x, double y, double left, double top, double width, double height) {
+    constexpr double edge = 2, reach = 128;
+    const auto within = [&](double by) { return x >= left - by && y >= top - by && x < left + width + by && y < top + height + by; };
+    if (!std::isfinite(x) || !std::isfinite(y)) return PointerAtBar::Near;
+    return within(-edge) ? PointerAtBar::On : within(reach) ? PointerAtBar::Near : PointerAtBar::Away;
+}
+
 // Hyprland cursorpos has no event timestamp. Only compare a sample taken
 // entirely between two completed placements in the same auto-scroll run.
 enum class PointerCheck { Pending, Clear, Moved, Unavailable };
@@ -55,11 +67,31 @@ struct ScrollPointerSample {
     }
 };
 
+// The watch surface is new when a run of auto-scroll begins, and the desktop
+// tells it where the pointer is. On a busy desktop that report comes after the
+// run's first motion has been sent, with the place the pointer had before it
+// (#2826). Until the pointer has been seen at its rest, one place on the watch
+// is therefore nobody's hand; a hand goes on from there.
+class ScrollWatchTakeover {
+    struct Place { double x, y; };
+    std::optional<Place> first_;
+public:
+    void begin() { first_.reset(); }
+    bool taken(bool arrived, double x, double y, double tolerance) {
+        if (arrived) return true;
+        if (!first_) first_ = Place{x, y};
+        return std::hypot(x - first_->x, y - first_->y) > tolerance;
+    }
+};
+
 // GNOME Shell timestamps observations before they travel through the resident
-// to the helper. Match only the target in effect then, even if the worker has
-// already returned to rest or started another visit (#2635).
+// to the helper. Match only a target in effect then, even if the worker has
+// already returned to rest or started another visit (#2635). A motion is
+// written down before the Shell has moved the pointer: a busy Shell still finds
+// it at the target before, and that is nobody's hand until the newer target has
+// been seen (#3338).
 class ScrollPointerHistory {
-    struct Motion { std::uint64_t ms; double x, y; };
+    struct Motion { std::uint64_t ms; double x, y; bool seen = false; };
     // Several visits (approach, wheel point, rest). Older reports fail closed.
     std::array<Motion, 16> motions_{};
     std::size_t next_ = 0, count_ = 0;
@@ -71,11 +103,12 @@ public:
         if (count_ < motions_.size()) ++count_;
     }
 
-    bool matches(std::uint64_t stamp, double x, double y, double tolerance) const {
+    bool matches(std::uint64_t stamp, double x, double y, double tolerance) {
         for (std::size_t i = 0; i < count_; ++i) {
-            const auto& motion = motions_[(next_ + motions_.size() - 1 - i) % motions_.size()];
-            if (motion.ms <= stamp)
-                return std::hypot(x - motion.x, y - motion.y) <= tolerance;
+            auto& motion = motions_[(next_ + motions_.size() - 1 - i) % motions_.size()];
+            if (motion.ms > stamp) continue;
+            if (std::hypot(x - motion.x, y - motion.y) <= tolerance) return motion.seen = true;
+            if (motion.seen) return false;
         }
         return false;
     }

@@ -2,7 +2,7 @@
 
 Status: **slices 1 to 7 of the [recording plan](../history/plans/2026-10-17-2230-feat-screen-recording-plan.md)**,
 with the open items listed in its slice status. Recording ships in the DEB,
-RPM and AppImage; see "Packages and codecs".
+RPM, pacman package, AppImage and Nix flake; see "Packages and codecs".
 The contract below is implemented and tested against a fake backend and the
 real helper. On **X11 sessions** the `putgd-record` helper records monitors, the
 desktop, regions and windows through `ximagesrc`, pauses and resumes on one
@@ -19,13 +19,14 @@ ScreenCast portal, whose picker is shown once per target kind thanks to
 restore tokens. Budgie (labwc, Magpie) has no screencast service and
 Hyprland's portal opens a share picker, so on those the helper takes no
 PipeWire stream: it copies frames itself with `ext-image-copy-capture`
-(`wlr-capture`) into `appsrc`, never through the portal; see "Wayland
+(`wlr-capture`) into `appsrc`, or with `wlr-screencopy` for an unscaled,
+unrotated sub-area on Hyprland, never through the portal; see "Wayland
 acquisition". A region without a rectangle is
 chosen first with the desktop's own screenshot selector (KDE's layer-shell
 selector, the GNOME Shell extension's), and the ready ring, the dimming and
 the control bar stay outside the recorded area; see "Wayland selection, bounds
 and bar". Desktop acceptance evidence is recorded
-separately in `docs/testing/verification.md` when it exists; nothing here claims it.
+separately in [verification](https://github.com/putgd/test-harness/blob/trunk/docs/testing/verification.md) when it exists; nothing here claims it.
 
 Choose [annotation defaults](../user/annotation-defaults.md) for **Video** in Settings → Advanced.
 
@@ -45,8 +46,13 @@ clipboard). Cancel is available in every non-terminal state and uploads nothing.
 - One recording session exists at a time, and it excludes the still-image
   editor (`recording_active` / `editor_active`). Its ID equals the operation
   ID that the journal holds in state `recording`. A restart turns that
-  operation into `interrupted` (`recording_interrupted`), discards the
-  private staging and never resumes or uploads it.
+  operation into `interrupted` (`recording_interrupted`) and never resumes
+  or uploads it.
+- put.gd never deletes a recording that nobody saved, uploaded or discarded
+  (#4568). Quitting asks nothing. After a quit, a logout or a crash the next
+  start moves the clip to [the recovered recordings](recording/session-contract.md#kept-recordings)
+  and a notice says where it is. When the recording helper stops, that happens
+  at once.
 - Upload exports the current edit revision, validates the file (nonempty,
   within `limits.maxFileBytes`), then admits exactly those bytes as a
   `recording` payload: streamed from private staging, declared MIME, named
@@ -84,10 +90,12 @@ the resident checks again with the exact file before anything is admitted.
   `destinationrules::encryptedProblem`), with an estimate still only warning. Without a size
   (GIF and WebP before a saved copy, and the resident's check before the export, which passes
   `-1`) only the page's type is checked; the exported file is checked after. A destination whose links can't serve
-  a page with a data file isn't offered for a clip over the inline limit, and `destination`
-  naming one answers `encrypt_split_unavailable` ("Encrypted, this recording uploads as a page
+  a page with a data file refuses a clip over the inline limit with `encrypt_split_unavailable`,
+  like any other rule: an estimate only warns, and the exact size, from the resident's check after
+  the export, turns off Upload to it (#4297). It isn't offered for such a clip, and `destination`
+  naming it answers the same code. The window says "Encrypted, this recording uploads as a page
   with a data file beside it, which Backup's links can't serve. Turn off Encrypt or choose
-  another destination.").
+  another destination."
 - **Settings snapshot.** The alternatives are offered, checked and bound from the operation's own
   settings snapshot (`op.settings`), not the current Settings. Changing a destination in
   Settings while the review is open doesn't silently send this upload somewhere else.
@@ -125,7 +133,6 @@ quoted above and elsewhere are headings on these pages.
 - [Packages and codecs](recording/packages-and-codecs.md): Packages and codecs; AppImage runtime.
 - [Agent control and tests](recording/agent-control-and-tests.md): Agent and MCP control; Verification.
 - [Microphone and click highlights](recording/microphone-and-clicks.md): Microphone (rules, device, capture and mix, measurements); Click highlights (routes per desktop, drawing, Budgie's two halves).
-- [Review layout (Gemini 4 council)](recording/review-redesign-gemini-v2.md): Design progression from the Gemini 4 council and shipped workbench summary (#2518).
 
 ## Microphone and click highlights
 

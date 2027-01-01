@@ -56,11 +56,21 @@ put.gd's managed entry at `$XDG_CONFIG_HOME/autostart/putgd.desktop` (normally
 
 After this version has run with Launch at login enabled, uninstalling the
 DEB/RPM or deleting the last matching AppImage removes these managed startup
-files while preserving configuration and user data. For an
-active account, a user-session file watch performs cleanup even if put.gd has
-been quit, after a short settling delay of about two seconds. An inactive
-account removes the files at its next login. Package scripts do not search or
-delete files in user homes.
+files while preserving configuration and user data. Package scripts do not
+search or delete files in user homes.
+
+- **DEB and RPM:** for an active account, a user-session file watch performs
+  cleanup even if put.gd has been quit, after a short settling delay of about
+  two seconds. An inactive account removes the files at its next login.
+- **AppImage:** the files stay until the next login (#2969). Someone who updates
+  by hand deletes the old AppImage first and downloads the new one later. The
+  script then starts the new one: the file at the old path, or else a put.gd
+  AppImage of the same channel in that folder, if it recognises the name.
+  It knows `putgd-<version>-x86_64.AppImage`, also with AppImageLauncher's
+  `_<checksum>` or a browser's `(1)` after `x86_64`. It also knows
+  `putgd.AppImage`, `put.gd.AppImage` and names such as `put.gd-<text>.AppImage`,
+  with `.`, `_` or `-` after `put.gd`.
+  If there is none, it removes the entry and itself.
 
 Older managed entries are migrated when the updated app runs in that account.
 An account that has never run the updated version can still have a legacy entry
@@ -196,9 +206,12 @@ load the file.
 | Field | Meaning and default |
 | --- | --- |
 | `schemaVersion` | `1` |
-| `actions` | Exactly `region`, `window`, `desktop`, `clipboard`, plus optional `edit` (Capture region & edit), `scroll` (Capture scrolling region), `record` (Record screen), `monitor` (Capture monitor), `repeat` (Repeat last region), `text` (Copy text from region), `copyimage` (Copy image from region), `scrolledit` (Capture scrolling region & edit), `regionencrypted` (Capture region (encrypted)), `uploadfiles` (Upload files…), `uploadencrypted` (Upload encrypted files…), `album` (Make an album), `albumimages` (Make an album from images…) and `shorten` (Shorten clipboard link). An absent `edit` inherits the region route with no hotkey and an absent `monitor` copies the desktop route with no hotkey; saved documents include both |
+| `actions` | Exactly `region`, `window`, `desktop`, `clipboard`, plus optional `edit` (Capture region & edit), `scroll` (Capture scrolling region), `record` (Record screen), `monitor` (Capture monitor), `repeat` (Repeat last region), `text` (Copy text from region), `copyimage` (Copy image from region), `pin` (Pin to screen), `scrolledit` (Capture scrolling region & edit), `regionencrypted` (Capture region (encrypted)), `uploadfiles` (Upload files…), `uploadencrypted` (Upload encrypted files…), `album` (Make an album), `albumimages` (Make an album from images…), `shorten` (Shorten clipboard link), `pickcolor` and `ruler`. An absent `edit` inherits the region route with no hotkey and an absent `monitor` copies the desktop route with no hotkey; saved documents include both |
 | `actions.monitor` | Capture monitor (#1363): the monitor the pointer is on, at its native size. A full action like `desktop`, with its own `destination`, `profileId`, `shortcut` and optional `publicationMode`, so output routing and per-action exceptions treat it like the other captures |
 | `actions.text` | Copy text from region (#1428): a hotkey-only entry `{shortcut}`, with nothing else accepted. It copies the text and QR codes in a selected region and stores nothing, so it has no destination, archive, naming or place under per-action exceptions, and it is exempt from `output_required`. An absent entry is added with no key when the document is read. Its hotkey is unassigned by default. See [text recognition](text-recognition.md#operations-journal-and-clipboard) |
+| `actions.pickcolor`, `actions.ruler` | Optional shortcut-only entries. Both start unbound and use the frozen region selector. |
+| `preferences.colorPickerFormat` | Optional `hex` (default), `rgb` or `hsl`. Applies to the picker preview and clipboard. |
+| `actions.pin` | Pin to screen accepts only `shortcut`. An absent or empty value means no hotkey. |
 | `actions.copyimage` | Copy image from region (#2178): a hotkey-only entry `{shortcut}`, with nothing else accepted. It copies a selected region's pixels to the clipboard as a PNG with no metadata and stores nothing: no file, upload, journal row or History entry, and no sensitive text check, because nothing is shared. It has no destination, archive, naming or place under per-action exceptions, and it is exempt from `output_required`. An absent entry is added with no key when the document is read. Its hotkey is unassigned by default |
 | `actions.scrolledit` | Capture scrolling region & edit (#2183): a hotkey-only entry `{shortcut}`, with nothing else accepted. It always follows the `edit` route, as `repeat` follows `region`. It starts a scrolling capture that opens in the editor (`edit` with source `scroll`). An absent entry is added with no key when the document is read. Its hotkey is unassigned by default |
 | `actions.repeat` | Repeat last region (#1363): a hotkey-only entry `{shortcut}`. It captures the rectangle of the last region capture again with the `region` action's output, and never has a route of its own. Absent entries read as no key |
@@ -250,8 +263,8 @@ load the file.
 | `retention.logBytes` | Optional, default 50 MiB (1 MiB–1 GiB): total size of persistent log files; the oldest go first. False-alarm reports have the same limit, counted on their own |
 | `preferences.uploadClipboardBehavior` | `each_link` (default, including when absent in older configurations) copies every successful upload link individually, as each file finishes, including each file of one upload of several (a folder uploaded file by file, several files chosen at once; #2289); `list` copies an ordered list once overlapping uploads settle, and one upload of several files puts its links in that list in file order (#2127) |
 | `preferences.linkFormat` | Optional, `link` (default, also when absent), `markdown` or `html` (#2180): how automatic upload copies and Activity's Copy result write each link. `markdown` writes `![name](url)` and `html` writes `<img src alt>` only for PNG, JPEG, GIF, WebP, AVIF, BMP and SVG files (by the recorded MIME type) on a destination whose link serves the file itself (S3, B2, R2, GCS, SFTP, and WebDAV only when the link, compared by scheme, host, port with its default filled in, and path, differs from the receipt's `objectReference.target`, the file's WebDAV address, which asks for the sign-in; a receipt without a target gets the named link), or from a custom uploader when the link's path, query left out, ends in an image extension; the link itself is never fetched to check; everything else, encrypted links included, gets `[name](url)` or `<a href>`. An encrypted link is named `Encrypted file`. History's Copy link always copies the bare link; Copy as Markdown and `history.copyLink`/`history.copyLinks` `format` choose per copy. Settings → Save & share → Link format, `settings.patch` and MCP `patch_configuration` set it |
-| `preferences.regionSelectionMode` | Optional, default `live` (also when absent): region screenshots select over the live desktop, and an open menu must close first (#341). `screenshot_first` captures every monitor before the selector opens; you drag over that frozen frame, open menus included, and the result is cut from it with no second capture (#629). put.gd's own tray menu closes before either mode starts, on GNOME too (#924). Applies to Capture region, Capture region & edit, Copy text from region and Copy image from region; recording always selects live. Settings → Capture → Region selection, `settings.patch` and MCP `patch_configuration` set it |
-| `preferences.captureDelaySeconds` | Optional integer, `0` (default, also when absent), `3`, `5` or `10`: the delay the tray's and the main window's Capture region, Repeat last region, Capture window, Capture monitor, Capture desktop, Capture region & edit, Copy text from region and Copy image from region wait before capturing (scrolling capture and recording never wait), with a countdown that can be cancelled. Chosen in Settings → Capture → Capture delay, in the tray's **Capture delay** submenu and in **Capture delay** under the main capture arrow. A hotkey capture is immediate unless `preferences.captureDelayShortcuts` is on, and `action.invoke` (CLI, MCP `perform_action`) takes its own `delaySeconds` and ignores this preference. `settings.patch` and MCP `patch_configuration` set it. See [capture delay](capture-delay.md) |
+| `preferences.regionSelectionMode` | Optional, default `live` (also when absent): region screenshots select over the live desktop, and an open menu must close first (#341). `screenshot_first` captures every monitor before the selector opens; you drag over that frozen frame, open menus included, and the result is cut from it with no second capture (#629). put.gd's own tray menu closes before either mode starts, on GNOME too (#924). On Cinnamon it cannot, because Cinnamon's tray host (`xapp-sn-watcher`) offers no supported way to close an open menu (#3884): in `live` mode put.gd waits up to 3 seconds for you to close it before stopping and asking you to close the menu and try again, and in `screenshot_first` mode the frozen frame includes the open menu and the selector appears once you close it. The X11 sessions of Budgie and Plasma also keep the menu open when you press a hotkey, and put.gd waits there in the same way (#4443). Applies to Capture region, Capture region & edit, Copy text from region, Copy image from region and Pin to screen. Recording always selects live. Settings → Capture → Region selection, `settings.patch` and MCP `patch_configuration` set it |
+| `preferences.captureDelaySeconds` | Optional integer, `0` (default, also when absent), `3`, `5` or `10`: the delay the tray's and the main window's Capture region, Repeat last region, Capture window, Capture monitor, Capture desktop, Capture region & edit, Copy text from region, Copy image from region and Pin to screen wait before capturing (scrolling capture and recording never wait), with a countdown that can be cancelled. Chosen in Settings → Capture → Capture delay, in the tray's **Capture delay** submenu and in **Capture delay** under the main capture arrow. A hotkey capture is immediate unless `preferences.captureDelayShortcuts` is on, and `action.invoke` (CLI, MCP `perform_action`) takes its own `delaySeconds` and ignores this preference. `settings.patch` and MCP `patch_configuration` set it. See [capture delay](capture-delay.md) |
 | `preferences.captureDelayShortcuts` | Optional boolean, `false` by default (also when absent): whether a capture started by a hotkey also waits `preferences.captureDelaySeconds`. Settings → Capture → Capture delay → **Also delay captures started by a hotkey**; `settings.patch` and MCP `patch_configuration` set it. See [capture delay](capture-delay.md) |
 | `preferences.recordingFrameRate` | Optional integer, `30` (default when absent) or `60`. Settings → Capture → Screen recording → Frame rate, `settings.patch` and MCP `patch_configuration` set it. New recordings use it when `recording.prepare` omits `fps`; an explicit `fps` wins. See [adaptive rate and progress](recording/session-contract.md#frame-rate) |
 | `preferences.recordingMicrophone` | Optional boolean, default `false` (also when absent): the recording bar's Microphone toggle, remembered. The microphone is opened only while the toggle is on and released when the recording stops. See [Microphone](recording/microphone-and-clicks.md#microphone) |
@@ -260,7 +273,7 @@ load the file.
 | `preferences.textRecognitionEngine` | Optional. An absent key selects **PaddleOCR (default)** on new installations and upgrades. This uses PP-OCRv6 Tiny bundled in `putgd-ocr` and permits Tesseract fallback if PaddleOCR is unavailable. Explicit `"paddle"` (**PaddleOCR only**) and `"tesseract"` (**Tesseract**) pin the engine. Settings → Text & redaction, `settings.patch` and MCP `patch_configuration` control this choice for Copy text, Quick redact and the sensitive-text check. Choosing the default removes the key. No selection starts a download. See [PaddleOCR](text-recognition.md#paddleocr-engine-2364) |
 | `preferences.textRecognitionLanguages` | Optional array of 1 to 3 different Tesseract language identifiers, such as `eng`, `deu` or `chi_sim`, in order. Each matches `^[a-z]{3,4}(_[a-z0-9]+){0,2}$` and is not `osd` or `equ`. Absent means the desktop locale's language when its data is installed, then English, and lines in another script may be [read again in their language](text-recognition.md#pages-in-another-script); a saved list turns that off. When using PaddleOCR, `PP-OCRv6 Tiny` covers English (`eng`), Simplified Chinese (`chi_sim`), and the Latin-script languages listed in `paddle.pack.languages`, while automatic script detection is off; uncovered language selections or an uncovered desktop locale in Automatic mode (such as Cyrillic, Arabic, Hebrew, Japanese, Korean, Greek, Indic/SE Asian, or Traditional Chinese) are reported as skipped or `language_unavailable` rather than silently treated as covered. Validation checks only the pattern, the count and uniqueness. Whether the data is installed is checked when a recognition starts, and a saved language whose data is gone is skipped when another loads. Settings → Text & redaction → Text recognition, `settings.patch` and MCP `patch_configuration` set it. See [text recognition](text-recognition.md#languages-and-where-data-is-read-from) |
 | `preferences.quickRedactTerms` | Optional array of up to 200 strings, absent by default: words or phrases the editor's Quick redact **My redaction list** suggests covering, matched case-insensitively against recognized text. Each is 1 to 100 code points after Qt's trimming, on one line (no line feed, carriage return, U+2028 or U+2029), with at least one letter or digit; the schema keeps only the line-break rule and a minimum length of 1. Every save path (Settings, `settings.patch` and MCP `patch_configuration`) trims each one and drops exact repeats after trimming, in the order written, so case variants such as `projectalpha` and `ProjectAlpha` are both kept (matching ignores case; saving does not merge them); a no-break space inside a word is kept. A bad entry fails with `config_invalid` naming its position (`/preferences/quickRedactTerms/2`), "Word 3: An entry is longer than 100 characters." and so on, never the value. It is plain configuration, not a keychain item: it is the user's own words on their own machine. It is never uploaded or logged, and a diagnostics package keeps only `{"count": N}` ([diagnostics](diagnostics.md)). Settings → Text & redaction → My redaction list → Words and phrases (one entry per line; an empty box removes the key), `settings.patch` and MCP `patch_configuration` set it. The editor gets it in its bootstrap frame. See [text recognition](text-recognition.md#the-editor) |
-| `preferences.quickRedactPatterns` | Optional array of up to 50 strings, absent by default: regular expressions (PCRE2, case as written) that **My redaction list** matches against the OCR text as shown (no NFKC, digit or case folding): each visual line, and each pair of consecutive lines joined with a line break. Each is 1 to 500 code points as written (it is not trimmed when it runs; trimming, Qt's `QChar::isSpace`, only decides whether it is blank) on one line (no line feed, carriage return, U+2028 or U+2029), must not be blank, must compile as written and must not match empty text. The shape of a pattern is not judged. At run time PCRE2's `(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=10000)` is put in front of it and a child process the editor kills at its deadline supplies the time bound. Every save path drops exact repeats, as written; the schema enforces the 500 limit and the line-break rule. A bad one fails with `config_invalid` naming its position, such as "Pattern 2: This pattern does not compile: … at offset 5." or "Pattern 2: This pattern matches empty text.", never the pattern. Settings → Text & redaction → My redaction list → Regular expressions, one per line; Settings does not save until each pattern is fixed. Stored, sent and left out of diagnostics like `quickRedactTerms` |
+| `preferences.quickRedactPatterns` | Optional array of up to 50 strings, absent by default: regular expressions (PCRE2, case as written) that **My redaction list** matches against the OCR text as shown (no NFKC, digit or case folding): each visual line, each pair of consecutive lines joined with a line break, each line in which recognition split a name at a dot, with that gap closed, and each line with [two likely misreadings](text-recognition.md#the-editor) put right: `l`, `I` or `O` beside a digit, and a lost dot where the pattern has one. Each is 1 to 500 code points as written (it is not trimmed when it runs; trimming, Qt's `QChar::isSpace`, only decides whether it is blank) on one line (no line feed, carriage return, U+2028 or U+2029), must not be blank, must compile as written and must not match empty text. The shape of a pattern is not judged. At run time PCRE2's `(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=10000)` is put in front of it and a child process the editor kills at its deadline supplies the time bound. Every save path drops exact repeats, as written; the schema enforces the 500 limit and the line-break rule. A bad one fails with `config_invalid` naming its position, such as "Pattern 2: This pattern does not compile: … at offset 5." or "Pattern 2: This pattern matches empty text.", never the pattern. Settings → Text & redaction → My redaction list → Regular expressions, one per line; Settings does not save until each pattern is fixed. Stored, sent and left out of diagnostics like `quickRedactTerms` |
 | `preferences.sensitiveTextCheck` | Optional object `{enabled, kinds}`, absent by default (off, with `card`, `key` and `list` on `warn` and the rest `off`). `enabled` is a boolean. `kinds` maps any of the Quick redact categories `email`, `phone`, `ip`, `card`, `key`, `name` and `list` to `off`, `warn` or `redact` ([#1820](https://github.com/putgd/put.gd-desktop/issues/1820)). With `enabled` true, an image capture going to a destination has its text recognized before it uploads. `redact` kinds are covered and uploaded without asking. put.gd asks only when it finds a `warn` kind or can't finish checking ([checking captures before uploading](text-recognition.md#checking-captures-before-uploading)). #1804's older form, `categories` (1 to 7 different category names), is still read: a kind `kinds` doesn't name is `warn` when `categories` lists it and `off` otherwise. Without `categories` the defaults apply, so a `settings.patch` of one kind keeps the others. The object needs `kinds` or `categories`; every kind `off` is allowed and checks nothing. Anything else fails with `config_invalid`. Settings writes all seven kinds and drops `categories`. Settings → Text & redaction → Sensitive text → Check captures for sensitive text before uploading, Apply to all kinds and one choice per kind. Holds no user text, so diagnostics keep it as it is |
 | `preferences.scrollCaptureMaxHeight` | Optional integer 2,000 to 60,000, default `30000` (also when absent): the tallest image a scrolling capture may make, in pixels. The smaller of it, `limits.imagePixels / width` and `limits.imageBytes / (4 × width)` applies, and for the editor route also the editor's 24 MP admission. Settings → Capture → Scrolling capture → Maximum height, `settings.patch` and MCP `patch_configuration` set it; `scroll.prepare` may pass a `maxHeight` of its own for one capture. A capture that reaches it ends `height_cap` with a warning ([scrolling capture](scroll-capture.md#output-and-limits)) |
 | `preferences.scrollCaptureFromTop` | Optional boolean, default `false` (also when absent): auto-scroll takes the page to its top first, when it begins before anything has moved, so the image starts at the top. It applies to auto-scroll only. Settings → Capture → Scrolling capture → Auto-scroll goes to the top first |
@@ -277,7 +290,7 @@ load the file.
 | `preferences.editorRecentColors` | Optional, written by put.gd: up to 6 lowercase `#rrggbb` custom editor colors, most recent first |
 | `preferences.unhingedMode` | Optional boolean, default `false` ([#1937](https://github.com/putgd/put.gd-desktop/issues/1937)): text recognition, live recording's software encode, History's video posters and History's thumbnails may use more CPU threads, each within its own limits; the poster child also drops its extra nice +10. Settings → Advanced → Performance → Unhinged mode. The limits are in [Unhinged mode](text-recognition.md#unhinged-mode) |
 | `preferences.diagnostics.debugLogging` | Optional, default `false`: keep debug records in the persistent log. put.gd sets it back to `false` 24 hours after it was turned on ([diagnostics.md](diagnostics.md#debug-logging)) |
-| `preferences.diagnostics.packageFolder` | Optional absolute folder, or `null`: where **Create diagnostics package** and **Save diagnostics for this upload** save packages. Settings writes it when you choose a folder; omitted or `null` means `<archive root>/diagnostics/` ([diagnostics.md](diagnostics.md#diagnostics-package)) |
+| `preferences.diagnostics.packageFolder` | Optional absolute folder, or `null`: where **Create diagnostics package** and **Save diagnostics for this upload** save packages. Settings writes it when you choose a folder; omitted or `null` means `<archive root>/diagnostics/`, or put.gd's data folder when that can't be used ([diagnostics.md](diagnostics.md#diagnostics-package)) |
 
 Local saving and uploading are independent outputs. An upload route with a configured
 profile uploads; `archive.keepUploads: true` also saves a local copy before publication.
@@ -357,7 +370,10 @@ destination order; or one setting outside the list, each capture route being one
 operation is applied to the latest accepted document when it is sent.
 
 - **When edits are queued.** Typed text is queued after a 600 ms pause or when the field loses
-  focus; choices, toggles and pastes at once. Focusing an unchanged field issues no save.
+  focus. Choices, toggles and pastes are usually queued at once. For `retention.logDays`
+  and `retention.logBytes`, the form waits for Enter or focus loss even after a paste.
+  A partial number could otherwise delete older logs or false-alarm reports.
+  Focusing an unchanged field issues no save.
 - **Queue order.** A later edit of a destination, or a later move, replaces the queued one in its
   place. A setting outside the list changed again goes to the end, after the destinations its
   routes may name. An operation waiting for a destination lets later ones go first.
@@ -368,10 +384,10 @@ operation is applied to the latest accepted document when it is sent.
   signed with `auto`), and a Cloudflare R2 destination's Account ID, Jurisdiction
   and Bucket, which save together once all three are valid ([r2.md](../user/r2.md)). The accepted
   values stay, and unrelated fields and other destinations still save. A new R2 destination, or
-  a switch of a destination to R2 made in the open window, waits as a whole until those three are
-  valid, and route changes to it wait with it; captures meanwhile use the saved settings. A switch
-  restored from a checkpoint is replayed field by field and can be refused until the three are
-  valid.
+  a switch of a destination to R2, waits as a whole until those three are valid, and route changes
+  to it wait with it; captures meanwhile use the saved settings. That includes a switch restored
+  from a checkpoint. A restored switch to any other service is sent whole too, and one whose
+  destination was removed elsewhere since stays removed.
 - **Refusals.** A field the resident refuses holds back only its own group. A request the
   resident refuses again unchanged, such as an edit of a destination whose saved Region today's
   rules refuse, stops with its reason while the rest of the queue goes on.
@@ -608,6 +624,7 @@ null already saved is kept as null); a key file
 ssh can't use yet still saves, with its problem shown beside the field. The check fingerprint below covers every field,
 so trusting a key, like any other change, makes an earlier test stale. A new SFTP destination
 has credentials `{"mode":"session","reference":null}`; switching it to the keychain in Destinations fills an empty Reference field with
+the destination's `savedEntry` ([destination checks](#destination-checks)) or, without one,
 `putgd/<profile id>`, and if Reference is still empty when it is saved in keychain mode, Settings
 uses `putgd/sftp/<profile id>`. A keychain-mode destination without a reference is refused (`config_invalid`). Validation performs no network, process or secret-store IO. See
 [SFTP](../user/sftp.md).
@@ -712,6 +729,7 @@ A record counts only while it matches the destination as saved now:
   | Provider | Settings in the fingerprint |
   | --- | --- |
   | `s3` | `endpoint`, `bucket`, `region`, `addressing`, `objectPrefix`, `storageClass`, `aclMode`, `linkMode`, `publicUrlBase` |
+  | `cloudflare-r2` | `accountId`, `jurisdiction`, `bucket`, `objectPrefix`, `linkMode`, `publicUrlBase` |
   | `backblaze-b2` | `apiUrl`, `bucket`, `objectPrefix`, `linkMode`, `publicUrlBase` |
   | `gcs` | `apiUrl`, `bucket`, `objectPrefix`, `linkMode`, `publicUrlBase`, `storageClass` |
   | `dropbox` | `apiUrl`, `accountId`, `folderPath`, `shareByDefault` |
@@ -728,9 +746,11 @@ A record counts only while it matches the destination as saved now:
   types it accepts, which decide the synthetic file its test sends. Left out, so
   changing them keeps the record: the label, the destination's place in the list,
   being the capture default or an action's destination, timeouts and slow-transfer
-  limits, S3/B2/GCS link validity days, the Proton folder name, share preferences and
+  limits, S3/R2/B2/GCS link validity days, the Proton folder name, share preferences and
   share password, and a custom uploader's thumbnail URL and error message. A provider
-  with no list is fingerprinted by all of its settings.
+  with no list is fingerprinted by all of its settings. Earlier versions did that for
+  `cloudflare-r2`, so when put.gd starts, an R2 check recorded that way is saved again with
+  the current fingerprint if none of the destination's settings changed since (#4301).
 - **Credential revision.** A count per destination, kept in the same file. Every
   Store of credentials (keychain or this session) and every Proton sign-in
   (`connectAccount`, including **Reconnect account…**) adds one when it starts and one
@@ -783,11 +803,17 @@ What updates the record:
   `gdrive_auth_failed`, `gdrive_permission_denied`, `gdrive_folder_unavailable`,
   `gdrive_folder_required`, `gdrive_client_required`, `gdrive_scope_missing`,
   `proton_credentials_invalid`, `proton_account_changed`, `proton_folder_unavailable`,
+  `webdav_auth_failed` and `webdav_folder_missing` (Nextcloud and WebDAV),
+  `ssh_auth_failed`, `ssh_needs_one_time_code`, `ssh_no_sftp`,
+  `ssh_key_missing`, `ssh_key_unreadable`, `ssh_key_permissions`, `ssh_key_public`,
+  `ssh_key_putty`, `sftp_folder_missing`, `sftp_not_folder`,
   `http_authentication_failed`, and the Proton helper's own `authentication_required`,
   `permission_denied`, `account_changed` and `destination_unavailable`, which only the
   Proton provider passes on. Every other outcome, such as a network failure, a
   timeout, a rate limit, a cancel, a size limit or an unknown outcome, leaves the
-  record.
+  record. So does a changed SFTP host key, because another network can answer at the same
+  address. So do `webdav_forbidden`, `sftp_permission_denied` and the refusals of Imgur,
+  Catbox, Litterbox and Uguu, because the server may have refused only that file.
 - A Test or upload records nothing when, at the moment it finishes, the destination's
   fingerprint or credential revision differs from the ones it started with.
 
@@ -816,7 +842,12 @@ a timeout, is therefore shown after a restart as untested.
 `result.configuration.result.destinationStatus`) carry `destinationStatus`, keyed by
 profile ID, with an entry for every configured destination against its saved settings
 and current credential revision. An untested entry is `{state: "untested"}`. A passed
-entry adds `source` and `fingerprint`; a failed one adds `errorCode` too. The
+entry adds `source` and `fingerprint`; a failed one adds `errorCode` too. For a
+destination set to **This session only**, any entry adds `savedEntry`: the name of the
+keychain entry where put.gd saved its login before, if that is a name put.gd itself gives
+this destination, such as `putgd/webdav/<profile id>`. An entry under a name someone typed
+isn't remembered, and `savedEntry` is left out while put.gd has a login saved under
+`putgd/<profile id>` (#4318). The
 Destinations tab shows it: **Connected** (Proton: **Account and folder checked**), **Test
 failed** (Proton: **Check failed**), **Needs testing** after an upload failure
 (Proton: **Needs checking**), and **Ready to test** (Proton: **Configured**)

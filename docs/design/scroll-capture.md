@@ -11,7 +11,8 @@ page is the contract.
 
 It never asks the application how long its content is. Only `end_of_content` says that
 put.gd itself scrolled to the end of the page and could place every frame on the way. A
-capture you finish yourself is the page as far as you scrolled it.
+capture you finish yourself ends at the bottom edge of the region as it is then
+([where the image ends](#output-and-limits)).
 
 ## Workflow
 
@@ -32,7 +33,8 @@ capture you finish yourself is the page as far as you scrolled it.
 4. **End.** **Done** (the bar's button, the capture's own hotkey again, `scroll` or
    `scrolledit`, Esc on X11,
    `scroll.stop`), auto-scroll at the end of the page, the height cap, or ten minutes with
-   nothing to follow. Done keeps the image; **Cancel** discards it.
+   nothing to follow. Done keeps the image, down to the bottom edge of the region as it is
+   then ([where the image ends](#output-and-limits)); **Cancel** discards it.
 5. **Result.** One PNG, routed by the `scroll` action's output like a region capture
    (local copy, upload, History, link copy). Through the editor, by the `edit` action's. A
    result over the editor's 24 MP admission opens the editor's
@@ -61,8 +63,9 @@ without `PUTGD_RECORDING` has no scroll capture: `scroll_unavailable`, reason
 | `ScrollCapture` | `src/record/ScrollCapture.*` | The helper's session: selector, ring, bar, frame tap, injector, the pointer's rest and watch (#1514), worker thread, spool and PNG |
 | `ScrollSession` | `src/record/ScrollSession.*` | The loop: every frame to the tracker, the two drivers, the way to the top, the end of the page, the idle bound. Standard library only, so the same loop runs against a synthetic application in tests |
 | `ScrollTracker` | `src/core/ScrollTracker.*` | The matching engine ([below](#the-tracker)) |
+| `MovingScreen` | `src/core/MovingScreen.*` | Whether a playing video fills the capture's first screen ([below](#a-video-over-the-first-screen)). It only reads the frames; no place depends on it |
 | `SpoolCanvas` | `src/record/ScrollSpool.*` | The image on disk, with room at both ends |
-| `FrameTap` | `src/record/FrameTap.*` | Source into `videoconvert ! video/x-raw,format=BGRx ! appsink`; no `videorate`, no `videoscale` |
+| `FrameTap` | `src/record/FrameTap.*`, `src/record/PipeWireSource.*` | Source (no-sync `putgdpipewiresrc` on PipeWire) into `videoconvert ! video/x-raw,format=BGRx ! appsink`; no `videorate`, no `videoscale` |
 
 The contract in `ScrollBackend.h`:
 
@@ -71,8 +74,10 @@ The contract in `ScrollBackend.h`:
   region on this desktop). `reason` is `recording_helper_missing`, `injection_unavailable`,
   `frame_source_unavailable` or `region_unavailable`, or while the first probe
   (`putgd-record --scroll-capabilities`, which opens no source and sends no input) has not
-  answered, `scroll_not_probed`, `scroll_probe_pending` or `scroll_probe_failed`. Those
-  three are transient: ask again, and do not show them as a permanent failure. With
+  answered, `scroll_not_probed`, `scroll_probe_pending`, `scroll_probe_failed` or
+  `scroll_probe_timeout`. Those four are transient: ask again, and do not show them as a
+  permanent failure. Explicit commands retry immediately after a probe timeout or failure;
+  passive capability checks respect the one-minute cache so status polling cannot loop. With
   `selection: none` the probe is not `available`: its reason is `region_unavailable`, and
   the helper's `prepare` and the resident's `scroll.prepare` refuse with it whether or not
   they name a `rect` (see [known limits](#known-limits)). Auto-scroll needs the injector;
@@ -89,16 +94,18 @@ The contract in `ScrollBackend.h`:
   session. Once a `cancel` is on its way it decides the end: see
   [Done and Cancel](#output-and-limits).
 - Events, each with the session id: `selected {rect}`; `progress {state, driver, paused,
-  pausedBy?, autoScrollAvailable, height, placed, skipped, steps, pixelsPerNotch}`; `finished` with the
-  [result](#results-and-end-reasons); `cancelled`; `failed {error}`. After `finished`,
+  pausedBy?, lostBy?, autoScrollAvailable, height, placed, skipped, steps, pixelsPerNotch}`;
+  `finished` with the [result](#results-and-end-reasons); `cancelled`; `failed {error}`. After `finished`,
   `cancelled` or `failed` the helper injects nothing more for that id.
-- Deadlines: 10 s for the helper to start, 15 s per command, 30 s for `stop`. A capture
+- Deadlines: 30 s for the capability probe, 10 s for the helper to start, 15 s per command,
+  30 s for `stop`. A capture
   has no time limit of its own; [the idle bound](#output-and-limits) ends one nobody
   touches. A missed deadline is `scroll_helper_failed` with the check (`start_timeout`,
   `command_timeout`); a helper that dies, answers out of order or floods stderr is the
   same code (`exited`, `crashed`, `protocol`, `build`). A session client waits 15 s past
-  those deadlines, so the resident's own answer arrives (40 s for the `scroll.*` methods,
-  45 s for `scroll.stop`).
+  those deadlines, so the resident's own answer arrives (70 s for `scroll.prepare` and
+  `action.invoke`, 45 s for `scroll.capabilities` and `scroll.stop`, 40 s for the other
+  `scroll.*` methods).
 
 On GNOME the Shell extension selects the region and draws the ring, and the resident
 places the bar through it (`ScrollShell`, a `RecordingShell` of the scroll session). The
@@ -133,6 +140,18 @@ newest, so a frame the loop had no time for is dropped, never queued.
 | GNOME | Mutter `RecordArea` in a screen cast linked to a RemoteDesktop session | `cursor-mode` 0. The Shell shows its screen-sharing indicator while it runs; ending the session from it is Stop. The extension repaints one transparent pixel of the area every 40 ms (`beat`), because Mutter's area stream sends a frame only for damage inside it |
 | Plasma | KWin `zkde_screencast_unstable_v1` `stream_region` | pointer hidden, at the output's scale (from protocol version 5 scale 0 lets KWin pick). A 1×1 layer surface commits every 30 ms while frames are read, because KWin drops an isolated repaint |
 | Budgie (labwc), Hyprland | `ext-image-copy-capture-v1` through `appsrc` and `videocrop` | session created without `paint_cursors`. On the Omarchy lab guest Hyprland still composited a software cursor into every copy |
+
+PipeWire scroll streams use the shared private no-sync `putgdpipewiresrc` subclass
+(`src/record/PipeWireSource.*`, shared with `RecordingPipeline`, #86) whose
+`GstBaseSrc::get_times` returns `GST_CLOCK_TIME_NONE`. `FrameTap` pulls frames with
+`appsink sync=false` and stamps arrival times from `FrameTap::nowMs()`, so nothing in
+the scrolling pipeline reads GStreamer buffer timestamps. Skipping `GstBaseSrc`'s live
+clock sync prevents a stale initial presentation timestamp — such as KWin 6.3.6's
+`RegionScreenCastSource` stamping `lastPresentationTimestamp()` after the output sat
+idle before the capture started — from locking a positive sync offset and sleeping the
+streaming thread on later fresh frames while KWin's four-buffer pool fills (three
+circulating buffers plus one held in `last_buffer`), which otherwise delivered frames in
+bursts of three separated by the idle gap ([#3655](https://github.com/putgd/put.gd-desktop/issues/3655)).
 
 Frames per second while a person scrolls, from the helper's log line `scroll: source N
 frames in M ms` (the tracker takes 2 to 7 ms a frame at 1900 × 950 on the slowest
@@ -184,6 +203,71 @@ up or down, and composes the page into a canvas the helper owns. In brief:
 
 - Rows are compared by brightness in column bands, with a tolerance, searched outward
   from the offset it expects (the last movement, or auto-scroll's hint).
+- At a fractional scale a line of text can be 22.5 px high. Kate and Konsole draw each line on
+  whole pixels, so after an odd number of lines half of the lines moved a pixel further than
+  the others, and no single offset fits the frame
+  ([#2832](https://github.com/putgd/put.gd-desktop/issues/2832)); Dolphin's animated icon view
+  can similarly round icons and filename labels 1 px apart
+  ([#3447](https://github.com/putgd/put.gd-desktop/issues/3447)). Before it searches for
+  an offset, `unevenLines()` (`src/core/UnevenLines.h`) therefore checks whether two neighbouring offsets
+  explain the frame together: they must account for at least 90% of the rows that show something,
+  neither alone for 95%, they must change from one to the other at least three times, and no other
+  place may come within 15% (`kClear`) — except when the two offsets explain at least 99% of shown
+  rows (`kExact`), in which case any rival (such as one at a repeating row pitch) no longer blocks
+  the pair if its share is at least 5 percentage points below the pair's (`kEach`) and it leaves at
+  least 8 rows unexplained (`kEachRows`). Non-zero steps shorter than `kLineRows`
+  (8 px) require that same 99% bar, while a settle at rest (`0`/`+1` or `-1`/`0`) is always
+  refused. Then the frame's lines are put back on the rows they have in the last
+  placed frame: a row between two lines is repeated or left out, and what stands still (a header,
+  a side bar, a scroll bar) stays where it is. What lies under put.gd's own bar, in this frame or
+  the last placed one, counts for nothing. The rest of the tracker sees a frame that moved by
+  one offset. The last placed frame was straightened the same way, so the half pixels can't add
+  up over a long page. Where one offset explains the frame, it is left alone.
+- The highlight under a resting pointer moves to another line at every step, so the lines it
+  leaves and reaches never match. At 167% those are two of the ten lines a Files window shows, and the two
+  offsets stayed below the 90% they need
+  ([#4090](https://github.com/putgd/put.gd-desktop/issues/4090)). `unevenLines()` therefore leaves a
+  highlighted line out of that count when it can tell it is one: the same letters on another flat
+  background, 3 to 24 grey levels lighter or darker, for at least six rows of pixels with the same two
+  colours, and at most two such bands. A line with other letters or a shadow that fades still
+  counts against the pair, and with a third band none is left out. The search for the step always
+  looks at the one found this way too. Highlighted lines keep their say in which offset fits best, and
+  count for another pair that would fit as well. A list whose lines repeat exactly every few lines can
+  still be placed a whole repeat away, as it can when nothing in it is highlighted.
+- Dolphin's file list puts the icon, name, size and date of a file on whole pixels each on its own.
+  In one step they can move by different numbers of rows on the same line, and no pair of offsets
+  fits whole rows ([#2708](https://github.com/putgd/put.gd-desktop/issues/2708)). `unevenLines()`
+  then looks at each column alone, for steps of up to three quarters of the frame's height. Two columns
+  are told apart by the gap between them, where at most 2% (`kGap`) of the rows show something that
+  moves. In 98% of the rows they show (`kColumnsExact`), and in half of each column's own, the columns
+  must match to the last cell at the same two neighbouring offsets. No other place may come within
+  5 percentage points (`kEach`) or leave fewer than 8 rows unexplained (`kEachRows`). There may be at most
+  eight columns (`kColumns`), because in running text every word would be one.
+- A side bar that scrolls by itself, a row further than the page, looks the same in a single step.
+  The columns are therefore used only once the capture has shown that they round (`ColumnRounding`):
+  the lines within one column took turns between the two offsets, or two columns that show the same
+  lines were a row apart in two places that don't overlap. A side bar moves as one piece, from one
+  place on, and its lines aren't the page's. Until then the frame is placed by whole rows, or refused,
+  as before, and a line saved then can have a row of pixels too many or too few. From then on the columns
+  are looked at before whole rows, which would hide an icon that moved unlike the long name beside it.
+  Where all columns moved alike, whole rows still place the frame.
+- Dolphin's small status bar floats over the last rows of the list, and its right edge can lie inside the
+  cells of a file name. Between two lines this upright edge looks the same a step further down, as if it were
+  the page. Once the columns are known to round, `noteOverlays()` looks for upright lines one pixel wide and at
+  least 12 rows long whose ends are on the same rows as in the last placed frame. A cell they are in doesn't count
+  as proof of the page, though it can still be saved as seen. A line of half the frame's height or more divides
+  the columns of a table, and one that is there again further down belongs to its rows, so neither counts as an
+  overlay's. In what was saved before that, short grey pieces of the edge can stay in a name.
+- Okular at 150% rounds the page's left edge again at every place, so the whole page can be a pixel
+  further left or right than in the last frame, and no step up or down fits
+  ([#4091](https://github.com/putgd/put.gd-desktop/issues/4091)). Only when none explains more than a tenth of
+  the rows that show something, and no more than half of them stand still, `sideStep()`
+  (`src/core/SideStep.h`) tries the frame moved one pixel left or right. A few sample rows are tried
+  first, because a playing video fits no step in any frame. One vertical offset must then explain 98%
+  of what is compared. The frame is moved back before it is used, so the image has no step in it, and
+  what stands still (a scroll bar, put.gd's own bar) isn't moved. The page is never followed further than
+  one pixel from where it was in the first frame: one that really moves sideways is still lost, with the
+  warning.
 - On a page with alternating row stripes, a stripe's edge can line up with the flat inside
   of another stripe of the same colour and outvote the text that really moved, causing
   duplicated, skipped or misplaced rows
@@ -243,15 +327,41 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   kept-band agreement is more than 5 percentage points lower, whatever their whole-overlap
   cell agreement, because an animated box over the text takes a larger share of a shorter
   overlap ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)). This
-  hint rule never drops another on-hint candidate. For the remaining
+  hint rule never drops another on-hint candidate. When the tracker compares a frame with
+  the one before it and has no hint, a match with `area`, `bandsKept` and `cellsKept` at the
+  first rule's limits also drops a rival in mostly the same columns whose whole-overlap cell
+  agreement is higher but rests on very little. In the tile rows both can compare, the match
+  must agree in at least four times as many sampled cells as the rival (`kExactTimes`),
+  and in at least 64 (`4 * minEvidenceRows`). It must also agree in four times as many per
+  row of its whole overlap, because two steps in opposite directions share only a strip. Both
+  must move mostly the same tiles, so a page behind a header and side bars on their way into
+  place stays. `other` and the 5-point gap don't count here. Where the rival was the real step
+  in the measurements for this rule, the match agreed in at most twice as many cells. Beside a
+  changing chat it agreed in 10 to 15 times as many.
+  This happens when a chat beside the article gets a message: the chat disagrees at the
+  article's own step and lowers its whole-overlap agreement, while a step that lays the lines
+  of text over the blank gaps between them compares almost nothing, because a gap that looks
+  the same in both frames has no vote
+  ([#4430](https://github.com/putgd/put.gd-desktop/issues/4430)). For the remaining
   candidates, the tracker compares how much
   of each column's height a candidate's moving tiles span against the overlap tile rows
   `(height - |d|) / 32` (at least 1), clamped to `1.0` so a narrow overlap or saved-image
   match cannot exceed a full-overlap column share. Known limit: an animated box on a
   striped page can still cause a misplacement, most often when it covers the text. The
   hint-confirmed rule covers only auto-scroll frames with a hint whose true match meets
-  the limits above. A person's own scrolling has no hint and gets only the 99% rule
-  ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)).
+  the limits above. A person's own scrolling has no hint and gets only the two 99% rules
+  ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)). Neither helps when the
+  article moves less than half of the shown tiles, as beside a wider chat, or when its real
+  step is not among the candidates. The frame can then be skipped or placed wrong.
+- A header or side bar that sticks stops short of the page's step in the frame in which
+  it reaches its place. Header and side bars run the whole height, so they can win the
+  comparison above against an article with a blank stretch. A layer that moved further
+  the same way, at every offset it fits, therefore becomes the page's layer when two
+  things hold. It has more moving tiles than the layer chosen so far in more columns than
+  the other way round. And in more than half of its columns the chosen layer spans less
+  than a quarter of the height, as a header does. A page around or beside a box that
+  scrolls by itself spans more, so it stays the page
+  ([#2819](https://github.com/putgd/put.gd-desktop/issues/2819)).
 - Chrome sometimes switches from grey text edges to coloured ones while the page moves
   ([#1764](https://github.com/putgd/put.gd-desktop/issues/1764)). Without a hint, the
   tracker can reconsider a forward step of up to a quarter of the frame height that
@@ -351,17 +461,20 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   the page moved between, two cells or more outside the excluded rectangle looked
   otherwise than the frame before showed them at the same place (by brightness or by
   their middle pixel's colour; a cell under the excluded rectangle in either frame does
-  not count). The rows above and under that span (a title bar, an
+  not count, and neither does one in the side margins, where a scroll bar moves beside a
+  header that stays: [#4373](https://github.com/putgd/put.gd-desktop/issues/4373)). The rows above and under that span (a title bar, an
   input bar, the desktop along the region's edge) are outside the part that shows the
   page too; until a first such pair is found, no row is ruled out. In those rows, and in
   the span's own first or last block where such rows lie beyond it (a bar's first or
   last rows can share that block with the page's), every vote must pass a colour test:
-  most of the cell's pixels are the first screen's commonest colour, or a colour behind
-  an eighth or more of the text that moved (counted once 256 such samples were taken),
-  within two levels a channel. Outside the part of the screen that shows the page it
-  must pass the brightness test for the page's background too, as before. The rows that
-  only the last frame showed when the capture ends are the page's and take neither
-  test. The side margins are left out of the rule: a scroll bar's
+  before a page colour switch, most of the cell's pixels are the first screen's commonest
+  colour, or a colour behind an eighth or more of the text that moved (counted once 256
+  such samples were taken), within two levels a channel; once the active page colour has
+  switched (below), within 12 levels a channel of the active page colour. Outside the
+  part of the screen that shows the page, out-of-area plain votes must also pass the
+  page-background test (brightness before a switch, colour within 12 levels a channel of
+  the active colour after one). The rows that only the last frame showed when the capture
+  ends are the page's and take neither test. The side margins are left out of the rule: a scroll bar's
   track is not the page's colour, and its votes from the rows under a header that stays
   are what outweighs the thumb, which passes each row of the page once. The rows above
   the span are also kept whole from the topmost frame, and the span's first block with
@@ -394,6 +507,146 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   page moved within the last 8 placed frames. When the capture ends, the last placed
   frame's rows past what the frames before it showed are written wherever nothing is held
   back.
+- **Pages that change background colour**
+  ([#3657](https://github.com/putgd/put.gd-desktop/issues/3657),
+  [#3793](https://github.com/putgd/put.gd-desktop/pull/3793),
+  [#3939](https://github.com/putgd/put.gd-desktop/pull/3939)): the active page colour
+  starts at the first screen's commonest colour. On each moving step (not a whole-view
+  move) with at least 16 plain background samples immediately above and below moving
+  text, the active colour stays while any of these hold within 12 levels per channel: at
+  least 1/2 of those moving-text background samples when at least 4 moving rows have
+  matching outer edges (or at least 1/16 when fewer than 4 such rows were seen, so thick
+  letter strokes or bright photo details cannot veto a full-width colour turn once the
+  outer edges have left the old colour), at least 1/8 of plain cells on
+  moving rows (when at least 32 were sampled), or at least 1/4 of moving rows whose two
+  outer edges match each other (when at least 4 such rows were seen). A moving row's
+  outer edges are checked only when unblocked columns span at least
+  `max(8, (cellHi - cellLo) / 2)` cells (`minEdgeSpan`), taking the outermost plain cell
+  within three cells of each edge and counting the row only when both edges are plain and
+  within 12 levels per channel of each other. While the active colour is absent, the
+  tracker accumulates scrolled rows, moving-text background colours (`missBg_`) and
+  matching edge colours (`missEdge_`, tracking the majority exact shade within each
+  near-colour bucket). Once scrolled distance reaches at least `H / 6` (at least 1 row)
+  with at least 32 moving-text samples and 8 matching-edge rows, the active colour
+  switches to a new colour (more than 12 levels off in at least one channel from the
+  current one) that accounts for at least half of the matching-edge rows and at least a
+  quarter of the moving-text background samples, picking the highest edge count (ties
+  broken by text count). Requiring both edges and moving-text support prevents centered
+  coloured cards, split-colour heroes and scrolling side gutters around a boxed column
+  from replacing the page's background. Once switched, `pageSwitched_` stays set even if
+  the page later returns to the opening colour (so earlier sections kept in `behindSeen_`
+  and `behindColours_` do not bleed back in): `pageLike()`, `pageBackground()`,
+  `flatRaw()` and flood fill judge against the active colour within 12 levels per channel
+  and brightness within `max(cellTolerance, 768)` (`cellTolerance` on a bin when no RGB
+  is known); `pageBackgroundBin()` and `votes()` judge by brightness within
+  `cellTolerance`; `pageBackgroundColour()` (and so `flushPending()`) judges within 12
+  levels per channel; flood fill also matches a stationary part's background colour
+  within 12 levels per channel; `bars()` can extend a closed bar 1–2 block rows across a
+  gap free of moving or astray text to a contiguous stationary horizontal border line
+  touching `[c0, c1]` (at least 16 cells and a quarter of `[c0, c1]`); and `finish()`
+  judges the bottommost screen copy against the background active when that copy was kept
+  (the topmost copy keeps the first screen's colour).
+- **Thin horizontal borders on fixed side columns**
+  ([#3862](https://github.com/putgd/put.gd-desktop/issues/3862),
+  [#3936](https://github.com/putgd/put.gd-desktop/pull/3936)): a 1–2 px horizontal card
+  border sits in an 8-row block whose remaining rows are plain page background, so it
+  stays below the three-row hold threshold in `stayed_`. `learn()` therefore counts
+  consecutive moving steps where a block has at least one staying row and zero moving or
+  astray rows in a separate counter (`thinStayed_`), leaving `stayed_`, `pinned_` and
+  `closed_` untouched so alignment and region closing do not change. On each learned step,
+  `weakHold_` is rebuilt from scratch from `thinStayed_`: outside the frame's top and
+  bottom block rows (`0 < br < blockRowCount_ - 1`), any cell with a weak stationary vote,
+  `stay >= 1`, and `thinStayed_ >= pinAfterSteps` enters `weakHold_`. Unbroken interior
+  gaps of up to 16 cells between those promoted cells along a row (where every spanned
+  cell is neither excluded nor loose, has zero moving and astray votes, and has at least
+  one row textured in both frames within `tol / 8`) are bridged into both `weak` and
+  `weakHold_`, and 1-cell horizontal neighbours with a weak stationary vote beside a
+  promoted cell (`holdCore`, such as rounded card corners) enter `weakHold_` too. Being in
+  `weakHold_` exempts the cell from the above/below check that drops lone weak votes, so
+  its `weak` vote survives to be OR'd into `blocked_` at the end of `learn()` and
+  `compose()` holds it out of the scrolling body; `finish()` also ORs `weakHold_` straight
+  into `blocked_` so the last-frame flush excludes it. To preserve a page-coloured bottom
+  bar or composer's 1-px top border at the end of the capture while still dropping sticky
+  side-column borders at the bottom, `keepCopy()` skips tagging `weakHold_` blocks that
+  are neither `closed_` nor `stillNow_` in `bottomCopy_` unless a `closed_` cell sits in
+  the same column in rows `r..r + 4` (or at least 4 `closed_` cells sit anywhere across
+  those 5 rows while the same column has nothing `closed_` in rows `r - 4..r - 1`), and
+  `finish()` drops `weakHold_` cells from the bottom copy's hole fill unless they fall
+  within the combined column span of all bottom-anchored parts (`!topAnchored`) whose
+  `[r0 - 4, r1]` rows contain the cell's row. Both `thinStayed_` and `weakHold_` start at
+  zero in `place()` and are cleared alongside `stayed_` by `applyExcluded()` and
+  `followPinned()`; on the excluded or loose path in `learn()`, `thinStayed_` is cleared
+  and `weakHold_` is rebuilt with those cells excluded.
+- **Loose sticky parts that stick again at a new row**
+  ([#3937](https://github.com/putgd/put.gd-desktop/issues/3937),
+  [#3971](https://github.com/putgd/put.gd-desktop/pull/3971)): a narrow sticky header
+  segment merged with lower right-aligned sticky elements can come loose when a top banner
+  scrolls off, then stop and stay pinned at a non-zero offset while the lower elements
+  scroll away. In `followPinned()`, each `Loose` entry records the shift where it last
+  stayed put (`stillAnchor`), consecutive moving steps (`d != 0`) within 1 row of that
+  anchor (`stillSteps`), and net page rows scrolled during them (`stillScroll`), resetting
+  whenever the shift moves more than 1 row from `stillAnchor`. Once `stillSteps >=
+  pinAfterSteps` and `|stillScroll| >= 2 * blockRows`, `followPinned()` re-pins only the
+  non-excluded shifted blocks whose textured cells still agree with the current frame at
+  least 80% (`blkAgree * 10 >= blkTotal * 8`, clearing `picAt_` so their picture refreshes
+  on the next placed frame), marks `maskChanged` for `closeMask()`, and erases the part
+  from `loose_` so `ghost_` stops holding back its old footprint.
+- Beside a page's text there is often a column that is blank most of the way, with small
+  pictures in it (the avatars beside comments). Blank cells don't prove that the page moves
+  there, so a picture that only one frame showed isn't written as above
+  ([#3177](https://github.com/putgd/put.gd-desktop/issues/3177)). The tracker keeps such a
+  cell's pixels in the image without counting it as written, if the next placed frame moved
+  the page (not the whole view) and shows something else at that place on the screen: a
+  brightness that differs by more than a quarter of `cellTolerance`, or texture on one side
+  only. What stays on the screen, such as a list's background, looks the same there and is
+  not kept. Nor is a cell that is held back, written, voted plain or in a part of the page
+  that changes in place. The last three cells along the right edge (17 to 24 pixels) are
+  never kept: a browser's scroll bar handle moves there. A cell is kept once. Later frames
+  don't replace the kept pixels, but one that writes the cell or votes it plain does. When
+  the capture ends, a kept cell is used where nothing else gave the image that cell (a
+  frame, the copy of the first or last screen, or a vote), unless the place on the screen
+  where the frame showed it turned out to be pinned, or that part of the page to change in
+  place. Cells no frame showed clear are filled from the written cells above them, or below
+  where there are none above. They are never filled from a kept cell, or a line's highlight
+  would run on below it. A kept cell that isn't used loses its mark (`once`), so whatever
+  took its place can be filled from.
+- The rows that come with the last movement are in one placed frame only, and that frame
+  may not show them as they are: GTK draws a glow over a page's last lines when the page
+  reaches its end, and lets it fade once the page stands
+  ([#3047](https://github.com/putgd/put.gd-desktop/issues/3047)). When a capture ends, the
+  session already takes a fresh frame of the screen (at the end auto-scroll found, or at
+  Done). `ScrollTracker::finish()` gets that frame, and `clearVeil()` puts it in place of
+  what the last placed frame gave, if nothing new is over those rows.
+  - Two things tell. The eight rows next to them, blank ones too, must look as they do in the
+    image, and every hard edge the fresh frame shows in them must have been in the placed
+    frame too, in the same direction. A glow only makes edges fainter; something new (a
+    tooltip, a link's address, a highlight) brings its own, in those rows or above them. This
+    is judged per block of 8 by 8 pixels, with room for one new faint line across it.
+  - The edges must also be at least as strong in the fresh frame, all rows together. If they
+    are weaker, the glow is in the fresh frame and not in the placed one, and nothing is
+    taken. No earlier frame is asked: after auto-scroll has asked for more than was left of
+    the page, the tracker may not have one.
+  - The first and last eight rows of the screen are not judged, because the glow is solid
+    there and hides the page. Something that lies only in those rows can get into the image.
+    In a window with its own status bar below the page the solid part is higher up, and the
+    glow stays in most of the time. The page's edge is known to eight rows only, so leaving
+    out more rows there would let something new in.
+  - The rows show what the screen shows at the end: a last line that disappears leaves
+    blank space, and at Done during the fade the lines have what is left of the glow.
+  - Something new in a side margin is a scroll bar. Only its own columns are left alone.
+  - A glow that starts a moment after the last movement (GTK on X11) comes and goes over
+    rows that were clean, which looks like an animation. `flushPending()` does not write
+    waiting rows that change in place, and at the end no later frame brings them. If the
+    fresh frame passes the checks above, `clearVeil()` writes these rows from it. If it
+    doesn't, `fillDynamic()` writes them from the last placed frame (see "Content that
+    changes in place" below).
+  - The fresh frame normally reaches the tracker first, as a frame in which the page has not
+    moved. At Done the tracker may have left it out for one that waits (`half_drawn`, below).
+    `clearVeil()` therefore first compares it with the newest frame that has a place, moved
+    or not (`newest_`), row by row between the side margins, and does nothing unless they
+    are the same. A page's end with the glow over it doesn't wait: the glow is not one
+    colour.
+  - Known limits are in [#3072](https://github.com/putgd/put.gd-desktop/issues/3072).
 - A column of the screen that never shows the page (a side pane of a window in several
   panes, the window's own edge, a page's empty margin) is drawn as a taller window would
   show it ([#2393](https://github.com/putgd/put.gd-desktop/pull/2393)): its top
@@ -449,15 +702,19 @@ up or down, and composes the page into a canvas the helper owns. In brief:
     frame is drawn from that frame. Neighbouring static columns are one pane. Its plain
     row is, per pixel column, the colour at least half of its pixels have in the topmost
     and the bottommost frame, from the top of the rows the page moves through down; a
-    pixel column with no such colour takes the pane's commonest, and a pane with none in
-    any pixel column (a picture down its whole height) is left as the other rules drew
-    it. Columns watched past the 5% change threshold (`watchCols_`) that did not scroll
-    with the page (at most 3 moved blocks and at most 4 arrived rows) still join a
-    persistent non-page side pane (such as an independent comments drawer that refreshes
-    its list when the main feed advances) when they carry pinned chrome and keep the same
-    modal background colour in both the topmost and bottommost frames — either distinct
-    from the page's background colour, or on the page's colour with zero arrivals, no
-    proved page motion and at least 8 textured rows in both frames (#2510).
+    pixel column with no such colour takes the pane's commonest: of the colours that more
+    than 2% of the pane's pixel columns and at least three have as their own (in a pane
+    under 24 pixels wide, more than an eighth of them), the one with the most pixels. So
+    one line down its edge never colours a see-through terminal's wallpaper (#4679). If a
+    pane has such columns and no colour is in enough others (a picture down its whole
+    height, or that wallpaper), it is left as the other rules drew it. Columns watched
+    past the 5% change threshold (`watchCols_`) that did not scroll with the page (at
+    most 3 moved blocks and at most 4 arrived rows) still join a persistent non-page
+    side pane (such as an independent comments drawer that refreshes its list when the
+    main feed advances) when they carry pinned chrome and keep the same modal background
+    colour in both the topmost and bottommost frames — either distinct from the page's
+    background colour, or on the page's colour with zero arrivals, no proved page motion
+    and at least 8 textured rows in both frames (#2510).
   - **Where the seam goes.** Every pane first gets a seam by its own plain rows. The
     pane stretches at the end of its longest run of plain
     rows (the lowest of equally long ones), when that run is at least 48 rows and at
@@ -584,6 +841,31 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   against the way the page was scrolling is carried on to the next placed frames that move
   the same way, up to 8 after each frame it finds, while fewer than half of the pinned
   parts it can follow are found back in place (the bar's opening eases out).
+- A frame whose top or bottom may still be drawn waits for the next one (`half_drawn`,
+  #3037). After a fast drag of the scrollbar, Firefox shows the page at its new place with
+  the upper or the lower part still in the page's background colour, and draws the rest 25
+  to 80 ms later. The part that is drawn can be too small to be found at the right place,
+  and at the right place the blank would be painted. So while a person scrolls, a frame
+  waits when at least 64 rows (`halfDrawnRows`) at its top or bottom, not counting a header
+  or footer that stays, are one colour from side to side, and the last placed frame doesn't
+  show that blank part beside the same rows. The check comes before the tracker does
+  anything else with the frame. It keeps the pixels and writes nothing. What comes next
+  decides:
+  - The next frame shows the same rows elsewhere, with at least 64 blank rows beside them,
+    or 32 if the view ends there: the page is blank there. The waiting frame is placed
+    first, because the next one may match nothing else.
+  - The next frame is the same, or has nothing drawn except a header or footer that stays:
+    the frame goes on waiting.
+  - Any other next frame: the waiting frame is dropped, and counts as one in which the page
+    may have moved. A blank part that was on the screen for a single frame, and of which
+    the next frame shows less than that, is therefore missing from the image.
+  - No other frame comes for 100 ms (`halfDrawnMs`), or the capture ends: it is placed as
+    it is. A page that Firefox leaves half drawn for longer still gets the blank rows.
+
+  Nothing waits longer than 100 ms in a row, and a blank part that waited that long doesn't
+  wait again. Frames without a time and frames while auto-scroll turns the wheel never wait.
+  Not covered: a frame in which only part of the width is still blank, and one next to a
+  side bar that is already drawn.
 - A frame it cannot place is skipped and nothing of it is written. After at least two in a
   row, and 60 ms since the last frame it placed or took as still, it is lost (the bar says
   **Scroll back a little**): the second skipped frame at 30 frames a second, the fourth at 60,
@@ -622,6 +904,60 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   lets a new fixed bar or a repaint pass while a different label moving
   with the picture can still block confirmation. A duplicate frame
   cannot confirm a position ([#1847](https://github.com/putgd/put.gd-desktop/issues/1847)).
+
+  When a picture loads over a flat placeholder while a person is scrolling
+  without a wheel hint and the view itself has not shifted, the first changed
+  frame stays skipped if its pair match is ambiguous or the store check refuses
+  the overlap, and the newly drawn image still disagrees with the stored
+  placeholder on later frames. A later frame can recover past that one box
+  ([#4092](https://github.com/putgd/put.gd-desktop/issues/4092)) when all of
+  these hold:
+  - The proposed position is less than a frame height from the last placed
+    position, overlaps the built image by at least a third of a frame height,
+    and does not contradict it.
+  - The previous skipped frame also had a known store place (or held recovery
+    position) at a different coordinate within a frame height, and matching the
+    two consecutive frames gives exactly the distance between those positions
+    without relying on expected motion, at `recoverCells` agreement or above,
+    with neither `overlapRepeats` nor `lacksDistinctiveRows`. (When a skipped
+    frame's store place is refused by the strict check but it already holds
+    another tentative candidate — an unexplained-probe place, the at-rest place,
+    or the same position — the refused store place replaces it as a known place
+    only when `findPlaceholders` sees exactly one flat box at that offset, with
+    no wheel hint, no view shift, no look-alike or repeat veto, and less than a
+    frame height of movement.)
+  - `findPlaceholders` finds exactly one flat placeholder box replaced by
+    changed content between the last placed frame and the current frame, using
+    the same box test as late-picture repair (`latePictures`,
+    [#3944](https://github.com/putgd/put.gd-desktop/issues/3944),
+    [#4078](https://github.com/putgd/put.gd-desktop/issues/4078)).
+  - At least `recoverCells` (95%) of the non-dynamic, textured, included cells
+    outside that box agree with the built image, with at least
+    `4 * minEvidenceRows` compared cells and distinct agreeing rows (at least
+    two agreeing textured cells per row) either on both sides of the box (at
+    least 4 rows above and 4 below, reaching `minEvidenceRows` combined) or at
+    least `minEvidenceRows` on one side.
+  - The repeating-row vetoes (`selfRepeat` over the shared rows,
+    `repeatingMatch`, `lacksDistinctiveRows`, and `overlapRepeats`) still run
+    without leaving the box out; on the store-lookup path, `lookAlike` runs
+    afterwards as well; and `recoveryConflict` reports no conflict outside the
+    box against either the moving step or the built image.
+
+  When a frame is placed through the store-lookup recovery path, the tracker
+  skips its post-placement one-frame dynamic observation against the stale
+  pre-skip frame so the one-time placeholder change is not counted twice before
+  `latePictures` repairs the box (the Lost-state confirmation path still runs
+  that observation).
+
+  Limits: this path does not fire during auto-scroll (hinted frames), when the
+  view shifted, when two or more placeholders load at once, or when the loaded
+  picture extends beyond the placeholder area visible in the last placed frame
+  onto rows the built image already holds (for example when scrolling back up;
+  those extra stored rows outside the clipped box still conflict and fail safe,
+  whereas newly revealed rows past the end of the built image are not stored
+  yet). As with base tracking, two verbatim cards a screen apart that both show
+  the whole placeholder with no distinguishing pixels anywhere in view cannot
+  be told apart.
 - Without a wheel hint while still following (with no skipped frames), a
   direction change against the last placed nonzero movement that jumps more
   than half the frame height or would extend past the saved image's current
@@ -762,7 +1098,55 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   With a wheel hint, the distance must also fit the estimate or be a forward
   jump ahead of it by whole notches already sent and still unaccounted for.
 - Content that changes in place (a video, a carousel, a hover effect) is taken as first
-  seen and ends nothing. Once the tracker has lost the page, a frame matched at a guessed
+  seen and ends nothing. When a further frame is placed, `snapshotDynamic()` takes such a
+  part whole from one placed frame, so that it is one picture: from the new frame, or from
+  the topmost or bottommost one so far. After the last movement no further frame is placed.
+  When the capture ends, `fillDynamic()` therefore writes what the image has nothing of yet
+  from the last placed frame
+  ([#3068](https://github.com/putgd/put.gd-desktop/issues/3068)). It takes nothing from the
+  screen at the end: a tooltip or a link's address that comes up at rest changes in place
+  too. A video can still be put together from more than one of its pictures.
+- When a picture loads or fades in over a flat, light placeholder
+  ([#3944](https://github.com/putgd/put.gd-desktop/issues/3944),
+  [#4078](https://github.com/putgd/put.gd-desktop/issues/4078)), `findPlaceholders()`
+  matches the box with a 2-level flat tolerance (using the saved placeholder colour
+  when available and skipping veiled or dynamic rows), and `latePictures()` tracks
+  it in page coordinates across moving and still frames while its pixels keep
+  changing. Once the whole box is visible and clear and its pixels stand still across
+  two moving steps (or one moving step at least 80 ms after the last change, one
+  moving step for a single-step load, or standing still at Done), `latePictures()`
+  clears overlapping dynamic marks on those bands and writes the settled picture
+  whole so boundary bands keep no placeholder grey and a later slideshow switch
+  cannot overwrite a confirmed slide. If the box leaves the screen unfinished or
+  clipped against already-saved rows, or is still changing at Done, it warns
+  (`mismatched`) and paints nothing. If it keeps changing past 2 s (at least six
+  changes, with the timer resetting after a still pause of at least 500 ms), it
+  likewise retires with a warning and leaves `snapshotDynamic()` in charge. Known
+  limit: when a player starts playing late over already-saved placeholder rows, its
+  static border bands are never marked dynamic, so grey placeholder corners can
+  remain in the saved image, saved with that warning rather than silently (a video
+  already playing as it scrolls onto screen does not enter `findPlaceholders()` and
+  raises no warning).
+- A see-through bar that stays on the screen, such as a page's blurred header, also changes
+  the page in place: text looks different while it is under it. It is told from a video by
+  where the change ends (`watchVeils()`,
+  [#3842](https://github.com/putgd/put.gd-desktop/issues/3842)). A video's edge moves with the
+  page, the bar's stays on one row of the screen. Each pair of frames gives the rows between
+  which the edge lies. It is a bar when at least three neighbouring bands agree on one place,
+  in the top or bottom quarter of the screen, over at least three pairs and 24 rows of
+  scrolling. Then:
+  - What was saved clearly stays. Changes under the bar count only where nothing was saved.
+    While the bar isn't certain, they wait (`heldHits_`).
+  - What is first seen under the bar is saved, and a clear look replaces it. So are the rows
+    that the capture's first frames showed under it.
+  - The rows just beside the bar go under it with the first steps, so only the capture's
+    first frame shows them clear. Once the bar is certain, they are written from that frame
+    again (`restoreStart()`). It is used only where the page next to them still looks the same
+    (`startFits()`), and never over something a later frame showed clear.
+  - A change that goes on past the bar's edge is the page's own, so a video that passes under
+    the bar is still taken from one frame.
+  The contract group `scroll_tracker_contract_veil` checks this.
+- Once the tracker has lost the page, a frame matched at a guessed
   place marks no rows as changing in place: over look-alike rows (a pull request's tables)
   the guess is often wrong, and its marks let a sticky header be written over text the image
   already held ([#1795](https://github.com/putgd/put.gd-desktop/issues/1795)). The
@@ -819,7 +1203,7 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   when it is the only one where auto-scroll's hint says the page is, including steps over
   half a frame when there is no competing accepted far alias.
 - A place found again needs `recoverCells` (0.95) agreement from its layer's cells and `recoverKeepShare` (0.80) agreement over its candidate tile area, with `keepShare` as a floor. Another place fitting within `recoverTie` (0.05) makes it ambiguous.
-- Under auto-scroll's hint, a pair match outside the hint's tolerance that moved more than half the frame's height from the last placed frame also needs `recoverCells` from its layer's cells, as a place found again does. The other checks still apply on top, for example after skipped frames or where the image already holds every row of the frame. If such a pair match is refused, or a refused off-hint match of any size moves in the opposite direction to the hint, an image match at the same offset must pass the usual checks of a place found again ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)). On the X11 ruler page under a starved X server, a late frame of the first step was placed 452 rows up at 0.75 of its cells, against 1.00 where the page was, and the image kept 425 extra rows. While the hint itself stays within half a frame, the pair match gets no new requirement for moves of up to half a frame off the hint: under load the frames come late and the page is often some way past the hint, and a sticky header that appears while the page moves keeps a true move under `recoverCells` ([#1999](https://github.com/putgd/put.gd-desktop/issues/1999)).
+- Under auto-scroll's hint, a pair match outside the hint's tolerance that moved more than half the frame's height from the last placed frame also needs `recoverCells` across the whole overlap (not only the moving layer's cells), so a partial repeating look-alike cannot pass on its matching columns alone ([#2721](https://github.com/putgd/put.gd-desktop/issues/2721), [#3464](https://github.com/putgd/put.gd-desktop/pull/3464)); a real far jump with an unmasked secondary layer is then skipped and may pause as lost rather than silently stitching a wrong offset. If that off-hint move past half a frame also has an overlap that repeats verbatim inside the frame (such as an icon-only sliver several rows away at the end of a smooth-scroll notch, [#3447](https://github.com/putgd/put.gd-desktop/issues/3447)), the pair pick is refused as ambiguous and cannot be confirmed leniently by image search, because neither the hint nor the pixels point there. The other checks still apply on top, for example after skipped frames or where the image already holds every row of the frame. If such a pair match is refused, or a refused off-hint match of any size moves in the opposite direction to the hint, an image match at the same offset must pass the usual checks of a place found again ([#2734](https://github.com/putgd/put.gd-desktop/issues/2734)). On the X11 ruler page under a starved X server, a late frame of the first step was placed 452 rows up at 0.75 of its cells, against 1.00 where the page was, and the image kept 425 extra rows. While the hint itself stays within half a frame, the pair match gets no new requirement for moves of up to half a frame off the hint: under load the frames come late and the page is often some way past the hint, and a sticky header that appears while the page moves keeps a true move under `recoverCells` ([#1999](https://github.com/putgd/put.gd-desktop/issues/1999)).
 - On a table of 40 px rows, an 80 px jump can leave nearly every column looking
   stationary. The retry that looks for changing content uses a lower threshold for
   moving area. If it finds no changing region, the tracker keeps the original candidates
@@ -857,12 +1241,42 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   Auto-scroll keeps such a match only for a forward move with at least half a
   frame of overlap and perfect cell and band scores. The leftmost and rightmost
   moving tiles must be at least three quarters of the voting area apart. The same
-  wheel, competing match and repeat checks apply as for a weak winner above.
+  wheel, competing match and repeat checks apply as for a weak winner above, with
+  three differences:
+
+  - The step may be shorter than the wheel asked for. A busy desktop draws the page
+    late. An 80 px step at a time when the wheel had asked for 166 px was taken for
+    standing still, and the image lost two rows
+    ([#3036](https://github.com/putgd/put.gd-desktop/issues/3036)).
+  - It may also go past the wheel's estimate, by at most 40% of the frame, which is one
+    wheel step of auto-scroll (`kWheelStepShare`), and only if the page moved in the
+    very last frame and the wheel hasn't turned back. Auto-scroll calls a step over
+    after 100 ms without a frame. On a slow desktop the page can still be moving then,
+    and an image lost two rows that way
+    ([#3071](https://github.com/putgd/put.gd-desktop/issues/3071)).
+  - A shorter accepted match rules the step out only if it differs from the reference in
+    less than 80% of its rows of tiles, 32 px each (`kLookAlikeRows`). Rows that look alike let wrong shorter
+    steps be accepted too, but those differ in nearly every row. This is a second guard,
+    and no test or recording needs it: where the shorter step is the right one, a longer
+    one that matches everything repeats the page, and the check for repeats refuses it.
+    Any other step that agrees in at least 90% of the overlap still rules it out.
+
+  Weak matches and ties still refuse a step that comes late or goes past the estimate.
   Cell means and sampled colours must also match in the side margins.
   A fixed detail there can rule out the jump, but the margins cannot break
   a tie. A narrow pane between blank or repeating margins fails the width
   check. A wide pane with plain margins can look identical to a full page
   scrolling between the same margins.
+- Among such rows the search may not list the exact step at all, only one a row beside
+  it, or it picks a wrong step that agrees on the few tiles that moved with it. A page
+  that had moved 240 px, exactly what the wheel asked for, was taken for standing still
+  ([#3063](https://github.com/putgd/put.gd-desktop/issues/3063)). So where at least
+  half of the frame looks still, but less than 99%, and no step was picked or the picked
+  one agrees in less than 90% of the overlap, the frame's first 16 rows are looked up in
+  the reference. The step they give must fit the wheel's estimate and pass the same proof
+  as a match that looks like a scrolling pane: every cell and colour, side margins
+  included, at least three quarters of the width, no other step that agrees in 90% of the
+  overlap, and no repeats.
 - A repeating inner pane can also win outright, or match perfectly inside
   the voting area while a mark in the margin stays put. On Mint a 400 px
   move added 426 rows and drew the mark twice
@@ -902,7 +1316,28 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   page ended.
 - When the expected offset breaks a tie and the pick agrees in less than 90% of the whole overlap (`wholeCells`, `kWholeShare`), the tracker may switch to another match. It does so only when exactly one other accepted match scores within `tieCells` of the pick or better, moves a nonzero, shorter distance in the same direction, and agrees in at least 90% of the whole overlap. Otherwise the pick goes on through the usual checks. At the page's end the page moves less than the step: the true +2 and a look-alike at +28 tied in their own cells, the hint chose +28 (0.47 of the whole overlap against 1.00), and the image got 26 rows too many. The switch goes only to a shorter move because a longer move leaves fewer rows to compare, and a few repeated rows can agree even at the wrong offset: on a repeating page with a panel over the true overlap, a move one period longer agreed in all of its rows ([#1999](https://github.com/putgd/put.gd-desktop/issues/1999)).
 - After skipped frames, without a hint, a pair match is rejected if the frame or its reference repeats itself about as well as the pair matches (`selfRepeat`, within `kRepeatMargin` of 0.05). If the image lookup cannot find the place either, the frame is skipped, the tracker is lost under the rule above and the bar asks to scroll back; repeated rows alone do not prove the place (#1556).
+- Without a hint, a pair match under `recoverCells` is also rejected, after skipped frames or not, when two things hold: the search accepted another place, and what moved with the match appears elsewhere in both frames about as well as it matched (`selfRepeat` on the tiles that moved with it, no more than `kLookAlikeMargin` (0.14) below its `bandsKept`). The image lookup may still find the frame's one place, however far back. If the lookup's strict check refuses a place, nothing there is marked as changing in place, and the next frame does not build on it. On a page whose rows share one layout, a scrollbar jump past the last screen was joined at a look-alike that agreed in 0.84 of its cells, and the image went on from there without the rows between ([#2829](https://github.com/putgd/put.gd-desktop/issues/2829)). In 160 recorded page sequences the repeats of right matches are 0.36 or more below the match. Those of look-alikes are nearly all within 0.14 of it: on the lab's page of numbered rows, drawn by Firefox, 17 of 1,934 weak look-alikes lie further below and are still joined. A limit of 0.18 is too high: a contract test then fails, because a right match beside a side pane is refused.
+- The same rule also runs for a match at or above `recoverCells` when it disagrees in most rows (`disagreesInMostRows`): something doesn't fit in more than half of the 32-pixel rows in which the match compared cells, and at least two were compared. Then a second place that was first accepted and later ruled out for repeating counts too, unless the search for a narrow overlap found the match. In a folder of numbered files several places agree in 0.95 to 0.98 of the cells after a jump past the last screen, all but each row's number, and the best one was joined thousands of pixels short without a warning ([#3473](https://github.com/putgd/put.gd-desktop/issues/3473)). Rows of 64 pixels and more can have their number in too few of the 32-pixel rows for this, and numbers that look the same at the size the tracker compares, such as 20 and 30 in very plain digits, can still be taken for each other. A page that was lost can still be found again in the image where only one digit of each row differs, 100 rows too early ([#3509](https://github.com/putgd/put.gd-desktop/issues/3509)).
+- Without a hint and outside steady-pace continuation (`!hinted && !mark && !expMayStand()`), a
+  pair pick with `kSamePlaceRows <= |d| < H` is refused as `Ambiguous` when its moving overlap
+  rests on repeating row boilerplate rather than distinctive cells (`lacksDistinctiveRows()`,
+  [#3510](https://github.com/putgd/put.gd-desktop/issues/3510),
+  [#3955](https://github.com/putgd/put.gd-desktop/pull/3955)). A band prefilter over every second
+  anchor (`kSamePlaceRows..H/3`) skips non-repeating pages before calling `rowStep()`. On a list,
+  textured cells in moving tiles (every second pixel row, skipping `closed16_` in `cur`,
+  `closed_ | ghost_ | exclRef_` in `ref`, and excluded cells) are boilerplate when they match at
+  least half of their in-bounds, unmasked, non-dynamic (`dynRow`) copies at `±1*step, ±2*step` in
+  both frames. Agreeing boilerplate is ignored, as are boilerplate disagreements where one frame's
+  value lies between the other's and its `±1`-row neighbour (a `<= 1` px vertical blend, within
+  `cellTolerance`). A pick with `< 4` agreeing distinctive cells or `< 75%` distinctive agreement
+  (including `distInf == 0`: an overlap with no distinctive cells is refused) sets
+  `lookAlikeRefused`, clears `hasRefusedCand` if `refusedUnexplained` is set, and leaves `pairD`
+  unset — forcing strict checks on any image-lookup recovery, skipping its `observeOnce` retry,
+  and keeping a refused lookup out of `refusedCandPos`.
+- Without a hint, standing still needs the same proof as any other step on a page that repeats. The frame isn't taken for still if something changed in more than half of the 32-pixel rows with something to compare, and it or the reference repeats itself as well as the two match in place (`overlapRepeats` at a step of 0, from the first changed row to the last). The search still runs, and a step it can prove is placed. Without one, the frame is skipped as ambiguous and the reference stays. A list with rows on two shades looks the same again after two rows: moved by a whole number of such pairs, a folder of numbered files agrees in place in 0.91 to 0.99 of its cells ([#3474](https://github.com/putgd/put.gd-desktop/issues/3474)). A clock, a caret, a small video or a lit row changes fewer rows, so the page stays at rest. So does a page that is only drawn anew, such as text with other antialiasing: it agrees at twice the cell tolerance (`kRedrawTolerance` in `ScrollTracker.cpp`), and the rule leaves it out while fewer than 0.90 of its cells (`acceptCellsStrong`) agree at the usual one. A repeating table in which some cell changes in most rows while it stands still, such as a progress bar in each row or pictures that all turn 10 to 15 levels darker, can't be told from a moved one and can end as "Lost the page". Comparing those rows at twice the cell tolerance would let the darker pictures pass, but also a moved list whose row numbers are drawn in a pale colour, and then rows go missing without a warning.
+- An image-lookup match (`searchStore`) that lands outside a steady step (`skipRun_ > 0` or `|d - lastMove_| > 2`) and covers fewer than a third of a screen of the earlier written rows (`[extentLo0_, extentHi0_)`) is refused under the strict check unless the full overlap against the reference frame reaches `recoverCells` (0.95); a match that moves a full screen or more, with no overlap to compare, is always refused. Because the newest placed frame's pending rows are only partly written to the store, a lookup can otherwise match a narrow written strip while the pending rows disagree ([#3006](https://github.com/putgd/put.gd-desktop/issues/3006), [#3355](https://github.com/putgd/put.gd-desktop/pull/3355)). When refused, the frame is skipped, the tracker goes lost under the rule above, and the bar asks to scroll back instead of joining the frame silently.
 - With no hint, no skipped frames in a row and a placed move before it, a pair match that turns back against that move by more than half the frame's height loses to another accepted match that goes on the way the page went. The other match must reach `recoverCells`, score no more than `recoverTie` below the turn back, move at least as many tiles, and share at least half the moving columns of whichever match has fewer. A turn back that passes the whole-overlap check (`wholeAgrees`) stays where it is, subject to the direction-change ambiguity check above ([#2699](https://github.com/putgd/put.gd-desktop/issues/2699)). For example, a person flicking back hard after a pause on a unique page is placed where the page went. On GitHub's pull request page with frames dropped, the turn back was a look-alike one table away, and taking it left every later frame a table short ([#1797](https://github.com/putgd/put.gd-desktop/issues/1797)).
+- With a hint, a pick under `recoverCells` from a pair of frames is checked against the other offsets once more, because a playing video counts as disagreement and makes the page's own short step score worse than a look-alike further away ([#3152](https://github.com/putgd/put.gd-desktop/issues/3152)). If every accepted offset leaves more than a fifth of the frame's textured tiles unexplained, `searchByCells` looks at every offset once more by cells. The first look goes by bands, and a video fills whole bands. `betterStep` then compares two offsets only in the rows of tiles that both overlap. Another offset wins if it alone explains at least two tiles and eight times as many as the pick alone does, or twice as many if the driver expected it and not the pick. A tile is explained when at least 95% of its compared cells agree, with at least four compared. If the tiles don't tell the two apart, the driver's distance and direction decide. An offset fewer than 8 rows from the pick is the same place and doesn't compete. `toTheRow` then finds the winner's exact row within 7 rows. Every tile that either of two rows explains votes for the row where a larger share of its compared cells agree, so a video, which fits neither row, has few votes. The usual choice then judges the winner alone and can still refuse it. A frame the first choice refuses stays refused.
 - Frames narrower or lower than 16 px (two cells, two block rows) are refused.
 
 ## Drivers
@@ -1000,8 +1435,11 @@ step at 100% of the way, not at rest, leaves more cells unwritten (189,952).
 helper's own, outside the rectangle: the bar where it is beside the rectangle (or inside
 its corner), else a clear 32 px pad at a spot 16 px outside it (not on GNOME, where only
 the Shell places windows). For a step it comes in just inside the edge it rests beyond
-(48 px at the output's scale), is put there again 60 ms later (the application has to see
-it enter), turns the wheel, stays 30 ms and goes back. A browser waits 80 ms after the
+(5 px from a side edge, 48 px from the top or bottom, at the output's scale), is put there
+again 60 ms later (the application has to see it enter), turns the wheel, stays 30 ms and
+goes back. A box that scrolls by itself, such as a log in a forum topic, often begins about
+10 px from the page's side: there the wheel is turned in the page's margin and moves the
+page, not the box ([#4583](https://github.com/putgd/put.gd-desktop/issues/4583)). A browser waits 80 ms after the
 pointer last moved before it shows a link's address, and a visit is shorter. Where nothing
 scrolls at that point, the centre a third of the way down, near the right edge and two
 thirds down follow, two single notches at each. On Plasma Wayland (`kde-screencast` with
@@ -1014,6 +1452,13 @@ pad, where a clear spot exists; otherwise it returns to its usual rest (#2717). 
 target window still receives pointer leave between steps and pointer motion on each visit,
 user motion or leaving the watch surface immediately hands control back, and visits stay
 well below KWin's 100-pixel Shake Cursor threshold without changing desktop settings.
+
+Where the desktop may paint the pointer into the frames (Hyprland and Budgie), frames that
+come during a visit or within 60 ms after it are left out, so the pointer never gets into
+the image. A page that redraws once per wheel step shows the step only in such a frame. When
+one was left out and no frame came after it, the session takes one fresh frame of the screen,
+with the pointer at rest, before the step counts as still
+([#2820](https://github.com/putgd/put.gd-desktop/issues/2820)).
 
 **The hint.** Auto-scroll knows how far a step will move the page but not when, since an
 application animates it. Each frame's hint is the share of the movement still owed that
@@ -1042,6 +1487,27 @@ injected, the watch and the pad go, the bar says **Paused (mouse moved)**, and t
 capture follows the user. **Auto-scroll** (once the mouse has been still for 500 ms) or
 `scroll.autoScroll {on: true}` turns it on again from wherever the page is.
 
+The watch surface is new each time auto-scroll starts, and the desktop tells it where the
+pointer is. On a busy desktop that report can come after the helper's first motion, with the
+place the pointer had before it. Until the pointer has been seen at its rest, the first place
+reported on the watch is therefore only noted. A report more than four logical pixels from it
+is the user ([#2826](https://github.com/putgd/put.gd-desktop/issues/2826)).
+
+GNOME can be late with a report too. The helper notes each target before it asks the Shell to
+move the pointer there, and Mutter moves it on a thread of its own. When that thread is short of
+time, the Shell still finds the pointer at the target before, at a time when the next one is
+already noted. Such a report counts as the helper's own until the pointer has been seen at the
+newer target ([#3338](https://github.com/putgd/put.gd-desktop/issues/3338)). A hand that moves in
+that time is still seen, because it is at neither place.
+
+A mouse on its way to the pause sign on the **Auto-scroll** button pauses auto-scroll before
+it can click. After a pause by the mouse the button therefore keeps its pause sign for one
+second, and for as long as a pointer that has reached it by then stays on it. A click on
+that sign leaves auto-scroll off, and the button becomes the start button. The kept sign
+also ends when the pointer leaves the button, when auto-scroll starts again, or when the bar
+shows another state or another reason for the pause
+([#2937](https://github.com/putgd/put.gd-desktop/issues/2937)).
+
 On Hyprland the helper also asks the compositor for the cursor position while
 auto-scroll runs. This can catch motion that misses both surfaces. A reply counts only
 if the helper finished placing the pointer before the request and has not moved it
@@ -1050,15 +1516,32 @@ the pointer. A wheel event already sent can reach the page after the pause.
 
 On Hyprland the helper checks the position after the pointer settles beside the
 wheel point, again on the point before sending the wheel step, and once more
-after the 30 ms delivery delay before moving back to rest. Each check can take
-up to 250 ms. A movement of more than four logical pixels pauses auto-scroll.
-If the desktop cannot confirm the position, the bar says **Can’t check the
+after the 30 ms delivery delay before moving back to rest. A movement of more
+than four logical pixels pauses auto-scroll. Each check waits up to 2 seconds
+for the answer, because a busy desktop can be slow to give one
+([#3110](https://github.com/putgd/put.gd-desktop/issues/3110)). Until then the
+helper sends nothing. Motion that a surface sees still pauses auto-scroll at
+once, and **Done** and **Cancel** don't wait for the answer. If none comes in
+time, or the connection to Hyprland fails, the bar says **Can’t check the
 pointer** (`pausedBy: pointer_unavailable`).
 
 Either way, the helper leaves the pointer where it is. It skips the wheel step
 if it has yet to send it. If the step has gone out, the helper counts it and
 skips the return to rest. The capture keeps following the page as you scroll.
 A check only shows where the pointer was when the compositor sampled it.
+
+A late answer that finds the pointer in place doesn't pause anything. The page
+can finish its step while the helper waits for the check after the wheel. Frames
+from that time may show the pointer, so they are left out. Only the first 250 ms
+of the wait count towards the page's response time. If a late answer leaves only
+one movement to see, that step isn't used to learn how long the page's animation
+takes. While no step has shown that yet, the helper expects each frame after a
+step's first movement to move no further than the one before.
+
+A check that ends after more than 250 ms, with an answer or with an error, gets
+a line in the debug log: how long it took, and how much of that passed before
+Hyprland was asked. If the 2 seconds run out, the question is dropped, and the
+log only has the pause and its reason.
 
 If **Done** interrupts a visit on Hyprland, the helper keeps ignoring queued
 frames that may show the pointer on the page. It can still pick up the last
@@ -1103,10 +1586,27 @@ finds the page, it says **Found the page again** (`paused`, `pausedBy: lost`), a
 **The end of the page.** A step that moved nothing for its response time (600 ms, or three
 times the slowest answer seen, at most 3 s) is still. A second one, of one notch with
 twice the patience, that also shows the page where it was in frames that arrived after its
-response time, is the end, but only at the centre of the region: still steps at another
-wheel point move the wheel to the centre, which keeps it from then on, and the two steps are
-made again there. (A side bar that sticks once the page has moved can take the wheel for its
-own list; Python's documentation in Chrome ended at 1,071 of 110,440 px before this rule.)
+response time, is the end. Where the two were turned decides whether that is enough, because
+the wheel may be over a part that scrolls by itself. (A side bar that sticks once the page has
+moved can take it for its own list; Python's documentation in Chrome ended at 1,071 of
+110,440 px before this rule.) At the centre of the region it is enough. In a margin of the
+page a part that moved is seen, so there the second step must have changed nothing on the
+screen, and one of these must hold as well
+([#4583](https://github.com/putgd/put.gd-desktop/issues/4583)):
+
+- The last step that moved the page was cut short: what it left is no whole number of
+  notches (it is off by more than 4 px, 5% of a notch and 1.5% of the distance asked for).
+  Only the page's end stops a step on its way, and a part that takes the wheel takes whole
+  ones. No other wheel point is visited.
+- Two steps in the page's other margin, 5 px from the opposite edge, change nothing either.
+
+Where something did change (a side list, a box that reaches to the edge, a picture that
+moves by itself), and from every other wheel point, the steps are made again at the centre.
+Where the page does move at the other margin or at the centre, it was not the end, and the
+wheel stays at the centre from then on. The centre stays the last resort, because a box that
+scrolls by itself may lie there: the wheel that was to prove the end turned a log at the
+foot of a forum topic, and the image got rows of it.
+
 The stream alone does not prove the end: one that sent no frame (a damage-driven stream
 while the screen is still) has nothing from after the steps, and one that went stale sends
 its last picture again with new times. So every end is taken from a fresh frame of the
@@ -1121,11 +1621,36 @@ The tracker can also return `NoMovement` while keeping the previous reference an
 wheel hints (`hintsKept`). It could not establish where the new picture belongs.
 On a nonblank final frame that result hands the wheel back with `pausedBy: no_movement`
 and leaves `reachedEnd` false. The user can continue scrolling, finish or cancel.
-When the fresh frame proves the nonblank page stayed still after both centre steps,
-auto-scroll finishes the capture with `reachedEnd` true.
+When the fresh frame proves the nonblank page stayed still after both steps there,
+auto-scroll finishes the capture with `reachedEnd` true, unless a step was lost before
+(below) or the way to the top moved the page and no step down has.
 A blank stretch still follows the [blank-page rule](#known-limits). On the GTK 4
 ruler in #2626, treating the uncertain result as proof of the end saved only 30 of
 100 rows even though the screen already showed rows 18–37, numbered from zero.
+
+**Lost wheel steps.** On Plasma the pointer leaves the page 30 ms after a wheel step. A Qt
+application that is busy just then reads the pointer's arrival, the wheel and the
+departure together, and drops the wheel. Two such steps looked like the end of the page
+([#3229](https://github.com/putgd/put.gd-desktop/issues/3229)). So the second still step
+keeps the pointer on the page until the page answers, or until about 200 ms before the step
+counts as still. The first frame of that wait goes to the tracker, further ones only once
+the picture changes. A change ends the wait, and the pointer leaves. Where the pointer is
+painted into the frames, those frames are left out and show no answer, so the pointer
+always stays 250 ms longer there.
+
+Where a still step was followed by movement earlier in the capture, standing still proves
+nothing any more, and the end has to be proved by an answer: an ordinary step up, then one
+notch more down, or a single notch down where the page did not answer the step up. A page at
+its end comes back to the same picture, or the tracker finds it at the same place after it
+answered. Only then is it `reachedEnd`. A page that is not at its end goes on by that notch,
+and the capture continues. A page that answers none of three such rounds, each with a longer
+step, is handed back with `pausedBy: no_movement`. A video that plays on is not an answer;
+the page has to scroll. None of these frames go into the image, so a header that slides in
+on the way up stays out of it. Moving the mouse stops the check as it stops any step. A
+capture that lost no step never steps up.
+
+One case remains: an application that hangs for longer than both still steps take, about
+1.8 s, and has lost no step before, still looks like a page at its end.
 
 **Scroll to the top first** (`preferences.scrollCaptureFromTop`, off by default; it applies
 to auto-scroll only) runs when auto-scroll begins before anything has moved. Steps up of
@@ -1154,8 +1679,28 @@ sidebars (even with a blinking badge), late chrome overlays nor fixed top/bottom
 can vouch for a blinded scrolling column. Active upward steps and the final fresh frame also check
 `looksLikeVerticalScroll` even while a mask is active, and normal upward wheel steps
 and the final fresh frame still prove the top (#2510). The image then starts again with the
-screen at the top; `topReached` says whether the top was proved. Moving the mouse or Done
-on the way up keeps the screen as it is then.
+screen at the top; `topReached` says whether the top was proved.
+
+A lost step looks like the top as well. In a chat whose first wheel point is a rail that takes
+no wheel, each other point gets one step, and one lost there made put.gd start halfway down
+([#2725](https://github.com/putgd/put.gd-desktop/issues/2725)). So every step that could confirm
+the top keeps the pointer on the page until the page answers, as at the end. Where a step was
+lost on the way, four still steps prove the top instead of two. A part of the page that lights
+up under the pointer is no movement: what changes while the pointer comes in does not count,
+and once the pointer has been gone for 150 ms, a picture that is as it was before the step makes
+the step a still one. On Hyprland and Budgie, where frames that show the pointer are left out,
+put.gd takes a fresh picture before it calls such a step still, if it left any out. And where
+the way up moved the page but no step down does, the page has stopped answering: it is handed
+back with `pausedBy: no_movement`, not called finished.
+
+Done on the way up keeps the screen as it is then. When the mouse moves on the way up, a step
+of up to 40 notches may still be gliding, faster than two frames of it can be joined. The
+image then starts once the page rests, when you scroll down yourself, or three seconds after
+that step at the latest ([#3099](https://github.com/putgd/put.gd-desktop/issues/3099)). Once that
+step has moved the page, the page rests when nothing has changed for three times its slowest answer so far, and for at
+least 150 ms: a slow browser can draw one step in two parts, 600 ms apart
+([#3426](https://github.com/putgd/put.gd-desktop/issues/3426)). A step that has moved nothing yet gets the usual time to
+answer, at least 600 ms.
 
 **Switching** between the two drivers keeps the image: the tracker follows the page
 through both.
@@ -1177,6 +1722,7 @@ region** (which is Done during a capture) are the controls.
 | `waiting` | Scroll the page | The finish hint (below) |
 | `following` | Following | The finish hint (below) |
 | `lost` | Lost the page (Auto-scroll lost the page, after it gave up) | Scroll back a little |
+| `lost`, on [a video over the first screen](#a-video-over-the-first-screen) | A video fills the screen | Start again below it |
 | `scrollingToTop` | Scrolling to the top… | Move the mouse to pause |
 | `autoScrolling` | Auto-scrolling | Move the mouse to pause |
 | `paused` | Paused (mouse moved) / Paused (scrolled) / Found the page again / Nothing scrolled here / Can’t check the pointer | Scroll, or select Auto-scroll / Scroll the page yourself |
@@ -1194,7 +1740,8 @@ or press %1 or %2", and with more keys the earlier ones separated by commas and 
 last (three keys: "press %1, %2 or %3"). On X11 the keys are Esc
 and then the `scroll` hotkey where one is bound.
 
-Beside them, the height so far. Buttons: **Auto-scroll** (a toggle), **Done** (enabled
+Beside them, the height the image would have if the capture were finished now: it goes down
+while you scroll back up. Buttons: **Auto-scroll** (a toggle), **Done** (enabled
 from the first frame on, so in every state) and **Cancel**. One size for all states,
 sized for the longest texts, so the buttons never move. It uses the app's style
 (`putgd::Ui` roles and IconArt glyphs) and its states are in `putgd-ui-catalog`
@@ -1206,12 +1753,74 @@ that fills it) it sits inside the rectangle's bottom-right corner, 10 px from it
 and the tracker is told that its rectangle (with 6 px around it, 24 px on X11 for the window
 manager's shadow) is not the page (#1519, `ScrollTracker::setExcluded`): its pixels never
 vote and are never drawn, and the page under it comes from frames in which it was clear. The
-page's last rows beside the bar's place at the very end of the page were never clear: they
-get their column's plain colour, and the result counts them in `hiddenCells` and
-`hiddenRows`. The wheel is not turned over it. GNOME's Shell places it the same way. Where even the corner is too small for it, the bar is
+rows under it on the last screen were never clear, so the end of the capture
+[looks under the bar](#the-page-under-the-bar). The wheel is not turned over it. GNOME's Shell places it the same way. Where even the corner is too small for it, the bar is
 hidden and the `scroll` hotkey, the tray and Esc on X11 finish the capture.
 
 The finish hint names the keys that work: **Done, Esc or** the bound hotkey on X11 when both are available. When there is no room beside the region, the bar stays inside the available screen area.
+
+### The page under the bar
+
+When a capture ends and part of the page under the bar was never seen clear, or was seen once in
+passing with nothing to prove it was the page, put.gd looks under the bar
+(`ScrollSession::takeBehindBar`, #4421). KWin 6.6 and later leave put.gd's own windows out of
+its stream, so there the last frame already shows the page and nothing is hidden. Everywhere else
+put.gd hides the bar and takes fresh frames until one shows the page there. Hyprland paints the
+pointer into the frames, and after a click on **Done** the pointer is on the bar. There the bar
+keeps its place, draws nothing and hides the pointer over it (`ScrollBar::setClear`, #4667). put.gd
+uses a frame only when all of these hold:
+
+- Nothing in the bar's rectangle has changed for 100 ms. A window that fades out changes with every
+  frame, and its shadow goes with it.
+- Less than a tenth of the bar's own edges is left in it. This refuses a bar that stopped halfway.
+- The rest of the screen, without its side margins, shows the same page at the same place as the
+  last placed frame: at least 48 cells show something, and at most one cell differs for every
+  20 of them.
+- On Hyprland, the pointer was on the bar before and after the frame was taken, or at least 128 pixels
+  away from it both times. At the bar's edge and just beside it, a painted pointer could reach into
+  the picture (`pointerAtBar`). put.gd waits for a pointer that is on its way out.
+
+The frame fills only cells under the bar that no other frame wrote. The columns that stay on the
+screen beside the page (`drawStaticColumns`) take their lower end from it too, because the page's
+footer may cross them there. The wait
+ends after 500 ms, or at once on Cancel. A capture whose bar sat outside the region, or that ended
+at the height cap, lost or by itself after the idle limit, does not wait. The other compositors
+that paint the pointer (`image-copy` frames) don't either, because put.gd cannot ask them where
+it is. With the bar inside the region, the corner under it can be missing there, with the warning.
+"Saving…" comes back when writing the image takes longer than another 400 ms.
+
+Cells still covered get their column's plain colour. The result counts them in `hiddenCells` and
+`hiddenRows`, and `mismatched` is at least 1, so the usual warning says that parts may be missing.
+A blank page under the bar warns too: nobody saw that it was blank. The height cap has its own message and
+adds no warning for this, nor does it raise `mismatched`.
+
+### A video over the first screen
+
+The tracker finds a page by what stayed the same. On a page that opens with a playing video
+over the whole window nothing does, so the capture is lost within its first moments, and
+scrolling back can't help: the video doesn't show that picture again
+([#3674](https://github.com/putgd/put.gd-desktop/issues/3674)). A capture that starts below
+the video works, so the bar says that, and the finished capture's note says it too. All of
+this has to hold:
+
+- The tracker is lost, and the image is at most one and a half screens tall.
+- Before the page first moved, `MovingScreen` found a second of change that a video would
+  give. It looks at every fourth pixel in 12 by 8 tiles, every 200 ms. In five looks in a row
+  at least 20% of the tiles changed, and the box around them was large enough: 40% of the
+  screen when the tracker was lost within the capture's first second, and 75% when it still
+  followed the page after that. A smaller video beside other content isn't what loses
+  such a page later.
+- In at least half of the frames of that second that changed, the changed tiles still agree
+  with the frame before (a correlation of 0.6 or more). A page that is scrolled too fast to
+  follow changes everywhere too, but shows another picture with each frame.
+
+Once the tracker is lost the page may be anywhere, so after the capture's first second nothing
+more is counted. Every other loss keeps **Lost the page** (or **Auto-scroll lost the page**)
+and **Scroll back a little**. So does a video that stands still for a moment at the start,
+moves in less than 40% of the region or has many fast cuts in that second. On the openings
+of six real pages the tracker was lost at rest in 180 of 192 starts, and 160 of those were
+recognized; none of the 213 recorded captures of ordinary pages was called a video, those
+that lose the page included.
 
 ## Output and limits
 
@@ -1243,6 +1852,16 @@ helper exit until the resident has admitted them.
   owned, the declared size and SHA-256, the PNG header and IHDR size, bounds) and the
   result's promises (below), and re-enters the normal path as a `png` clipboard payload;
   through the editor as a one-file payload. A result that fails is `scroll_output_invalid`.
+- **Where the image ends.** A capture you finish yourself ends at the row at the bottom edge
+  of the region (#3995). Finishing at the place where the capture began, or above it, cuts
+  nothing. A touchpad seldom stops on the exact row, so up to 32 rows below that place count
+  as the place itself. Every row stays while the capture runs, so scrolling down again leaves
+  no gap. `ScrollTracker::finish()` makes the cut at the end and draws what is pinned at the
+  bottom from the last screen, as if the capture had never gone further. It cuts nothing
+  while the tracker is lost, or when the last frame does not match the image. The end of the
+  page under auto-scroll and the height cap cut nothing either. Once auto-scroll has stepped
+  back up by itself, everything is kept until its own step down makes the image longer again.
+  The bar shows that height beforehand.
 - **Done and Cancel.** Done keeps the image, in every state. Before it finishes, Done takes a
   fresh frame of the screen (the stream linked again, at most 1.5 s): KWin's region stream
   once sent the same picture 92 times while Chrome went on scrolling, and the last rows of a
@@ -1264,18 +1883,21 @@ helper exit until the resident has admitted them.
 | `scrolledBy` | `user`, `putgd`, `both`, or `none` (nothing moved: one screen) |
 | `framesPlaced`, `framesSkipped` | Frames the tracker placed (the first one included) and skipped |
 | `endedLost` | The capture ended while the tracker was lost |
+| `lostBy` | `video` when [a video over the first screen](#a-video-over-the-first-screen) is why it ended lost; absent otherwise. While the capture runs, `scroll.inspect` carries it as long as the bar says so |
 | `reachedEnd` | Auto-scroll proved the end of the page |
 | `topReached` | `false` when the way to the top was asked for and could not prove the top; absent otherwise |
 | `note` | Why, for `lost_track`, `top_not_reached`, the idle bound and auto-scroll stopped at a blank stretch |
 | `hiddenCells`, `hiddenRows` | Cells of the page that only the bar inside the region ever covered (filled with their column's plain colour), and the rows that hold them. `hiddenRows` also counts rows that no placed frame covered (since a frame is placed on the hint only where it overlaps the image, none should occur). Absent when there are none |
 | `foundAgain` | Times the tracker lost the page while the user scrolled and found it again; included in the helper result, `scroll.inspect`, `putgd-cli` and MCP `get_scroll_capture` |
+| `mismatched` | Frames that did not show what the image holds at their place or that may be joined at the wrong one, or 1 when `finish()` finds contrasting wrong-colour fills in a section whose background changed colour and no frame mismatch was counted ([below](#comparing-the-image-with-the-screen)), or 1 when the page [under the bar](#the-page-under-the-bar) never showed, no mismatch was counted and the capture did not end at the height cap; 0 when there are none. Reported in the same places as `foundAgain` |
+| `orderUnsure` | Frames that may belong on the other side of the one before ([below](#screens-that-may-be-in-the-wrong-order)); 0 when there are none. Reported in the same places as `foundAgain` |
 | `stats` | `steps`, `pixelsPerNotch` (auto-scroll's), `lowConfidenceSteps` (frames placed by expectation or on the hint), `elapsedMs`, `frames`, `recovered`, `pinnedRegions`, `framesPerSecond`, `rowsAtDone` (rows that Done's fresh frame added), and for X11 `sourceRate`: `asked` and `atEnd` (frames a second), `delivered` (the source's average frames a second while the session read, over both rates when it fell back; frames the tracker took are `framesPerSecond`), `fallback` (why it went down to 30, only when it did) and `atAsked` (while it ran at the rate asked for: `ms` and `framesTaken`, and `loopCpuMsPerFrame`, `loopWaitedMs`, `grabCpuMsPerFrame`, `grabWaitedMs`, `copyCpuMsPerFrame` and `copyWaitedMs`, the waits being time ready to run without a CPU) and `fallbackWindows` (the same fields over the two pace windows that made it go down, only when it did and both windows were measured). Either is absent when no time was measured. Their six thread-time fields are absent unless every read of the threads' times succeeded, the loop took at least one frame, and at least two grabs and two copies were measured (in `fallbackWindows`, each window needs a measurable grab interval and copy interval: one new grab and one new copy in the window when that thread had a frame before it began, or two when it had none) |
 
 | `endReason` | `truncated` | Meaning |
 | --- | --- | --- |
 | `end_of_content` | false | Auto-scroll proved the end of the page and no frame was skipped, and where the way to the top was asked for, the top was proved: the page from the top (or from where it was) to its end |
 | `top_not_reached` | true | The same, but the way to the top could not prove the top: the image starts partway down. `topReached` is false and `note` says why |
-| `done` | false | Finished by Done, the hotkey, Esc, `scroll.stop`, the idle bound, by auto-scroll at the end of the page after skipped frames (`reachedEnd` true, `framesSkipped` above 0), or by auto-scroll at a stretch that showed nothing (`reachedEnd` false, a note): the page as far as it was scrolled |
+| `done` | false | Finished by Done, the hotkey, Esc, `scroll.stop`, the idle bound, by auto-scroll at the end of the page after skipped frames (`reachedEnd` true, `framesSkipped` above 0), or by auto-scroll at a stretch that showed nothing (`reachedEnd` false, a note): the page down to [where the image ends](#output-and-limits) |
 | `lost_track` | true | Finished while the tracker was lost: the image ends where it last placed a frame, and the page went somewhere it could not follow |
 | `height_cap` | true | The cap was reached first |
 
@@ -1283,6 +1905,7 @@ helper exit until the resident has admitted them.
 or for Done. The resident refuses a result that breaks these promises:
 `end_of_content` without `reachedEnd`, with a skipped frame or with `topReached: false`;
 `top_not_reached` without `topReached: false`; `lost_track` without `endedLost`;
+`lostBy` other than `video`, or without `endedLost`;
 `truncated` other than the table says; no frame placed.
 
 `height_cap`, `top_not_reached` and `lost_track` raise a warning notification while
@@ -1291,7 +1914,8 @@ or for Done. The resident refuses a result that breaks these promises:
 other two), and always put a note on the History row: "Stopped
 at 30,000 px. The page continues below.", "Could not reach the top of the page. The image
 starts partway down." and "Lost track of the page before finishing. The image ends where
-it last matched." The idle bound puts "Finished by itself after 10 minutes without
+it last matched." With `lostBy: "video"` the last one is "put.gd can't follow a page while a video
+fills the screen. Scroll below the video and start a new capture." The idle bound puts "Finished by itself after 10 minutes without
 scrolling." on the row with no notification (a capture in which nothing ever moved has no
 row: it ends like Cancel). When the upload or the local save failed, the
 row's status shows that first and the note follows after a `·`. No confirmation dialog is
@@ -1310,14 +1934,140 @@ desktop refused the input or the stream ended), `encoding_failed` or `input_exce
 
 A positive `foundAgain` adds a History note and, when there is no other warning and notifications are on, the notice `scroll_found_again`, titled **Scrolling capture may have gaps**: "Lost track of the page once while scrolling. Check the image for missing sections." For more than one it says "N times" instead of "once". The sentence is appended when another note exists; `endReason` and `truncated` stay unchanged. An existing warning keeps its notice kind.
 
+### Comparing the image with the screen
+
+The tracker places a frame by the frame before it. After one join at a look-alike every later
+pair agrees, and so does a page that moved by a whole number of its stripes and was taken
+for standing still ([#2828](https://github.com/putgd/put.gd-desktop/issues/2828),
+[#2819](https://github.com/putgd/put.gd-desktop/issues/2819)). So the tracker also compares a frame with
+the image's own pixels at the place it gave the frame (`imageFit`):
+
+- **While the page scrolls back** over rows the image already has, at most every 200 ms
+  (`kCompareEveryMs`). Only cells that moved with the page count, so a header, a side bar at its own
+  pace and a film do not.
+- **Once when the capture finishes**, at Done or by itself, with the newest frame that has a place,
+  also one taken as not moved. Only cells that have looked the same for 250 ms (`kRestMs`) count, and
+  one that has not changed since the page last moved counts as agreeing: it is as it was when the
+  frame was joined.
+
+Pinned cells, cells the tracker knows to change in place and the bar's own area are left out. So are
+cells that agree and are flat on both sides; flat cells that differ count, since a block of colour is
+flat but for its edges. A frame counts as `mismatched` when all of these hold: at least a third of its
+rows of 32 px could be compared, fewer than 92% of the cells agree, at least 80% of the compared rows
+differ, and at least 40% of the compared bands across (up to 32) differ. A row or band differs when a
+tenth of its cells do. In 160 recorded captures of real pages no frame differed in more than 72% of the
+rows. The last frames of #2828 and #2819 differ in 95% or more.
+
+A frame also counts when its own step is doubtful (`doubtfulStep`). If the page moves further than a
+screen between two frames, they share no rows, and the frame can still be placed where part of it
+fits, such as the same column of boxes further down
+([#3006](https://github.com/putgd/put.gd-desktop/issues/3006)). A step is doubted when either of
+these holds:
+
+- The compared cells that lie in whole bands, or in whole rows of 32 px, that agree throughout are
+  fewer than 45% of all compared cells. A step the page really made has such bands and rows beside
+  whatever changes by itself, a film for example.
+- At least 32 static (non-dynamic) compared cells were checked, at least 5% of them disagree at
+  redraw tolerance, and at least half of the sampled agreeing cells (at least 48 cells) repeat at
+  90% or more at another shift of at least 24 rows
+  ([#3355](https://github.com/putgd/put.gd-desktop/pull/3355)). Repeats inside the current or
+  reference frame are compared cell by cell directly; repeats in the written image are searched for
+  within ±6,000 rows (`kRepeatStoreWindow`) of the new place when at least 16 sampled whole bands
+  agree, and then confirmed at the cell level against the canvas. This catches jumps onto a
+  repeating table whose repeating columns keep the whole-band share above 45% while a unique column
+  disagrees.
+
+These steps are never doubted: one that agrees in at least 95% of what was compared, one of the
+first two, one shorter than 40% of the screen, one as long as the step before, one that
+`verifiedRedraw` proved, one that moves by at least a full screen (which has no overlap to compare),
+and one placed on the wheel's hint. Pinned cells and the bar's own area are left out here too, in
+both frames.
+
+When no frame mismatch or doubtful step was counted (`mismatched == 0`), `finish()` also checks
+the finished image for contrasting wrong-colour fills left in a section whose background changed
+colour (`wrongColourFill`, [#3719](https://github.com/putgd/put.gd-desktop/issues/3719),
+[#3727](https://github.com/putgd/put.gd-desktop/pull/3727)). Over interior rows
+`[height / 2, totalHeight - height / 2)` outside static columns, a row has a switched background
+when at least 8 in-area plain cells (`kMinRowBgCells`) have at least half within `binTol`
+(`clamp(cellTolerance / 64, 1, 64)`) of a modal brightness that differs from the opening
+background `pageCell_ / 64` by at least 56 levels (`kSwitchContrast`). An unwritten non-static
+cell on such a row — either an out-of-area plain vote or a hole filled in `finish()` (excluding
+bar-hidden cells) — counts as wrong-colour when its brightness differs from the row's switched
+background by at least 56 levels and the cell lies within 128 rows (`kNearColRows`) of either
+end of its column's contiguous span without in-area plain cells, where the 128-row window
+immediately outside that end holds at least 4 sampled in-area plain cells (sampled every 4 rows,
+modal within `2 * binTol` with at least half agreeing) matching the row's switched background
+within `2 * binTol`, so permanent sidebars and contrasting panels stay quiet. When at least 8
+interior rows (`kMinWrongRows`) each hold at least 4 such wrong-colour cells
+(`kMinRowWrongCells`), `mismatched` is incremented to 1. The check runs on every capture where
+`mismatched == 0`; after [#3793](https://github.com/putgd/put.gd-desktop/pull/3793) repairs
+full-width colour switches, it matters mainly for colour switches that do not reach both edges
+(such as a dark body inside light outer margins under fixed light bars).
+
+Nothing is refused or drawn differently for it. A positive `mismatched` adds the History note "Parts
+of this image may be missing or repeated, so check it against the page." and, when there is no
+other warning and notifications are on, the notice `scroll_mismatch`, titled **Scrolling capture
+may have gaps**. A positive `foundAgain` already asks for the same check, so then only its
+sentence is used.
+
+The comparison misses wrong rows that never come back on the screen: a wrong join after which the
+page only goes on downwards (the last screen matches the image there), or a single frame joined above
+the start. The doubt about the step itself finds some of the wrong joins after a jump past the screen,
+56 of 127 in simulated captures of a real page. Auto-scroll goes downwards, so rows it leaves out on the way get no warning, such as the
+two rows missing in [#3036](https://github.com/putgd/put.gd-desktop/issues/3036). The comparison
+also misses damaged columns whose rows are all in place. It can warn about a good image when most of
+the screen changes at rest: a paused film, or a page that swaps its content.
+
+### Screens that may be in the wrong order
+
+When a piece of the page appears again (a heading, an advertisement), the top of the first screen can
+fit the bottom of the second one in every cell. One step down can then put the second screen above the
+first ([#2804](https://github.com/putgd/put.gd-desktop/issues/2804)). The page's own step often agrees
+a little less, and no rule was found that tells the two apart. So the frame stays where the tracker
+puts it, and the tracker counts it in `orderUnsure` when another step has about as much for it.
+
+This is decided on the frame's final place (`orderUnsure`), and only where the frame shares less than
+half a screen with the last one and with the image, and neither the driver's step nor the pace of the
+last step expects it there. The frame is counted when one of these holds:
+
+- **Another accepted step fits the rest.** Outside the rows that the chosen place shares, the other step
+  disagrees in at most a tenth of its rows of 32 px, agrees in at least the share of cells that a place
+  found again needs, and has at least 80% as many agreeing cells as the chosen place. A step whose
+  overlap repeats doesn't count.
+- **The page moved by a part of a row.** At 125%, 150% and 175% no whole step agrees. Over an overlap at
+  least twice as large, at least 92% of one screen's cells lie between two neighbouring rows of the
+  other, and at most 80% agree with one row (`fitsBetweenRows`).
+
+A positive `orderUnsure` adds the History note "Parts of this image may be in the wrong order, so check
+it against the page." and, when there is no other warning and notifications are on, the notice
+`scroll_wrong_order`, titled **Scrolling capture may be out of order**. The note and
+the notice take the place of the `mismatched` ones, because screens in the wrong order fail that
+comparison too. The note is added to the `foundAgain` note, which asks only for missing sections.
+
+The warning doesn't come for every reversed capture, and it can come for a right one. That happens where
+the page repeats at about half a screen or more and moves by more than half a screen at once: on
+made-up pages that repeat every 640 rows of an 800-row screen, 32 of 75 right steps are called unsure;
+at 400 rows it is 3 of 59, and at 200 and 300 rows none. When the image gave the place, its agreeing
+cells are counted on every row, but those of the last screen's steps on every second one, which makes
+the warning rarer there as a rule.
+
 ## Known limits
 
 - [#1557](https://github.com/putgd/put.gd-desktop/issues/1557): small white boxes can cover content in captures you scroll yourself on Cinnamon.
 - [#1558](https://github.com/putgd/put.gd-desktop/issues/1558): on Cinnamon, Firefox can redraw a scaled image when scrolling starts or stops. If the top and bottom of the overlap indicate different steps, even by one row, the picture alone cannot settle the position. The tracker can still lose the page. Scroll back to familiar content and try again once the picture settles.
 - [#1547](https://github.com/putgd/put.gd-desktop/issues/1547): if even a single wheel notch moves by an exact period and no intermediate frame arrives, the pictures cannot distinguish that movement from rest.
 - [#1554](https://github.com/putgd/put.gd-desktop/issues/1554): on Hyprland a short mouse movement entirely inside a wheel opening can go unseen. The page receives motion there. A nudge within the four-pixel tolerance or a move between a position sample and the next automatic action can go undetected. Delayed input can also leave the pointer away from the intended click target.
+- [#3674](https://github.com/putgd/put.gd-desktop/issues/3674): a capture that starts on a playing video over the whole region keeps only that first screen. The bar says to [start again below it](#a-video-over-the-first-screen).
 - [#1537](https://github.com/putgd/put.gd-desktop/issues/1537): a playing video can hold a capture you scroll yourself for minutes.
 - [#2708](https://github.com/putgd/put.gd-desktop/issues/2708): at a fractional desktop scale (125%, 150%, 175%) a page that scrolls by whole logical pixels moves by a fraction of a screen row, and the tracker compares whole rows only. A step that does not land on a whole row is often skipped, so the page is lost sooner than at 100%, and a repeating page can be joined at a look-alike row without a warning. Going back to a scroll position the image already used finds the page again. At other positions it is found only where the rows land on the same fraction of a pixel, so scrolling back works less reliably than at 100%, and on a repeating page it can join at the wrong row. A sub-row matcher ([#2747](https://github.com/putgd/put.gd-desktop/pull/2747)) was taken out before it reached a stable release: in 648 simulated captures it saved 121 silently wrong images, against 10 without it ([comparison](https://github.com/putgd/put.gd-desktop/issues/2708#issuecomment-7897884958), [removal](https://github.com/putgd/put.gd-desktop/pull/2805)).
+- [#2708](https://github.com/putgd/put.gd-desktop/issues/2708): in Okular at 125%, 150% and 175%, an image can miss or repeat single rows of pixels, without a warning, mostly when put.gd sees few frames of the scrolling, as on a busy computer. One of four live captures at 150% had one row twice. Replaying real captures with only every third to sixth frame, it was up to 9 of 11,244 rows at 150% and up to 13 of 10,845 at 175%. The text stays readable. At 100% no row was missing.
+- [#3152](https://github.com/putgd/put.gd-desktop/issues/3152): beside a playing video, auto-scroll can still place a frame at a look-alike, mostly without a warning, in three cases. The driver has given no distance yet, as during the first wheel step. No step from the last frame is accepted and the frame is found in the saved image instead, where the second look doesn't run. Or the look-alike explains as much of the frame as the page's own step does. In the simulation that is 13 of 7,146 captures, against 696 before the second look. Under heavy film grain, almost half of the captures (376 of 794, 335 before) lose at least one frame.
+- [#3241](https://github.com/putgd/put.gd-desktop/issues/3241): at 200%, more frames beside a video still land at a look-alike, mostly after a small scroll up beside soft colours. In the simulation that is 38 of 726 short captures, against 202 before the second look.
+- [#3242](https://github.com/putgd/put.gd-desktop/issues/3242): in a 3840×2160 area, a page of rows that look alike can be joined at the wrong rows even without a video, almost always without a warning. This has been seen only in a simulation with the page enlarged four times.
+- [#2832](https://github.com/putgd/put.gd-desktop/issues/2832): where lines are drawn on whole pixels but their height is a quarter pixel off a whole or half one (21.25 or 23.75 px), some lines are one row too high or too low in the image or lose a row of pixels. In the simulation every step is still followed and the place doesn't drift. At 22.5 px, the common size at 125%, every line is whole and on its row, except for the narrow columns in the next point.
+- [#3263](https://github.com/putgd/put.gd-desktop/issues/3263), [#3257](https://github.com/putgd/put.gd-desktop/issues/3257): beside something that stands still, a narrow column that looks almost the same on every line can be left out below the first screen, without a warning, at any scale. Seen with Kate's line numbers in a capture of the whole window, and in Kate and Konsole with the first digit of lines that all begin with the same one.
+- [#3006](https://github.com/putgd/put.gd-desktop/issues/3006): after a jump past the last screen, a look-alike that agrees in 0.95 of its cells or more can still be joined, without a warning. Before [#3355](https://github.com/putgd/put.gd-desktop/pull/3355), on a long GitHub pull request, two 600 px steps with the frame between them skipped left out 1,010 rows. A weaker look-alike is still joined when the search accepts no second place. Under the older [#2829](https://github.com/putgd/put.gd-desktop/issues/2829) look-alike check, of 446 generated jumps on a page of numbered rows, 4 end up at the wrong place, two for each reason (248 before that check); that check covers pages whose rows look alike, did nothing for a long GitHub page where part of the screen fits a wrong place and nothing repeats (11 of 400 jumps joined wrongly, as before that check), and in very small text (letters 7 px wide) left 30 of 207 jumps joined wrongly against 121 before. Refusing image-lookup matches over a narrow written strip and checking whether agreeing columns of a doubtful step repeat elsewhere ([#3355](https://github.com/putgd/put.gd-desktop/pull/3355)) stop the silent wrong joins on both recorded long GitHub burst captures (saving cleanly up to the jump with `lost_track`), cut silent one-screen-gap wrong joins from 12 to 1 on the 102 tuning captures and from 8 to 2 on a separate set of 68 captures kept back for one final run, and trim silent wrong joins on simulated jumps from 19 to 18 on the tuning set and 44 to 41 on the final set (leaving the 400-jump GitHub set above unchanged). Blocks taller than a screen that look nearly identical except for a narrow column with no other copy inside the frame or the ±6,000-row image window, or that land at a shift under 40% of a screen, can still join silently.
+- [#3037](https://github.com/putgd/put.gd-desktop/issues/3037): on a fast scrollbar drag Firefox sometimes shows a frame it has not finished drawing, with the upper part still blank. The tracker treats it like any other frame. With the top 159 of 720 rows blank it found the right place and copied some of the blank spots into the image. With 509 blank it joined the frame above the page's first row.
 
 - **A cookie banner at the bottom under a sticky header** leaves the tracker a narrow band to
   compare. On a news article in Chrome (Plasma 6.8.2) it skipped most frames, and the banner's
@@ -1443,8 +2193,9 @@ A positive `foundAgain` adds a History note and, when there is no other warning 
   scrolling past it leaves the page where the tracker cannot place it (lost) until you
   scroll back. Including the scrollbar does not help: the tracker leaves the
   side margins out of its vote.
-- **The bar inside the corner** hides the page beside its place at the very end of the page:
-  those cells are plain, and `hiddenCells` counts them.
+- **The bar inside the corner** can still hide the page's last rows when the page changes or moves
+  as the capture ends, or when a painted pointer stands on the region. Those cells are plain, `hiddenCells` counts
+  them and the image gets the warning ([above](#the-page-under-the-bar)).
 - **Pages that lay themselves out anew under the viewport** while it is scrolled (a long
   GitHub pull request in Chrome, near 20,000 px) leave frames no offset explains: the
   tracker is lost. You get it back by scrolling back a little; auto-scroll goes back by its
@@ -1453,8 +2204,9 @@ A positive `foundAgain` adds a History note and, when there is no other warning 
   that takes about a second a frame, so the bar answers slowly then.
 - **Chrome under auto-scroll** can show parts of the page it has not drawn yet while it
   scrolls fast; on Python's documentation (dark theme, Plasma 6.8.2) some of them, black,
-  were taken into the image below 17,000 px. Not seen when you scroll yourself, nor in
-  Firefox. Open.
+  were taken into the image below 17,000 px. Not seen in Chrome when you scroll yourself, nor
+  in Firefox under auto-scroll. Firefox can do it on a fast scrollbar drag, see
+  [#3037](https://github.com/putgd/put.gd-desktop/issues/3037). Open.
 - **Foreign overlays** (a notification of another application over the rectangle) are
   pinned parts or changes in place to the tracker, and can be in the image. put.gd's own
   notices are handled; the Omarchy dismissal is by summary, so a card of another
@@ -1462,9 +2214,9 @@ A positive `foundAgain` adds a History note and, when there is no other warning 
 - **Hover effects** of the pointer, a tooltip and a browser's link-status bubble can be in
   the image while you scroll with the pointer over the page. Under auto-scroll the pointer
   waits outside and visits for the wheel step only.
-- **Hyprland paints the pointer into the frames.** Under auto-scroll the frames of a visit
-  (and one after it) do not go to the tracker; your own pointer over the page can be in the
-  image.
+- **Hyprland and Budgie may paint the pointer into the frames.** Under auto-scroll the
+  frames of a visit and of the 60 ms after it do not go to the tracker; your own pointer
+  over the page can be in the image.
 - **A build with no region selector has no scroll capture, for any caller.** The Ubuntu
   24.04 DEB on KDE Wayland is built without LayerShellQt for Qt 6 (`cmake/Platform.cmake`),
   so it has no layer-shell selector and no layer-shell surfaces for the ring, the bar and
@@ -1495,5 +2247,5 @@ you opened for the purpose.
 
 ## Verification
 
-The suites and what they prove are in [Testing](../testing/testing.md#scrolling-capture-suites);
-the acceptance rows are in the [acceptance matrix](../testing/acceptance-matrix.md#scrolling-capture-rows).
+The suites and what they prove are in [Testing](https://github.com/putgd/test-harness/blob/trunk/docs/testing/testing.md#scrolling-capture-suites);
+the acceptance rows are in the [acceptance matrix](https://github.com/putgd/test-harness/blob/trunk/docs/testing/acceptance-matrix.md#scrolling-capture-rows).

@@ -14,6 +14,7 @@
 #include "BundledRuntime.h"
 #include "Poster.h"
 #include "ClipExporter.h"
+#include "ExportProcess.h"
 #include "Filmstrip.h"
 #include "DebugLog.h"
 #include "AvSync.h"
@@ -24,6 +25,7 @@
 #include "ScrollInjectors.h"
 #include "ipc/UiControl.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
 #include "ipc/StdioDevice.h"
 #include "ui/Theme.h"
 #include "ui/Fonts.h"
@@ -253,6 +255,11 @@ int main(int argc, char** argv) {
         std::printf("%s\n", QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
         return 0;
     }
+    if (argc == 3 && std::strcmp(argv[1], "--export") == 0 && std::strcmp(argv[2], "-") == 0) {
+        // The review's own exports (ExportProcess.h).
+        QCoreApplication app(argc, argv);
+        return record::serveExport();
+    }
     if (argc >= 4 && std::strcmp(argv[1], "--export") == 0) {
         // Lab diagnostic: export a working clip the way the review does and
         // report the wall time, so encoder settings can be compared per machine.
@@ -319,7 +326,7 @@ int main(int argc, char** argv) {
     // A scroll-capture session, made at bootstrap when the resident asks for one.
     std::unique_ptr<record::ScrollCapture> scroll;
     // The resident is gone or broke the protocol: a scroll capture injects
-    // nothing more from here, not even the pointer's way back.
+    // nothing more from here, not even the pointer's way back. A recording stays on disk.
     QObject::connect(&pipes, &QIODevice::readChannelFinished, &app, [&] { if (scroll) scroll->abandon(); app.exit(5); });
     QObject::connect(&control, &UiControl::failed, &app, [&] { if (scroll) scroll->abandon(); app.exit(3); });
     auto result = [&](const QString& requestId, const QJsonObject& value) {
@@ -347,6 +354,8 @@ int main(int argc, char** argv) {
     QObject::connect(&session, &record::RecordSession::event, &app, forward);
     QObject::connect(&control, &UiControl::frame, &app, [&](const QString& type, const QString&, const QJsonObject& payload) {
         if (type == "bootstrap") {
+            // #4571: an older resident is about to reap this helper for its build.
+            if (!ready) nativeUpgrade::offerRestart(payload, build);
             if (ready || payload["role"].toString() != "record" || !payload["nonce"].isString() || !payload["generation"].isString() || !payload["build"].isObject()) { app.exit(3); return; }
             if (payload.contains("session") && payload["session"].toString() != "scroll") { app.exit(3); return; }
             envelope = {{"role", "record"}, {"nonce", payload["nonce"]}, {"generation", payload["generation"]}};

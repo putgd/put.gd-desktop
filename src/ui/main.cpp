@@ -1,4 +1,5 @@
 #include "UiApplicationController.h"
+#include "PinWindow.h"
 #include "ImageJob.h"
 #include "ImageEditor.h"
 #include "QuickRedactRunner.h"
@@ -11,6 +12,7 @@
 #include "core/AllocatorPolicy.h"
 #include "core/BuildInfo.h"
 #include "core/HostEnvironment.h"
+#include "core/NativeUpgrade.h"
 #include <QApplication>
 #include <QJsonDocument>
 #include <QTimer>
@@ -29,6 +31,15 @@ int main(int argc,char** argv){
  // deadline. Before anything else starts: it needs QtCore alone.
  if(argc==2&&std::strcmp(argv[1],"--match-patterns")==0)return putgd::ui::runQuickRedactMatcher();
  putgd::UiControlPipes handles;if(!handles.valid())return 2;
+ const bool imageJob=argc==2&&std::strcmp(argv[1],"--image-job")==0;
+ // --image-job never shows a window or launches host programs. Use Qt's
+ // built-in generic platform theme and clear desktop identity before
+ // keepModalDialogsDetached()/nameSoftwareSceneGraphBackend()/QApplication so
+ // GTK/KDE theme plugins and Qt Quick never load even when started directly.
+ if(imageJob){
+  qputenv("QT_QPA_PLATFORMTHEME","generic");
+  for(const char* name:{"XDG_CURRENT_DESKTOP","XDG_SESSION_DESKTOP","DESKTOP_SESSION","KDE_FULL_SESSION","GNOME_DESKTOP_SESSION_ID"})qunsetenv(name);
+ }
  // Before the editor clears the desktop identity below: dialogs move on their own on GNOME.
  putgd::keepModalDialogsDetached();
  // The editor draws its own theme. Qt's built-in generic platform theme avoids
@@ -53,7 +64,12 @@ int main(int argc,char** argv){
  QCoreApplication::setOrganizationName("putgd");QCoreApplication::setApplicationName("putgd-ui");
  QCoreApplication::setApplicationVersion(putgd::buildVersion());
  app.setDesktopFileName("putgd-ui");app.setQuitOnLastWindowClosed(false);
- if(argc==2&&std::strcmp(argv[1],"--image-job")==0){
+ if(argc==2&&std::strcmp(argv[1],"--pin")==0){
+  putgd::StdioDevice pipes(handles.input(),handles.output());if(!pipes.isOpen())return 2;
+  putgd::Ui::apply(app);
+  return putgd::runPin(app,pipes);
+ }
+ if(imageJob){
   putgd::StdioDevice pipes(handles.input(),handles.output());if(!pipes.isOpen())return 2;
   return putgd::runImageJob(app,pipes);
  }
@@ -76,6 +92,7 @@ int main(int argc,char** argv){
  QObject::connect(&control,&putgd::UiControl::frame,&app,[&](const QString& type,const QString&,const QJsonObject& payload){
   if(type!="bootstrap")return;
   if(bootstrapped||payload["build"].toObject()!=build||payload["residentEpoch"].toString().isEmpty()||!payload["socketPath"].isString()){
+   if(!bootstrapped)putgd::nativeUpgrade::offerRestart(payload,build);
    control.send("incompatible");app.exit(4);return;
   }
   bootstrapped=true;epoch=payload["residentEpoch"].toString();

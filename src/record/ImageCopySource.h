@@ -2,6 +2,7 @@
 #include "core/Error.h"
 #include <QJsonObject>
 #include <QPoint>
+#include <QRect>
 #include <QSize>
 #include <QString>
 #include <atomic>
@@ -35,7 +36,10 @@ public:
  // content, at most this often (60 a second), flagged GST_BUFFER_FLAG_DROPPABLE: the cadence lock gives
  // such a frame a slot only at the slot's time, so it never takes one from the screen's next change.
  static constexpr qint64 cursorIntervalNs=16'000'000;
- struct Target {bool window=false;QString identity;};  // window with no identity: the active window now
+ // window with no identity: the active window now. area: the part of the output that is wanted, from the
+ // output's corner, and outputSize the output's size, both logical; copiesArea() says whether the stream is
+ // that part alone or the whole output.
+ struct Target {bool window=false;QString identity;QRect area;QSize outputSize;};
  // pointer: an output's pointer cursor session can be asked for (a seat with a pointer).
  struct Facts {bool available=false,windows=false,pointer=false;int outputs=0;QString reason,windowReason;QJsonObject protocols;};
  // A connection, three round trips, the advertised globals; nothing is captured.
@@ -55,10 +59,12 @@ public:
  // stream does not track it, or the cursor is off this output or hidden by its client
  // right now; *ever says whether the compositor has reported it at all since open.
  bool pointer(QPoint* at,bool* ever=nullptr)const;
+ bool copiesArea()const;
  // The GStreamer caps the stream's frames carry (video/x-raw, format and size).
  QString caps()const;
  // Starts pushing frames; lost() runs on the capture thread when the source
  // ends (the window closed, the output went away, the compositor stopped it).
+ // After stop() it can be attached again, to another pipeline's appsrc.
  void attach(GstElement* appsrc,std::function<void(Error)> lost);
  // Any thread, while attached: the capture session is opened anew, and the first frame of a new session
  // is the source as it is then, whether or not it changed (the scroll capture's proof that a still
@@ -66,8 +72,8 @@ public:
  // offset (GST_BUFFER_OFFSET); earlier frames carry a smaller one.
  quint64 refresh();
  void stop();
- QJsonObject status()const;
 private:
+ friend class RecordingImageCopyStart;
  struct Impl;
  std::unique_ptr<Impl> d_;
 };

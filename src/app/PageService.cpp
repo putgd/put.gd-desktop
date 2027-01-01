@@ -1,5 +1,7 @@
 #include "PageService.h"
+#include "OperationService.h"
 #include "core/Log.h"
+#include "core/SaveFile.h"
 #include "core/UploadNaming.h"
 #include "encrypt/PageBundle.h"
 #include <QCryptographicHash>
@@ -163,13 +165,10 @@ OperationService::PageSource sourceFrom(const QJsonObject& o) {
 }
 PageService::PageService(OperationService& operations,QObject* parent):QObject(parent),operations_(operations),path_(QFileInfo(operations.databasePath()).absolutePath()+"/page-draft.json"),
  copiesRoot_(QFileInfo(operations.databasePath()).absolutePath()+"/album-copies") {
- load();
- // Copies a crash left behind (made, but never in a saved draft) go once the saved draft is read.
- sweepCopies();
  operations_.setPageDraftReturn([this](const QJsonObject& draft){
   // A draft comes back only into an empty composer: a newer draft with items or a typed title keeps its place, and
   // the page's History row keeps the returned one behind Edit page.
-  if(!empty()||draft.value("rows").toArray().isEmpty())return false;
+  if(!operations_.ready()||!empty()||draft.value("rows").toArray().isEmpty())return false;
   // Only a draft that was saved comes back; otherwise it stays on the page's History row (Edit page). Saved once:
   // what is on disk and what the resident holds are the same draft (#2179 cubic).
   operations_.beginPinning();const auto stamped=withRowIds(draft,rowIdsOf(draft_));
@@ -179,16 +178,20 @@ PageService::PageService(OperationService& operations,QObject* parent):QObject(p
   if(activate_)activate_(QStringLiteral("page:returned"));
   return true;
  },[this]{return empty();});
- // The draft's sources are pinned once the journal can say which operations hold them.
- // A draft read back at startup holds cleanup off the same way until its pins are taken.
- if(!draft_.value("rows").toArray().isEmpty()){operations_.beginPinning();startupPinning_=true;}
- // At initialization the current draft, whenever it was written (even before), holds cleanup off until pinned.
- const auto pinStartup=[this]{
-  if(!startupPinning_&&!draft_.value("rows").toArray().isEmpty()){operations_.beginPinning();startupPinning_=true;}
-  repin([this]{if(std::exchange(startupPinning_,false))operations_.endPinning();});
+ // A different session can still be writing the draft while recovery retries.
+ // Read it only once we own the journal, before the first cleanup can run.
+ const auto restore=[this]{
+  if(!operations_.ready())return;
+  load();
+  sweepCopies();
+  if(!draft_.value("rows").toArray().isEmpty()){
+   operations_.beginPinning();
+   repin([this]{operations_.endPinning();});
+  }
+  emit draftChanged(revision_);
  };
- connect(&operations_,&OperationService::initialized,this,pinStartup);
- if(operations_.ready())pinStartup();
+ if(operations_.ready())restore();
+ else connect(&operations_,&OperationService::initialized,this,restore);
 }
 QString PageService::rowSource(const QJsonObject& row) {
  // An image added from this computer is its copy.
@@ -253,7 +256,7 @@ void PageService::load() {
 }
 Error PageService::persist(const QJsonObject& draft,qint64 revision) const {
  QSaveFile file(path_);
- if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)||file.write(QJsonDocument(QJsonObject{{"revision",double(revision)},{"draft",draft},{"nextRowId",double(nextRowId_)}}).toJson(QJsonDocument::Compact))<0||!file.commit()){
+ if(!file.open(QIODevice::WriteOnly)||!file.setPermissions(QFile::ReadOwner|QFile::WriteOwner)||file.write(QJsonDocument(QJsonObject{{"revision",double(revision)},{"draft",draft},{"nextRowId",double(nextRowId_)}}).toJson(QJsonDocument::Compact))<0||!putgd::commitSaved(file)){
   logging::warning(logOperation(),"Page draft not saved",{{"path",path_}});
   return {"history_io",putgd::strings::resident::page_service::couldnt_save_the_unfinished_album(),{}};
  }
@@ -278,6 +281,11 @@ void PageService::replace(const QJsonObject& given,std::function<void(Error,qint
  //    cleanup may take it, and the answer says what is true when it is read: that row's copy is gone. The answer still
  //    names this change's revision and rows; the later change reaches the caller as a newer revision.
  repin([this,done,committed=revision_,saved=draft_]{operations_.endPinning();if(done)done({},committed,saved);});
+}
+QJsonObject PageService::draftHold() const {
+ QJsonArray ids;
+ for(const auto& row:draft_.value("rows").toArray())for(const auto* key:{"historyId","pageSource"})if(const auto id=row.toObject().value(QLatin1String(key)).toString();!id.isEmpty())ids.append(id);
+ return {{"title",draft_.value("title").toString().trimmed()},{"ids",ids},{"operations",QJsonArray::fromStringList(draftPins_)}};
 }
 void PageService::repin(std::function<void()> done) {
  const auto generation=++pinGeneration_;
@@ -390,6 +398,7 @@ bool PageService::moved(const QJsonObject& snapshot,qint64 revision) const {
  return false;
 }
 void PageService::draft(const QString& action,const QJsonObject& params,JsonReply reply) {
+ if(!operations_.ready()){reply(operations_.notReadyError(),{});return;}
  if(action=="get"){answerDraft({},std::move(reply));return;}
  auto draft=params.value("draft").toObject();
  if(action=="set")if(auto error=validateDraft(draft)){reply(error,{});return;}
@@ -636,9 +645,10 @@ void PageService::sweepCopies() {
  if(!draftRead_)return;
  QSet<QString> keep(pendingCopies_);for(auto it=heldCopies_.cbegin();it!=heldCopies_.cend();++it)keep.insert(it.key());
  for(const auto& id:copyIdsOf(draft_.value("rows").toArray()))keep.insert(id);
+ if(QFileInfo(copiesRoot_).isSymLink())return;
  QDir dir(copiesRoot_);
  for(const auto& name:dir.entryList(QDir::Files|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot)){
-  if(keep.contains(name))continue;
+  if(!copyId(name)||keep.contains(name))continue;
   if(!QFile::remove(dir.filePath(name)))logging::warning(logOperation(),"Album copy not removed",{{"copyId",name}});
  }
  for(auto it=copies_.begin();it!=copies_.end();)it=keep.contains(it.key())?std::next(it):copies_.erase(it);
@@ -674,7 +684,8 @@ void PageService::addImages(const QStringList& given,JsonReply reply) {
    // Written before any draft names it, owner-only, and counted and hashed while it is read: the reported size
    // only refuses one early, never admits one.
    const auto target=root+QLatin1Char('/')+ids[i];QFile output(target);
-   if(!folder||!output.open(QIODevice::WriteOnly|QIODevice::NewOnly)||!output.setPermissions(QFile::ReadOwner|QFile::WriteOwner)){QFile::remove(target);left(path,QStringLiteral("not_saved"));continue;}
+   if(!folder||!output.open(QIODevice::WriteOnly|QIODevice::NewOnly)){left(path,QStringLiteral("not_saved"));continue;}
+   if(!output.setPermissions(QFile::ReadOwner|QFile::WriteOwner)){QFile::remove(target);left(path,QStringLiteral("not_saved"));continue;}
    QCryptographicHash hash(QCryptographicHash::Sha256);qint64 bytes=0;QString failed;
    for(auto chunk=head;!chunk.isEmpty();chunk=input.read(1<<20)){
     // One that would go past what the album has left stops here and isn't counted (Sol R2-1): a smaller one after it

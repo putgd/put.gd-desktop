@@ -1,57 +1,397 @@
 #include "EditDocument.h"
 #include "core/CaptureStyleRender.h"
+#include "core/ColorEmojiFont.h"
+#include "core/FastPng.h"
+#include "core/RoundedPath.h"
 #include "HighlightFilter.h"
-#include <QBuffer>
 #include <QColorSpace>
 #include <QFont>
+#include <QFontInfo>
 #include <QFontMetrics>
-#include <QImageWriter>
+#include <QGlyphRun>
+#include <QHash>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPainterPathStroker>
+#include <QRawFont>
+#include <QSet>
+#include <QTextLayout>
 #include <QtMath>
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <limits>
+#include <mutex>
 #include <vector>
 
 namespace putgd::editor {
 namespace {
 QRect normalizedBox(const QPoint& a,const QPoint& b){return QRect(QPoint(std::min(a.x(),b.x()),std::min(a.y(),b.y())),QPoint(std::max(a.x(),b.x()),std::max(a.y(),b.y())));}
-// Sliding-window box blur of one channel-interleaved line with clamped edges.
-void boxLine(QRgb* line,int count,qsizetype step,int radius,std::vector<QRgb>& scratch){
- if(count<2||radius<1)return;
- scratch.resize(size_t(count));
- for(int i=0;i<count;++i)scratch[size_t(i)]=line[qsizetype(i)*step];
- const int window=2*radius+1;
- qint64 a=0,r=0,g=0,b=0;
- auto at=[&](int i)->QRgb{return scratch[size_t(std::clamp(i,0,count-1))];};
- for(int i=-radius;i<=radius;++i){const auto p=at(i);a+=qAlpha(p);r+=qRed(p);g+=qGreen(p);b+=qBlue(p);}
- for(int i=0;i<count;++i){
-  line[qsizetype(i)*step]=qRgba(int(r/window),int(g/window),int(b/window),int(a/window));
-  const auto out=at(i-radius),in=at(i+radius+1);
-  a+=qAlpha(in)-qAlpha(out);r+=qRed(in)-qRed(out);g+=qGreen(in)-qGreen(out);b+=qBlue(in)-qBlue(out);
+// Exact 24-bit fixed-point reciprocal for window in [1, 256]:
+// for all 0 <= s <= 255 * window, ((s * recip) >> 24) == s / window bit-for-bit.
+constexpr uint32_t boxReciprocal24(uint32_t window){return ((1u<<24)+window-1u)/window;}
+
+void boxHorizontalPassFast(uint8_t* base,qsizetype strideBytes,int width,int height,int box,std::vector<uint8_t>& rowBuf){
+ if(width<2||box<1)return;
+ const uint32_t window=uint32_t(2*box+1);
+ const uint32_t recip=boxReciprocal24(window);
+ const size_t rowBytes=size_t(width)*4;
+ rowBuf.resize(rowBytes);
+ uint8_t* __restrict__ src=rowBuf.data();
+ const bool split=width>2*box+1;
+ const int rightStart=width-box-1;
+ const int lastOff=(width-1)*4;
+ for(int y=0;y<height;++y){
+  uint8_t* __restrict__ dst=base+qsizetype(y)*strideBytes;
+  std::memcpy(src,dst,rowBytes);
+  uint32_t c0=uint32_t(src[0])*uint32_t(box+1);
+  uint32_t c1=uint32_t(src[1])*uint32_t(box+1);
+  uint32_t c2=uint32_t(src[2])*uint32_t(box+1);
+  uint32_t c3=uint32_t(src[3])*uint32_t(box+1);
+  for(int i=1;i<=box;++i){
+   const int off=std::min(i,width-1)*4;
+   c0+=src[off];c1+=src[off+1];c2+=src[off+2];c3+=src[off+3];
+  }
+  if(split){
+   for(int x=0;x<box;++x){
+    const int d=x*4,inOff=(x+box+1)*4;
+    dst[d]=uint8_t((c0*recip)>>24);dst[d+1]=uint8_t((c1*recip)>>24);dst[d+2]=uint8_t((c2*recip)>>24);dst[d+3]=uint8_t((c3*recip)>>24);
+    c0+=uint32_t(src[inOff])-uint32_t(src[0]);c1+=uint32_t(src[inOff+1])-uint32_t(src[1]);
+    c2+=uint32_t(src[inOff+2])-uint32_t(src[2]);c3+=uint32_t(src[inOff+3])-uint32_t(src[3]);
+   }
+   for(int x=box;x<rightStart;++x){
+    const int d=x*4,outOff=(x-box)*4,inOff=(x+box+1)*4;
+    dst[d]=uint8_t((c0*recip)>>24);dst[d+1]=uint8_t((c1*recip)>>24);dst[d+2]=uint8_t((c2*recip)>>24);dst[d+3]=uint8_t((c3*recip)>>24);
+    c0+=uint32_t(src[inOff])-uint32_t(src[outOff]);c1+=uint32_t(src[inOff+1])-uint32_t(src[outOff+1]);
+    c2+=uint32_t(src[inOff+2])-uint32_t(src[outOff+2]);c3+=uint32_t(src[inOff+3])-uint32_t(src[outOff+3]);
+   }
+   for(int x=rightStart;x<width;++x){
+    const int d=x*4,outOff=(x-box)*4;
+    dst[d]=uint8_t((c0*recip)>>24);dst[d+1]=uint8_t((c1*recip)>>24);dst[d+2]=uint8_t((c2*recip)>>24);dst[d+3]=uint8_t((c3*recip)>>24);
+    c0+=uint32_t(src[lastOff])-uint32_t(src[outOff]);c1+=uint32_t(src[lastOff+1])-uint32_t(src[outOff+1]);
+    c2+=uint32_t(src[lastOff+2])-uint32_t(src[outOff+2]);c3+=uint32_t(src[lastOff+3])-uint32_t(src[outOff+3]);
+   }
+  }else{
+   for(int x=0;x<width;++x){
+    const int d=x*4,outOff=std::clamp(x-box,0,width-1)*4,inOff=std::clamp(x+box+1,0,width-1)*4;
+    dst[d]=uint8_t((c0*recip)>>24);dst[d+1]=uint8_t((c1*recip)>>24);dst[d+2]=uint8_t((c2*recip)>>24);dst[d+3]=uint8_t((c3*recip)>>24);
+    c0+=uint32_t(src[inOff])-uint32_t(src[outOff]);c1+=uint32_t(src[inOff+1])-uint32_t(src[outOff+1]);
+    c2+=uint32_t(src[inOff+2])-uint32_t(src[outOff+2]);c3+=uint32_t(src[inOff+3])-uint32_t(src[outOff+3]);
+   }
+  }
+ }
+}
+
+// Cache-friendly row-major vertical box pass: slides a contiguous 1-row
+// accumulator across columns with a bounded (box+1)-row ring buffer of original
+// rows so we never stride down columns or allocate a full-image copy.
+void boxVerticalPassFast(uint8_t* base,qsizetype strideBytes,int width,int height,int box,std::vector<uint32_t>& acc,std::vector<uint8_t>& ring){
+ if(height<2||box<1)return;
+ const uint32_t window=uint32_t(2*box+1);
+ const uint32_t recip=boxReciprocal24(window);
+ const int n=width*4;
+ const size_t rowBytes=size_t(n);
+ const int ringRows=std::min(box+1,height);
+ acc.resize(rowBytes);
+ ring.resize(size_t(ringRows)*rowBytes);
+ uint32_t* __restrict__ sums=acc.data();
+ const uint8_t* __restrict__ row0=base;
+ const uint32_t mult=uint32_t(box+1);
+ for(int i=0;i<n;++i)sums[i]=uint32_t(row0[i])*mult;
+ for(int dy=1;dy<=box;++dy){
+  const uint8_t* __restrict__ r=base+qsizetype(std::min(dy,height-1))*strideBytes;
+  for(int i=0;i<n;++i)sums[i]+=uint32_t(r[i]);
+ }
+ for(int y=0;y<height;++y){
+  uint8_t* __restrict__ dst=base+qsizetype(y)*strideBytes;
+  if(y+1<height){
+   uint8_t* slot=ring.data()+size_t(y%ringRows)*rowBytes;
+   std::memcpy(slot,dst,rowBytes);
+   const int outY=std::max(0,y-box);
+   const int inY=std::min(height-1,y+box+1);
+   const uint8_t* __restrict__ outRow=ring.data()+size_t(outY%ringRows)*rowBytes;
+   const uint8_t* __restrict__ inRow=base+qsizetype(inY)*strideBytes;
+   for(int i=0;i<n;++i){
+    const uint32_t s=sums[i];
+    dst[i]=uint8_t((s*recip)>>24);
+    sums[i]=s+uint32_t(inRow[i])-uint32_t(outRow[i]);
+   }
+  }else{
+   for(int i=0;i<n;++i)dst[i]=uint8_t((sums[i]*recip)>>24);
+  }
+ }
+}
+
+// Fallback for extreme synthetic radii (box > 127, window > 256) where 24-bit
+// reciprocal does not apply; still row-major and exact.
+void boxPassWide(uint8_t* base,qsizetype strideBytes,int width,int height,int box){
+ const qint64 window=2*qint64(box)+1;
+ if(width>=2){
+  std::vector<uint8_t> rowBuf(size_t(width)*4);
+  for(int y=0;y<height;++y){
+   uint8_t* dst=base+qsizetype(y)*strideBytes;
+   std::memcpy(rowBuf.data(),dst,rowBuf.size());
+   qint64 c[4]={0,0,0,0};
+   for(int k=0;k<4;++k)c[k]=qint64(rowBuf[size_t(k)])*(qint64(box)+1);
+   for(int i=1;i<=box;++i){const size_t off=size_t(std::min(i,width-1))*4;for(int k=0;k<4;++k)c[k]+=rowBuf[off+size_t(k)];}
+   for(int x=0;x<width;++x){
+    for(int k=0;k<4;++k)dst[x*4+k]=uint8_t(c[k]/window);
+    const size_t outOff=size_t(std::clamp(x-box,0,width-1))*4;
+    const size_t inOff=size_t(std::clamp(x+box+1,0,width-1))*4;
+    for(int k=0;k<4;++k)c[k]+=qint64(rowBuf[inOff+size_t(k)])-qint64(rowBuf[outOff+size_t(k)]);
+   }
+  }
+ }
+ if(height>=2){
+  const int n=width*4;
+  const size_t rowBytes=size_t(n);
+  const int ringRows=std::min(box+1,height);
+  std::vector<qint64> acc(rowBytes);
+  std::vector<uint8_t> ring(size_t(ringRows)*rowBytes);
+  for(int i=0;i<n;++i)acc[size_t(i)]=qint64(base[i])*(qint64(box)+1);
+  for(int dy=1;dy<=box;++dy){
+   const uint8_t* r=base+qsizetype(std::min(dy,height-1))*strideBytes;
+   for(int i=0;i<n;++i)acc[size_t(i)]+=r[i];
+  }
+  for(int y=0;y<height;++y){
+   uint8_t* dst=base+qsizetype(y)*strideBytes;
+   if(y+1<height){
+    std::memcpy(ring.data()+size_t(y%ringRows)*rowBytes,dst,rowBytes);
+    const uint8_t* outRow=ring.data()+size_t(std::max(0,y-box)%ringRows)*rowBytes;
+    const uint8_t* inRow=base+qsizetype(std::min(height-1,y+box+1))*strideBytes;
+    for(int i=0;i<n;++i){
+     const qint64 s=acc[size_t(i)];
+     dst[i]=uint8_t(s/window);
+     acc[size_t(i)]=s+qint64(inRow[i])-qint64(outRow[i]);
+    }
+   }else{
+    for(int i=0;i<n;++i)dst[i]=uint8_t(acc[size_t(i)]/window);
+   }
+  }
  }
 }
 QColor contrast(const QColor& color){return color.lightnessF()>0.6?QColor(20,20,20):QColor(255,255,255);}
 // A step's label and rim: white while it keeps the 3:1 large-text contrast on
 // the disc (red, blue, black), else near-black (yellow, orange, green, white).
-QColor stepInk(const QColor& color){
+double whiteContrast(const QColor& color){
  auto channel=[](double c){return c<=0.04045?c/12.92:std::pow((c+0.055)/1.055,2.4);};
  const double luminance=0.2126*channel(color.redF())+0.7152*channel(color.greenF())+0.0722*channel(color.blueF());
- return 1.05/(luminance+0.05)>=3.0?QColor(255,255,255):QColor(20,20,20);
+ return 1.05/(luminance+0.05);
+}
+QColor stepInk(const QColor& color){
+ return whiteContrast(color)>=3.0?QColor(255,255,255):QColor(20,20,20);
+}
+struct PictureFontCache {
+ std::mutex mutex;
+ QHash<QString,bool> entries;
+};
+PictureFontCache& pictureFontCache(){static PictureFontCache cache;return cache;}
+bool isPictureFont(const QRawFont& font){
+ if(!font.isValid())return false;
+ const auto family=font.familyName();
+ QString key;
+ if(!family.isEmpty()){
+  key=family+QChar(0)+font.styleName()+QChar(0)+QString::number(font.weight())+QChar(0)+QString::number(int(font.style()));
+  auto& cache=pictureFontCache();
+  std::lock_guard guard(cache.mutex);
+  const auto it=cache.entries.constFind(key);
+  if(it!=cache.entries.cend())return it.value();
+ }
+ // Check tiny index/palette tables before outline tables so multi-MB CBDT/glyf
+ // blobs are never copied, and pathForGlyph() is never called on a bitmap color
+ // font (which corrupts Qt's cached FreeType advances). Fonts with CPAL/sbix/SVG
+ // (such as COLR emoji or color display fonts) also draw as pictures so their
+ // color layers are kept; the result is cached per face so CFF fonts like Noto
+ // Sans CJK read their table at most once.
+ const bool picture=!font.fontTable("CBLC").isEmpty()||!font.fontTable("CPAL").isEmpty()||
+                    !font.fontTable("sbix").isEmpty()||!font.fontTable("SVG ").isEmpty()||
+                    (font.fontTable("loca").isEmpty()&&font.fontTable("CFF ").isEmpty()&&font.fontTable("CFF2").isEmpty());
+ if(!key.isEmpty()){
+  auto& cache=pictureFontCache();
+  std::lock_guard guard(cache.mutex);
+  if(cache.entries.size()>=256)cache.entries.clear();
+  cache.entries.insert(key,picture);
+ }
+ return picture;
+}
+struct TextGraphicCache {
+ std::mutex mutex;
+ QHash<QString,TextGraphic> entries;
+ QList<QString> order;
+};
+TextGraphicCache& textGraphicCache(){static TextGraphicCache cache;return cache;}
+TextGraphic buildTextGraphicAtZero(const QString& text,const QString& fontFamily,int fontPixels,const QColor& color){
+ const auto font=textFont(fontFamily,fontPixels);
+ QTextLayout layout(text,font);
+ layout.setCacheEnabled(true);
+ layout.beginLayout();
+ const auto line=layout.createLine();
+ layout.endLayout();
+ if(!line.isValid())return {};
+ const QPointF baseline(0.0,QFontMetrics(font).ascent());
+ const QPointF origin(baseline.x(),baseline.y()-line.ascent());
+ TextGraphic result;
+ QList<QGlyphRun> pictures;
+ for(const auto& run:layout.glyphRuns()){
+  const auto rawFont=run.rawFont();
+  if(isPictureFont(rawFont)){pictures.append(run);continue;}
+  const auto glyphs=run.glyphIndexes();const auto positions=run.positions();
+  const auto count=std::min(glyphs.size(),positions.size());
+  for(qsizetype i=0;i<count;++i){
+   const auto glyph=rawFont.pathForGlyph(glyphs[i]);
+   if(!glyph.isEmpty())result.outline.addPath(glyph.translated(origin+positions[i]));
+  }
+ }
+ if(!pictures.isEmpty()){
+  double minX=std::numeric_limits<double>::infinity(),maxX=-minX,minY=minX,maxY=-minX;
+  bool any=false;
+  for(const auto& run:pictures){
+   for(const auto& pos:run.positions()){
+    minX=std::min(minX,pos.x());maxX=std::max(maxX,pos.x());
+    minY=std::min(minY,pos.y());maxY=std::max(maxY,pos.y());
+    any=true;
+   }
+  }
+  if(any){
+   const int padX=std::max(8,int(std::ceil(fontPixels*1.8)));
+   const int padTop=std::max(8,int(std::ceil(std::max<double>(fontPixels*1.4,line.ascent()))));
+   const int padBottom=std::max(8,int(std::ceil(std::max<double>(fontPixels*0.8,line.descent()))));
+   const int left=int(std::floor(origin.x()+minX))-padX;
+   const int top=int(std::floor(origin.y()+minY))-padTop;
+   const int right=std::min(int(std::ceil(origin.x()+maxX))+padX,left+32766);
+   const int bottom=std::min(int(std::ceil(origin.y()+maxY))+padBottom,top+32766);
+   const QRect box(QPoint(left,top),QPoint(right,bottom));
+   if(box.width()>0&&box.height()>0&&qint64(box.width())*box.height()<=32*1024*1024){
+    QImage canvas(box.size(),QImage::Format_ARGB32_Premultiplied);
+    if(!canvas.isNull()){
+     canvas.fill(Qt::transparent);
+     {
+      QPainter painter(&canvas);
+      painter.setRenderHint(QPainter::Antialiasing,true);
+      painter.setRenderHint(QPainter::SmoothPixmapTransform,true);
+      painter.setPen(color);
+      const QPointF drawAt=origin-QPointF(box.topLeft());
+      for(const auto& run:pictures)painter.drawGlyphRun(drawAt,run);
+     }
+     int cLeft=canvas.width(),cTop=canvas.height(),cRight=-1,cBottom=-1;
+     for(int y=0;y<canvas.height();++y){
+      const auto* row=reinterpret_cast<const QRgb*>(canvas.constScanLine(y));
+      for(int x=0;x<canvas.width();++x){
+       if(qAlpha(row[x])==0)continue;
+       cLeft=std::min(cLeft,x);cRight=std::max(cRight,x);
+       cTop=std::min(cTop,y);cBottom=std::max(cBottom,y);
+      }
+     }
+     if(cRight>=cLeft&&cBottom>=cTop){
+      result.picture=canvas.copy(QRect(QPoint(cLeft,cTop),QPoint(cRight,cBottom)));
+      result.pictureAt=QPointF(box.left()+cLeft,box.top()+cTop);
+     }
+    }
+   }
+  }
+  // If a color font (for example COLRv1 on Qt 6.4) produced no bitmap pixels
+  // but still carries vector outlines, fall back to its outlines rather than
+  // drawing blank. Never call pathForGlyph() on bitmap-only fonts.
+  if(result.picture.isNull()){
+   for(const auto& run:pictures){
+    const auto rawFont=run.rawFont();
+    if(!rawFont.fontTable("CBLC").isEmpty()||!rawFont.fontTable("sbix").isEmpty())continue;
+    if(rawFont.fontTable("loca").isEmpty()&&rawFont.fontTable("CFF ").isEmpty()&&rawFont.fontTable("CFF2").isEmpty())continue;
+    const auto glyphs=run.glyphIndexes();const auto positions=run.positions();
+    const auto count=std::min(glyphs.size(),positions.size());
+    for(qsizetype i=0;i<count;++i){
+     const auto glyph=rawFont.pathForGlyph(glyphs[i]);
+     if(!glyph.isEmpty())result.outline.addPath(glyph.translated(origin+positions[i]));
+    }
+   }
+  }
+ }
+ return result;
+}
+QPoint labelInset(const Shape& shape){
+ return shape.kind==Shape::Kind::Bubble?QPoint(shape.fontPixels/2,shape.fontPixels/4):QPoint{};
+}
+QColor labelInk(const Shape& shape){
+ if(shape.kind!=Shape::Kind::Bubble)return shape.color;
+ return whiteContrast(shape.color)>=4.5?Qt::white:Qt::black;
 }
 }
-QPainterPath textPath(const Shape& shape){
- const auto font=textFont(shape.fontFamily,shape.fontPixels);QPainterPath path;
- path.addText(QPointF(shape.rect.left(),shape.rect.top()+QFontMetrics(font).ascent()),font,shape.text);return path;
+QSize Shape::labelSize() const {
+ const QFontMetrics metrics(textFont(fontFamily,fontPixels));
+ const auto pad=labelInset(*this);
+ return {metrics.horizontalAdvance(text)+1+2*pad.x(),metrics.height()+2*pad.y()};
+}
+QPainterPath Shape::bubblePath() const {
+ // A bowed balloon. Start the tail just inside the nearest edge so it
+ // stays joined as the tip crosses from one side to another.
+ const QRectF body(rect);
+ const auto c=body.center();
+ const double rx=body.width()/2,ry=body.height()/2;
+ const double bend=std::min(rx,ry)*0.55;
+ auto path=geometry::roundedPath(body,bend);
+ const QPointF tip(to);
+ if(body.contains(tip))return path;
+ const double half=std::min(rx,ry)*0.26;
+ const auto delta=tip-c;
+ const bool side=std::abs(delta.x())*ry>std::abs(delta.y())*rx;
+ const double x=side?std::copysign(rx-bend/2,delta.x()):std::clamp(delta.x(),bend-rx,rx-bend);
+ const double y=side?std::clamp(delta.y(),bend-ry,ry-bend):std::copysign(ry-bend/2,delta.y());
+ const QPointF root=c+QPointF(x,y),spread=side?QPointF(0,half):QPointF(half,0);
+ QPainterPath tail;tail.moveTo(root-spread);tail.lineTo(tip);tail.lineTo(root+spread);tail.closeSubpath();
+ return path.united(tail);
+}
+
+QPoint Shape::defaultTail(const QRect& crop) const {
+ const int reach=fontPixels*2;
+ const int y=crop.bottom()-rect.bottom()>=rect.top()-crop.top()?rect.bottom()+reach:rect.top()-reach;
+ return {std::clamp(rect.left()+rect.width()/4,crop.left(),crop.right()),std::clamp(y,crop.top(),crop.bottom())};
+}
+TextGraphic textGraphic(const Shape& shape){
+ if(shape.text.isEmpty())return {};
+ const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+QString::number(labelInk(shape).rgba())+QChar(0)+QFont().key();
+ TextGraphic cached;
+ bool hit=false;
+ {
+  auto& cache=textGraphicCache();
+  std::lock_guard guard(cache.mutex);
+  const auto it=cache.entries.constFind(key);
+  if(it!=cache.entries.cend()){cached=it.value();hit=true;}
+ }
+ if(!hit){
+  cached=buildTextGraphicAtZero(shape.text,shape.fontFamily,shape.fontPixels,labelInk(shape));
+  auto& cache=textGraphicCache();
+  std::lock_guard guard(cache.mutex);
+  if(!cache.entries.contains(key)){
+   if(cache.order.size()>=32){cache.entries.remove(cache.order.takeFirst());}
+   cache.order.append(key);
+   cache.entries.insert(key,cached);
+  }
+ }
+ const QPointF shift(shape.rect.topLeft()+labelInset(shape));
+ if(!cached.outline.isEmpty())cached.outline.translate(shift);
+ if(!cached.picture.isNull())cached.pictureAt+=shift;
+ return cached;
+}
+
+void Shape::fitLens(){
+ if(!roundLens()||rect.width()==rect.height())return;
+ const int side=std::min(rect.width(),rect.height());
+ const auto center=rect.center();
+ rect.setSize(QSize(side,side));rect.moveCenter(center);
 }
 
 QRect Shape::bounds() const {
+ if(kind==Kind::Magnifier)return rect.adjusted(-5,-5,5,7);
  if(kind==Kind::Arrow){const int pad=std::max(12,width*5);return normalizedBox(from,to).adjusted(-pad,-pad,pad,pad);}
  if(kind==Kind::Line){const int pad=width;return normalizedBox(from,to).adjusted(-pad,-pad,pad,pad);}
  if(kind==Kind::Pen){const int pad=width;return box().adjusted(-pad,-pad,pad,pad);}
  if(kind==Kind::Rectangle||kind==Kind::Ellipse){const int pad=width;return rect.adjusted(-pad,-pad,pad,pad);}
  if(kind==Kind::Step){const int pad=std::max(2,rect.width()/12);return rect.adjusted(-pad,-pad,pad,pad);}
+ if(kind==Kind::Bubble){
+  const int pad=std::max(2,(fontPixels+39)/40);
+  return rect.united(QRect(to,QSize(1,1))).adjusted(-pad,-pad,pad,pad);
+ }
  if(kind==Kind::Text){const int pad=std::max(2,fontPixels/6);return rect.adjusted(-pad,-pad,pad,pad);}
  return rect;
 }
@@ -136,12 +476,72 @@ QRect EditDocument::clampRect(const QRect& rect,const QRect& bounds){return rect
 
 QFont textFont(const QString& family,int pixels){
  QFont font;if(!family.isEmpty())font.setFamily(family);
- font.setPixelSize(std::max(4,pixels));font.setBold(true);return font;
+ font.setPixelSize(std::max(4,pixels));font.setBold(true);
+ return withColorEmoji(font);
 }
+struct TextBoundsCache {
+ std::mutex mutex;
+ QHash<QString,QRectF> entries;
+ QList<QString> order;
+};
+TextBoundsCache& textBoundsCache(){static TextBoundsCache cache;return cache;}
 QRectF textOutputBounds(const Shape& shape){
- const auto path=textPath(shape);if(path.isEmpty())return {};
- QPainterPathStroker stroke;stroke.setWidth(std::max(2.0,shape.fontPixels/7.0));stroke.setCapStyle(Qt::RoundCap);stroke.setJoinStyle(Qt::RoundJoin);
- return path.boundingRect().united(stroke.createStroke(path).boundingRect());
+ if(shape.text.isEmpty())return {};
+ const QString key=shape.text+QChar(0)+shape.fontFamily+QChar(0)+QString::number(shape.fontPixels)+QChar(0)+QFont().key();
+ QRectF local;
+ bool hit=false;
+ {
+  auto& cache=textBoundsCache();
+  std::lock_guard guard(cache.mutex);
+  const auto it=cache.entries.constFind(key);
+  if(it!=cache.entries.cend()){local=it.value();hit=true;}
+ }
+ if(!hit){
+  const auto font=textFont(shape.fontFamily,shape.fontPixels);
+  QTextLayout layout(shape.text,font);
+  layout.setCacheEnabled(true);
+  layout.beginLayout();
+  const auto line=layout.createLine();
+  layout.endLayout();
+  if(line.isValid()){
+   const QPointF baseline(0.0,QFontMetrics(font).ascent());
+   const QPointF origin(baseline.x(),baseline.y()-line.ascent());
+   QPainterPath outline;
+   for(const auto& run:layout.glyphRuns()){
+    const auto rawFont=run.rawFont();
+    if(isPictureFont(rawFont)){
+     // Compute picture-glyph bounds from glyph metrics without rasterizing a scratch
+     // image, since boundedText() probes many font sizes during interactive resize.
+     QRectF runBox=run.boundingRect();
+     if(!runBox.isEmpty()){
+      local=local.united(runBox.translated(origin));
+     }else{
+      for(const auto& pos:run.positions())
+       local=local.united(QRectF(origin.x()+pos.x(),origin.y()+pos.y()-line.ascent(),shape.fontPixels,line.height()));
+     }
+     continue;
+    }
+    const auto glyphs=run.glyphIndexes();const auto positions=run.positions();
+    const auto count=std::min(glyphs.size(),positions.size());
+    for(qsizetype i=0;i<count;++i){
+     const auto glyph=rawFont.pathForGlyph(glyphs[i]);
+     if(!glyph.isEmpty())outline.addPath(glyph.translated(origin+positions[i]));
+    }
+   }
+   if(!outline.isEmpty()){
+    QPainterPathStroker stroke;stroke.setWidth(textStrokeWidth(shape.fontPixels));stroke.setCapStyle(Qt::RoundCap);stroke.setJoinStyle(Qt::RoundJoin);
+    local=local.united(outline.boundingRect().united(stroke.createStroke(outline).boundingRect()));
+   }
+  }
+  auto& cache=textBoundsCache();
+  std::lock_guard guard(cache.mutex);
+  if(!cache.entries.contains(key)){
+   if(cache.order.size()>=64){cache.entries.remove(cache.order.takeFirst());}
+   cache.order.append(key);
+   cache.entries.insert(key,local);
+  }
+ }
+ return local.isEmpty()?local:local.translated(QPointF(shape.rect.topLeft()+labelInset(shape)));
 }
 qint64 EditDocument::bytesOf(const State& state){
  qint64 total=qint64(sizeof(State))+qint64(state.shapes.size())*qint64(sizeof(Shape))+qint64(state.dismissed.size())*qint64(sizeof(Dismissed));
@@ -156,6 +556,36 @@ void EditDocument::push(State before){
  historyBytes_+=bytesOf(before);undo_.append(std::move(before));
  // Evicting the oldest step only shortens undo; the visible state never changes.
  while(!undo_.isEmpty()&&(undo_.size()>maximumHistory||historyBytes_>maximumHistoryBytes)){historyBytes_-=bytesOf(undo_.first());undo_.removeFirst();truncated_=true;}
+}
+
+quint64 EditDocument::insertImage(const QImage& image){
+ if(image.isNull()||gesture_)return 0;
+ // A layer's pixels never change. Count each id once, newest history first.
+ // Adding clears redo. Drop only undo steps that would exceed the budget.
+ qint64 pixels=qint64(image.width())*image.height();
+ QSet<quint64> seen;
+ auto count=[&](const State& state){
+  for(const auto& shape:state.shapes)if(shape.image&&!seen.contains(shape.id)){
+   seen.insert(shape.id);
+   pixels+=qint64(shape.image->width())*shape.image->height();
+  }
+  return pixels<=maximumLayerPixels;
+ };
+ if(!count(state_))return 0;
+ for(qsizetype i=undo_.size();i>0;--i)if(!count(undo_.at(i-1))){
+  while(i>0){--i;historyBytes_-=bytesOf(undo_.first());undo_.removeFirst();}
+  truncated_=true;
+  break;
+ }
+ Shape layer;
+ layer.kind=Shape::Kind::Image;
+ layer.image=std::make_shared<const QImage>(image);
+ auto size=image.size();
+ if(size.width()>state_.crop.width()||size.height()>state_.crop.height())
+  size.scale(state_.crop.size(),Qt::KeepAspectRatio);
+ layer.rect=QRect(QPoint(),size.expandedTo(QSize(1,1)));
+ layer.rect.moveCenter(state_.crop.center());
+ return add(layer);
 }
 
 quint64 EditDocument::add(Shape shape){
@@ -230,11 +660,18 @@ void EditDocument::blurInPlace(QImage& image,const QRect& requested,int radius){
  if(area.isEmpty()||radius<1||image.depth()!=32)return;
  // Three box passes approximate a Gaussian; each pass reads only this area.
  const int box=std::max(1,radius/2);
- std::vector<QRgb> scratch;
- const auto stride=image.bytesPerLine()/qsizetype(sizeof(QRgb));
- for(int pass=0;pass<3;++pass){
-  for(int y=area.top();y<=area.bottom();++y)boxLine(reinterpret_cast<QRgb*>(image.scanLine(y))+area.left(),area.width(),1,box,scratch);
-  for(int x=area.left();x<=area.right();++x)boxLine(reinterpret_cast<QRgb*>(image.scanLine(area.top()))+x,area.height(),stride,box,scratch);
+ uint8_t* base=image.scanLine(area.top())+qsizetype(area.left())*4;
+ const qsizetype strideBytes=image.bytesPerLine();
+ const int w=area.width(),h=area.height();
+ if(box<=127){
+  std::vector<uint8_t> rowBuf,ring;
+  std::vector<uint32_t> acc;
+  for(int pass=0;pass<3;++pass){
+   boxHorizontalPassFast(base,strideBytes,w,h,box,rowBuf);
+   boxVerticalPassFast(base,strideBytes,w,h,box,acc,ring);
+  }
+ }else{
+  for(int pass=0;pass<3;++pass)boxPassWide(base,strideBytes,w,h,box);
  }
 }
 
@@ -246,17 +683,39 @@ void EditDocument::pixelateInPlace(QImage& image,const QRect& requested,const QP
  auto floorDiv=[](int a,int b){return a>=0?a/b:-((-a+b-1)/b);};
  const int firstColumn=floorDiv(area.left()-origin.x(),block),lastColumn=floorDiv(area.right()-origin.x(),block);
  const int columns=lastColumn-firstColumn+1;
- std::vector<qint64> sums(size_t(columns)*4);std::vector<QRgb> colors(static_cast<size_t>(columns));
+ std::vector<qint64> sums(static_cast<size_t>(columns)*4);
+ std::vector<QRgb> colors(static_cast<size_t>(columns));
+ std::vector<int> colLeft(static_cast<size_t>(columns)),colRight(static_cast<size_t>(columns));
+ for(int column=0;column<columns;++column){
+  colLeft[size_t(column)]=std::max(origin.x()+(firstColumn+column)*block,area.left());
+  colRight[size_t(column)]=std::min(origin.x()+(firstColumn+column+1)*block-1,area.right());
+ }
  for(int rowTop=origin.y()+floorDiv(area.top()-origin.y(),block)*block;rowTop<=area.bottom();rowTop+=block){
   const int top=std::max(rowTop,area.top()),bottom=std::min(rowTop+block-1,area.bottom());
+  const int rowCount=bottom-top+1;
   std::fill(sums.begin(),sums.end(),0);
-  for(int y=top;y<=bottom;++y){const auto* line=reinterpret_cast<const QRgb*>(image.constScanLine(y));for(int x=area.left();x<=area.right();++x){const auto c=size_t(floorDiv(x-origin.x(),block)-firstColumn)*4;const auto p=line[x];sums[c]+=qAlpha(p);sums[c+1]+=qRed(p);sums[c+2]+=qGreen(p);sums[c+3]+=qBlue(p);}}
+  for(int y=top;y<=bottom;++y){
+   const auto* line=reinterpret_cast<const QRgb*>(image.constScanLine(y));
+   for(int column=0;column<columns;++column){
+    const int left=colLeft[size_t(column)],right=colRight[size_t(column)];
+    qint64 sa=0,sr=0,sg=0,sb=0;
+    for(int x=left;x<=right;++x){
+     const auto p=line[x];
+     sa+=qAlpha(p);sr+=qRed(p);sg+=qGreen(p);sb+=qBlue(p);
+    }
+    const auto c=size_t(column)*4;
+    sums[c]+=sa;sums[c+1]+=sr;sums[c+2]+=sg;sums[c+3]+=sb;
+   }
+  }
   for(int column=0;column<columns;++column){
-   const int left=std::max(origin.x()+(firstColumn+column)*block,area.left()),right=std::min(origin.x()+(firstColumn+column+1)*block-1,area.right());
-   const qint64 count=qint64(right-left+1)*(bottom-top+1);const auto c=size_t(column)*4;
+   const qint64 count=qint64(colRight[size_t(column)]-colLeft[size_t(column)]+1)*rowCount;
+   const auto c=size_t(column)*4;
    colors[size_t(column)]=count>0?qRgba(int(sums[c+1]/count),int(sums[c+2]/count),int(sums[c+3]/count),int(sums[c]/count)):0;
   }
-  for(int y=top;y<=bottom;++y){auto* line=reinterpret_cast<QRgb*>(image.scanLine(y));for(int x=area.left();x<=area.right();++x)line[x]=colors[size_t(floorDiv(x-origin.x(),block)-firstColumn)];}
+  for(int y=top;y<=bottom;++y){
+   auto* line=reinterpret_cast<QRgb*>(image.scanLine(y));
+   for(int column=0;column<columns;++column)std::fill(line+colLeft[size_t(column)],line+colRight[size_t(column)]+1,colors[size_t(column)]);
+  }
  }
 }
 
@@ -264,21 +723,108 @@ void EditDocument::pixelatePreview(QImage& target,const QRect& window,const Shap
  const auto full=clampRect(shape.rect,state_.crop),area=full.intersected(window);if(area.isEmpty()||target.isNull())return;
  // Block colours come from full-resolution pixels (the redacted base): every
  // whole block the window touches, so the preview shows the export's blocks
- // at any zoom, even where the window cuts a block.
+ // at any zoom, even where the window cuts a block. Compute only the block
+ // rows sampled by `target` directly from `base_` (or `sourcePixels` when an
+ // inserted image overlaps) without allocating a full-resolution copy.
  const int b=std::max(1,shape.strength);const auto origin=shape.rect.topLeft();
- auto down=[b](int v,int o){const int d=v-o;return o+(d>=0?d/b:-((-d+b-1)/b))*b;};
- const QRect grown=QRect(QPoint(down(area.left(),origin.x()),down(area.top(),origin.y())),QPoint(down(area.right(),origin.x())+b-1,down(area.bottom(),origin.y())+b-1)).intersected(full);
- QImage blocks(grown.size(),base_.format());if(blocks.isNull())return;
- for(int y=0;y<grown.height();++y)std::memcpy(blocks.scanLine(y),base_.constScanLine(grown.top()+y)+qsizetype(grown.left())*qsizetype(sizeof(QRgb)),size_t(grown.width())*sizeof(QRgb));
- {QPainter painter(&blocks);painter.setCompositionMode(QPainter::CompositionMode_Source);for(const auto& other:state_.shapes)if(other.kind==Shape::Kind::Redact){const auto overlap=other.rect.intersected(grown);if(!overlap.isEmpty())painter.fillRect(overlap.translated(-grown.topLeft()),Qt::black);}}
- pixelateInPlace(blocks,blocks.rect(),origin-grown.topLeft(),b);
- // Sample the block raster onto the preview's pixels.
+ auto floorDiv=[](int a,int d){return a>=0?a/d:-((-a+d-1)/d);};
+ const int firstCol=floorDiv(area.left()-origin.x(),b),lastCol=floorDiv(area.right()-origin.x(),b);
+ const int firstRow=floorDiv(area.top()-origin.y(),b),lastRow=floorDiv(area.bottom()-origin.y(),b);
+ const QRect grown=QRect(QPoint(origin.x()+firstCol*b,origin.y()+firstRow*b),QPoint(origin.x()+(lastCol+1)*b-1,origin.y()+(lastRow+1)*b-1)).intersected(full);
+ if(grown.isEmpty())return;
  const double sx=double(target.width())/window.width(),sy=double(target.height())/window.height();
  const QRect mapped=QRectF((area.left()-window.left())*sx,(area.top()-window.top())*sy,area.width()*sx,area.height()*sy).toAlignedRect().intersected(target.rect());
+ if(mapped.isEmpty())return;
+
+ const int cols=lastCol-firstCol+1;
+ const int rows=lastRow-firstRow+1;
+ std::vector<int> txToCol(static_cast<size_t>(mapped.width()));
+ for(int tx=mapped.left();tx<=mapped.right();++tx){
+  const int ix=std::clamp(int(std::floor(window.left()+(tx+0.5)/sx)),area.left(),area.right());
+  txToCol[size_t(tx-mapped.left())]=floorDiv(ix-origin.x(),b)-firstCol;
+ }
+ std::vector<int> tyToRow(static_cast<size_t>(mapped.height()));
+ std::vector<uint8_t> rowNeeded(static_cast<size_t>(rows),0);
  for(int ty=mapped.top();ty<=mapped.bottom();++ty){
-  const int iy=std::clamp(int(std::floor(window.top()+(ty+0.5)/sy)),area.top(),area.bottom())-grown.top();
-  auto* out=reinterpret_cast<QRgb*>(target.scanLine(ty));const auto* in=reinterpret_cast<const QRgb*>(blocks.constScanLine(iy));
-  for(int tx=mapped.left();tx<=mapped.right();++tx)out[tx]=in[std::clamp(int(std::floor(window.left()+(tx+0.5)/sx)),area.left(),area.right())-grown.left()];
+  const int iy=std::clamp(int(std::floor(window.top()+(ty+0.5)/sy)),area.top(),area.bottom());
+  const int br=floorDiv(iy-origin.y(),b)-firstRow;
+  tyToRow[size_t(ty-mapped.top())]=br;
+  rowNeeded[size_t(br)]=1;
+ }
+
+ const bool layered=hasImageIn(grown);
+ QImage layeredSrc;
+ QList<QRect> redacts;
+ if(layered){
+  layeredSrc=sourcePixels(grown);
+  if(layeredSrc.isNull())return;
+ }else{
+  for(const auto& other:state_.shapes)if(other.kind==Shape::Kind::Redact){
+   const auto overlap=other.rect.intersected(grown);
+   if(!overlap.isEmpty())redacts.append(overlap);
+  }
+ }
+
+ std::vector<int> colLeft(static_cast<size_t>(cols)),colRight(static_cast<size_t>(cols));
+ for(int c=0;c<cols;++c){
+  colLeft[size_t(c)]=std::max(origin.x()+(firstCol+c)*b,grown.left());
+  colRight[size_t(c)]=std::min(origin.x()+(firstCol+c+1)*b-1,grown.right());
+ }
+ std::vector<qint64> sums(static_cast<size_t>(cols)*4);
+ std::vector<QRgb> rowColors(static_cast<size_t>(cols));
+ std::vector<QRgb> scratchRow;
+ if(!redacts.isEmpty())scratchRow.resize(size_t(grown.width()));
+
+ const int mappedLeft=mapped.left(),mappedWidth=mapped.width();
+ int tyCursor=mapped.top();
+ for(int br=0;br<rows;++br){
+  if(!rowNeeded[size_t(br)])continue;
+  const int top=std::max(origin.y()+(firstRow+br)*b,grown.top());
+  const int bottom=std::min(origin.y()+(firstRow+br+1)*b-1,grown.bottom());
+  const int rowCount=bottom-top+1;
+  std::fill(sums.begin(),sums.end(),0);
+  for(int y=top;y<=bottom;++y){
+   const QRgb* line=nullptr;
+   int lineOriginX=0;
+   if(layered){
+    line=reinterpret_cast<const QRgb*>(layeredSrc.constScanLine(y-grown.top()));
+    lineOriginX=grown.left();
+   }else{
+    bool rowRedacted=false;
+    for(const auto& r:std::as_const(redacts))if(y>=r.top()&&y<=r.bottom()){rowRedacted=true;break;}
+    if(!rowRedacted){
+     line=reinterpret_cast<const QRgb*>(base_.constScanLine(y));
+     lineOriginX=0;
+    }else{
+     const auto* srcLine=reinterpret_cast<const QRgb*>(base_.constScanLine(y))+grown.left();
+     std::memcpy(scratchRow.data(),srcLine,size_t(grown.width())*sizeof(QRgb));
+     for(const auto& r:std::as_const(redacts))if(y>=r.top()&&y<=r.bottom())
+      std::fill(scratchRow.data()+(r.left()-grown.left()),scratchRow.data()+(r.right()-grown.left()+1),qRgba(0,0,0,255));
+     line=scratchRow.data();
+     lineOriginX=grown.left();
+    }
+   }
+   for(int c=0;c<cols;++c){
+    const int left=colLeft[size_t(c)]-lineOriginX,right=colRight[size_t(c)]-lineOriginX;
+    qint64 sa=0,sr=0,sg=0,sb=0;
+    for(int x=left;x<=right;++x){
+     const auto p=line[x];
+     sa+=qAlpha(p);sr+=qRed(p);sg+=qGreen(p);sb+=qBlue(p);
+    }
+    const auto idx=size_t(c)*4;
+    sums[idx]+=sa;sums[idx+1]+=sr;sums[idx+2]+=sg;sums[idx+3]+=sb;
+   }
+  }
+  for(int c=0;c<cols;++c){
+   const qint64 count=qint64(colRight[size_t(c)]-colLeft[size_t(c)]+1)*rowCount;
+   const auto idx=size_t(c)*4;
+   rowColors[size_t(c)]=count>0?qRgba(int(sums[idx+1]/count),int(sums[idx+2]/count),int(sums[idx+3]/count),int(sums[idx]/count)):0;
+  }
+  while(tyCursor<=mapped.bottom()&&tyToRow[size_t(tyCursor-mapped.top())]==br){
+   auto* out=reinterpret_cast<QRgb*>(target.scanLine(tyCursor))+mappedLeft;
+   for(int dx=0;dx<mappedWidth;++dx)out[dx]=rowColors[size_t(txToCol[size_t(dx)])];
+   ++tyCursor;
+  }
  }
 }
 
@@ -292,7 +838,93 @@ void EditDocument::applyRedactions(QImage& image,const QRect& within) const {
  }
 }
 
-void EditDocument::paintAnnotation(QPainter& painter,const Shape& shape,const QPainterPath* frozenText){
+void EditDocument::paintLens(QPainter& painter,const Shape& shape) const {
+ const QRectF target(shape.rect);
+ if(target.isEmpty()||!shape.rect.intersects(crop()))return;
+ const auto zoom=std::clamp(shape.lens.zoom,Lens::minimumZoom,Lens::maximumZoom);
+ QRectF source(QPointF(),target.size()/zoom);
+ source.moveCenter(target.center());
+ QRect window=source.toAlignedRect().intersected(crop());
+ if(window.isEmpty())return;
+ // Trace the filters backwards. A block can reach another block width
+ // minus one pixel, and each of the three blur passes reads half a radius.
+ // Earlier filters must also cover the neighbours read by later ones.
+ for(auto it=state_.shapes.crbegin();it!=state_.shapes.crend();++it){
+  if(it->kind!=Shape::Kind::Blur||!it->rect.intersects(window))continue;
+  const int reach=it->pixelate?it->strength-1:3*std::max(1,it->strength/2);
+  window|=window.adjusted(-reach,-reach,reach,reach).intersected(it->rect).intersected(crop());
+ }
+ // Sanitize a fresh source at its native resolution on every paint. Neither
+ // a later redaction nor an undo can leave an older magnified tile behind.
+ auto sample=sourcePixels(window);
+ if(sample.isNull())return;
+ for(const auto& mark:state_.shapes)if(mark.kind==Shape::Kind::Blur&&mark.rect.intersects(window)){
+  const auto area=mark.rect.translated(-window.topLeft());
+  if(mark.pixelate)pixelateInPlace(sample,area,area.topLeft(),mark.strength);
+  else blurInPlace(sample,area,mark.strength);
+ }
+ QRegion visible(crop());
+ for(const auto& cover:redactionRects())visible-=cover;
+ QPainterPath rim;
+ if(shape.lens.round)rim.addEllipse(target);else rim.addRect(target);
+ painter.save();
+ painter.setClipRegion(visible,Qt::IntersectClip);
+ painter.setRenderHint(QPainter::Antialiasing,true);
+ painter.setBrush(Qt::NoBrush);
+ painter.setPen(QPen(QColor(0,0,0,55),8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+ painter.drawPath(rim.translated(0,2));
+ painter.save();
+ painter.setClipPath(rim,Qt::IntersectClip);
+ painter.setRenderHint(QPainter::SmoothPixmapTransform,true);
+ painter.drawImage(target,sample,source.translated(-window.topLeft()));
+ painter.restore();
+ painter.setPen(QPen(QColor(30,32,36),5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));painter.drawPath(rim);
+ painter.setPen(QPen(Qt::white,3,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));painter.drawPath(rim);
+ painter.restore();
+}
+
+void EditDocument::paintMark(QPainter& painter,const Shape& shape,const TextGraphic* frozenText) const {
+ if(shape.kind==Shape::Kind::Magnifier)return paintLens(painter,shape);
+ if(shape.kind!=Shape::Kind::Image){paintAnnotation(painter,shape,frozenText);return;}
+ // Redact covers inserted pixels as well as the capture, in either order.
+ if(!shape.image||shape.rect.isEmpty())return;
+ QRegion visible(shape.rect.intersected(imageRect())),hidden;
+ QImage pixels=*shape.image;
+ // Clipping destination writes alone lets bilinear sampling pick up hidden
+ // neighbours. Cover every source pixel touched, rounding out on both axes.
+ const auto range=[](int start,int length,int source,int target){
+  return std::pair{int(qint64(start)*source/target),int((qint64(start+length)*source+target-1)/target)};
+ };
+ for(const auto& cover:redactionRects()){
+  const QRect overlap=cover.intersected(shape.rect);
+  if(overlap.isEmpty())continue;
+  visible-=overlap;
+  if(visible.isEmpty())return;
+  const auto local=overlap.translated(-shape.rect.topLeft());
+  const auto [x,endX]=range(local.x(),local.width(),pixels.width(),shape.rect.width());
+  const auto [y,endY]=range(local.y(),local.height(),pixels.height(),shape.rect.height());
+  hidden+=QRect(x,y,endX-x,endY-y);
+ }
+ if(!hidden.isEmpty()){
+  // The canvas, snapping and the filter tiles often need the same masked
+  // picture. Reuse it only for identical source pixels and exact coverage.
+  if(maskedSource_.lock()==shape.image&&maskedArea_==hidden)pixels=maskedPixels_;
+  else{
+   QPainter mask(&pixels);
+   if(!mask.isActive())return;
+   for(const auto& rect:hidden)mask.fillRect(rect,Qt::black);
+   mask.end();
+   maskedSource_=shape.image;maskedArea_=hidden;maskedPixels_=pixels;
+  }
+ }
+ painter.save();
+ painter.setClipRegion(visible,Qt::IntersectClip);
+ painter.setRenderHint(QPainter::SmoothPixmapTransform);
+ painter.drawImage(shape.rect,pixels);
+ painter.restore();
+}
+
+void EditDocument::paintAnnotation(QPainter& painter,const Shape& shape,const TextGraphic* frozenText){
  painter.save();painter.setRenderHint(QPainter::Antialiasing,true);painter.setRenderHint(QPainter::TextAntialiasing,true);
  switch(shape.kind){
  case Shape::Kind::Rectangle:{
@@ -332,16 +964,33 @@ void EditDocument::paintAnnotation(QPainter& painter,const Shape& shape,const QP
   const double rim=std::max(1.5,disc.width()/16.0);
   const auto ink=stepInk(shape.color);
   painter.setPen(QPen(ink,rim));painter.setBrush(shape.color);painter.drawEllipse(disc.adjusted(rim/2,rim/2,-rim/2,-rim/2));
-  const auto path=frozenText?*frozenText:stepLabelPath(shape);
+  const auto path=frozenText?frozenText->outline:stepLabelPath(shape);
   painter.setPen(Qt::NoPen);painter.setBrush(ink);painter.drawPath(path);break;
  }
+ case Shape::Kind::Bubble:
  case Shape::Kind::Text:{
   if(shape.text.isEmpty())break;
-  const auto path=frozenText?*frozenText:textPath(shape);
-  painter.setPen(QPen(contrast(shape.color),std::max(2.0,shape.fontPixels/7.0),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));painter.setBrush(Qt::NoBrush);painter.drawPath(path);
-  painter.setPen(Qt::NoPen);painter.setBrush(shape.color);painter.drawPath(path);break;
+  if(shape.kind==Shape::Kind::Bubble){
+   painter.setBrush(shape.color);
+   painter.setPen(QPen(labelInk(shape),std::max(1.0,shape.fontPixels/20.0),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+   painter.drawPath(shape.bubblePath());
+  }
+  const auto owned=frozenText?TextGraphic{}:textGraphic(shape);
+  const auto& graphic=frozenText?*frozenText:owned;
+  if(!graphic.outline.isEmpty()){
+   if(shape.kind==Shape::Kind::Text){
+    painter.setPen(QPen(contrast(shape.color),textStrokeWidth(shape.fontPixels),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);painter.drawPath(graphic.outline);
+   }
+   painter.setPen(Qt::NoPen);painter.setBrush(labelInk(shape));painter.drawPath(graphic.outline);
+  }
+  if(!graphic.picture.isNull()){
+   painter.setRenderHint(QPainter::SmoothPixmapTransform,true);
+   painter.drawImage(graphic.pictureAt,graphic.picture);
+  }
+  break;
  }
- case Shape::Kind::Redact:case Shape::Kind::Blur:break;
+ case Shape::Kind::Magnifier:case Shape::Kind::Image:case Shape::Kind::Redact:case Shape::Kind::Blur:break;
  }
  painter.restore();
 }
@@ -352,21 +1001,53 @@ EditDocument EditDocument::snapshotForExport() const {
  // Qt's FreeType outlines can change after a canvas repaint, even with the
  // same font and draft. Reuse one set for every copy and Upload of that draft.
  const QFont defaultFont;
- if(textPathsGeneration_!=generation_||textPathsFont_!=defaultFont){
-  textPaths_.clear();textPathsGeneration_=generation_;textPathsFont_=defaultFont;
-  for(const auto& shape:state_.shapes){if(shape.kind==Shape::Kind::Text)textPaths_.insert(shape.id,textPath(shape));else if(shape.kind==Shape::Kind::Step)textPaths_.insert(shape.id,stepLabelPath(shape));}
+ if(textGraphicsGeneration_!=generation_||textGraphicsFont_!=defaultFont){
+  textGraphics_.clear();textGraphicsGeneration_=generation_;textGraphicsFont_=defaultFont;
+  for(const auto& shape:state_.shapes){if(shape.hasText())textGraphics_.insert(shape.id,textGraphic(shape));else if(shape.kind==Shape::Kind::Step)textGraphics_.insert(shape.id,{stepLabelPath(shape),{},{}});}
  }
- // A worker keeps the GUI's resolved outlines regardless of its default font.
- auto snapshot=*this;snapshot.textPathsFrozen_=true;return snapshot;
+ // A worker keeps the GUI's resolved outlines and emoji pictures regardless of its default font.
+ auto snapshot=*this;snapshot.textGraphicsFrozen_=true;return snapshot;
+}
+
+bool EditDocument::hasImageIn(const QRect& area) const {
+ return std::any_of(state_.shapes.cbegin(),state_.shapes.cend(),[&](const Shape& s){
+  return s.kind==Shape::Kind::Image&&area.intersects(s.rect);
+ });
+}
+
+QImage EditDocument::analysisSource() const {
+ return hasImageIn(imageRect())?sourcePixels(imageRect()):base_;
+}
+
+QRect EditDocument::snapHighlight(const QRect& requested) const {
+ const auto box=requested.intersected(imageRect());if(box.isEmpty())return requested;
+ const auto area=highlight::snapWindow(box,imageRect());
+ if(qint64(area.width())*area.height()>highlight::maximumSnapPixels)return requested;
+ auto masks=redactionRects();
+ if(!hasImageIn(area))return highlight::snapToText(base_,requested,masks);
+ // A drag asks on every pointer move. Compose only the strip searched for ink.
+ for(auto& mask:masks)mask.translate(-area.topLeft());
+ return highlight::snapToText(sourcePixels(area),requested.translated(-area.topLeft()),masks).translated(area.topLeft());
+}
+
+QImage EditDocument::sourcePixels(const QRect& area) const {
+ if(area.isEmpty()||!imageRect().contains(area))return {};
+ // Copy only the requested region. A fresh raster drops reader metadata.
+ QImage out(area.size(),base_.format());if(out.isNull())return {};
+ const auto rowBytes=size_t(area.width())*sizeof(QRgb);
+ for(int y=0;y<area.height();++y)std::memcpy(out.scanLine(y),base_.constScanLine(area.top()+y)+qsizetype(area.left())*qsizetype(sizeof(QRgb)),rowBytes);
+ applyRedactions(out,area);
+ if(hasImageIn(area)){
+  // paintMark masks each picture before scaling and clips covered destinations.
+  QPainter painter(&out);painter.translate(-area.topLeft());
+  for(const auto& layer:state_.shapes)if(layer.kind==Shape::Kind::Image&&area.intersects(layer.rect))paintMark(painter,layer);
+ }
+ return out;
 }
 
 QImage EditDocument::render() const {
  const auto crop=state_.crop;
- // A fresh raster carries no reader text, color space or source container data.
- QImage out(crop.size(),base_.format());if(out.isNull())return {};
- const auto rowBytes=size_t(crop.width())*sizeof(QRgb);
- for(int y=0;y<crop.height();++y)std::memcpy(out.scanLine(y),base_.constScanLine(crop.top()+y)+qsizetype(crop.left())*qsizetype(sizeof(QRgb)),rowBytes);
- applyRedactions(out,crop);
+ auto out=sourcePixels(crop);if(out.isNull())return {};
  // Highlights decide their colours on the redacted base, before blur, the
  // same pixels the canvas preview reads; they tint the blurred result.
  QList<std::pair<QRect,highlight::Plan>> highlights;
@@ -384,7 +1065,7 @@ QImage EditDocument::render() const {
  }
  {
   QPainter painter(&out);painter.translate(-crop.topLeft());
-  for(const auto& shape:state_.shapes)if(shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur){const auto path=textPaths_.constFind(shape.id);paintAnnotation(painter,shape,textPathsGeneration_==generation_&&(textPathsFrozen_||textPathsFont_==QFont())&&path!=textPaths_.cend()?&path.value():nullptr);}
+  for(const auto& shape:state_.shapes)if(shape.kind!=Shape::Kind::Image&&shape.kind!=Shape::Kind::Redact&&shape.kind!=Shape::Kind::Blur){const auto graphic=textGraphics_.constFind(shape.id);paintMark(painter,shape,textGraphicsGeneration_==generation_&&(textGraphicsFrozen_||textGraphicsFont_==QFont())&&graphic!=textGraphics_.cend()?&graphic.value():nullptr);}
  }
  if(out.hasAlphaChannel())for(int y=0;y<out.height();++y){auto* line=reinterpret_cast<QRgb*>(out.scanLine(y));for(int x=0;x<out.width();++x)if(qAlpha(line[x])==0)line[x]=0;}
  // #1893: the capture style goes around the finished result, last; the renderer clears hidden colours again.
@@ -418,13 +1099,8 @@ const QImage& EditDocument::stylePicture() const {
  return picture_;
 }
 QByteArray EditDocument::exportPng() const {
- QByteArray encoded;
- {
-  auto image=render();if(image.isNull())return {};
-  QBuffer buffer(&encoded);if(!buffer.open(QIODevice::WriteOnly))return {};
-  QImageWriter writer(&buffer,"png");if(!writer.write(image))return {};
- }
- return encoded;
+ auto image=render();if(image.isNull())return {};
+ return fastpng::encode(image,{.scrubTransparentRgb=true,.stripColorProfile=true,.stripTextMetadata=true});
 }
 
 int EditDocument::nextStepNumber() const {
@@ -452,7 +1128,8 @@ QRect EditDocument::highlightWindow(const Shape& shape) const {
 }
 
 void EditDocument::paintPreviewSource(QPainter& painter,const QRectF& target,const QRectF& source,
- const std::function<void(QPainter&,const QRectF&)>& backdrop,const QRect& samplingBounds) const {
+ const std::function<void(QPainter&,const QRectF&)>& backdrop,const QRect& samplingBounds,
+ const QImage* scaledBase) const {
  if(target.isEmpty()||source.isEmpty())return;
  const QRect bounds=samplingBounds.isEmpty()?base_.rect():samplingBounds.intersected(base_.rect());if(bounds.isEmpty())return;
  const QImage view(base_.constScanLine(bounds.top())+qsizetype(bounds.left())*sizeof(QRgb),bounds.width(),bounds.height(),base_.bytesPerLine(),base_.format());
@@ -462,8 +1139,31 @@ void EditDocument::paintPreviewSource(QPainter& painter,const QRectF& target,con
  // Share one source-to-target transform across the base and every patch.
  // Re-deriving a scale from each patch's rectangle changes fixed-point
  // sampling phase (especially at fractional zoom on a high-DPI backing store).
- painter.save();painter.setClipRect(target,Qt::IntersectClip);painter.setWorldTransform(logical,true);
- painter.drawImage(QPointF(0,0),view);painter.restore();
+ painter.save();painter.setClipRect(target,Qt::IntersectClip);
+ bool usedScaledBase=false;
+ if(scaledBase&&!scaledBase->isNull()&&painter.worldTransform().isIdentity()&&source==QRectF(bounds)){
+  const QTransform dt=painter.deviceTransform();
+  if(dt.type()<=QTransform::TxScale&&dt.m11()>0&&dt.m22()>0){
+   const QRectF devTarget=dt.mapRect(target);
+   const int devX0=int(std::floor(devTarget.left()));
+   const int devY0=int(std::floor(devTarget.top()));
+   const int devX1=int(std::ceil(devTarget.right()));
+   const int devY1=int(std::ceil(devTarget.bottom()));
+   if(scaledBase->width()==devX1-devX0&&scaledBase->height()==devY1-devY0&&
+      std::abs(scaledBase->devicePixelRatio()-1.0)<1e-6){
+    painter.setWorldTransform(QTransform(1.0/dt.m11(),0,0,1.0/dt.m22(),
+                                         (devX0-dt.dx())/dt.m11(),(devY0-dt.dy())/dt.m22()),false);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform,false);
+    painter.drawImage(QPointF(0,0),*scaledBase);
+    usedScaledBase=true;
+   }
+  }
+ }
+ if(!usedScaledBase){
+  painter.setWorldTransform(logical,true);
+  painter.drawImage(QPointF(0,0),view);
+ }
+ painter.restore();
  auto masks=redactionRects();if(masks.isEmpty())return;
  for(auto& mask:masks)mask.translate(-origin);
  const auto device=logical*painter.deviceTransform();const auto fromDevice=device.inverted();
@@ -521,6 +1221,10 @@ void EditDocument::paintPreviewSource(QPainter& painter,const QRectF& target,con
  painter.restore();
 }
 QImage EditDocument::previewSource(const QRect& area,const QSize& displaySize) const {
+ if(hasImageIn(area)){
+  const auto pixels=sourcePixels(area);
+  return pixels.scaled(displaySize,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+ }
  QImage image(displaySize,base_.format());if(image.isNull())return {};
  image.fill(Qt::transparent);QPainter painter(&image);painter.setRenderHint(QPainter::SmoothPixmapTransform);
  paintPreviewSource(painter,QRectF(image.rect()),QRectF(area),{},area);return image;
@@ -533,12 +1237,17 @@ QImage EditDocument::highlightPreview(const Shape& shape,double scale) const {
  // that holds the reach of every blur crossing its edge, so the blur sees the
  // same neighbours it sees in the export. Other highlights are not laid: the
  // export tints each from the pre-highlight pixels too, and the later one wins.
- const auto plan=highlight::plan(base_,area,redactionRects(),shape.color);
  const auto window=highlightWindow(shape);
+ const bool layered=hasImageIn(window);
+ auto pixels=layered?sourcePixels(window):QImage{};
+ if(layered&&pixels.isNull())return {};
+ const auto plan=layered?highlight::plan(pixels,area.translated(-window.topLeft()),{},shape.color)
+                        :highlight::plan(base_,area,redactionRects(),shape.color);
  constexpr double previewPixels=1.5e6;
  scale=std::min({1.0,scale,std::sqrt(previewPixels/(double(window.width())*window.height()))});
  const QSize target(std::max(1,int(std::lround(window.width()*scale))),std::max(1,int(std::lround(window.height()*scale))));
- auto preview=previewSource(window,target);
+ auto preview=layered?pixels.scaled(target,Qt::IgnoreAspectRatio,Qt::SmoothTransformation):previewSource(window,target);
+ pixels=QImage{};
  const double sx=double(target.width())/window.width(),sy=double(target.height())/window.height();
  auto mapped=[&](const QRect& rect){return QRectF((rect.left()-window.left())*sx,(rect.top()-window.top())*sy,rect.width()*sx,rect.height()*sy).toAlignedRect();};
  {

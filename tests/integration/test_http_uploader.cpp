@@ -3,7 +3,10 @@
 // the real operation and history services. Synthetic token and payloads only.
 #include "fixtures/U2Fixtures.h"
 #include "core/Shorteners.h"
+#include "app/SetupService.h"
 #include "app/ShortenerClient.h"
+#include "putgd/strings/resident.h"
+#include "fixtures/FixtureServer.h"
 #include "fixtures/HttpControl.h"
 #include "fixtures/ChildProcesses.h"
 #include "fixtures/Waits.h"
@@ -36,6 +39,11 @@ public:
         value.values.insert("token", token);
         rememberRead("shortener:test", shorteners::reference(definition), value);
     }
+    void save(const QString& id, const QJsonObject& reference, Credentials value, std::function<void(Error)> reply) override {
+        rememberRead(id, reference, std::move(value));
+        reply({});
+    }
+    void erase(const QString&, const QJsonObject&, std::function<void(Error)> reply) override { reply({}); }
 };
 
 class HttpFixture {
@@ -47,13 +55,13 @@ public:
     QString base;
     Destination destination;
     HttpFixture() : provider(credentials) {
-        process.start("python3", {HTTP_FIXTURE_PATH});
-        if (!process.waitForStarted() || !process.waitForReadyRead()) qFatal("fixture failed to start");
-        base = "http://127.0.0.1:" + QString::fromUtf8(process.readLine()).trimmed();
+        const auto port = test::startFixtureServer(process, {HTTP_FIXTURE_PATH});
+        if (port.isEmpty()) qFatal("fixture failed to start");
+        base = "http://127.0.0.1:" + QString::fromUtf8(port);
         destination = {"custom-http", "fixture-profile", "revision-one", settings("json"), {{"mode", "session"}, {"reference", QJsonValue::Null}}};
         store({{"headers/Authorization", "Bearer " + token}});
     }
-    ~HttpFixture() { process.terminate(); process.waitForFinished(); }
+    ~HttpFixture() { test::stopFixtureServer(process); }
     // A multipart upload to the reply style named, with the token in a secret header.
     QJsonObject settings(const QString& style) const {
         auto s = http::defaults();
@@ -126,10 +134,10 @@ public:
         const QUrl url(link);
         QTcpSocket socket;
         socket.connectToHost(url.host(), quint16(url.port()));
-        if (!socket.waitForConnected(5000)) return {0, {}};
+        if (!socket.waitForConnected(scaled(5000))) return {0, {}};
         socket.write("GET " + url.toEncoded(QUrl::RemoveScheme | QUrl::RemoveAuthority) + " HTTP/1.1\r\nHost: " + url.authority().toUtf8() + "\r\nConnection: close\r\n\r\n");
         QByteArray response;
-        while (socket.waitForReadyRead(3000)) response += socket.readAll();
+        while (socket.waitForReadyRead(scaled(3000))) response += socket.readAll();
         response += socket.readAll();
         const auto boundary = response.indexOf("\r\n\r\n");
         return {response.mid(9, 3).toInt(), boundary < 0 ? QByteArray() : response.mid(boundary + 4)};
@@ -847,19 +855,16 @@ private slots:
     // A reply that ends early is not a reply: whatever its first bytes look like, the
     // outcome is unknown and no link is recorded.
     void aReplyCutOffAfterItsStatusLineIsUnknown_data() {
-        QTest::addColumn<QString>("style");
         QTest::addColumn<QString>("cut");
-        QTest::newRow("json-length") << "json" << "length";
-        QTest::newRow("json-chunk") << "json" << "chunk";
+        QTest::newRow("json-length") << "length";
+        QTest::newRow("json-chunk") << "chunk";
     }
     void aReplyCutOffAfterItsStatusLineIsUnknown() {
-        QFETCH(QString, style);
         QFETCH(QString, cut);
         HttpFixture f;
         f.reset();
         auto destination = f.destination;
-        destination.settings = f.settings(style);
-        if (style == "header") destination.settings["responseUrl"] = "{header:Location}";
+        destination.settings = f.settings("json");
         f.rules({{{"call", "upload"}, {"store", true}, {"cut", cut}}});
         const auto result = f.upload(f.image(), destination);
         QVERIFY2(result.status == "unknown", qPrintable(result.status + " " + result.receipt.directUrl + " " + result.error.code));
@@ -939,6 +944,31 @@ private slots:
         QCOMPARE(result.error.code, QString("http_link_holds_secret"));
         QVERIFY2(result.error.message.contains("request body"), qPrintable(result.error.message));
         QCOMPARE(f.stored(), 1);
+    }
+    // A file whose own text holds {filename} or {input} arrives as it is: only the names
+    // written in the body text are placeholders (#4303). The file's name is kept as it is too.
+    void placeholdersInsideTheFileAreNotReplaced() {
+        HttpFixture f;
+        const QByteArray bytes = "cp {filename} {FileName} \"{input}\" <{INPUT}>\n";
+        const auto file = f.artifact("note {input}.txt", bytes, "text/plain", "text");
+        auto destination = f.destination;
+        destination.settings["body"] = "json";
+        destination.settings["data"] = "{\"name\":\"{filename}\",\"content\":\"{input}\",\"again\":\"{FILENAME}\"}";
+        QVERIFY2(!http::validateSettings(destination.settings), qPrintable(http::validateSettings(destination.settings).message));
+        f.reset();
+        auto uploaded = f.upload(file, destination);
+        QVERIFY2(uploaded.status == "uploaded", qPrintable(uploaded.error.code + ": " + uploaded.error.message));
+        const auto fields = f.events("upload")[0].toObject()["fields"].toObject();
+        QCOMPARE(fields["name"].toString(), file.name);
+        QCOMPARE(fields["again"].toString(), file.name);
+        QCOMPARE(f.fetch(uploaded.receipt.directUrl).second, bytes);
+        destination.settings["body"] = "xml";
+        destination.settings["data"] = "<note name=\"{filename}\">{input}</note>";
+        QVERIFY2(!http::validateSettings(destination.settings), qPrintable(http::validateSettings(destination.settings).message));
+        uploaded = f.upload(file, destination);
+        QVERIFY2(uploaded.status == "uploaded", qPrintable(uploaded.error.code + ": " + uploaded.error.message));
+        QCOMPARE(QString::fromUtf8(f.fetch(uploaded.receipt.directUrl).second),
+                 "<note name=\"" + file.name.toHtmlEscaped() + "\">" + QString::fromUtf8(bytes).toHtmlEscaped() + "</note>");
     }
     // A value echoed with a control character inside it must not come back together when
     // the message is made fit to show.
@@ -1357,6 +1387,97 @@ private slots:
         QVERIFY(ambiguous.unknown);
         QCOMPARE(ambiguous.error.code, QString("shortener_delete_unknown"));
     }
+    // #4386: short API tokens echoed in base64 or double percent-encoding are still rejected.
+    // #4499, #4501: a wrong key is called that, and a shortener saved exactly as it was tested doesn't read "Not tested".
+    void aTestedShortenerStaysTestedOnceItIsSaved() {
+        HttpFixture f;
+        f.reset();
+        SettingsService settings(f.directory.filePath("config.json"), [](auto, auto) { return Error{}; });
+        QVERIFY(settings.save(Settings::defaults(), {}));
+        ShortenerKeys keys;
+        SetupService setup(settings, keys, [](const QString&, const QJsonObject&, auto reply) { reply({}); });
+        const auto run = [&](const QString& kind, const QJsonObject& input, const QString& shortener = "test") {
+            QString id;
+            setup.start(kind, shortener, settings.revision(), input, [&](Error e, QJsonObject job) { if (!e) id = job["setupId"].toString(); });
+            QJsonObject job;
+            const bool ended = !id.isEmpty() && putgd::test::waitFor([&] { setup.inspect(id, [&](Error, QJsonObject now) { job = now; }); return job["state"] != "running"; });
+            return ended ? job : QJsonObject{};
+        };
+        const auto passes = [&](const QString& kind, const QJsonObject& input, const QString& shortener = "test") { return run(kind, input, shortener)["state"] == "completed"; };
+        const auto save = [&](const QJsonArray& all) {
+            auto doc = settings.document();
+            doc["shorteners"] = all;
+            return bool(settings.save(doc, settings.revision()));
+        };
+        const auto state = [&](const char* id = "test") { return setup.shortenerStatus()[id].toString(); };
+        QJsonObject def{{"service", "shlink"}, {"baseUrl", f.base}, {"id", "test"}, {"label", "Test"}};
+        const QJsonObject key{{"token", token}}, otherKey{{"token", "another-made-up-key"}};
+        const auto unsaved = [](const QJsonObject& definition, const QJsonObject& with) { auto input = with; input["definition"] = definition; return input; };
+
+        const auto wrong = run("testShortener", unsaved(def, otherKey));
+        QCOMPARE(wrong["state"].toString(), QString("failed"));
+        QCOMPARE(wrong["error"].toObject()["code"].toString(), QString("shortener_key_refused"));
+        QCOMPARE(wrong["error"].toObject()["message"].toString(), strings::resident::shorteners::key_refused());
+
+        QVERIFY(passes("testShortener", unsaved(def, key)));
+        // The name can change between Test and Save. It has no part in the test.
+        def["label"] = "Team";
+        QVERIFY(save({def}));
+        QCOMPARE(state(), QString("locked"));
+        QVERIFY(passes("storeShortenerKey", key));
+        QCOMPARE(state(), QString("passed"));
+
+        // Tests of what isn't saved leave it alone: another shortener's, and its own with another key.
+        const QJsonObject second{{"service", "shlink"}, {"baseUrl", f.base}, {"id", "second"}, {"label", "Second"}};
+        QVERIFY(passes("testShortener", unsaved(second, key), "second"));
+        QCOMPARE(state(), QString("passed"));
+        QCOMPARE(run("testShortener", unsaved(def, otherKey))["state"].toString(), QString("failed"));
+        QCOMPARE(state(), QString("passed"));
+        QVERIFY(passes("testShortener", unsaved(second, key), "second"));
+        QVERIFY(save({def, second}));
+        QVERIFY(passes("storeShortenerKey", key, "second"));
+        QCOMPARE(state("second"), QString("passed"));
+        QCOMPARE(state(), QString("passed"));
+
+        // Another key was never tested. A test before saving doesn't count until it is saved, and an older one doesn't
+        // come back once the saved shortener's own test failed.
+        QVERIFY(passes("storeShortenerKey", otherKey));
+        QCOMPARE(state(), QString("untested"));
+        QVERIFY(passes("testShortener", unsaved(def, key)));
+        QCOMPARE(state(), QString("untested"));
+        QCOMPARE(run("testShortener", {})["state"].toString(), QString("failed"));
+        QCOMPARE(state(), QString("failed"));
+        QVERIFY(passes("storeShortenerKey", key));
+        QCOMPARE(state(), QString("untested"));
+
+        // Nor was another address.
+        QVERIFY(passes("testShortener", unsaved(def, key)));
+        def["baseUrl"] = f.base + "/other";
+        QVERIFY(save({def, second}));
+        QVERIFY(passes("storeShortenerKey", key));
+        QCOMPARE(state(), QString("untested"));
+        QCOMPARE(state("second"), QString("passed"));
+    }
+    void shortenerRejectsEncodedShortApiTokens() {
+        HttpFixture f;
+        const QString shortToken = QStringLiteral("a1b2c3d4e5");
+        f.reset({{"token", shortToken}});
+        const QJsonObject def{{"service", "shlink"}, {"baseUrl", f.base}, {"id", "lab"}, {"label", "Lab"}};
+        const QString doubleEncoded = QStringLiteral("%25611b2c3d4e5");
+        const QString base64Encoded = QString::fromLatin1(shortToken.toUtf8().toBase64(QByteArray::Base64Encoding | QByteArray::OmitTrailingEquals));
+        f.rules({{{"call", "shorten"}, {"path", doubleEncoded}},
+                 {{"call", "shorten"}, {"path", base64Encoded}},
+                 {{"call", "shorten"}, {"path", "safe"}}});
+        for (int i = 0; i < 2; ++i) {
+            const auto echoed = shorteners::request(def, shortToken, "https://example.org/page", {});
+            QVERIFY(echoed.url.isEmpty());
+            QVERIFY(echoed.unknown);
+            QCOMPARE(echoed.error.code, QString("shortener_unknown"));
+        }
+        const auto clean = shorteners::request(def, shortToken, "https://example.org/page", {});
+        QVERIFY2(!clean.error, qPrintable(clean.error.message));
+        QCOMPARE(clean.url, f.base + "/safe");
+    }
     void shorteningPreservesTheReceiptAndNeverCopiesAnEchoedKey() {
         HttpFixture f;
         f.reset();
@@ -1451,6 +1572,72 @@ private slots:
         QCOMPARE(f.fetch(target.receipt.directUrl).first, 404);
         QCOMPARE(f.fetch(operation.items[1].receipt.directUrl).second, QByteArray("second"));
         QCOMPARE(f.stored(), 1);
+    }
+    // #4620: importing an .sxcu into the keychain notifies the caller so DestinationStatus records
+    // the keychain entry immediately (including when the write succeeded but read-back failed);
+    // session-mode imports do not.
+    void importRecordsKeychainEntryWhenStoredInKeychain() {
+        struct FakeKeychain final : CredentialStore {
+            void save(const QString&, const QJsonObject&, Credentials, std::function<void(Error)> reply) override { reply({}); }
+        };
+        QTemporaryDir dir;
+        FakeKeychain credentials;
+        ProviderRegistry registry;
+        registry.add("custom-http", std::make_shared<HttpUploaderProvider>(credentials));
+        const auto cfgPath = dir.filePath("config.json");
+        bool failReadback = false;
+        SettingsService settings(
+            cfgPath,
+            [&](auto id, auto value) { return registry.validate(id, value); },
+            nullptr,
+            {},
+            [&](auto id, auto value) -> Error {
+                if (failReadback) {
+                    QFile f(cfgPath);
+                    if (f.open(QIODevice::ReadOnly) && f.readAll().contains("host-readback-fail"))
+                        return {"readback_failed", "synthetic read-back failure", {}};
+                }
+                return registry.validate(id, value);
+            });
+        QVERIFY(settings.save(putgd::test::configuration(dir.path(), true), {}));
+        const auto path = dir.filePath("host.sxcu");
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            out.write(QJsonDocument(QJsonObject{
+                {"Version", "17.0.0"}, {"Name", "My Host"}, {"DestinationType", "ImageUploader"},
+                {"RequestMethod", "POST"}, {"RequestURL", "https://media.example.test/upload"},
+                {"Headers", QJsonObject{{"Authorization", "Bearer synthetic-token-value"}}},
+                {"Body", "MultipartFormData"}, {"FileFormName", "file"}, {"URL", "{json:url}"},
+            }).toJson());
+        }
+        QStringList recorded;
+        auto run = [&](const QString& mode, const QString& pid, Error* errOut = nullptr) {
+            bool done = false;
+            Error err;
+            http::importUploaderFile(
+                settings, credentials,
+                {{"path", path}, {"expectedRevision", settings.metadata()["observedRevision"].toString()}, {"credentialMode", mode}, {"profileId", pid}},
+                [&](Error e, QJsonObject) { err = e; done = true; },
+                http::importStoreDeadline,
+                [&](const QString& ref) { recorded.append(ref); });
+            QVERIFY(waitFor([&] { return done; }, 10000));
+            if (errOut) *errOut = err;
+            else QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+        };
+        run("session", "host-session");
+        QVERIFY(recorded.isEmpty());
+        run("keychain", "host-keychain");
+        QCOMPARE(recorded, QStringList{"putgd/http/host-keychain"});
+
+        // Partial read-back failure (saved.error && saved.written): config was written, so the
+        // keychain entry is still recorded and the error reports destinationWritten.
+        failReadback = true;
+        Error readbackErr;
+        run("keychain", "host-readback-fail", &readbackErr);
+        QCOMPARE(readbackErr.code, QStringLiteral("readback_failed"));
+        QVERIFY(readbackErr.details["destinationWritten"].toBool());
+        QCOMPARE(recorded, QStringList({"putgd/http/host-keychain", "putgd/http/host-readback-fail"}));
     }
 };
 QTEST_GUILESS_MAIN(HttpUploaderTest)

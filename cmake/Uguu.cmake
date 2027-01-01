@@ -9,7 +9,7 @@ target_link_libraries(putgd_uguu_rules PUBLIC putgd_build_options putgd_strings 
 add_library(putgd_uguu STATIC src/storage/uguu/UguuProvider.cpp)
 target_link_libraries(putgd_uguu PRIVATE putgd_provider_exchange PUBLIC putgd_uguu_rules putgd_core PRIVATE Qt6::Core)
 add_executable(putgd-uguu-worker src/storage/uguu/UguuWorkerMain.cpp)
-target_link_libraries(putgd-uguu-worker PRIVATE putgd_worker_stdio putgd_uguu_rules putgd_core putgd_build_identity Qt6::Network Threads::Threads)
+target_link_libraries(putgd-uguu-worker PRIVATE putgd_worker_http putgd_worker_stdio putgd_uguu_rules putgd_core putgd_build_identity Qt6::Network Threads::Threads)
 target_compile_definitions(putgd_uguu PRIVATE
   PUTGD_UGUU_BUILD_APP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
   PUTGD_UGUU_WORKER_PATH="$<TARGET_FILE:putgd-uguu-worker>")

@@ -18,8 +18,17 @@ DELAY_SECONDS = 15
 DEADLINE_SECONDS = 420
 TRANSFER_SECONDS = 300
 CHUNK_BYTES = 1 << 20
+DEFAULT_USER_AGENT = 'source-download/1'
 RETRYABLE_4XX = {408, 425, 429}
 TRANSIENT = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead, http.client.BadStatusLine)
+
+
+def _with_user_agent(request):
+    if isinstance(request, str):
+        return urllib.request.Request(request, headers={'User-Agent': DEFAULT_USER_AGENT})
+    if not request.has_header('User-agent'):
+        request.add_header('User-Agent', DEFAULT_USER_AGENT)
+    return request
 
 
 def _permanent(error):
@@ -51,6 +60,7 @@ def _copy(response, output, clock):
 
 def download(request, target, timeout, *, opener=urllib.request.urlopen, sleep=time.sleep, clock=time.monotonic):
     """Write the response body of a URL or Request to target, retrying transient failures."""
+    request = _with_user_agent(request)
     give_up = clock() + DEADLINE_SECONDS
     for attempt in range(1, ATTEMPTS + 1):
         try:

@@ -20,8 +20,11 @@ class Reuse(unittest.TestCase):
                     'path': '.github/workflows/ci.yml', 'repository': {'full_name': 'owner/repo'},
                     'head_repository': {'full_name': 'owner/repo'},
                     'html_url': 'https://github.com/owner/repo/actions/runs/123'}
-        names = ['contracts', 'linux (24.04)', 'linux (26.04)',
-                 'sanitizers (clang ASan/UBSan)', 'CI']
+        names = ['contracts', 'contracts (surface)', 'contracts (secrets, viewer)', 'CI', 'sanitizers (clang ASan/UBSan, core)',
+                 'sanitizers (clang ASan/UBSan, resident)',
+                 'sanitizers (clang ASan/UBSan, scroll-1)',
+                 *(f'linux ({release}, {part})' for release in ('24.04', '26.04')
+                   for part in ('build', '1', '2', '3', '4'))]
         self.jobs = {'total_count': len(names), 'jobs': [
             {'id': i, 'name': name, 'conclusion': 'success'} for i, name in enumerate(names, 1)]}
         self.paths = []
@@ -121,7 +124,9 @@ class Packages(unittest.TestCase):
         self.assertNotIn('status=', self.paths[0])
 
     def test_tests_and_every_package_job_must_have_succeeded(self):
-        self.assertIn('linux (24.04)', reuse_ci.SOURCE_JOBS)
+        self.assertIn('linux (24.04, build)', reuse_ci.SOURCE_JOBS)
+        self.assertIn('sanitizers (clang ASan/UBSan, resident)', reuse_ci.SOURCE_JOBS)
+        self.assertEqual(len(reuse_ci.SANITIZER_JOBS), 3)
         self.assertIn('packages / sbom', reuse_ci.PACKAGE_JOBS)
         original = copy.deepcopy(self.jobs)
         for index, job in enumerate(original['jobs']):
@@ -169,6 +174,49 @@ class Packages(unittest.TestCase):
         self.assertEqual(proof['runId'], 77)
         self.assertEqual(len(self.slept), 2)
 
+    def test_a_push_waiting_behind_another_push_is_waited_for(self):
+        # ci.yml runs one push to nightly at a time; the newest waits with the status "pending".
+        states = iter([('pending', None), ('queued', None), ('in_progress', None), ('completed', 'success')])
+        real = self.api
+        def api(path):
+            if '/workflows/' in path:
+                status, conclusion = next(states)
+                self.run.update(status=status, conclusion=conclusion)
+            return real(path)
+        self.api = api
+        proof, _ = self.find(wait=None)
+        self.assertEqual(proof['runId'], 77)
+        self.assertEqual(len(self.slept), 3)
+
+    def test_a_push_replaced_before_it_started_is_cancelled_not_failed(self):
+        self.run.update(status='completed', conclusion='cancelled')
+        self.jobs = {'total_count': 0, 'jobs': []}
+        proof, reason = self.find(wait=None)
+        self.assertIsNone(proof)
+        self.assertIn('cancelled', reason)
+        self.assertEqual(self.slept, [])
+
+    def test_nightly_follows_a_slow_push_to_its_verdict(self):
+        # On Dec 28 the exact push passed 37 minutes after nightly started.
+        real = self.api
+        def api(path):
+            if '/workflows/' in path and self.now >= 37 * 60:
+                self.run.update(status='completed', conclusion=outcome)
+            return real(path)
+        self.api = api
+        for outcome in ('success', 'cancelled', 'failure'):
+            with self.subTest(outcome=outcome):
+                self.now = 0
+                self.run.update(status='in_progress', conclusion=None)
+                proof, reason = self.find(wait=None)
+                self.assertLess(self.now, 37 * 60 + 16)
+                if outcome == 'success':
+                    self.assertEqual(proof['runId'], 77)
+                    self.assertEqual(set(proof['artifacts']), set(reuse_ci.PACKAGE_ARTIFACTS))
+                else:
+                    self.assertIsNone(proof)
+                    self.assertIn(outcome, reason)
+
     def test_a_run_cancelled_while_waited_for_or_still_running_at_the_deadline_means_a_rebuild(self):
         self.run.update(status='in_progress', conclusion=None)
         proof, reason = self.find(wait=600)
@@ -205,17 +253,23 @@ class Packages(unittest.TestCase):
         self.assertEqual(proof['event'], 'workflow_dispatch')
         self.assertIn('rehearsal', reason)
         self.assertIsNone(reuse_ci.rehearse_run('owner/repo', 'b' * 40, 77, api=self.api)[0])
+        self.jobs['jobs'] = [job for job in self.jobs['jobs'] if job['name'] != 'sanitizers (clang ASan/UBSan, resident)']
+        self.jobs['total_count'] -= 1
+        self.assertIsNone(reuse_ci.rehearse_run('owner/repo', self.commit, 77, api=self.api)[0])
 
     def test_job_and_artifact_names_match_the_workflows(self):
         root = Path(__file__).resolve().parents[2]
         package = (root / '.github/workflows/package.yml').read_text()
-        for name in reuse_ci.NATIVE:
-            self.assertIn('- name: ' + name + '\n', package)
-        for name in ('arch', 'arch-install', 'appimage', 'appimage-sources', 'appimage-pipewire', 'sbom'):
+        self.assertIn(json.dumps(list(reuse_ci.NATIVE), separators=(',', ':')), package)
+        for name in ('source-build', 'arch', 'arch-install', 'appimage', 'appimage-sources', 'appimage-pipewire', 'sbom'):
             self.assertIn('\n  ' + name + ':\n', package)
-        for name in ('release-appimage', 'appimage-sources', 'release-sbom'):
+        for name in ('release-source-build', 'release-appimage', 'appimage-sources', 'release-sbom'):
             self.assertIn('name: ' + name + '\n', package)
         self.assertIn('name: release-native-${{ matrix.name }}', package)
+        ci = (root / '.github/workflows/ci.yml').read_text()
+        for name in ('contracts (surface)', 'contracts (secrets, viewer)'):
+            self.assertIn(name, reuse_ci.SOURCE_JOBS)
+            self.assertIn('\n    name: ' + name + '\n', ci)
         sys.path.insert(0, str(root / 'tools/releases'))
         import collect
         self.assertEqual(tuple(name for name, _, _ in collect.NATIVE_TARGETS), (*reuse_ci.NATIVE, 'archlinux'))

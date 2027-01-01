@@ -39,6 +39,14 @@ with `recording.overlay {visible: false}` (CLI `recording.overlay`, MCP
 `recording.raise`, and stop with the recording hotkey, the tray,
 `putgd-cli` or MCP.
 
+No window manager gives the bar the keyboard, so it watches for **Esc** itself
+(`X11EscapeWatch`, as scrolling capture does), whatever window has the keyboard. It does so
+only while it is visible and either ready to start or asking whether to discard the
+recording. At Ready, Esc cancels. At the discard question it keeps the recording, like
+**Keep recording** or **Keep paused**. The window with the keyboard gets the key too. Esc
+that closes the open format list only closes it. At any other time, and while the bar is
+hidden, Esc does nothing to the bar (#3238).
+
 The bar can be dragged by its background (not its buttons). A bar placed
 outside the rectangle cannot be dragged into it; a handle can go anywhere on
 its monitor. After a drag the bar keeps its spot, anchored by its right edge,
@@ -101,7 +109,17 @@ remembered microphone toggle and the click-highlight preference
 ([Microphone and click highlights](microphone-and-clicks.md)). With one
 active, mode `open` (the tray and the rail) raises the bar or review window,
 and mode `toggle` (the hotkey) starts a `ready` session, stops a `recording`
-or `paused` one, and otherwise raises. The reply carries the step taken
+or `paused` one, and otherwise raises. A Wayland desktop may keep the review
+window behind the one in use. If none of the helper's windows has the focus one
+second after such a raise, the helper sends `reviewBehind` and the tray posts
+one notification, "Your recording is waiting for review.", with **Show**
+([#3156](https://github.com/putgd/put.gd-desktop/issues/3156)).
+**Show** raises the window again with the notification's activation token.
+The Qt tray posts none: put.gd uses it on X11 outside Cinnamon, where the window comes
+forward, and on Wayland desktops without an adapter. None is posted while
+notifications are off either.
+Another press replaces the notification. It closes when the window gets the focus
+or the recording leaves review. The reply carries the step taken
 (`prepare`, `start`, `stop`, `raise`) beside the command's own result. The MCP
 `perform_action` tool accepts `record` and the CLI passes `mode` through. An
 open image edit refuses the action with `editor_active`, as a recording refuses
@@ -131,10 +149,11 @@ design was agreed by a council in the
 
 ### Size and layout
 
-- **Opens at 1440×900**, bounded by the work area. The 1366×768 rule that every
-  other put.gd window follows is lifted for this window only.
+- **Opens at 1440×900**, or smaller to fit the screen, by the same rule as the other
+  put.gd windows ([responsive layout](../visual-language.md#responsive-layout)).
 - **Five full-width bands** fill the window (retiring the permanent 280 px right
-  sidebar, #2518):
+  sidebar, #2518;
+  [2026-12-10-review-window-workbench-qt6](https://github.com/putgd/put.gd-evidence/tree/60a6cef890ac5961bf2f08c68c399498e0092520/records/2026-12-10-review-window-workbench-qt6)):
   1. **Unified header & tools** (`Ui::WindowHeader(Density::Compact)` on CSD
      desktops, standalone tool row under `PUTGD_SYSTEM_DECORATIONS=1`):
      "Review recording", Select **V**, Cut **C**, Redact **X**, Blur **B**, Annotate, Undo,
@@ -164,6 +183,23 @@ design was agreed by a council in the
      **GIF** / **WebP** `FormatBox`, **Save a copy…**, destination selector,
      optional **Encrypt**, and primary **Upload**, switching cleanly to a
      flush-aligned two-row layout at compact or 150% text widths.
+- **In a small window the picture comes first** (#3336). A window is small when its tools, a
+  message, a 180 px picture and the whole timeline don't fit: under about 590 px high, or 630
+  with a two-row footer. A 1920×1080 screen at 225 % leaves apps about 829×432. The stage
+  keeps 180 px, or about a third of the window when that is less, and the timeline gives up
+  the room, whether or not a tool is armed, so nothing moves when one is:
+  - The timeline can shrink to 88 px: the ruler, a 30 px filmstrip (20 px zoomed
+    in) and one lane, which is the
+    selected cover's. The wheel and the scrollbar reach the others. The divider is
+    hidden, and a timeline made higher before waits until the window is large again.
+  - A placement prompt, frame error or short note too wide for the tool row takes the
+    inspector's row instead of a strip above the picture. A selected edit keeps its controls
+    there: the prompt and the hint about the arrows don't show then, and an error or a short
+    note takes the strip. The tool stays armed and Esc still leaves it.
+  - The rows of a two-row footer sit closer together. The 10 px below the buttons stay: on
+    Wayland the desktop's panel, which the app can't see, can lie over the window's last pixels.
+  - The warning for a selected blur keeps its own strip while no tool is armed. With a two-row
+    footer the picture is then about a fifth of the window.
 - **Title:** "Review recording". Duration, resolution, frame rate and
   codec stay in History details and `recording.inspect`; `Not uploaded` (with
   estimated or exact size) sits beside `Discard…` in the delivery footer.
@@ -216,20 +252,22 @@ preview never plays the audio.
 
 - A ruler in recording (source) time, captioned "recording time" at its right end
   (ruler labels under the caption are skipped; the skim flag has its own background,
-  so labels never blink under it); a filmstrip of about 72 px thumbnails; the trim
+  so labels never blink under it); a filmstrip of about 72 px thumbnails
+  (lower in a [small window](#size-and-layout)); the trim
   brackets in the accent colour with the part outside dimmed.
 - **Cuts** are hatched in place with a "Cut · n s" chip (a scissors glyph when the
   chip does not fit). **Covers** have their own expandable track under the filmstrip:
   covers pack greedily into as many lanes (`0..totalLanes-1`, each 20 px tall with
   subtle divider hairlines) as overlapping spans require, starting at two visible
-  lanes at the compact default height and growing dynamically as the user drags the
-  top divider upward. Named bars fill their lane (the selected cover in the accent
+  lanes at the compact default height (down to one in a [small window](#size-and-layout))
+  and growing dynamically as the user drags the top divider upward. Named bars fill their lane (the selected cover in the accent
   colour with grips, idle ones neutral, names elided), and `"No covers yet"` shows
   when empty. When more lanes exist than the current height fits, vertical scrolling
   (mouse wheel/trackpad over the lanes plus a right-margin scrollbar disjoint from
   cover edge grips) navigates every lane, and a non-evicting `"+n"` chip sits in
-  the bottom-right footer row alongside the zoom overview track (opening the Edits
-  list at the first off-screen cover) without ever evicting visible lane bars.
+  the bottom-right footer row alongside the zoom overview track, or in place of the ruler's "recording time" caption when the
+  timeline is too low for that row (opening the Edits
+  list at the first off-screen cover), without ever evicting visible lane bars.
   The selected cover's span is also tinted 20 % accent with a 3 px base line.
 - A **time selection** is a dashed, accent-outlined range. A time selection and a
   selected edit never exist together.
@@ -249,8 +287,7 @@ preview never plays the audio.
 The horizontal contextual inspector sits in Row 2 of the workbench deck directly
 above the timeline (swapping in-place to export progress + **Cancel** while an
 export runs), and the collapsible **Edits · N** list opens as a left pillar rail
-beside the viewer when toggled (`ReviewPanel::LayoutMode::Workbench`; the
-standalone `Sidebar` mode remains available for `test_review_panel`). Selecting
+beside the viewer when toggled (`ReviewPanel::LayoutMode::Workbench`). Selecting
 a row never shifts the timeline or moves a row under the pointer. The inspector
 follows the selection:
 
@@ -279,12 +316,11 @@ row switches to the short span form. Controls update in place:
 - After Restore or Remove by key (or Delete on a row), focus goes to the next surviving
   row and its focus ring shows; after a pointer click on the button, or when no row is left,
   it goes to the timeline. A cut or cover selected on the timeline, the picture or with
-  Alt+← and Alt+→ scrolls its row into view. Closing the folded overlay with a press
-  outside it also returns the keys to the timeline.
+  Alt+← and Alt+→ scrolls its row into view.
 - Hovering a cover's bar, its box on the picture or its row highlights the other
   two (a cut's bar and row likewise); nothing changes layout.
 - **Shows from**, **Until** (and a cut's **Starts** and **Ends**) commit on Enter and hand
-  the keys back to the timeline (the folded overlay when it is open). A time or strength
+  the keys back to the timeline. A time or strength
   typed but not yet committed is committed by anything that acts on the clip: a typed time
   is committed when you press **Upload** or **Save a copy…**, and if that change is refused
   before you release the button, nothing is uploaded or saved and a status line says so. A
@@ -330,11 +366,12 @@ parts, and painting uses the same geometry. In priority order it finds (1) the n
 edge grip within its zone (a trim bracket, a cut edge, a cover-bar edge, a time
 selection's edge), (2) the playhead's cap on the ruler, (3) a cut or cover-bar body,
 (4) the overview track, (5) empty ruler, empty strip or an empty cover lane. The "+n"
-chip owns its reserved space before any of these. The zones:
+chip owns its reserved space before any of these,
+except that in a low timeline the playhead's cap wins where it lies over the chip. The zones:
 
 | Target | Zone |
 | --- | --- |
-| Trim bracket | its 13 px body plus 8 px each side, from 3 px above the strip to 4 px below it, and both 16 px arms; never the ruler |
+| Trim bracket | its 13 px body plus 8 px each side, from 3 px above the strip to the middle of the gap above the lanes, and both 16 px arms; never the ruler |
 | Playhead | the cap, 24 px wide over the whole ruler height. On the strip a press seeks or selects, even on the playhead's line |
 | Time selection edge | 6 px each side, from 3 px above the strip to the middle of the gap above the lanes |
 | Cut or cover edge (item 20 px or wider) | 8 px inside the edge and 8 px outside it when the item is selected, without selecting first; an unselected cut's or cover's edge reaches only 4 px outside; shrunk toward the outside so the body keeps 8 px; overlapping zones split at the midpoint |
@@ -660,14 +697,19 @@ button or row takes Space and Enter as its own activation.
 
 ### Tool-row messages
 
-The tool row's free middle shows one message at a time; a lower one waits instead of being
+The tool row's free middle shows one message at a time (one too wide for it in a
+[small window](#size-and-layout) takes the inspector's row while no edit is selected); a lower one waits instead of being
 squeezed in, and nothing is truncated to an unreadable fragment at 1440 px. In order:
 
 1. **Placing a cover:** "Draw the redaction · 0:08.2 – 0:12.6" (or "· whole recording"), or
    "Draw the blur (text can be recovered) · …", with a **Cancel** button (Esc); "Loading the frame
    to draw on…" while the frame waits more than 100 ms.
 2. **A frame error** with **Retry preview**. While a placement waits for its frame the error
-   comes before the prompt, so the reason shows.
+   comes before the prompt, so the reason shows. A frame left on screen is dimmed and its time
+   named ("Still showing the frame from 0:06.0."); it can come from before or after the chosen
+   time. After a read failed, Retry preview and every later seek try the file again, so the
+   picture returns once the file can be read. If the clip couldn't be opened in the first place,
+   only Retry preview opens it again.
 3. **A short note,** for its time only: what an undo or redo changed ("Undid: Cut 0:13.0–0:19.5",
    "Redid: …", 1.5 s), the new speed ("Speed 2×", 1 s; J at 1× says "Paused"), the Delete note above (2 s), and
    "Arrows move the box · Esc for frames".
@@ -969,6 +1011,14 @@ The window never owns the edit. Its wire contract, between the helper and the re
   resident handles the request, whatever revision the window sent. A changed output (for an
   upload) or an animation over budget is also refused, and the window shows the resident's
   current edit again.
+- **`copyPathRequested`** (no fields) is Copy path in the review. The resident copies the path
+  of the last saved copy, so the link of this recording's Upload still replaces it (#4464),
+  even if Copy path is clicked after Upload during the video export. Only where the resident
+  can't write the clipboard at all does it send `copyPath` back, and the window copies the
+  path itself. put.gd notes what is on the clipboard when **Upload** or **Keep in archive** is
+  clicked, before the video export begins (#4598), so copies made during recording or review do
+  not block the link; only a copy made somewhere else after that click (another app, History,
+  or another put.gd action) keeps the link off the clipboard.
 
 Discard… and the window's Close button open the same confirmation; confirming, or Escape
 during selection, ends the operation as `cancelled`. Upload sends its request once the
@@ -978,17 +1028,24 @@ reports like any other upload (tray, history, `operation.inspect`), and the resi
 the helper down when the export has been handed over. Save a copy keeps the window open with
 the controls disabled and the status showing progress, so the user can still upload
 afterwards. A refused export after Upload reopens the window with the resident's reason, so
-the session never sits silently in `reviewing`. `operation.cancel` on the recording's
-operation (the Activity window's Cancel) ends the session the same way `recording.cancel`
-does, discarding the working clip.
+the session returns to `reviewing`.
+
+History's **Discard…** opens the recording bar's question during capture or pause.
+In Review it opens the review window's confirmation. The same request through
+`putgd-cli operation.cancel` or MCP's `cancel_operation` replies with
+`confirmationRequired: true` and `cancellationRequested: false`. To explicitly discard
+from a script, use `recording.cancel` or MCP's `control_recording` with `cancel`.
+Once Upload starts, **Cancel this upload** cancels it.
 
 Choosing GIF or WebP is a format choice, not a pixel count: when the output would
 exceed `limits.recordingAnimationEdge`, the resident sets `maxEdge` to the limit at
 prepare and whenever the format changes, and pushes the result to the review. The
 duration limit counts **kept** time (the trim minus the cuts), so a cut can bring a
 long clip under it; when the kept time is still over, the status line says so ("GIF is
-limited to 60 s: trim the clip") using the limits the resident sends with every
-`setEdit`.
+limited to 60 s and the clip is 1:12.0. …") with **Keep the first 60 s**. The resident sends
+the limits with the review's options at `prepare`, so an unedited clip is warned about too,
+and with every `setEdit`. The warning comes before the line of an earlier saved copy, which
+returns once the warning is settled; the line of a copy that is still current comes first.
 
 ### Tray feedback
 
@@ -1004,18 +1061,20 @@ stages take over: the green fill climbing with the transferred fraction, then
 Complete (green with the check badge) and idle. A failed export goes back to
 review, which shows the error (`lastExport`), with no tray badge. A failure after
 the clip has entered the upload pipeline shows the error badge as for any operation. No automated test has walked this chain since the second
-round of [removed tests](../../testing/removed-tests.md#second-round).
+round of [removed tests](https://github.com/putgd/test-harness/blob/trunk/docs/testing/removed-tests.md#second-round).
 
 ### Helper events
 
 | Event | Meaning |
 | --- | --- |
-| `progress {durationUs, bytes, paused, encoder, audioEncoder, audioSources, recordingMicrophone, microphoneLost?, frameRate, frameRateReduced?, framesDelivered, framesCaptured}` / `{exportFraction}` | retained time and file size while recording (once a second); export progress (at most ten a second, so a fast GPU export stays inside the control channel's frame rate) |
+| `progress {durationUs, bytes, paused, encoder, converter, audioEncoder, audioSources, recordingMicrophone, microphoneLost?, frameRate, frameRateReduced?, framesDelivered, framesCaptured}` / `{exportFraction}` | retained time and file size while recording (once a second); export progress (at most ten a second, so a fast GPU export stays inside the control channel's frame rate) |
 | `selecting {selector: x11\|kde-layer-shell}` | the helper's region selector is open; `recording.select` can complete it |
 | `started`, `paused`, `resumed` | the bar's Record / Pause / Resume |
-| `stopped {durationUs, canvas, reason: user\|budget}` | the clip is finalized and under review; after `budget` the resident sends the helper `notice {text}`, which the review window shows as its banner |
+| `stopped {durationUs, canvas, reason: user\|budget\|target_closed\|source_lost\|error, stopDetails?}` | the clip is under review, with its index unless the file itself failed or closing it took too long; after `budget`, `error`, a display that went away and a window stream that was lost, the resident sends the helper `notice {text}`, which the review window shows as its banner |
 | `cancelled` | Cancel on the bar, Discard in the review, the window closed |
+| `reviewBehind {behind}` | the review window was asked for with the record action (tray, dashboard, shortcut, CLI or MCP) and has no focus after a second (`true`), or has it since (`false`) |
 | `configChanged {config, microphoneRequested?, seq?}` | format/codec/audio changed on the bar (ready) or in review (where `seq` numbers the change; the resident echoes the last one it applied and the window ignores older config); `microphoneRequested` is the Microphone toggle as the user left it, which the resident remembers |
 | `edit {revision, commands, proposal}` | a review-window proposal at the revision it displayed, numbered by `proposal` |
 | `uploadRequested {revision, config}`, `saveCopyRequested {path, revision}`, `retryExportRequested` | the review's Upload (with the output it shows) / Save copy / Try again |
-| `failed {error}` | the pipeline or helper failed; the operation ends `failed` without an upload |
+| `copyPathRequested` | Copy path in the review |
+| `failed {error}` | the pipeline or helper failed and left no clip that can be reviewed; the operation ends `failed` without an upload, and [anything that was recorded is kept](session-contract.md#kept-recordings) |

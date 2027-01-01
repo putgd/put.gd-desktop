@@ -3,8 +3,7 @@
 // SettingsWindow.cpp; the panel itself is DavDestinationPanel.
 #include "SettingsWindow.h"
 #include "DavDestinationPanel.h"
-#include "Ui.h"
-#include "platform/HostOpen.h"
+#include "ui/OpenLink.h"
 #include "storage/dav/DavCommon.h"
 #include <QApplication>
 #include <QCheckBox>
@@ -22,7 +21,7 @@ namespace putgd {
 // meanwhile) is taken up as it stands: waiting, with Open browser again and Cancel, and no browser
 // opened by itself.
 void SettingsWindow::davSignInEvent(const QString& setupId, const QUrl& url) {
-    if (!dav_ || dav_->provider() != dav::nextcloudId) return;
+    if (!destinationsBuilt_ || !dav_ || dav_->provider() != dav::nextcloudId) return;
     QJsonObject job;
     for (const auto& value : std::as_const(setupJobs_)) if (value.toObject()["setupId"] == setupId) job = value.toObject();
     if (job["kind"] != "connectAccount" || job["profileId"] != profileId_->text()) return;
@@ -40,41 +39,25 @@ void SettingsWindow::davSignInEvent(const QString& setupId, const QUrl& url) {
     emit viewStateChanged();
 }
 void SettingsWindow::revokeBeforeRemoving(const QString& profileId) {
-    // The removal goes on whatever the answer, for the destination confirmed in the dialog; a
-    // revocation the server didn't confirm is said.
-    const auto proceed = [guard = QPointer<SettingsWindow>(this), profileId](bool confirmed) {
+    // The removal goes on whatever the answer, unless a locked keychain kept the login, for the
+    // destination confirmed in the dialog; a revocation the server didn't confirm is said.
+    const auto proceed = [guard = QPointer<SettingsWindow>(this), profileId, keychain = selectedLoginInKeychain()](bool confirmed, const QJsonObject& job) {
         if (!guard) return;
         const int index = guard->profile_->findData(profileId);
         if (index < 0) return;
         if (guard->profile_->currentIndex() != index) guard->profile_->setCurrentIndex(index);
-        if (guard->profileId_->text() != profileId) return;
+        if (guard->profileId_->text() != profileId || guard->removalWaitsForKeychain(job)) return;
         guard->davRemoving_ = profileId;
         if (auto* remove = guard->findControl<QPushButton*>("removeDestination")) remove->click();
-        if (!confirmed) guard->setupFeedback(putgd::strings::settings::settings_dav::couldnt_confirm_that_nextcloud_revoked());
+        if (!confirmed) guard->sayOnceRemoved(profileId, withLoginLeft(putgd::strings::settings::settings_dav::couldnt_confirm_that_nextcloud_revoked(), keychain, job));
     };
     setupFeedback(putgd::strings::settings::settings_dav::signing_out_of_nextcloud());
     settings_.request("setup.signOut", {{"profileId", profileId}, {"expectedRevision", settings_.revision()}}, this, [this, proceed](Error e, QJsonObject data) {
-        if (e) { proceed(false); return; }
-        const auto id = data["setupId"].toString();
-        // One inspection in flight at a time; the timer goes with this window.
-        QPointer<QTimer> timer = new QTimer(this);
-        auto polls = std::make_shared<int>(0);
-        auto inFlight = std::make_shared<bool>(false);
-        connect(timer, &QTimer::timeout, this, [this, timer, id, polls, inFlight, proceed] {
-            if (*inFlight || !timer) return;
-            if (++*polls > 400) { timer->stop(); timer->deleteLater(); proceed(false); return; }
-            *inFlight = true;
-            settings_.request("setup.inspect", {{"id", id}}, this, [timer, inFlight, proceed](Error e, QJsonObject job) {
-                *inFlight = false;
-                if (!timer || !timer->isActive()) return;
-                if (!e && job["state"] == "running") return;
-                timer->stop();
-                timer->deleteLater();
-                // Confirmed only when the server said so: revoked false, with a reason or without, isn't.
-                proceed(!e && job["state"] == "completed" && job["result"].toObject()["revoked"].toBool());
-            });
+        if (e) { proceed(false, {}); return; }
+        pollSignOut(data["setupId"].toString(), [proceed](bool ok, const QJsonObject& job) {
+            // Only an explicit confirmation from the server counts.
+            proceed(ok && job["state"] == "completed" && job["result"].toObject()["revoked"].toBool(), job);
         });
-        timer->start(300);
     });
 }
 void SettingsWindow::openDavBrowser() {
@@ -83,7 +66,7 @@ void SettingsWindow::openDavBrowser() {
     const auto settings = dav_->settings();
     if (!dav::loginPageAllowed(dav_->signInUrl(), settings["server"].toString(), settings["allowInsecureHttp"].toBool())) return;
     const auto id = davSignInSetup_;
-    host::openLink(dav_->signInUrl(), [guard = QPointer<SettingsWindow>(this), id](const QJsonObject& result) {
+    Ui::openLink(dav_->signInUrl(), [guard = QPointer<SettingsWindow>(this), id](const QJsonObject& result) {
         if (!guard || guard->davSignInSetup_ != id || guard->dav_->signIn() == DavDestinationPanel::SignIn::Idle) return;
         guard->dav_->setSignIn(result["opened"].toBool() ? DavDestinationPanel::SignIn::Waiting : DavDestinationPanel::SignIn::BrowserFailed);
         emit guard->viewStateChanged();
@@ -107,7 +90,7 @@ bool SettingsWindow::davSetupFinished(const QJsonObject& job, const QJsonObject&
     for (int i = 0; i < profiles.size(); ++i) if (profiles[i].toObject()["id"] == profileId) index = i;
     const auto provider = index >= 0 ? profiles[index].toObject()["provider"].toString() : QString();
     if (!dav::isDav(provider)) return false;
-    const bool shown = profileId == profileId_->text() && dav_->provider() == provider;
+    const bool shown = destinationsBuilt_ && dav_ && profileId == profileId_->text() && dav_->provider() == provider;
     const auto result = data["result"].toObject();
     // The account name Settings shows as "Signed in as …": saved with the destination, never a credential.
     const auto applyAccount = [&](const QString& name) -> bool {
@@ -155,7 +138,11 @@ bool SettingsWindow::davSetupFinished(const QJsonObject& job, const QJsonObject&
         return true;
     }
     if (kind == "signOut") {
-        if (error) { status(error); return true; }
+        if (error) {
+            refreshCredentialHint();     // the login isn't loaded any more, so Unlock has to show
+            status(error);
+            return true;
+        }
         applyAccount({});
         refreshCredentialHint();
         const auto revokeError = result["revokeError"].toObject();
@@ -167,7 +154,8 @@ bool SettingsWindow::davSetupFinished(const QJsonObject& job, const QJsonObject&
     if (kind == "createFolder") {
         if (error) { status(error); return true; }
         if (shown) dav_->setFolderMissing(false);
-        setupFeedback(result["created"].toBool() ? putgd::strings::settings::settings_dav::folder_created_test_again_to() : putgd::strings::settings::settings_dav::the_folder_already_exists(), true);
+        if (result["created"].toBool()) askForTest(putgd::strings::settings::settings_dav::folder_created_test_again_to(), shown);
+        else setupFeedback(putgd::strings::settings::settings_dav::the_folder_already_exists(), true);
         return true;
     }
     if (kind == "storeCredentials" && !error && provider == dav::nextcloudId && shown) {
@@ -193,6 +181,7 @@ void SettingsWindow::davCommand(const QJsonObject& params, std::function<void(Er
     const auto usable = [&shown](QWidget* widget) { return shown(widget) && widget->isEnabled(); };
     const Error unavailable{"control_unavailable", putgd::strings::settings::destination::control_unavailable(), {}};
     if (!destinationPage_ || !destinationPage_->isVisible()) { reply({"ui_view_closed", putgd::strings::settings::destination::open_first(), {}}, {}); return; }
+    ensureDestinations();
     if (QApplication::activeModalWidget()) { reply(unavailable, {}); return; }
     if (action == "add") {
         const auto provider = params["provider"].toString();
@@ -214,6 +203,7 @@ void SettingsWindow::davCommand(const QJsonObject& params, std::function<void(Er
         reply({"dav_not_selected", putgd::strings::settings::settings_dav::select_a_nextcloud_webdav_destination(), {}}, {});
         return;
     }
+    ensureDavPanel();
     const auto press = [&](const char* name) -> bool {
         auto* button = findControl<QPushButton*>(name);
         if (!usable(button)) return false;

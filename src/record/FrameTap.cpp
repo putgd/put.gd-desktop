@@ -1,6 +1,7 @@
 #include "FrameTap.h"
 #include "DebugLog.h"
 #include "ImageCopySource.h"
+#include "PipeWireSource.h"
 #include "SourceDescription.h"
 #include <chrono>
 #include <cstdio>
@@ -43,8 +44,13 @@ bool threadTimes(double& cpuMs, double& waitedMs) {
 QString FrameTap::describe(const Source& source) {
     QString description;
     if (source.imageCopy) description = imageCopySourceDescription(source.imageCopy->caps());
-    else if (source.pipewireNode) description = pipewireSourceDescription(QStringLiteral("pipewiresrc"), source.pipewireNode, source.pipewireFd, true);
-    else description = x11SourceDescription(source.x11Rect, 0, source.fps, false);
+    else if (source.pipewireNode) {
+        // #3655: skip GstBaseSrc's live clock sync on PipeWire streams so a
+        // stale first-frame presentation timestamp (KWin 6.3.6 on an idle
+        // screen) never sleeps the source thread on later fresh frames.
+        const QString element = noSyncPipeWireSource();
+        description = pipewireSourceDescription(element.isEmpty() ? QStringLiteral("pipewiresrc") : element, source.pipewireNode, source.pipewireFd, element.isEmpty());
+    } else description = x11SourceDescription(source.x11Rect, 0, source.fps, false);
     // The newest frames only: a slow loop never makes the source wait.
     description += QStringLiteral(" ! queue name=cq leaky=downstream max-size-buffers=2 max-size-bytes=0 max-size-time=0");
     if (source.crop.isValid() && !source.streamSize.isEmpty()) description += cropDescription(source.streamSize, source.crop);
@@ -69,8 +75,6 @@ Error FrameTap::start(const Source& source) {
     source_ = source;
     lost_.store(false);
     frames_.store(0);
-    width_.store(0);
-    height_.store(0);
     {
         std::lock_guard lock(mailbox_);
         arrivedCount_ = givenCount_ = 0;
@@ -81,13 +85,13 @@ Error FrameTap::start(const Source& source) {
         fallback_.clear();
     }
     if (sink_) g_signal_connect(sink_, "new-sample", G_CALLBACK(&FrameTap::arrived), this);
-    if (source.x11Rect.isValid() && !source.imageCopy && !source.pipewireNode)
-        if (GstElement* grab = gst_bin_get_by_name(GST_BIN(pipeline), "src")) {
-            if (GstPad* pad = gst_element_get_static_pad(grab, "src")) {
-                gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &FrameTap::grabbed, this, nullptr);
+    if (!source.imageCopy && (source.pipewireNode || source.x11Rect.isValid()))
+        if (GstElement* element = gst_bin_get_by_name(GST_BIN(pipeline), "src")) {
+            if (GstPad* pad = gst_element_get_static_pad(element, "src")) {
+                gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, source.pipewireNode ? &FrameTap::skipEmpty : &FrameTap::grabbed, this, nullptr);
                 gst_object_unref(pad);
             }
-            gst_object_unref(grab);
+            gst_object_unref(element);
         }
     { std::lock_guard lock(mutex_); reason_.clear(); }
     if (source.imageCopy) {
@@ -215,6 +219,15 @@ void FrameTap::take(GstSample* sample) {
     const int width = GST_VIDEO_FRAME_WIDTH(&frame), height = GST_VIDEO_FRAME_HEIGHT(&frame);
     const auto* data = static_cast<const uint8_t*>(GST_VIDEO_FRAME_PLANE_DATA(&frame, 0));
     const int stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
+    if (source_.crop.isValid() && (width != source_.crop.width() || height != source_.crop.height())) {
+        gst_video_frame_unmap(&frame);
+        debugLog(QStringLiteral("scroll tap: cropped frame %1x%2 did not match expected %3x%4")
+                     .arg(width).arg(height).arg(source_.crop.width()).arg(source_.crop.height()));
+        { std::lock_guard lock(mutex_); if (reason_.isEmpty()) reason_ = putgd::strings::record::frame_tap::the_stream_ended(); }
+        { std::lock_guard lock(mailbox_); lost_.store(true); }
+        fresh_.notify_all();
+        return;
+    }
     bool published = false;
     if (width > 0 && height > 0 && data && stride >= width * 4) {
         const size_t row = size_t(width) * 4;
@@ -255,7 +268,8 @@ void FrameTap::take(GstSample* sample) {
 std::optional<RunFrame> FrameTap::nextFrame(int timeoutMs) {
     if (!pipeline_ || !sink_) return std::nullopt;
     std::unique_lock lock(mailbox_);
-    if (!fresh_.wait_for(lock, std::chrono::milliseconds(std::max(0, timeoutMs)), [this] { return arrivedCount_ != givenCount_; })) {
+    if (!fresh_.wait_for(lock, std::chrono::milliseconds(std::max(0, timeoutMs)), [this] { return arrivedCount_ != givenCount_ || lost_.load(); }) ||
+        arrivedCount_ == givenCount_) {
         lock.unlock();
         noteBus();
         return std::nullopt;
@@ -270,8 +284,6 @@ std::optional<RunFrame> FrameTap::nextFrame(int timeoutMs) {
     const int width = latestWidth_, height = latestHeight_;
     const int64_t at = latestAt_;
     lock.unlock();
-    width_.store(width);
-    height_.store(height);
     frames_.fetch_add(1);
     // frame_ is the loop's until its next call: a restart writes only the mailbox.
     if (pace != FramePace::Verdict::Keep && source_.fallbackFps > 0 && source_.fps > source_.fallbackFps) fallBack(pace);
@@ -412,6 +424,13 @@ GstPadProbeReturn FrameTap::grabbed(GstPad*, GstPadProbeInfo*, gpointer self) {
     auto* tap = static_cast<FrameTap*>(self);
     tap->noteThread(tap->grab_);
     return GST_PAD_PROBE_OK;
+}
+
+// Before the queue, where such a buffer could push out a real frame (#2922).
+GstPadProbeReturn FrameTap::skipEmpty(GstPad*, GstPadProbeInfo* info, gpointer) {
+    if (!GST_BUFFER_FLAG_IS_SET(GST_PAD_PROBE_INFO_BUFFER(info), GST_BUFFER_FLAG_CORRUPTED)) return GST_PAD_PROBE_OK;
+    debugLog(QStringLiteral("scroll tap: skipped a buffer marked as having no picture"));
+    return GST_PAD_PROBE_DROP;
 }
 
 FrameTap::Rate FrameTap::rate() const {

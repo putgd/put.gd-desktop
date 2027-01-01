@@ -2,7 +2,6 @@
 #include "core/StringsList.h"
 #include "HighlightFilter.h"
 #include <QFont>
-#include <QFontMetrics>
 #include <QRegularExpression>
 #include <cmath>
 #include "putgd/strings/editor.h"
@@ -11,8 +10,8 @@ namespace putgd::editor::Commands {
 namespace {
 const QHash<QString,Shape::Kind>& kinds(){
  static const QHash<QString,Shape::Kind> values{{"redact",Shape::Kind::Redact},{"blur",Shape::Kind::Blur},{"arrow",Shape::Kind::Arrow},
-  {"rectangle",Shape::Kind::Rectangle},{"text",Shape::Kind::Text},{"highlight",Shape::Kind::Highlight},
-  {"step",Shape::Kind::Step},{"pen",Shape::Kind::Pen},{"ellipse",Shape::Kind::Ellipse},{"line",Shape::Kind::Line}};
+  {"rectangle",Shape::Kind::Rectangle},{"text",Shape::Kind::Text},{"bubble",Shape::Kind::Bubble},{"magnifier",Shape::Kind::Magnifier},{"highlight",Shape::Kind::Highlight},
+  {"step",Shape::Kind::Step},{"pen",Shape::Kind::Pen},{"ellipse",Shape::Kind::Ellipse},{"line",Shape::Kind::Line},{"image",Shape::Kind::Image}};
  return values;
 }
 bool integer(const QJsonValue& value,qint64 minimum,qint64 maximum,int& out){
@@ -34,25 +33,33 @@ bool pointFrom(const QJsonValue& value,QPoint& out){
  out=QPoint(x,y);return true;
 }
 bool only(const QJsonObject& object,const QStringList& allowed){for(auto it=object.begin();it!=object.end();++it)if(!allowed.contains(it.key()))return false;return true;}
-QRect textBox(const QPoint& at,const QString& text,const QString& family,int pixels){
- const QFontMetrics metrics(textFont(family,pixels));
- return QRect(at,QSize(metrics.horizontalAdvance(text)+1,metrics.height()));
-}
 struct Failure{QString code,message;};
 // Fields absent from `object` keep the values already in `shape`.
 bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bool creating,Failure& failure){
  const auto image=doc.imageRect();
  auto bad=[&](const QString& message){failure={"edit_command_invalid",message};return false;};
- if(!only(object,{"kind","rect","from","to","at","color","width","strength","style","fontPixels","font","text","snap","number","size","points"}))return bad(putgd::strings::editor::editor_commands::shape_has_unsupported_fields());
+ if(!only(object,{"kind","rect","from","to","at","tail","color","width","strength","style","zoom","fontPixels","font","text","snap","number","size","points"}))return bad(putgd::strings::editor::editor_commands::shape_has_unsupported_fields());
  if(creating){
   if(!kinds().contains(object["kind"].toString()))return bad(putgd::strings::editor::editor_commands::shape_kind_must_be_redact());
   shape.kind=kinds().value(object["kind"].toString());
+  if(shape.kind==Shape::Kind::Image)return bad(strings::editor::layer::usage());
   if(shape.kind==Shape::Kind::Redact)shape.color=Qt::black;
   if(shape.kind==Shape::Kind::Highlight)shape.color=QColor(250,204,21);
   if(shape.kind==Shape::Kind::Step){shape.number=doc.nextStepNumber();shape.rect=QRect(0,0,defaultStepPixels,defaultStepPixels);}
  }else if(object.contains("kind")&&kinds().value(object["kind"].toString(),Shape::Kind(-1))!=shape.kind)return bad(putgd::strings::editor::editor_commands::an_existing_shape_cannot_change());
  using Kind=Shape::Kind;
- const bool twoPoint=shape.twoPoint(),text=shape.kind==Kind::Text,step=shape.kind==Kind::Step,pen=shape.kind==Kind::Pen;
+ if(shape.kind==Kind::Magnifier){
+  if(!only(object,{"kind","rect","zoom","style"}))return bad(strings::editor::editor_commands::shape_has_unsupported_fields());
+  if(object.contains("zoom")&&!integer(object["zoom"],Lens::minimumZoom,Lens::maximumZoom,shape.lens.zoom))
+   return bad(strings::editor::lens::invalid_zoom());
+  if(object.contains("style")){
+   if(object["style"]!="round"&&object["style"]!="rectangle")return bad(strings::editor::lens::invalid_style());
+   shape.lens.round=object["style"]=="round";
+  }
+ }else if(object.contains("zoom"))return bad(strings::editor::lens::invalid_zoom());
+ if(shape.kind==Kind::Image&&!only(object,{"kind","rect"}))return bad(strings::editor::editor_commands::shape_has_unsupported_fields());
+ const bool twoPoint=shape.twoPoint(),text=shape.hasText(),step=shape.kind==Kind::Step,pen=shape.kind==Kind::Pen;
+ if(object.contains("tail")&&shape.kind!=Kind::Bubble)return bad(strings::editor::bubble::tail());
  if(object.contains("color")){
   static const QRegularExpression hex("^#[0-9A-Fa-f]{6}$");
   if(shape.kind==Kind::Redact||shape.kind==Kind::Blur)return bad(putgd::strings::editor::editor_commands::a_redaction_is_always_opaque());
@@ -61,7 +68,7 @@ bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bo
  }
  if(object.contains("width")&&!integer(object["width"],1,64,shape.width))return bad(putgd::strings::editor::editor_commands::width_must_be_an_integer());
  if(object.contains("strength")&&!integer(object["strength"],EditDocument::minimumBlur,EditDocument::maximumBlur,shape.strength))return bad(putgd::strings::editor::editor_commands::blur_strength_must_be_an());
- if(object.contains("style")){
+ if(shape.kind!=Kind::Magnifier&&object.contains("style")){
   if(shape.kind!=Kind::Blur||!object["style"].isString()||!QStringList{"blur","pixelate"}.contains(object["style"].toString()))return bad(putgd::strings::editor::editor_commands::style_applies_to_blurs_must());
   shape.pixelate=object["style"]=="pixelate";
  }
@@ -95,7 +102,15 @@ bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bo
   if(object.contains("rect")||object.contains("from")||object.contains("to"))return bad(putgd::strings::editor::editor_commands::text_uses_an_at_point());
   QPoint at=shape.rect.topLeft();if(object.contains("at")&&!pointFrom(object["at"],at))return bad(putgd::strings::editor::editor_commands::at_must_be_x_y());
   if(creating&&(!object.contains("at")||!object.contains("text")))return bad(putgd::strings::editor::editor_commands::text_needs_at_text());
-  shape.rect=textBox(at,shape.text,shape.fontFamily,shape.fontPixels);
+  const auto movement=at-shape.rect.topLeft();
+  shape.rect=QRect(at,shape.labelSize());
+  if(shape.kind==Kind::Bubble){
+   if(object.contains("tail")){
+    if(!pointFrom(object["tail"],shape.to))return bad(strings::editor::bubble::tail());
+   }else if(creating)shape.to=shape.defaultTail(doc.crop());
+   else shape.to+=movement;
+   if(!image.contains(shape.to))return bad(strings::editor::bubble::tail());
+  }
  }else if(step){
   if(object.contains("rect")||object.contains("from")||object.contains("to"))return bad(putgd::strings::editor::editor_commands::a_step_uses_an_at());
   int size=shape.rect.width();if(object.contains("size")&&!integer(object["size"],minimumStepPixels,maximumStepPixels,size))return bad(putgd::strings::editor::editor_commands::size_must_be_an_integer());
@@ -121,10 +136,14 @@ bool shapeFrom(const QJsonObject& object,Shape& shape,const EditDocument& doc,bo
   if(pointSnap){
    QPoint at;if(!pointFrom(object["at"],at))return bad(putgd::strings::editor::editor_commands::snap_word_line_needs_at());
    if(!image.contains(at))return bad(putgd::strings::editor::editor_commands::at_lies_outside_the_image());
-   const auto found=snap=="word"?highlight::wordAt(doc.base(),at,doc.redactionRects()):highlight::lineAt(doc.base(),at,doc.redactionRects());
+   const auto found=snap=="word"?highlight::wordAt(doc.analysisSource(),at,doc.redactionRects()):highlight::lineAt(doc.analysisSource(),at,doc.redactionRects());
    if(found.isNull())return bad(putgd::strings::editor::editor_commands::no_text_at_that_point());
    shape.rect=found;
-  }else if(snap=="text")shape.rect=highlight::snapToText(doc.base(),shape.rect,doc.redactionRects());
+  }else if(snap=="text")shape.rect=doc.snapHighlight(shape.rect);
+ }
+ if(shape.kind==Kind::Magnifier){
+  if(!image.contains(shape.rect))return bad(strings::editor::lens::outside());
+  shape.fitLens();
  }
  const auto bounds=twoPoint||pen?shape.box().adjusted(0,0,1,1):shape.rect;
  if(!bounds.intersects(image))return bad(putgd::strings::editor::editor_commands::shape_lies_outside_the_image());
@@ -173,13 +192,15 @@ QJsonObject shapeJson(const Shape& shape){
  if(shape.twoPoint()){result["from"]=pointJson(shape.from);result["to"]=pointJson(shape.to);}
  else if(shape.kind==Kind::Pen){QJsonArray points;for(const auto& p:shape.points)points.append(pointJson(p));result["points"]=points;result["rect"]=rectJson(shape.box());}
  else result["rect"]=rectJson(shape.rect);
- if(shape.kind!=Kind::Redact&&shape.kind!=Kind::Blur)result["color"]=shape.color.name();
+ if(shape.kind!=Kind::Redact&&shape.kind!=Kind::Blur&&shape.kind!=Kind::Image&&shape.kind!=Kind::Magnifier)result["color"]=shape.color.name();
  if(shape.twoPoint()||shape.kind==Kind::Rectangle||shape.kind==Kind::Ellipse||shape.kind==Kind::Pen)result["width"]=shape.width;
  if(shape.kind==Kind::Blur){result["strength"]=shape.strength;result["style"]=shape.pixelate?"pixelate":"blur";}
  if(shape.kind==Kind::Step){result["number"]=shape.number;result["size"]=shape.rect.width();result["at"]=pointJson(stepCentre(shape.rect));}
  // Quick redact marks say which category suggested them; hand-drawn marks have no field (#1618).
  if(!shape.suggested.isEmpty())result["suggested"]=shape.suggested;
- if(shape.kind==Shape::Kind::Text){result["text"]=shape.text;result["fontPixels"]=shape.fontPixels;result["font"]=shape.fontFamily;result["at"]=pointJson(shape.rect.topLeft());}
+ if(shape.kind==Kind::Magnifier){result["zoom"]=shape.lens.zoom;result["style"]=shape.lens.round?"round":"rectangle";}
+ if(shape.kind==Kind::Bubble)result["tail"]=pointJson(shape.to);
+ if(shape.hasText()){result["text"]=shape.text;result["fontPixels"]=shape.fontPixels;result["font"]=shape.fontFamily;result["at"]=pointJson(shape.rect.topLeft());}
  return result;
 }
 
@@ -204,14 +225,14 @@ bool apply(EditDocument& doc,const QJsonArray& commands,QJsonArray& created,QStr
    if(!only(command,{"op","shape"})||!command["shape"].isObject())return stop("edit_command_invalid",putgd::strings::editor::editor_commands::add_needs_only_a_shape());
    auto fields=command["shape"].toObject();
    const auto kind=fields["kind"].toString();
-   const auto style=defaults[kind=="highlight"?QStringLiteral("highlighter"):kind].toObject();
+   const auto style=defaults[kind=="highlight"?QStringLiteral("highlighter"):kind=="bubble"?QStringLiteral("text"):kind].toObject();
    auto supply=[&](const QString& key,const QJsonValue& value){
     if(!value.isUndefined()&&!fields.contains(key))fields[key]=value;
    };
    supply("color",style["color"]);
    supply("font",style["font"]);
    if(style.contains("pixelate"))supply("style",style["pixelate"].toBool()?"pixelate":"blur");
-   supply(kind=="blur"?"strength":kind=="text"?"fontPixels":kind=="step"?"size":"width",style["size"]);
+   supply(kind=="blur"?"strength":(kind=="text"||kind=="bubble")?"fontPixels":kind=="step"?"size":"width",style["size"]);
    Shape shape;if(!shapeFrom(fields,shape,draft,true,failure))return stop(failure.code,failure.message);
    ids.append(double(draft.add(shape)));
   }else if(op=="update"){

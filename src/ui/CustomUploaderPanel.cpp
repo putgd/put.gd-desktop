@@ -133,6 +133,12 @@ void UploaderRows::addRow(const QString& name, const QString& value, bool secret
     line->addWidget(row.secret);
     line->addWidget(remove);
     column_->insertWidget(int(rows_.size()), row.box);
+    // Tab reaches the new row before the button below it, wherever the panel stands in the window.
+    QWidget* above = add_;
+    for (QWidget* control : std::initializer_list<QWidget*>{row.name, row.value, row.secret, remove, add_}) {
+        QWidget::setTabOrder(above, control);
+        above = control;
+    }
     rows_.append(row);
     renumber();
     refreshRow(row);
@@ -503,7 +509,6 @@ void CustomUploaderPanel::clearTypedSecrets() {
 void CustomUploaderPanel::setStored(const QStringList& keys, bool known) {
     if (!built_) return;
     const QSet<QString> set(keys.cbegin(), keys.cend());
-    storedKnown_ = known;
     dataStored_ = set.contains(http::dataSecretKey());
     for (auto* list : lists()) list->setStored(set, known);
     syncVisibility();
@@ -511,7 +516,7 @@ void CustomUploaderPanel::setStored(const QStringList& keys, bool known) {
 QWidget* CustomUploaderPanel::credentialField() const {
     if (!built_) return nullptr;
     for (auto* list : lists()) if (auto* field = list->missingValue(); field && field->isVisibleTo(this)) return field;
-    if (dataSecret_->isChecked() && !dataStored_ && data_->isVisibleTo(this) && data_->toPlainText().isEmpty()) return data_;
+    if (dataSecret_->isChecked() && !dataStored_ && data_->isVisibleTo(this) && data_->toPlainText().isEmpty() && dataTyped_.isEmpty()) return data_;
     return nullptr;
 }
 QStringList CustomUploaderPanel::missingSecrets() const {

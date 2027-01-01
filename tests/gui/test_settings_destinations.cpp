@@ -3,7 +3,9 @@
 #include "fixtures/WheelProbe.h"
 #include "app/DestinationStatus.h"
 #include "core/DestinationCheck.h"
+#include "storage/b2/B2Common.h"
 #include "storage/sftp/SftpProvider.h"
+#include "storage/dav/DavCommon.h"
 #include "storage/gcs/GcsProvider.h"
 #include "storage/gdrive/GDriveProvider.h"
 #include "storage/dropbox/DropboxProvider.h"
@@ -11,14 +13,30 @@
 #include "storage/imgur/ImgurProvider.h"
 #include "ui/GDrivePanel.h"
 #include "ui/DropboxPanel.h"
+#include "storage/s3/PublicUrl.h"
+#include "storage/s3/R2Provider.h"
+#include "storage/s3/R2Settings.h"
 #include "storage/s3/S3Provider.h"
+#include <atomic>
 #include <QAbstractScrollArea>
+#include <QCryptographicHash>
 #include <QInputDialog>
 #include <QRadioButton>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QTimer>
+#include <QToolButton>
 #include <QRandomGenerator>
+namespace {
+// One Cloudflare R2 destination with expiring links.
+QJsonObject r2Destination(){
+ auto doc=Settings::developmentTemplate();auto profile=doc["profiles"].toArray().first().toObject();auto settings=r2::defaults();
+ settings["accountId"]="0123456789abcdef0123456789abcdef";settings["bucket"]="lab-bucket";
+ profile["provider"]=r2::providerId;profile["settings"]=settings;profile["credentials"]=QJsonObject{{"mode","keychain"},{"reference","putgd/synthetic"}};
+ doc["profiles"]=QJsonArray{profile};return doc;
+}
+}
 // Destination edits, credentials and routes stay with the destination they belong to.
 class SettingsGui:public QObject {
  Q_OBJECT
@@ -65,6 +83,99 @@ private slots:
   const int beforeDays=linkDays->value();
   putgd::test::wheelOver(linkDays,-120);
   QCOMPARE(linkDays->value(),beforeDays);
+ }
+ // #4301: link validity and timeouts are no part of the connection a Cloudflare R2 test checked, so
+ // changing them keeps the passed test and the encrypted-links check. Another bucket needs a new test.
+ void r2LinkValidityAndTimeoutsKeepThePassedTest(){
+  QTemporaryDir dir;CredentialStore secrets;auto s3=std::make_shared<S3Provider>(secrets);R2Provider r2(s3);
+  SettingsService service(dir.filePath("config.json"),[&](auto,auto value){return r2.validateSettings(value);});QVERIFY(service.save(r2Destination(),{}));
+  UiSessionFixture fixture(service,secrets);DestinationStatus checks(dir.filePath("destination-status.json"),service);fixture.server.setDestinationStatus(&checks);
+  const auto saved=[&]{return service.document()["profiles"].toArray().first().toObject();};const auto id=saved()["id"].toString();
+  const auto setting=[&](const char* key)->QJsonValue{return saved()["settings"].toObject()[key];};
+  const auto test=[&]{return checks.publicJson()[id].toObject()["state"].toString();};const auto encrypt=[&]{return checks.encryptCheck(id)["state"].toString();};
+  const auto connection=destinationcheck::fingerprint(saved());checks.testFinished(id,connection,checks.credentialRevision(id),{});checks.encryptChecked(id,connection,true,{});
+  QCOMPARE(test(),QString("passed"));QCOMPARE(encrypt(),QString("passed"));fixture.session.invalidate();
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* days=window.findChild<QSpinBox*>("b2LinkDays");QVERIFY(days);QCOMPARE(days->value(),7);
+  days->setValue(3);emit days->editingFinished();PUTGD_TRY_COMPARE(setting("linkValidityDays").toInt(),3);
+  QCOMPARE(test(),QString("passed"));QCOMPARE(encrypt(),QString("passed"));
+  auto* timeout=window.findChild<QLineEdit*>("s3RequestTimeoutMs");QVERIFY(timeout);
+  timeout->setText("90");emit timeout->editingFinished();PUTGD_TRY_COMPARE(setting("requestTimeoutMs").toInt(),90000);
+  QCOMPARE(test(),QString("passed"));QCOMPARE(encrypt(),QString("passed"));
+  auto* bucket=window.findChild<QLineEdit*>("s3Bucket");QVERIFY(bucket);
+  bucket->setText("other-bucket");emit bucket->editingFinished();PUTGD_TRY_COMPARE(setting("bucket").toString(),QString("other-bucket"));
+  QCOMPARE(test(),QString("untested"));QCOMPARE(encrypt(),QString("changed"));
+ }
+ // Each setting that says where R2 requests go, what a key may reach or which link was opened, and the keys.
+ void r2ConnectionChangesNeedANewTest(){
+  const auto profile=r2Destination()["profiles"].toArray().first().toObject();const auto before=destinationcheck::fingerprint(profile);
+  for(const auto& [key,value]:std::initializer_list<std::pair<const char*,const char*>>{{"accountId","fedcba9876543210fedcba9876543210"},{"jurisdiction","eu"},{"bucket","other-bucket"},{"objectPrefix","shots"},{"linkMode","public"},{"publicUrlBase","https://cdn.example.com"}}){
+   auto changed=profile;auto settings=changed["settings"].toObject();settings[key]=value;changed["settings"]=settings;QVERIFY2(destinationcheck::fingerprint(changed)!=before,key);
+  }
+  auto keys=profile;keys["credentials"]=QJsonObject{{"mode","keychain"},{"reference","putgd/other"}};QVERIFY(destinationcheck::fingerprint(keys)!=before);
+ }
+ // #4301: a check an earlier version recorded, by every setting, still counts after the update, also
+ // once link validity changes and put.gd restarts. One made for another bucket doesn't.
+ void r2ChecksFromAnEarlierVersionStillCount(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});QVERIFY(service.save(r2Destination(),{}));
+  const auto saved=[&]{return service.document()["profiles"].toArray().first().toObject();};const auto id=saved()["id"].toString();const auto path=dir.filePath("destination-status.json");
+  const auto earlier=[&](const QJsonObject& settings){return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(QJsonObject{{"provider","cloudflare-r2"},{"settings",settings},{"credentials",saved()["credentials"]}}).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());};
+  const auto write=[&](const QString& fingerprint){QFile file(path);return file.open(QIODevice::WriteOnly|QIODevice::Truncate)&&file.write(QJsonDocument(QJsonObject{{"schemaVersion",1},{"credentialRevisions",QJsonObject{{id,2}}},{"keychainEntries",QJsonArray{"putgd/synthetic"}},
+   {"destinations",QJsonObject{{id,QJsonObject{{"state","passed"},{"source","test"},{"fingerprint",fingerprint},{"credentialRevision",2}}}}},{"encryptChecks",QJsonObject{{id,QJsonObject{{"passed",true},{"reason",""},{"fingerprint",fingerprint},{"credentialRevision",2}}}}}}).toJson())>0;};
+  const auto states=[&]{DestinationStatus checks(path,service);checks.load();return QStringList{checks.publicJson()[id].toObject()["state"].toString(),checks.encryptCheck(id)["state"].toString()};};
+  QVERIFY(write(earlier(saved()["settings"].toObject())));QCOMPARE(states(),QStringList({"passed","passed"}));
+  auto doc=service.document();auto profile=saved();auto settings=profile["settings"].toObject();settings["linkValidityDays"]=3;profile["settings"]=settings;doc["profiles"]=QJsonArray{profile};QVERIFY(service.save(doc,service.revision()));
+  QCOMPARE(states(),QStringList({"passed","passed"}));
+  settings["bucket"]="other-bucket";QVERIFY(write(earlier(settings)));QCOMPARE(states(),QStringList({"untested","changed"}));
+ }
+ // #4304: an upload refused for its sign-in, its permissions or its missing folder fails the passed test, also
+ // after a restart, for every destination type. A new type says here which of its errors are such refusals.
+ // One that may pass on its own, that somebody chose or that is about the one file leaves the passed test.
+ void aRefusedUploadFailsThePassedTest(){
+  const QStringList s3{"s3_authentication_failed","s3_permission_denied","s3_bucket_not_found"},dav{"webdav_auth_failed","webdav_folder_missing"};
+  const QStringList s3Kept{"s3_transport_unknown","s3_upload_interrupted","s3_object_too_large"},davKept{"webdav_unreachable","webdav_transport_unknown","webdav_server_error","webdav_rate_limited","webdav_too_large","webdav_forbidden"};
+  struct Errors{QStringList refusals,kept;};
+  const QHash<QString,Errors> errors{
+   {"s3",{s3,s3Kept}},{r2::providerId,{s3,s3Kept}},
+   {"backblaze-b2",{{"b2_authentication_failed","b2_permission_denied","b2_key_restricted","b2_bucket_not_found"},{"b2_transport_unknown","b2_upload_unconfirmed","b2_service_unavailable","b2_rate_limited"}}},
+   {gcs::providerId,{{"gcs_authentication_failed","gcs_permission_denied","gcs_bucket_not_found","gcs_key_invalid"},{"gcs_transport_unknown","gcs_upload_unconfirmed","gcs_service_unavailable","gcs_rate_limited"}}},
+   {gdrive::providerId,{{"gdrive_auth_failed","gdrive_permission_denied","gdrive_folder_unavailable","gdrive_folder_required","gdrive_client_required","gdrive_scope_missing"},{"gdrive_transport_unknown","gdrive_upload_stalled","gdrive_rate_limited","gdrive_quota_exceeded"}}},
+   {dropbox::providerId,{{"dropbox_auth_failed","dropbox_permission_denied","dropbox_folder_unavailable","dropbox_client_required","dropbox_scope_missing"},{"dropbox_transport_unknown","dropbox_upload_stalled","dropbox_rate_limited","dropbox_quota_exceeded"}}},
+   {"proton-drive",{{"proton_credentials_invalid","proton_account_changed","proton_folder_unavailable","authentication_required","permission_denied","account_changed","destination_unavailable"},{"proton_request_timeout","proton_result_unknown","destination_file_too_large_for_plan"}}},
+   {dav::nextcloudId,{dav,davKept}},{dav::webdavId,{dav,davKept}},
+   {"sftp",{{"ssh_auth_failed","ssh_needs_one_time_code","ssh_no_sftp","ssh_key_missing","ssh_key_unreadable","ssh_key_permissions","ssh_key_public","ssh_key_putty","sftp_folder_missing","sftp_not_folder"},
+    // Another network can answer at the same address with another host key, and a server can refuse only one file.
+    {"ssh_host_not_found","ssh_connection_refused","ssh_connection_timeout","ssh_host_key_changed","sftp_connection_lost","sftp_timeout","sftp_transport_unknown","sftp_disk_full","sftp_permission_denied"}}},
+   {"custom-http",{{"http_authentication_failed"},{"http_connect_failed","http_outcome_unknown","http_server_error","http_rate_limited","http_too_large","http_request_refused"}}},
+   // No sign-in, or one error for a refused file and a refused sign-in. Imgur's is also an image over its size limit.
+   {catbox::catboxId,{{},{"catbox_connect_failed","catbox_outcome_unknown","catbox_too_large","catbox_request_refused"}}},
+   {catbox::litterboxId,{{},{"catbox_connect_failed","catbox_outcome_unknown","catbox_too_large","catbox_request_refused"}}},
+   {"uguu",{{},{"uguu_connect_failed","uguu_outcome_unknown","uguu_too_large","uguu_request_refused"}}},
+   {imgur::providerId,{{},{"imgur_unreachable","imgur_outcome_unknown","imgur_sign_in_required"}}},
+  };
+  QTemporaryDir dir;const auto path=dir.filePath("destination-status.json");SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();QJsonArray profiles;
+  for(const auto& type:SettingsWindow::destinationTypes()){
+   QVERIFY2(errors.contains(type.id),qPrintable(type.id+": say which of its upload errors fail its test"));
+   profiles.append(QJsonObject{{"id",type.id},{"label",type.label},{"provider",type.id},{"settings",QJsonObject{}},{"credentials",QJsonObject{{"mode","keychain"},{"reference","putgd/"+type.id}}}});
+  }
+  doc["profiles"]=profiles;const auto saved=service.save(doc,{});QVERIFY2(saved,qPrintable(saved.error.message));
+  DestinationStatus checks(path,service);QStringList wrong;
+  // The state after an upload that met this error, now and after a restart.
+  const auto expect=[&](const QJsonObject& profile,const QString& code,const QString& state){
+   const auto id=profile["id"].toString();checks.testFinished(id,destinationcheck::fingerprint(profile),checks.credentialRevision(id),{});
+   Operation upload;upload.id="upload";upload.destination={profile["provider"].toString(),id,{},profile["settings"].toObject(),profile["credentials"].toObject()};
+   upload.items.append(OperationItem{});upload.items[0].artifact.id="file";checks.uploadStarting(upload);
+   upload.items[0].uploadStatus="failed";upload.items[0].error={code,"Synthetic failure",{}};checks.uploadSettled(upload);
+   DestinationStatus restarted(path,service);restarted.load();
+   for(const auto* status:{&checks,&restarted})if(const auto now=status->publicJson()[id].toObject()["state"].toString();now!=state)wrong.append(id+" "+code+": "+now);
+  };
+  for(const auto& value:service.document()["profiles"].toArray()){
+   const auto profile=value.toObject();const auto& type=errors[profile["provider"].toString()];
+   for(const auto& code:type.refusals)expect(profile,code,"failed");
+   for(const auto& code:type.kept+QStringList{"operation_cancelled","fixture_failed"})expect(profile,code,"passed");
+  }
+  QVERIFY2(wrong.isEmpty(),qPrintable(wrong.join("\n")));
  }
  // Moving a destination keeps its unstored credential input and every action's route.
  void reorderingDestinationsKeepsSelectionEditsAndRouting(){
@@ -116,6 +227,222 @@ private slots:
  void removingDestinationBeforeDebounceNeverAppliesItsEditToNextDestination(){
   QTemporaryDir dir;CredentialStore secrets;S3Provider provider(secrets);SettingsService service(dir.filePath("config.json"),[&](auto,auto value){return provider.validateSettings(value);});auto doc=Settings::developmentTemplate();auto profiles=doc["profiles"].toArray();auto second=profiles[0].toObject();second["id"]="second-destination";second["label"]="Second destination";auto fields=second["settings"].toObject();fields["bucket"]="second-bucket";second["settings"]=fields;profiles.append(second);doc["profiles"]=profiles;QVERIFY(service.save(doc,{}));UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();window.findChild<QLineEdit*>("s3Bucket")->setText("edited-first-bucket");QMetaObject::invokeMethod(window.findChild<QLineEdit*>("s3Bucket"),"editingFinished");QTimer::singleShot(0,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* dialog=qobject_cast<QMessageBox*>(widget))dialog->button(QMessageBox::Yes)->click();});window.findChild<QPushButton*>("removeDestination")->click();PUTGD_TRY_COMPARE(service.document()["profiles"].toArray().size(),1);QCOMPARE(service.document()["profiles"].toArray()[0].toObject(),second);
  }
+ // #3040: a refused value's message goes when the saved value is back, though nothing is sent then.
+ void refusalGoesWhenTheSavedValueIsBack(){
+  QTemporaryDir dir;CredentialStore secrets;S3Provider provider(secrets);SettingsService service(dir.filePath("config.json"),[&](auto,auto value){return provider.validateSettings(value);});QVERIFY(service.save(Settings::developmentTemplate(),{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* link=window.findChild<QLineEdit*>("s3PublicUrlBase");auto* status=window.findChild<QLabel*>("destinationStatus");const auto saved=link->text();QVERIFY(!saved.isEmpty());
+  const auto type=[&](const QString& text){link->setFocus();link->setText(text);emit link->editingFinished();};
+  type("http://cdn.example.com");PUTGD_TRY_COMPARE(status->property("errorCode").toString(),QString("s3_settings_invalid"));
+  type(saved);PUTGD_TRY_COMPARE(status->text(),QString());QCOMPARE(status->property("errorCode").toString(),QString());
+  // The same when a refused switch to another service is taken back. Settings' own status line shows it too.
+  auto* kind=window.findChild<QComboBox*>("storageProvider");auto* footer=window.findChild<QLabel*>("settingsStatus");const int before=kind->currentIndex();
+  const int b2=kind->findData("backblaze-b2");QVERIFY(b2>=0);kind->setCurrentIndex(b2);PUTGD_TRY_VERIFY(!footer->property("errorCode").toString().isEmpty());
+  kind->setCurrentIndex(before);PUTGD_TRY_COMPARE(footer->text(),QString());QCOMPARE(footer->property("errorCode").toString(),QString());
+ }
+ // #3105: a pause in a bucket name that isn't long enough yet: the finished name saves by itself, and nothing
+ // waits for Retry saving.
+ void aPauseInABucketNameDoesNotStopSaving_data(){
+  QTest::addColumn<QString>("provider");QTest::addColumn<QString>("half");
+  QTest::newRow("Backblaze B2")<<QString("backblaze-b2")<<QString("syn");QTest::newRow("Google Cloud Storage")<<gcs::providerId<<QString("sy");
+ }
+ void aPauseInABucketNameDoesNotStopSaving(){
+  QFETCH(QString,provider);QFETCH(QString,half);
+  QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);std::atomic<bool> tried=false;
+  SettingsService service(dir.filePath("config.json"),[&](auto id,auto value){if(value["bucket"].toString()==half)tried=true;return id=="backblaze-b2"?b2::validateSettings(value):id==gcs::providerId?gcs::validateSettings(value):s3.validateSettings(value);});QVERIFY(service.save(Settings::developmentTemplate(),{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* kind=window.findChild<QComboBox*>("storageProvider");kind->setCurrentIndex(kind->findData(provider));
+  auto* bucket=window.findChild<QLineEdit*>("s3Bucket");auto* status=window.findChild<QLabel*>("destinationStatus");
+  const auto type=[&](const QString& text){bucket->setFocus();bucket->setText(text);emit bucket->textEdited(text);};
+  type(half);PUTGD_TRY_VERIFY(tried&&window.settings()->flushAutosave()&&!status->text().isEmpty());
+  type("synthetic-shots");
+  const auto saved=[&]{return service.document()["profiles"].toArray()[0].toObject();};
+  PUTGD_TRY_COMPARE(saved()["settings"].toObject()["bucket"].toString(),QString("synthetic-shots"));QCOMPARE(saved()["provider"].toString(),provider);
+  PUTGD_TRY_COMPARE(status->text(),QString());QVERIFY(window.findChild<QPushButton*>("retryDestinationAutosave")->isHidden());
+ }
+ // #3105: Settings closed with a refused value and opened again says why it isn't saved, and the saved destination
+ // stays in use until the rest is typed. The destination was just switched to another service.
+ void aHeldBackValueIsNamedAfterReopening(){
+  QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);std::atomic<bool> tried=false;
+  SettingsService service(dir.filePath("config.json"),[&](auto id,auto value){if(value["bucket"].toString()=="sy")tried=true;return id==gcs::providerId?gcs::validateSettings(value):s3.validateSettings(value);});
+  QVERIFY(service.save(Settings::developmentTemplate(),{}));
+  const auto saved=[&]{return service.document()["profiles"].toArray()[0].toObject();};const auto before=saved();
+  UiSessionFixture fixture(service,secrets);QJsonObject closed;QString message;
+  const auto type=[](MainWindow& window,const QString& text){auto* bucket=window.findChild<QLineEdit*>("s3Bucket");bucket->setFocus();bucket->setText(text);emit bucket->textEdited(text);};
+  {MainWindow window(fixture.session);window.navigate("destinations");window.show();
+   auto* kind=window.findChild<QComboBox*>("storageProvider");kind->setCurrentIndex(kind->findData(gcs::providerId));type(window,"sy");
+   PUTGD_TRY_VERIFY(tried&&window.settings()->flushAutosave());message=window.findChild<QLabel*>("destinationStatus")->text();QVERIFY(!message.isEmpty());
+   closed=window.settings()->saveViewState();QVERIFY2(!closed.contains("stateError"),qPrintable(closed.value("stateError").toString()));}
+  QCOMPARE(saved(),before);
+  MainWindow window(fixture.session);QVERIFY(window.settings()->restoreViewState(closed));window.navigate("destinations");window.show();
+  auto* status=window.findChild<QLabel*>("destinationStatus");QCOMPARE(window.findChild<QLineEdit*>("s3Bucket")->text(),QString("sy"));
+  PUTGD_TRY_COMPARE(status->text(),message);QCOMPARE(saved(),before);
+  type(window,"synthetic-shots");
+  PUTGD_TRY_COMPARE(saved()["settings"].toObject()["bucket"].toString(),QString("synthetic-shots"));QCOMPARE(saved()["provider"].toString(),gcs::providerId);
+  PUTGD_TRY_COMPARE(status->text(),QString());
+ }
+ // #3105: a service that saves its settings together: the resident names the field it refused, and the next
+ // value typed there is saved, not taken for the refused one.
+ void aFieldRefusedByItsNameSavesOnceItIsRight(){
+  QTemporaryDir dir;CredentialStore secrets;ProviderRegistry registry;registry.add("s3",std::make_shared<S3Provider>(secrets));registry.add("sftp",std::make_shared<SftpProvider>(secrets,dir.filePath("known_hosts")));
+  SettingsService service(dir.filePath("config.json"),[&](auto id,auto values){return values.value("server").toString()=="refused.example.com"?Error{"sftp_settings_invalid","Refused by this test",{{"field","server"}}}:registry.validate(id,values);},nullptr,[&](auto id,auto reference){return registry.validateCredentials(id,reference);});QVERIFY(service.save(Settings::developmentTemplate(),{}));
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  const auto server=[&]{return service.document()["profiles"].toArray()[0].toObject()["settings"].toObject()["server"].toString();};
+  auto* provider=window.findChild<QComboBox*>("storageProvider");provider->setCurrentIndex(provider->findData("sftp"));
+  auto* address=window.findChild<QLineEdit*>("sftpServer");auto* status=window.findChild<QLabel*>("destinationStatus");QVERIFY(address);
+  const auto type=[&](const QString& text){address->setFocus();address->setText(text);emit address->editingFinished();};
+  type("files.example.com");PUTGD_TRY_COMPARE(server(),QString("files.example.com"));
+  type("refused.example.com");PUTGD_TRY_COMPARE(status->property("errorCode").toString(),QString("sftp_settings_invalid"));QCOMPARE(server(),QString("files.example.com"));
+  type("new.example.com");PUTGD_TRY_COMPARE(server(),QString("new.example.com"));PUTGD_TRY_COMPARE(status->property("errorCode").toString(),QString());
+ }
+ // #3105: a destination switched to another service, then removed elsewhere while Settings is closed, isn't added
+ // again by Retry saving.
+ void aSwitchedDestinationRemovedElsewhereStaysRemoved(){
+  QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);std::atomic<bool> tried=false,refuse=true;
+  SettingsService service(dir.filePath("config.json"),[&](auto id,auto value){if(id==gcs::providerId&&refuse){tried=true;return Error{"gcs_settings_invalid","Refused by this test",{{"field","bucket"}}};}return id==gcs::providerId?gcs::validateSettings(value):s3.validateSettings(value);});
+  auto doc=Settings::developmentTemplate();auto profiles=doc["profiles"].toArray();auto second=profiles[0].toObject();second["id"]="second";second["label"]="Second";profiles.append(second);doc["profiles"]=profiles;QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);QJsonObject closed;
+  {MainWindow window(fixture.session);window.navigate("destinations");window.show();
+   window.findChild<QComboBox*>("destinationProfile")->setCurrentIndex(1);
+   auto* kind=window.findChild<QComboBox*>("storageProvider");kind->setCurrentIndex(kind->findData(gcs::providerId));
+   auto* bucket=window.findChild<QLineEdit*>("s3Bucket");bucket->setFocus();bucket->setText("synthetic-later");emit bucket->textEdited(bucket->text());
+   PUTGD_TRY_VERIFY(tried&&window.settings()->flushAutosave());closed=window.settings()->saveViewState();QVERIFY2(!closed.contains("stateError"),qPrintable(closed.value("stateError").toString()));}
+  refuse=false;auto without=service.document();profiles=without["profiles"].toArray();QCOMPARE(profiles.size(),2);profiles.removeAt(1);without["profiles"]=profiles;QVERIFY(service.save(without,service.revision()));
+  UiSessionFixture reopened(service,secrets);MainWindow window(reopened.session);QVERIFY(window.settings()->restoreViewState(closed));window.navigate("destinations");window.show();
+  auto* retry=window.findChild<QPushButton*>("retryDestinationAutosave");PUTGD_TRY_VERIFY(retry->isVisible());retry->click();
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&retry->isHidden());QCOMPARE(service.document()["profiles"].toArray().size(),1);
+ }
+ // #4487: a Cloudflare R2 destination whose form isn't finished isn't being saved. Meanwhile another destination's login is
+ // stored and tested, and each unfinished destination says what it still misses.
+ void anUnfinishedDestinationHoldsUpNoOther(){
+  QTemporaryDir dir;CredentialStore secrets;
+  SettingsService service(dir.filePath("config.json"),[](const QString& id,const QJsonObject& value){return id==gcs::providerId?gcs::validateSettings(value):Error{};});
+  const QJsonObject credentials{{"mode","session"},{"reference",QJsonValue::Null}};auto doc=Settings::defaults();QJsonArray profiles;
+  for(const char* id:{"finished","unfinished","bucketless"}){
+   auto profile=Settings::developmentTemplate()["profiles"].toArray().first().toObject();profile["id"]=id;profile["label"]=QString("Synthetic ")+id;profile["credentials"]=credentials;profiles.append(profile);}
+  doc["profiles"]=profiles;QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);int tests=0;
+  fixture.setup.setProviderSetup([&tests](const QString& kind,const Destination&,const QJsonObject&,JsonReply reply,auto){if(kind=="testDestination")++tests;reply({},{{"publicReachable",true},{"cleanupStatus","removed"}});});
+  MainWindow window(fixture.session);window.resize(1120,900);window.navigate("destinations");window.show();
+  auto* list=window.findChild<QListWidget*>("destinationList");auto* kind=window.findChild<QComboBox*>("storageProvider");auto* bucket=window.findChild<QLineEdit*>("s3Bucket");
+  auto* save=window.findChild<QPushButton*>("storeCredentials");auto* test=window.findChild<QPushButton*>("testDestination");auto* why=window.findChild<QLabel*>("credentialStoreReason");
+  QVERIFY(list&&kind&&bucket&&save&&test&&why);PUTGD_TRY_COMPARE(list->count(),3);
+  list->setCurrentRow(1);kind->setCurrentIndex(kind->findData(r2::providerId));
+  PUTGD_TRY_COMPARE(why->text(),QString("Enter the Account ID to finish setting up this destination. It is in R2 overview → Account details."));QVERIFY(!save->isEnabled());
+  list->setCurrentRow(0);PUTGD_TRY_VERIFY(save->isEnabled()&&why->isHidden());
+  window.findChild<QLineEdit*>("credentialAccessKey")->setText("synthetic-key");window.findChild<QLineEdit*>("credentialSecretKey")->setText("synthetic-secret");
+  save->click();PUTGD_TRY_VERIFY(secrets.cached("finished",credentials).has_value());
+  PUTGD_TRY_VERIFY(save->isEnabled()&&test->isEnabled());test->click();PUTGD_TRY_COMPARE(tests,1);PUTGD_TRY_VERIFY(test->isEnabled()&&save->isEnabled());
+  list->setCurrentRow(2);kind->setCurrentIndex(kind->findData(gcs::providerId));bucket->setFocus();bucket->clear();emit bucket->textEdited({});
+  const QString missing="Enter a bucket name to finish setting up this destination.";
+  PUTGD_TRY_COMPARE(why->text(),missing);QVERIFY(!save->isEnabled());
+  // Test says the same, and starts nothing.
+  PUTGD_TRY_VERIFY(window.settings()->flushAutosave());
+  test->click();PUTGD_TRY_COMPARE(window.findChild<QLabel*>("destinationStatus")->text(),missing);QCOMPARE(tests,1);
+ }
+ // #4500: a destination just added has no bucket yet. That is unfinished, not wrong, so nothing is red before anything was
+ // typed. A bucket name that is wrong is still said, and goes with the name.
+ void aNewDestinationWithoutABucketIsNotCalledWrong_data(){
+  QTest::addColumn<QString>("action");for(const char* action:{"addS3","addBackblazeB2","addGoogleCloudStorage"})QTest::newRow(action)<<action;
+ }
+ void aNewDestinationWithoutABucketIsNotCalledWrong(){
+  QFETCH(QString,action);QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);int refused=0;
+  SettingsService service(dir.filePath("config.json"),[&](const QString& id,const QJsonObject& value){const auto error=id=="backblaze-b2"?b2::validateSettings(value):id==gcs::providerId?gcs::validateSettings(value):s3.validateSettings(value);if(error)++refused;return error;});
+  QVERIFY(service.save(Settings::defaults(),{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* add=window.findChild<QAction*>(action);auto* footer=window.findChild<QLabel*>("destinationStatus");auto* bucket=window.findChild<QLineEdit*>("s3Bucket");QVERIFY(add&&footer&&bucket);
+  QTimer::singleShot(0,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* dialog=qobject_cast<QInputDialog*>(widget)){dialog->setTextValue("Later");dialog->accept();}});add->trigger();
+  PUTGD_TRY_VERIFY(refused>0&&window.settings()->flushAutosave());QCOMPARE(footer->text(),QString());
+  const auto type=[&](const QString& name){const int before=refused;bucket->setFocus();bucket->setText(name);emit bucket->textEdited(name);emit bucket->editingFinished();return waitFor([&]{return refused>before&&window.settings()->flushAutosave();});};
+  QVERIFY(type("no spaces here"));PUTGD_TRY_VERIFY(!footer->text().isEmpty());
+  QVERIFY(type({}));PUTGD_TRY_COMPARE(footer->text(),QString());
+  if(action!="addS3")return;
+  // An endpoint that is wrong is the form's to say, and stays while the bucket is still missing.
+  auto* endpoint=window.findChild<QLineEdit*>("s3Endpoint");const QString address="https://storage.example.com/folder";const auto problem=s3EndpointProblem(address,true);QVERIFY(!problem.isEmpty());
+  endpoint->setFocus();endpoint->setText(address);emit endpoint->textEdited(address);emit endpoint->editingFinished();
+  PUTGD_TRY_COMPARE(footer->text(),problem);PUTGD_TRY_VERIFY(window.settings()->flushAutosave());PUTGD_VERIFY_STEADY(footer->text()==problem,300);
+ }
+ // #4530: the same for a Cloudflare R2 destination, which also needs an Account ID. What is wrong is still said, and an
+ // emptied field of a saved destination is wrong.
+ void aNewR2DestinationIsNotCalledWrong(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](const QString&,const QJsonObject& value){return r2::validate(value);});
+  QVERIFY(service.save(Settings::defaults(),{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* footer=window.findChild<QLabel*>("destinationStatus");auto* account=window.findChild<QLineEdit*>("r2AccountId");auto* bucket=window.findChild<QLineEdit*>("s3Bucket");auto* why=window.findChild<QLabel*>("credentialStoreReason");QVERIFY(footer&&account&&bucket&&why);
+  const auto red=[](QWidget* field){return field->property("invalid").toBool();};
+  const auto type=[&](QLineEdit* field,const QString& text){field->setFocus();field->setText(text);emit field->textEdited(text);emit field->editingFinished();};
+  window.settings()->r2Command({{"action","add"},{"label","Later"}},[](Error,QJsonObject){});
+  PUTGD_TRY_VERIFY(account->isVisible()&&!why->text().isEmpty());
+  PUTGD_VERIFY_STEADY(!red(account)&&!red(bucket)&&footer->text().isEmpty(),300);
+  type(account,"too short");PUTGD_TRY_VERIFY(red(account)&&!red(bucket)&&!footer->text().isEmpty());
+  type(account,"0123456789abcdef0123456789abcdef");PUTGD_TRY_VERIFY(!red(account)&&!red(bucket)&&footer->text().isEmpty());
+  type(bucket,"No Spaces Here");PUTGD_TRY_VERIFY(red(bucket)&&!footer->text().isEmpty());
+  type(bucket,"demo-pictures");PUTGD_TRY_VERIFY(window.settings()->flushAutosave()&&service.document()["profiles"].toArray().size()==1);
+  QVERIFY(!red(bucket)&&footer->text().isEmpty());
+  type(bucket,{});PUTGD_TRY_VERIFY(red(bucket)&&!footer->text().isEmpty());
+ }
+ // #4498: how ssh signs in is asked again once a password is stored, without another destination being opened first.
+ void aStoredPasswordChangesHowSftpSaysItSignsIn(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  const QJsonObject credentials{{"mode","session"},{"reference",QJsonValue::Null}};auto doc=Settings::defaults();
+  doc["profiles"]=QJsonArray{QJsonObject{{"id","sftp"},{"label","SFTP"},{"provider","sftp"},{"settings",QJsonObject{{"server","files.example.com"},{"user","alice"},{"folder","shots"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},{"credentials",credentials}}};
+  QVERIFY(service.save(doc,{}));UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  fixture.setup.setProviderSetup([&](const QString& kind,const Destination&,const QJsonObject&,JsonReply reply,auto){
+   const auto stored=secrets.cached("sftp",credentials);const bool password=stored&&!stored->values.value(sftp::passwordKey()).isEmpty();
+   if(kind=="inspectAccount")reply({},{{"line",password?"with a password":"with the agent's keys"}});else reply({},{});});
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* line=window.findChild<QLabel*>("sftpResolved");auto* password=window.findChild<QLineEdit*>("sftpPassword");auto* store=window.findChild<QPushButton*>("storeCredentials");QVERIFY(line&&password&&store);
+  PUTGD_TRY_COMPARE(line->text(),QString("with the agent's keys"));
+  password->setText("synthetic-password");PUTGD_TRY_VERIFY(store->isEnabled());store->click();
+  PUTGD_TRY_COMPARE(line->text(),QString("with a password"));
+  auto* clear=window.findChild<QPushButton*>("sftpPasswordClear");QVERIFY(clear);PUTGD_TRY_VERIFY(clear->isVisible()&&clear->isEnabled());clear->click();
+  PUTGD_TRY_COMPARE(line->text(),QString("with the agent's keys"));
+ }
+ // #4507: a destination on a server of its own shows Use a custom endpoint ticked whenever it is opened, and one on Amazon S3
+ // doesn't. For the destination shown, the box stays as it was set.
+ void theCustomEndpointBoxFollowsTheDestination(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();const auto first=Settings::developmentTemplate()["profiles"].toArray().first().toObject();QJsonArray profiles;
+  for(const auto& [id,endpoint]:{std::pair{"own","https://storage.example.com"},std::pair{"amazon","https://s3.us-east-1.amazonaws.com"}}){auto profile=first;auto settings=profile["settings"].toObject();settings["endpoint"]=endpoint;profile["settings"]=settings;profile["id"]=id;profile["label"]=id;profiles.append(profile);}
+  doc["profiles"]=profiles;QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* list=window.findChild<QListWidget*>("destinationList");auto* custom=window.findChild<QCheckBox*>("customEndpoint");auto* advanced=window.findChild<QToolButton*>("advancedSettings");QVERIFY(list&&custom&&advanced);
+  PUTGD_TRY_COMPARE(list->count(),2);advanced->setChecked(true);
+  PUTGD_TRY_VERIFY(custom->isChecked());PUTGD_TRY_VERIFY(window.findChild<QLineEdit*>("s3Endpoint")->isVisible());
+  list->setCurrentRow(1);PUTGD_TRY_VERIFY(!custom->isChecked());
+  list->setCurrentRow(0);PUTGD_TRY_VERIFY(custom->isChecked());
+  // A save of the same destination leaves the box alone.
+  custom->setChecked(false);auto* label=window.findChild<QLineEdit*>("destinationLabel");label->setText("Renamed");emit label->textEdited("Renamed");emit label->editingFinished();
+  PUTGD_TRY_VERIFY(service.document()["profiles"].toArray().first().toObject()["label"]=="Renamed"&&window.settings()->flushAutosave());QVERIFY(!custom->isChecked());
+ }
+ // #4504: Create folder is offered for the address the test tried, not for the one typed after it.
+ void createFolderGoesWithTheAddressThatWasTested(){
+  QTemporaryDir dir;CredentialStore secrets;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::developmentTemplate();auto profile=doc["profiles"].toArray().first().toObject();profile["provider"]=dav::webdavId;
+  profile["settings"]=QJsonObject{{"address","https://dav.example.com/shotz/"},{"linkBase",QJsonValue::Null},{"allowInsecureHttp",false}};profile["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};
+  doc["profiles"]=QJsonArray{profile};QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);
+  fixture.setup.setProviderSetup([](const QString& kind,const Destination&,const QJsonObject&,JsonReply reply,auto){if(kind=="testDestination")reply({"webdav_folder_missing","No such folder",{{"createFolder",true}}},{});else reply({},{});});
+  secrets.setSession(profile["id"].toString(),{"synthetic-user","synthetic-password",{}});
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* test=window.findChild<QPushButton*>("testDestination");auto* create=window.findChild<QPushButton*>("webdavCreateFolder");auto* address=window.findChild<QLineEdit*>("webdavAddress");QVERIFY(test&&create&&address);
+  PUTGD_TRY_VERIFY(test->isEnabled());test->click();PUTGD_TRY_VERIFY(create->isVisible());
+  address->setFocus();address->setText("https://dav.example.com/shots/");emit address->textEdited(address->text());QVERIFY(!create->isVisible());
+  emit address->editingFinished();PUTGD_TRY_VERIFY(service.document()["profiles"].toArray().first().toObject()["settings"].toObject()["address"]=="https://dav.example.com/shots/"&&window.settings()->flushAutosave());
+  QVERIFY(!create->isVisible());
+ }
+ // The same for the message beside a WebDAV field.
+ void refusalBesideAWebdavFieldGoesWithTheSavedValue(){
+  QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);SettingsService service(dir.filePath("config.json"),[&](auto provider,auto value){return provider==dav::webdavId?dav::validateSettings(provider,value):s3.validateSettings(value);});QVERIFY(service.save(Settings::developmentTemplate(),{}));
+  UiSessionFixture fixture(service,secrets);MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* kind=window.findChild<QComboBox*>("storageProvider");kind->setCurrentIndex(kind->findData(dav::webdavId));
+  auto* address=window.findChild<QLineEdit*>("webdavAddress");auto* problem=window.findChild<QLabel*>("davProblem_address");QVERIFY(address&&problem);
+  const auto type=[&](const QString& text){address->setFocus();address->setText(text);emit address->editingFinished();};
+  const QString good="https://dav.example.com/uploads/";
+  type(good);PUTGD_TRY_COMPARE(service.document()["profiles"].toArray()[0].toObject()["settings"].toObject()["address"].toString(),good);
+  type("http://dav.example.com/uploads/");PUTGD_TRY_VERIFY(!problem->text().isEmpty());
+  type(good);PUTGD_TRY_COMPARE(problem->text(),QString());
+ }
  // #1704: random label, bucket and refused-bucket edits, adds, removes, moves, route changes and a
  // toggle, with each save the resident sees released at a random point, transport failures and
  // conflicts answered with Retry saving, and edits made elsewhere before the Retry: a destination
@@ -133,6 +460,7 @@ private slots:
   SettingsService service(dir.filePath("config.json"),[&](auto,auto value){return provider.validateSettings(value);});QVERIFY(service.save(threeDestinations(),{}));
   UiSessionFixture fixture(service,secrets);fixture.client.hold=[](const QString& method,const QJsonObject&){return method=="settings.save";};
   MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  QVERIFY(window.settings()->showPage("General"));QVERIFY(window.settings()->showPage("Output"));
   auto* list=window.findChild<QListWidget*>("destinationList");auto* label=window.findChild<QLineEdit*>("destinationLabel");auto* bucket=window.findChild<QLineEdit*>("s3Bucket");
   auto* notifications=window.settings()->findChild<QCheckBox*>("notifications");auto* route=window.settings()->findChild<QComboBox*>("defaultCaptureDestination");auto* shown=window.settings()->findChild<QComboBox*>("destinationProfile");
   auto* retry=window.findChild<QPushButton*>("retryDestinationAutosave");auto* banner=window.findChild<QWidget*>("destinationConflictBanner");
@@ -708,6 +1036,118 @@ private slots:
   PUTGD_TRY_VERIFY(drive({{"action","inspect"}})["signInText"].toString()=="Signed in");
   state=drive({{"action","set"},{"field","account"},{"value","anonymous"}});
   QVERIFY(!state.contains("checkResult"));
+ }
+ // #3770: adding a destination or switching to another starts at the top with its name and
+ // first required field visible; going back to Destinations or saving the shown one stays put.
+ void destinationScrollResetsOnAddAndSwitch(){
+  QTemporaryDir dir;CredentialStore secrets;S3Provider s3(secrets);
+  SettingsService service(dir.filePath("config.json"),[&](const QString& provider,const QJsonObject& value){
+   if(provider=="backblaze-b2")return b2::validateSettings(value);
+   return s3.validateSettings(value);
+  });
+  QVERIFY(service.save(threeDestinations(),{}));
+  UiSessionFixture fixture(service,secrets);
+  MainWindow window(fixture.session);window.resize(1100,620);window.navigate("destinations");window.show();
+  QVERIFY(putgd::test::waitForWindowExposed(&window));
+  auto* scroll=window.findChild<QScrollArea*>("destinationScroll");
+  auto* list=window.findChild<QListWidget*>("destinationList");
+  auto* label=window.findChild<QLineEdit*>("destinationLabel");
+  auto* bucket=window.findChild<QLineEdit*>("s3Bucket");
+  auto* prefix=window.findChild<QLineEdit*>("s3ObjectPrefix");
+  auto* addB2=window.findChild<QAction*>("addBackblazeB2");
+  QVERIFY(scroll&&list&&label&&bucket&&prefix&&addB2);
+  auto* bar=scroll->verticalScrollBar();
+  PUTGD_TRY_VERIFY(bar->maximum()>0);
+  const auto inViewport=[scroll](QWidget* w){
+   if(!w||!w->isVisible())return false;
+   const QRect box(w->mapTo(scroll->viewport(),QPoint()),w->size());
+   return scroll->viewport()->rect().contains(box);
+  };
+  // Scroll down on the first destination so its heading and Bucket field are off-screen.
+  PUTGD_TRY_VERIFY(bar->maximum()>0);
+  const int target=qMax(1,bar->maximum()/2);
+  bar->setValue(target);
+  const int scrolled=bar->value();
+  QVERIFY(scrolled>0);
+  QVERIFY(!inViewport(label));
+  QVERIFY(!inViewport(bucket));
+  // Saving an edit on the destination you're on does not jump.
+  prefix->setText("captures/");QMetaObject::invokeMethod(prefix,"editingFinished");
+  PUTGD_TRY_VERIFY(service.document()["profiles"].toArray()[0].toObject()["settings"].toObject()["objectPrefix"]=="captures/"&&window.settings()->flushAutosave());
+  PUTGD_COMPARE_STEADY(bar->value(),scrolled,50);
+  // An external config refresh keeping the same destination does not jump either.
+  {auto doc=service.document();auto prefs=doc["preferences"].toObject();prefs["notifications"]=!prefs["notifications"].toBool();doc["preferences"]=prefs;QVERIFY(service.save(doc,service.revision()));}
+  PUTGD_COMPARE_STEADY(bar->value(),scrolled,50);
+  // Leaving Destinations and going back keeps the scroll position on the shown destination.
+  window.navigate("history");
+  PUTGD_TRY_VERIFY(!scroll->isVisible());
+  window.navigate("destinations");
+  PUTGD_TRY_VERIFY(scroll->isVisible());
+  PUTGD_COMPARE_STEADY(bar->value(),scrolled,50);
+  // Cancelling Add destination does not jump.
+  QTimer::singleShot(0,[]{for(auto* w:QApplication::topLevelWidgets())if(auto* d=qobject_cast<QInputDialog*>(w))d->reject();});
+  addB2->trigger();
+  PUTGD_COMPARE_STEADY(bar->value(),scrolled,50);
+  // Adding a new destination opens at the top with its name and Bucket field visible.
+  QTimer::singleShot(0,[]{for(auto* w:QApplication::topLevelWidgets())if(auto* d=qobject_cast<QInputDialog*>(w)){d->setTextValue("Backup B2");d->accept();}});
+  addB2->trigger();
+  PUTGD_TRY_COMPARE(label->text(),QString("Backup B2"));
+  PUTGD_COMPARE_STEADY(bar->value(),0,50);
+  QVERIFY(inViewport(label));
+  QVERIFY(inViewport(bucket));
+  // Switching to another destination while scrolled down also starts at the top.
+  PUTGD_TRY_VERIFY(bar->maximum()>0);
+  bar->setValue(bar->maximum());
+  QVERIFY(bar->value()>0);
+  list->setCurrentRow(1);
+  PUTGD_TRY_COMPARE(window.findChild<QLineEdit*>("destinationId")->text(),QString("synthetic-alternate"));
+  PUTGD_COMPARE_STEADY(bar->value(),0,50);
+  QVERIFY(inViewport(label));
+  QVERIFY(inViewport(bucket));
+ }
+ // #4393: pasting userinfo into SFTP Link address warns, then clearing/replacing Link address or
+ // switching to another SFTP destination clears the warning and invalid state.
+ void sftpLinkAddressUserInfoWarningClearsAndDoesNotBleed(){
+  QTemporaryDir dir;CredentialStore secrets;ProviderRegistry registry;registry.add("sftp",std::make_shared<SftpProvider>(secrets,dir.filePath("known_hosts")));
+  SettingsService service(dir.filePath("config.json"),[&](auto id,auto values){return registry.validate(id,values);},nullptr,[&](auto id,auto reference){return registry.validateCredentials(id,reference);});
+  auto doc=Settings::defaults();
+  const QJsonObject creds{{"mode","session"},{"reference",QJsonValue::Null}};
+  doc["profiles"]=QJsonArray{
+   QJsonObject{{"id","sftp-one"},{"label","SFTP One"},{"provider","sftp"},{"settings",QJsonObject{{"server","files1.example.com"},{"user","alice"},{"folder","shots"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},{"credentials",creds}},
+   QJsonObject{{"id","sftp-two"},{"label","SFTP Two"},{"provider","sftp"},{"settings",QJsonObject{{"server","files2.example.com"},{"user","bob"},{"folder","shots"},{"publicUrlBase",QJsonValue::Null},{"hostKeyFingerprint",QJsonValue::Null}}},{"credentials",creds}},
+  };
+  QVERIFY(service.save(doc,{}));
+  UiSessionFixture fixture(service,secrets);fixture.setup.setNamedCredentials(sftp::namedCredentials);
+  fixture.setup.setProviderSetup([](const QString&,const Destination&,const QJsonObject&,JsonReply reply,auto){reply({},{{"line","Connects as alice"}});});
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* list=window.findChild<QListWidget*>("destinationList");
+  auto* link=window.findChild<QLineEdit*>("sftpPublicUrlBase");
+  auto* error=window.findChild<QLabel*>("sftpPublicUrlBaseError");
+  QVERIFY(list&&link&&error);
+  const auto pasteUserInfo=[&]{
+   link->setFocus();link->setText("https://user:pass@files.example.com/shots/");emit link->textEdited(link->text());
+   QCOMPARE(link->text(),QString("https://files.example.com/shots/"));
+   QVERIFY(error->isVisible()&&error->text().contains("user name or password"));
+   QVERIFY(link->property("invalid").toBool());
+  };
+
+  // 1. Pasting userinfo warns, then switching to a second SFTP destination clears the warning.
+  pasteUserInfo();
+  list->setCurrentRow(1);
+  PUTGD_TRY_COMPARE(window.findChild<QLineEdit*>("destinationId")->text(),QString("sftp-two"));
+  QVERIFY(!error->isVisible());QCOMPARE(error->text(),QString());QVERIFY(!link->property("invalid").toBool());
+
+  // 2. Back on the first destination, pasting userinfo then clearing Link address clears the warning.
+  list->setCurrentRow(0);
+  PUTGD_TRY_COMPARE(window.findChild<QLineEdit*>("destinationId")->text(),QString("sftp-one"));
+  pasteUserInfo();
+  link->setText("");emit link->textEdited("");emit link->editingFinished();
+  QVERIFY(!error->isVisible());QCOMPARE(error->text(),QString());QVERIFY(!link->property("invalid").toBool());
+
+  // 3. Pasting userinfo then replacing Link address with a clean address clears the warning too.
+  pasteUserInfo();
+  link->setText("https://cdn.example.com/shots/");emit link->textEdited(link->text());emit link->editingFinished();
+  QVERIFY(!error->isVisible());QCOMPARE(error->text(),QString());QVERIFY(!link->property("invalid").toBool());
  }
 };
 QTEST_MAIN(SettingsGui)

@@ -1,13 +1,9 @@
 #include "fixtures/U2Fixtures.h"
 #include "app/LocalServer.h"
-#include "client/SessionClient.h"
 #include <QLocalSocket>
 #include <QLocalServer>
 #include <QProcess>
-#include <QImage>
-#include <QScopeGuard>
 #include <QElapsedTimer>
-#include <QProcessEnvironment>
 #include <QDir>
 #include <QFileInfo>
 #include "fixtures/Waits.h"
@@ -16,6 +12,32 @@ class CliContract:public QObject {
  Q_OBJECT
  static QJsonObject raw(const QString& path,const QByteArray& bytes) {QLocalSocket socket;socket.connectToServer(path);if(!socket.waitForConnected(1000))return {};socket.write(bytes);QElapsedTimer timer;timer.start();QByteArray response;while(timer.elapsed()<putgd::test::scaled(5000)&&!response.contains('\n')) {QCoreApplication::processEvents();response+=socket.readAll();putgd::test::settle(1);}return QJsonDocument::fromJson(response).object();}
 private slots:
+ void helpExitsBeforeRunningTheCommand() {
+  QTemporaryDir dir;
+  QLocalServer server;
+  QVERIFY(server.listen(dir.filePath("session.sock")));
+  const auto socket=server.fullServerName();
+  for(const QStringList& args:QList<QStringList>{
+       {"--help"},{"open","--help"},{"upload","--help"},{"page","--help"},
+       {"open","-","--help"},{"upload","sample.png","--socket",socket,"--help"},
+       {"page","share","sample","--socket",socket,"--help-all"},
+       {"page","inspect","sample","--socket",socket,"-h"}}) {
+   QProcess client;
+   client.start(PUTGD_CLI_PATH,args);
+   client.closeWriteChannel();
+   PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);
+   QCOMPARE(client.exitCode(),0);
+   const auto output=client.readAllStandardOutput();
+   QVERIFY(output.contains("--help"));
+   if(args.size()==1) {
+    for(const auto* command:{"upload","open","page","--version-json"})QVERIFY(output.contains(command));
+   } else {
+    QVERIFY(output.contains(args.first().toUtf8()));
+    QVERIFY(output.contains("--passphrase-file"));
+   }
+   QVERIFY(!server.hasPendingConnections());
+  }
+ }
  void stdinParametersStayOutOfProcessArguments(){
   QTemporaryDir d;ProviderRegistry registry;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));Source source;
   OperationService ops(d.filePath("data"),settings,registry,source);HistoryService history(ops);LocalServer server(settings,ops,history);QVERIFY(server.listen(d.filePath("runtime")));PUTGD_TRY_VERIFY(ops.ready());
@@ -57,6 +79,42 @@ private slots:
   QCOMPARE(response["error"].toObject()["code"].toString(),QString("credentials_require_settings"));
   QCOMPARE(connections,0);QVERIFY(!server.hasPendingConnections());
   QVERIFY(client.readAllStandardError().isEmpty());
+ }
+ // #3769: setup.testDestination rejects inline credentials in argv/params before connecting,
+ // requires a mode-0600 regular file for --credentials-file, and forwards its object over the socket.
+ void testDestinationCredentialsRequirePrivateFile() {
+  QTemporaryDir d;QLocalServer server;server.setSocketOptions(QLocalServer::UserAccessOption);QVERIFY(server.listen(d.filePath("session.sock")));
+  int connections=0;QJsonObject receivedParams;
+  connect(&server,&QLocalServer::newConnection,this,[&]{++connections;auto* socket=server.nextPendingConnection();socket->setParent(&server);
+   connect(socket,&QLocalSocket::readyRead,socket,[&,socket]{
+    auto bytes=socket->property("req").toByteArray()+socket->readAll();socket->setProperty("req",bytes);if(!bytes.endsWith('\n'))return;
+    const auto req=QJsonDocument::fromJson(bytes).object();receivedParams=req["params"].toObject();
+    const auto reply=LocalServer::response(req["requestId"].toString(),{},{{"setupId","job-1"}});
+    socket->write(QJsonDocument(reply).toJson(QJsonDocument::Compact)+'\n');socket->disconnectFromServer();
+   });
+  });
+  QProcess client;
+  client.start(PUTGD_CLI_PATH,{"--socket",server.fullServerName(),"setup.testDestination","{\"profileId\":\"p\",\"expectedRevision\":\"r\",\"credentials\":{\"accessKey\":\"a\",\"secretKey\":\"SYNTHETIC-ARGV-SECRET\"}}"});
+  PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);QCOMPARE(client.exitCode(),1);
+  auto out=client.readAllStandardOutput();auto resp=QJsonDocument::fromJson(out).object();
+  QCOMPARE(resp["error"].toObject()["code"].toString(),QString("credentials_require_file"));
+  QCOMPARE(connections,0);QVERIFY(!out.contains("SYNTHETIC-ARGV-SECRET"));
+
+  const auto credPath=d.filePath("creds.json");
+  {QFile f(credPath);QVERIFY(f.open(QIODevice::WriteOnly));f.write("{\"accessKey\":\"ak\",\"secretKey\":\"SYNTHETIC-FILE-SECRET\"}");}
+  QVERIFY(QFile::setPermissions(credPath,QFile::ReadOwner|QFile::WriteOwner|QFile::ReadGroup|QFile::ReadOther));
+  client.start(PUTGD_CLI_PATH,{"--socket",server.fullServerName(),"--credentials-file",credPath,"setup.testDestination","{\"profileId\":\"p\",\"expectedRevision\":\"r\"}"});
+  PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);QCOMPARE(client.exitCode(),1);
+  resp=QJsonDocument::fromJson(client.readAllStandardOutput()).object();
+  QCOMPARE(resp["error"].toObject()["code"].toString(),QString("credentials_file"));QCOMPARE(connections,0);
+
+  QVERIFY(QFile::setPermissions(credPath,QFile::ReadOwner|QFile::WriteOwner));
+  client.start(PUTGD_CLI_PATH,{"--socket",server.fullServerName(),"--credentials-file",credPath,"setup.testDestination","{\"profileId\":\"p\",\"expectedRevision\":\"r\"}"});
+  PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);QCOMPARE(client.exitCode(),0);
+  resp=QJsonDocument::fromJson(client.readAllStandardOutput()).object();
+  QVERIFY(resp["ok"].toBool());QCOMPARE(connections,1);
+  QCOMPARE(receivedParams["credentials"].toObject()["accessKey"].toString(),QString("ak"));
+  QCOMPARE(receivedParams["credentials"].toObject()["secretKey"].toString(),QString("SYNTHETIC-FILE-SECRET"));
  }
  // #1105: the upload client tells a resident from before upload.files by this:
  // with no parameters, a method the resident lacks is unknown_method and one it

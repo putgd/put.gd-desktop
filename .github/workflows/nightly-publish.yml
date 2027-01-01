@@ -1,0 +1,257 @@
+name: Publish nightly
+# The caller holds nightly-publication from tag reservation through retention.
+# Recheck unchanged source here in case another cut published while we waited.
+on:
+  workflow_call:
+    outputs:
+      published_tag:
+        description: The tag this run published, empty when publication was skipped
+        value: ${{ jobs.publish.outputs.published_tag }}
+      cleanup:
+        description: How removing old nightlies ended, such as success or failure
+        value: ${{ jobs.publish.outputs.cleanup }}
+    secrets:
+      PUTGD_GDRIVE_OAUTH_CLIENT_ID:
+        description: Optional built-in Google Drive Desktop OAuth client_id
+        required: false
+      PUTGD_GDRIVE_OAUTH_CLIENT_SECRET:
+        description: Optional built-in Google Drive Desktop OAuth client_secret
+        required: false
+      PUTGD_DROPBOX_APP_KEY:
+        description: Optional built-in Dropbox PKCE public-client App key
+        required: false
+      SITE_DISPATCH_TOKEN:
+        description: Optional notification of the site after publication
+        required: false
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    # Allow even a cold AppImage build (180 min) and its source job (45 min).
+    # If the producer stalls, stop here instead of starting a second build.
+    timeout-minutes: 240
+    permissions:
+      contents: write  # reserve the immutable nightly and source tags
+      actions: read  # find the push-CI run of this commit
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      skip: ${{ steps.plan.outputs.skip }}
+      reused_run: ${{ steps.reuse.outputs.run_id }}
+      package_artifact_ids: ${{ steps.reuse.outputs.package_artifact_ids }}
+      sources_artifact_id: ${{ steps.reuse.outputs.sources_artifact_id }}
+    steps:
+      - &quick-fetch
+        name: Limit a checkout's first downloads to 45 seconds
+        # Now and then a connection hangs for minutes while it is set up, and a new one works at once.
+        # So a checkout's downloads get 45 seconds, then a second try with only the step's own limit,
+        # for a day when GitHub is slow. git fetch brings the commits, and git checkout the files where
+        # the fetch left them out; the action never repeats that one. Only the checkout step sets
+        # GIT_HTTP_LOW_SPEED_TIME; every other git command passes through unchanged.
+        run: |
+          dir="$RUNNER_TEMP/quick-fetch" git=$(command -v git)
+          mkdir "$dir"
+          cat > "$dir/git" <<EOF
+          #!/bin/sh
+          case "\$GIT_HTTP_LOW_SPEED_TIME: \$* " in
+            30:*' fetch '*|30:*' checkout '*)
+              timeout 45 $git "\$@" && exit
+              echo "Trying again, without the 45 second limit" >&2 ;;
+          esac
+          exec $git "\$@"
+          EOF
+          chmod +x "$dir/git"
+          echo "$dir" >> "$GITHUB_PATH"
+      # git waits forever on a silent connection. Give up after 30 seconds, and the action tries again.
+      # A connection that never completes takes git five minutes to give up, so 12 leaves time for two more tries.
+      # Only here: other git downloads in this file may have no second try.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 12
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Skip unchanged source or tag nightly HEAD
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/releases/nightly.py plan --output "$RUNNER_TEMP/nightly-plan.json"
+      - name: Find the push-CI run that tested and packaged this commit
+        # Its event, branch, workflow, commit and every job's result are checked
+        # (tools/ci/reuse_ci.py). A run still in progress is waited for; a missing,
+        # cancelled, failed or expired one leaves run_id empty, and `ci` builds here.
+        id: reuse
+        if: steps.plan.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.plan.outputs.source_sha }}
+        run: python3 tools/ci/reuse_ci.py packages --commit "$SOURCE_SHA" --wait-for-completion --output build/reused-ci.json
+      - name: Retain the reused run's provenance
+        # Named as ci.yml's own record, which surface-map reads; only one of the two exists.
+        if: steps.reuse.outputs.run_id != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-ci-provenance
+          path: build/reused-ci.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Retain the plan
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-plan
+          path: ${{ runner.temp }}/nightly-plan.json
+          if-no-files-found: warn
+          retention-days: 90
+
+  ci:
+    needs: plan
+    if: needs.plan.outputs.skip == 'false' && needs.plan.outputs.reused_run == ''
+    permissions:
+      contents: read
+      # ci.yml's prune-caches job declares these; it runs only on nightly pushes.
+      actions: write
+      pull-requests: read
+      # ci.yml's test jobs record flaky tests in tracker issues.
+      issues: write
+      # ci.yml's images job builds a missing CI image (ci-images.yml).
+      packages: write
+      # ci.yml's cache report reads its jobs' annotations.
+      checks: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ needs.plan.outputs.tag }}
+      reuse_source_ci: true
+    secrets:
+      PUTGD_GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_ID }}
+      PUTGD_GDRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.PUTGD_GDRIVE_OAUTH_CLIENT_SECRET }}
+      PUTGD_DROPBOX_APP_KEY: ${{ secrets.PUTGD_DROPBOX_APP_KEY }}
+
+  publish:
+    needs: [plan, ci]
+    # After `ci` built everything here, or after `plan` found the push-CI run that did.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip == 'false' &&
+      (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && needs.plan.outputs.reused_run != ''))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      published_tag: ${{ steps.summary.outputs.published_tag }}
+      cleanup: ${{ steps.cleanup.outcome }}
+    permissions:
+      contents: write  # stage and publish the prerelease
+      pull-requests: read  # labels for the release notes' changes section
+      issues: read  # the issues each listed pull request closes
+      actions: read  # the reused push-CI run's artifacts
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      REUSED_RUN: ${{ needs.plan.outputs.reused_run }}
+    steps:
+      - *quick-fetch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 12
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.tag }}
+      - name: Download the assets this run collected
+        if: env.REUSED_RUN == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: build/publish
+      - name: Download the sources this run collected
+        if: env.REUSED_RUN == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-source-assets
+          path: build/publish/sources
+      # By the exact artifact IDs `plan` checked: a rerun's same-named uploads are
+      # never taken. If a rerun replaced one, it is missing here and collect fails.
+      - name: Download the push-CI run's sources, packages and SBOMs together
+        if: env.REUSED_RUN != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ env.REUSED_RUN }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ needs.plan.outputs.sources_artifact_id }},${{ needs.plan.outputs.package_artifact_ids }}
+          path: build/downloaded
+      - name: Download the reused run's provenance
+        if: env.REUSED_RUN != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source-ci-provenance
+          path: build/provenance
+      - name: Verify and collect exact release assets
+        # package.yml's collect job, run here once instead of in its own job: every
+        # package, SBOM and source must carry this tag's commit, tree and version.
+        if: env.REUSED_RUN != ''
+        run: |
+          # The parallel download keeps each artifact in its own directory.
+          # Put the two source files beside their image without overwriting anything.
+          ln -t build/downloaded/release-appimage build/downloaded/appimage-sources/appimage-complete-source.json \
+            "build/downloaded/appimage-sources/putgd-${TAG#v}-appimage-complete-source.tar.gz"
+          python3 tools/releases/collect.py --tag "$TAG" --inputs build/downloaded --output build/publish --installers-only
+      - name: Publish verified nightly prerelease
+        run: python3 tools/releases/publish.py --tag "$TAG" --directory build/publish --nightly ${REUSED_RUN:+--built-by build/provenance/reused-ci.json}
+      - name: Summarize
+        id: summary
+        run: |
+          echo "published_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Published nightly [\`$TAG\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG)." >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$REUSED_RUN" ]; then
+            echo "Its packages, SBOMs and sources are those of push-CI run [$REUSED_RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$REUSED_RUN), which tested and packaged this commit; this run verified them against the tag." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Its packages were built, tested and collected in this run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Notify put.gd-site
+        # The site rebuilds its download links on this event; without it the
+        # site's deploy refreshes on its own six-hour schedule. The workflow
+        # token cannot dispatch to another repository: SITE_DISPATCH_TOKEN is a
+        # fine-grained PAT for putgd/put.gd-site with Contents: read
+        # and write. `if:` cannot read secrets, so the shell checks the value.
+        env:
+          SITE_DISPATCH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$SITE_DISPATCH_TOKEN" ]; then
+            echo "SITE_DISPATCH_TOKEN is not set: not notifying putgd/put.gd-site; its deploy refreshes within six hours."
+            exit 0
+          fi
+          if GH_TOKEN="$SITE_DISPATCH_TOKEN" gh api repos/putgd/put.gd-site/dispatches \
+              -f event_type=release-published \
+              -f "client_payload[tag]=$TAG" \
+              -F "client_payload[prerelease]=true"; then
+            echo "Sent release-published for $TAG to putgd/put.gd-site."
+            echo "Notified put.gd-site, which refreshes its download links." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Could not notify putgd/put.gd-site of $TAG; its deploy refreshes within six hours."
+          fi
+      - name: Retain final publication evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/publish/publication.json
+          if-no-files-found: warn
+          retention-days: 90
+      - name: Prune older nightly releases and unreferenced paired sources
+        # The new nightly is public by now, and its Nix cache and map need this job to be green (#4539).
+        # nightly.yml's `cleanup-failed` job shows a failure here.
+        id: cleanup
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          # Check and use the same Ubuntu zstd for the RPM repository indexes.
+          export PATH="/usr/bin:$PATH"
+          bash tools/ci/ensure-zstd.sh
+          python3 tools/releases/prune_nightlies.py --output build/publish/nightly-retention.json
+      - name: Retain nightly retention plan
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-retention-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/publish/nightly-retention.json
+          if-no-files-found: warn
+          retention-days: 90

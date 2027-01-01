@@ -46,10 +46,6 @@ std::optional<qint64> KeptSpans::nextKept(qint64 sourceUs) const {
     for (const auto& span : spans_) if (sourceUs < span.end) return std::max(sourceUs, span.start);
     return std::nullopt;
 }
-std::optional<qint64> KeptSpans::keptEndAtOrBefore(qint64 sourceUs) const {
-    for (auto it = spans_.crbegin(); it != spans_.crend(); ++it) if (it->start < sourceUs) return std::min(sourceUs, it->end);
-    return std::nullopt;
-}
 QList<Span> KeptSpans::keptParts(qint64 start, qint64 end) const {
     QList<Span> parts;
     for (const auto& span : spans_) {

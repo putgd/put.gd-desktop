@@ -8,13 +8,23 @@ fi
 # The AppImage bundles its own runtime, including putgd-record's GStreamer
 # plugins and the pinned FFmpeg from build/appimage-deps (packaging/appimage/media.json).
 # Its file-manager entries are per-user files, not the native packages' plugins (#1105).
+# OpenGL_GL_PREFERENCE: Qt's CMake files pass OpenGL to every program that links Qt Gui. LEGACY names libGL,
+# which Qt's own libraries need and every desktop has, instead of libOpenGL and libGLX (#2823).
 export PKG_CONFIG_PATH="$PWD/build/appimage-deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cmake --preset release -DPUTGD_OCR=ON -DPUTGD_BUNDLE_PROTON=ON -DBUILD_TESTING=OFF -DPUTGD_LAB_FIXTURE=OFF -DPUTGD_PHYSICAL_BENCHMARKS=OFF -DPUTGD_RECORDING=ON \
   -DPUTGD_NAUTILUS_PLUGIN=OFF -DPUTGD_CAJA_PLUGIN=OFF -DPUTGD_PEONY_PLUGIN=OFF -DPUTGD_KIO_PLUGIN=OFF \
-  -DPUTGD_RELEASE_TAG="$release_tag" -DPUTGD_PACKAGE_TARGET=appimage -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
+  -DPUTGD_RELEASE_TAG="$release_tag" -DPUTGD_PACKAGE_TARGET=appimage -DOpenGL_GL_PREFERENCE=LEGACY -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_PREFIX_PATH="$PWD/build/appimage-deps;$QT_ROOT_DIR;$PWD/build/sdk"
 unset PUTGD_GDRIVE_OAUTH_CLIENT_ID PUTGD_GDRIVE_OAUTH_CLIENT_SECRET PUTGD_DROPBOX_APP_KEY
-cmake --build --preset release --parallel "${PUTGD_BUILD_JOBS:-2}"
+build="cmake --build --preset release --parallel ${PUTGD_BUILD_JOBS:-2}"
+if [ "${PUTGD_APPIMAGE_FETCH_NOTICES:-0}" = 1 ]; then
+  # build/appimage-deps came from the cache, without the sources that hold its
+  # notices. Compiling needs none of them, so they download beside it.
+  python3 tools/ci/side_by_side.py "$build" \
+    'exec timeout 20m python3 tools/releases/provision-appimage.py --qt-root "$QT_ROOT_DIR" --skip-build'
+else
+  $build
+fi
 # The helper must link the pinned FFmpeg, never the builder's distro libraries.
 # Each library's soname comes from the pinned build itself, so a new FFmpeg major
 # needs no edit here; a library missing from the prefix or linked at another
@@ -113,6 +123,8 @@ mkdir "$diagnostics"
 (cd "$diagnostics" && "${images[0]}" --appimage-extract > /dev/null)
 python3 tools/releases/appimage_diagnostics.py --appdir "$diagnostics/squashfs-root" \
   --output build/appimage-output/appimage-diagnostics.json
+# Every library it takes from the system must be on a fresh Ubuntu desktop (#2823).
+python3 tools/releases/appimage_host_libraries.py --appdir "$diagnostics/squashfs-root"
 # The built image's own notices, inventory and content (#417, #421).
 python3 tools/releases/appimage_notices.py --appdir "$diagnostics/squashfs-root" \
   --output build/appimage-output/appimage-notices.json

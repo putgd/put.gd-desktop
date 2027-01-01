@@ -21,15 +21,18 @@ endforeach()
 # retries a failed one once and reports a pass on the retry in the job summary
 # and the flaky-test tracker issue (tools/ci/ctest_retry.py). A new test is
 # `integration` unless it is added here.
+# Two exceptions stay `unit`: export_av_sync_contract and poster_contract run
+# codec threads, but they wait for them and their results don't depend on timing.
 set(PUTGD_UNIT_TESTS
-  archive_contract command_line_tools_contract
-  export_av_sync_contract history_contract http_uploader_rules ip_address_contract
-  json_ref_lifetime_contract login_startup_contract
-  payload_contract poster_contract public_url r2_settings sftp_rules gcs_rules gdrive_rules dropbox_rules uguu_rules catbox_rules imgur_rules qr_code_contract quick_redact_contract
-  ${PUTGD_SCROLL_TRACKER_TESTS}
-  text_protocol_contract tray_menu_contract
-  update_appimage_install_child update_check_request update_feed_contract update_minisign_verify
-  update_system_repository upload_naming_contract)
+  archive_contract catbox_rules command_line_tools_contract dav_rules dropbox_rules export_av_sync_contract
+  fast_png_contract gcs_rules gdrive_rules geometry_contract gnome_bridge_contract gnome_ui_ownership_contract http_uploader_rules
+  imgur_rules ip_address_contract json_ref_lifetime_contract kde_region_plan_contract
+  paddle_model_contract poster_contract public_url qr_code_contract
+  quick_redact_contract r2_settings s3_worker_protocol sftp_rules
+  spelling_line_contract text_protocol_contract uguu_rules update_appimage_install_files
+  update_feed_contract update_minisign_verify upload_naming_contract
+  version_count_body
+  ${PUTGD_SCROLL_TRACKER_TESTS})
 
 get_property(putgd_tests DIRECTORY PROPERTY TESTS)
 foreach(test IN LISTS putgd_tests)
@@ -76,3 +79,11 @@ endforeach()
 if(TEST export_av_sync_contract)
   set_tests_properties(export_av_sync_contract PROPERTIES RESOURCE_GROUPS "cpu:2")
 endif()
+# Alone it keeps 3.1 of four cores busy (2026-12-22), and the helper gets 16 s to read its 4K page. Beside other tests
+# the helper stopped early (#1718), so nothing runs next to it, also without a resource spec or when CTest puts it first.
+# The sensitive text check's 4K capture has the same limit.
+foreach(test ocr_confinement_integration sensitive_check_large_capture_integration)
+  if(TEST ${test})
+    set_tests_properties(${test} PROPERTIES RUN_SERIAL TRUE)
+  endif()
+endforeach()

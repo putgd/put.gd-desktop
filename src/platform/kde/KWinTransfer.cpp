@@ -1,9 +1,6 @@
 #include "KWinTransfer.h"
-#include <unistd.h>
-#include <fcntl.h>
-#include <cerrno>
+#include <climits>
 #include <cmath>
-#include <limits>
 #include "putgd/strings/platform.h"
 namespace putgd {
 KWinImageLayout validateKWinMetadata(const QVariantMap& m,const ResourceLimits& limits,Error& error){

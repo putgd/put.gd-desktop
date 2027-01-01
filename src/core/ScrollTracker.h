@@ -52,12 +52,16 @@
 // composed.
 #pragma once
 
+#include "UnevenLines.h"
+
 #include <array>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -181,6 +185,11 @@ struct TrackerOptions {
   // (the replay tool, tests) count frames only.
   int lostAfterSkips = 2;
   int lostAfterMs = 60;
+  // A frame of a person's scrolling that begins or ends with this many blank
+  // rows nothing has shown before waits for the next one, for this long at
+  // most (SkipReason::HalfDrawn). Frames without a time never wait.
+  int halfDrawnRows = 64;
+  int halfDrawnMs = 100;
 };
 
 // The image is written to a canvas the caller owns: page rows, 0 the first
@@ -229,10 +238,24 @@ struct TrackerHint {
   bool known = false;
   int offset = 0;
   int uncertainty = 0;
-  // Whole notches still unaccounted for from the last wheel send. Only
-  // exact whole-notch snaps can use this separately from the timing hint.
+  // Whole notches still unaccounted for from the last wheel send. A
+  // single notch can be cut short at the end of a uniquely matched page.
   int notchPixels = 0;
   int sentNotches = 0;
+  // The driver turns the wheel, also where it doesn't know how far the page goes.
+  bool driven = false;
+  // Lost on a playing video before the first placed movement (#3674).
+  bool openingVideo = false;
+  // For a first forward notch, the strip already seen before it (-1 otherwise).
+  int videoRowsBefore = -1;
+  // How far the driver's own wheel steps can still take the page from where the
+  // last placed frame had it, whenever that is (0: not known) (#4465).
+  int stepLeft = 0;
+  // How far the page has moved since the driver's last wheel step (#4592).
+  long long stepMoved = 0;
+  // The page stood still twice and the driver now turns the wheel in the middle
+  // of the area, where a box that scrolls by itself may take it (#4526).
+  bool provesEnd = false;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty
@@ -258,6 +281,8 @@ enum class SkipReason {
   NoMatch,     // no offset explains the frame (it moved too far, or is another page)
   Ambiguous,   // the content repeats and the expected offset cannot decide
   Contradicted,// the offset found against the last frame disagrees with the image
+  HalfDrawn,   // the frame begins or ends with blank rows nothing has shown before: the browser may
+               // still be drawing it, so it waits for the next one (TrackerOptions::halfDrawnMs)
 };
 const char* toString(SkipReason);
 
@@ -269,6 +294,10 @@ enum class TrackState {
 };
 const char* toString(TrackState);
 
+// Milliseconds within which auto-scroll's wheel step has moved the page on from
+// where a frame of it looked like a box that scrolled (TrackResult::passing).
+inline constexpr int kStepPassesMs = 300;
+
 struct TrackResult {
   TrackStatus status = TrackStatus::Skipped;
   SkipReason reason = SkipReason::None;
@@ -279,10 +308,14 @@ struct TrackResult {
   bool byExpectation = false;  // repeating content: the expected offset chose among equal candidates
   bool onHint = false;         // placed on the driver's hint alone (nothing to compare)
   bool recovered = false;      // found inside the image after skipped frames
+  bool joinedVideo = false;    // the movement spans the whole opening video recovery
   // NoMovement with nothing proved (most of the frame stood still, nothing
   // moved as the page): the sum of hints since the last placed frame is kept
   // for the next frame. A frame proved still starts the sum again.
   bool hintsKept = false;
+  // Of those, one that may show the page on its way through auto-scroll's wheel
+  // step: no sign that it stands still.
+  bool passing = false;
   // The offset the frame was expected at: the sum of the driver's hints
   // since the last placed frame (hinted), else the last pace.
   int expected = 0;
@@ -310,6 +343,24 @@ struct TrackTotals {
   // Also every cell of a row that no placed frame covered at all (none should
   // be: a placement on the hint alone must overlap the image).
   long long hiddenCells = 0, hiddenRows = 0;
+  // Frames that do not show what the image holds where the tracker put them:
+  // of those that scrolled back over rows the image had, and the newest one,
+  // looked at once more in finish(). Above 0 the image has rows missing or
+  // repeated though every frame matched the one before it: a jump to a place
+  // that looks alike, movement taken for standing still (#2828, #2819), steps
+  // that may have joined two places that look alike (#3006, see doubtfulStep),
+  // or a stretch whose background changed colour where holes or plain votes
+  // were filled with a contrasting colour (#3719, #3657), or a changing side
+  // panel that may combine parts of several updates (#3844). Nothing is refused
+  // or drawn differently for it.
+  int mismatched = 0;
+  // Frames that may belong on the other side of the one before: a strip of
+  // the page that appears again fits there, and another step has about as
+  // much for it (#2804, see orderUnsure). Drawn as they are all the same.
+  int orderUnsure = 0;
+  // Cells of the image that no frame gave: finish() filled them with a
+  // neighbour's colour or the plain one. For the log only.
+  long long filledCells = 0;
 };
 
 class ScrollTracker {
@@ -325,8 +376,15 @@ class ScrollTracker {
   // lostAfterSkips frames whose lostAfterMs are up is Lost now. A stream
   // that sends only damage may send nothing more for a while, and a capture
   // that ends sends nothing more at all (LLONG_MAX): such a run is never left
-  // Following (Sol on #2071).
+  // Following (Sol on #2071). A frame that waited long enough for another
+  // (SkipReason::HalfDrawn) is placed.
   void expire(long long nowMs);
+  // Places the frame that waits for another, if there is one, now.
+  void placeWaiting(long long atMs);
+  // What became of a frame that had waited, once: it is placed before the next
+  // one where that shows that the page really is blank there, by expire, by
+  // placeWaiting or by finish. A frame that is dropped says nothing.
+  std::optional<TrackResult> takeWaited() { return std::exchange(waited_, {}); }
   // The driver takes back what its hints said since the last placed frame:
   // a step that ended without moving the page. The sum of hints starts again,
   // as after a frame proved still.
@@ -353,23 +411,38 @@ class ScrollTracker {
   // hiddenRows.
   void setExcluded(TrackerRect rect);
   TrackerRect excluded() const { return excludedRect_; }
+  // Whether part of the page on the last placed screen lies under the
+  // excluded rectangle and no frame has shown it clear, or none has proved it.
+  bool behindExcluded() const;
+  // The screen once more, with nothing over the page in the excluded
+  // rectangle: finish() takes from it what only the rectangle covered.
+  // Refused, and nothing kept, unless the rest of the screen shows the same
+  // page at the same place as the last placed frame.
+  bool showBehindExcluded(const FrameView& clear);
   // Writes what is pinned once (at the top as the first screen showed it, at
   // the bottom as the last), fills what no frame showed clear, and returns
-  // the extent. No frame is taken after it.
-  TrackTotals finish();
+  // the extent. No frame is taken after it. `screen` is the frame given last,
+  // where the caller still has it: see clearVeil(). `here` ends the image at
+  // the last row the screen shows now, where the page was scrolled back up;
+  // without it the image is everything captured.
+  TrackTotals finish(const FrameView* screen = nullptr, bool here = false);
 
   TrackState state() const { return state_; }
+  // A fixed-height pan can match once. Only a growing strip keeps its top rows.
+  int growingPageRows() const { return videoEdge_.moves >= 2 ? videoEdge_.lastSeen : 0; }
   const TrackTotals& totals() const { return totals_; }
   long long top() const { return top_; }
   long long bottom() const { return bottom_; }
   long long height() const { return hasFrame_ ? bottom_ - top_ : 0; }
+  // The same, for an image that ends where the page is now (finish's `here`).
+  long long heightHere() const { return hasFrame_ ? endHere() - top_ : 0; }
   const TrackerOptions& options() const { return opts_; }
 
   // Diagnostics for tests and the replay tool: the pinned mask in blocks of
   // the frame (blockRows x cellPx), row-major, 1 where pinned.
   std::vector<uint8_t> pinnedMask(int& blockCols, int& blockRowsOut) const;
 
-  struct Signature;  // per-frame row signatures (ScrollTracker.cpp)
+  struct Signature;  // per-frame row signatures (ScrollFrame.h)
   struct Store;      // per page row: what is written, and its band signature
 
  private:
@@ -380,6 +453,7 @@ class ScrollTracker {
     double other = 0;        // tiles that neither move with d nor stood still
     int movingTiles = 0;
     std::vector<uint8_t> moving;  // per tile: 1 moves with d, 2 shows something else (it disagrees or stood still), 0 blank
+    std::vector<uint16_t> tileAgree, tileInf;  // agreeing and compared cells per tile
     double bandsKept = 0, cellsKept = 0;  // agreement within the moving tiles (the acceptance)
     // Share of kept moving band agreements not contradicted by a masked-out
     // immediate vertical neighbour on a one-sided textured lane (#2704, #2705).
@@ -394,6 +468,8 @@ class ScrollTracker {
     // Per row of tiles of the frame: 0 where no cell was compared, 1 where
     // every compared cell agreed, 2 where one disagreed (see decide).
     std::vector<uint8_t> rowVerdicts;
+    // Listed for how much of the frame it explains only (see decide).
+    bool extra = false;
   };
   // Agreeing and informative lanes per tile (a voting band by kTileRows rows
   // of the incoming frame), for one candidate.
@@ -409,10 +485,16 @@ class ScrollTracker {
     bool keptTile(size_t i) const { return inf[i] > 0 && 2 * agree[i] >= inf[i]; }
   };
 
+  struct FixedBody {
+    int begin = 0, end = 0, step = 0;
+  };
+  FixedBody fixedBody(const Signature& cur, const Signature& ref) const;
   void computeExcluded(const Signature& cur, const Signature& ref, long long refPos);
   void refreshRefIncl(long long refPos);
+  bool leaveOutRowInFront(const Signature& cur, const Signature& ref);
+  void leaveOutFront(const Signature& cur, const Signature& ref);
   void bandTally(const Signature& cur, const Signature& ref, int d, Tally& t) const;
-  void cellTally(const Signature& cur, const Signature& ref, int d, Tally& t) const;
+  void cellTally(const Signature& cur, const Signature& ref, int d, Tally& t, int every = 2) const;
   void storeBandTally(const Signature& cur, long long pos, int rowStep, Tally& t) const;
   void storeCellSigs(long long from, int n, std::vector<uint16_t>& sigs, std::vector<uint8_t>& have) const;
   void storeCellTally(const Signature& cur, long long pos, const std::vector<uint16_t>& sigs, const std::vector<uint8_t>& have,
@@ -421,11 +503,16 @@ class ScrollTracker {
              bool allowAllMovingCols = false, int minOverlapOverride = -1) const;
   bool stillTile(size_t i) const;
   bool boxed(const Candidate& c) const;
+  bool besideStillLines(const Candidate& c) const;
+  bool boxAfterChange(const Candidate& c, const Signature& cur, const Signature& prev) const;
   int texturedRowCount(const Signature& sig) const;
   double coarseShare(const Signature& cur, const Signature& ref, int d, double abortBelow,
                      const std::vector<uint16_t>& incl) const;
   void searchPass(const Signature& cur, const Signature& ref, int expected, const std::vector<uint16_t>& incl,
                   std::vector<Candidate>& out, double floorOverride = -1.0) const;
+  void toTheRow(const Signature& cur, const Signature& ref, Candidate& c) const;
+  void searchByCells(const Signature& cur, const Signature& ref, int expected, int uncertainty,
+                     std::vector<Candidate>& out) const;
   std::vector<Candidate> searchNarrowOverlap(const Signature& cur, const Signature& ref, int expected,
                                              bool hinted = false, double* repeatFloor = nullptr) const;
   double storeCoarseShare(const Signature& cur, long long pos, double abortBelow) const;
@@ -442,22 +529,100 @@ class ScrollTracker {
   // and where the next one starts.
   static constexpr long long kSweepRows = 4096;
   long long sweep_ = LLONG_MIN;
+  bool explains(unsigned agree, unsigned inf) const;
+  // Of the tiles that two candidates could both explain: those only the one does
+  // where the other disagrees, and the other way round; all that the other does
+  // and those that both do; and there, how many cells fewer disagree with the
+  // other (a digit). And in how many cells each agrees in those rows.
+  struct Explained {
+    int a = 0, b = 0, byB = 0, both = 0, lessB = 0, cellsA = 0, cellsB = 0;
+  };
+  Explained explainedAlone(const Candidate& a, const Candidate& b) const;
+  const Candidate* betterStep(const std::vector<Candidate>& cands, const Candidate& pick, int expected,
+                              int uncertainty) const;
   int decide(std::vector<Candidate>& cands, int expected, int uncertainty, bool hinted,
+             bool* byExpectation, SkipReason* why, int* unexplainedPick, bool rejectEdgePhantom,
+             const Signature* cur = nullptr, const Signature* ref = nullptr) const;
+  int choose(std::vector<Candidate>& cands, int expected, int uncertainty, bool hinted,
              bool* byExpectation, SkipReason* why, int* unexplainedPick,
-             bool rejectEdgePhantom) const;
+             bool rejectEdgePhantom, bool pair) const;
   static std::vector<uint8_t> rowVerdicts(const Tally& cells);
   static bool disagreesInMostRows(const std::vector<uint8_t>& rows);
   bool observeDynamic(const Signature& cur, const Signature& other, long long curPos, long long otherPos,
                       const std::vector<Candidate>* cands, int pick, bool verifyAgreement);
+  int returningTopBarRows(const Signature& cur, long long pos) const;
+  void watchVeils(const std::vector<uint8_t>& rows, long long curPos, int dp);
+  void doubt(long long p, int k);
+  struct Bar;
+  long long startWent(int side) const;
+  bool startFits(int k0, int k1, int side, const Bar& bar) const;
+  void restoreStart(int k, int side, const Bar& bar);
+  void keepStart(const FrameView& f, const Signature& cur, bool first, long long pos);
+  enum class Veiled { No, Perhaps, Yes };
+  Veiled underVeil(int k, int from, int to) const;
+  bool veiledCells(int y, std::vector<uint64_t>& out) const;
   void snapshotDynamic(const FrameView& frame, long long pos, const Signature& cur, const Signature& ref, int d);
+  // A wide picture replacing a plain light placeholder, tracked in page rows
+  // until it settles (one step or a fade) or times out as playing media (#3944, #4078).
+  // findPlaceholders returns screen-row boxes (top, bottom in [0, height_)).
+  struct LatePicture {
+    int left = 0, right = 0;
+    long long top = 0, bottom = 0, capLo = 0, capHi = 0;
+    long long firstAt = -1, changedAt = -1;
+    int changedFrame = 0, changes = 1, stableSteps = 0, stableRest = 0;
+    uint32_t blank = 0;
+    bool complete = false, clipped = false;
+    std::vector<uint8_t> pixels;
+    std::vector<uint16_t> bands, bandTex;
+  };
+  std::vector<LatePicture> late_;
+  std::vector<LatePicture> findPlaceholders(const Signature& cur, const Signature& ref, int d, long long pos,
+                                            const std::vector<uint64_t>* blocked,
+                                            const std::vector<LatePicture>* skipA = nullptr,
+                                            const std::vector<LatePicture>* skipB = nullptr) const;
+  void latePictures(const FrameView& frame, const Signature& cur, const Signature& ref, int d, long long pos,
+                    const std::vector<uint64_t>* blocked, bool done = false);
+  bool placeholderRecovery(const Signature& cur, const Signature& ref, long long pos, const Candidate& cand,
+                           bool hadRecovery);
   const Signature* prevSig() const;
+  // The frame with its lines on the rows they have in the last placed one, where
+  // they moved unevenly (UnevenLines.h); its signature in work_ then is of that.
+  FrameView onSameRows(const FrameView& given, LineSplit& split);
+  // The frame with the page on the columns it had in the first one, where it is drawn
+  // a pixel further to the side (SideStep.h); its signature is in work_.
+  FrameView onSameColumns(const FrameView& given);
+  struct Side {
+    int by = 0;                   // how many pixels further right the page is drawn than at first: -1, 0 or 1
+    std::vector<uint8_t> stands;  // cell columns that are where they always are
+  };
+  FrameView toSide(const FrameView& given, const Side& side, std::vector<uint8_t>& pixels) const;
+  FrameView alignStrip(FrameView frame, Signature& cur, const Signature& ref, int d, std::vector<uint8_t>& pixels) const;
+  FrameView straighten(const FrameView& given);  // by shift_, into straight_
   bool contradicted(const Signature& cur, long long pos, double keepShare) const;
   bool lookAlike(const Signature& cur, long long pos, const std::vector<long long>& known) const;
   int diagramStep(const Signature& cur, const Signature& ref) const;
   bool verifiedRedraw(const FrameView& frame, const Signature& cur, const Signature& ref, const Candidate& c) const;
-  double wholeCells(const Signature& cur, const Signature& ref, int d) const;
-  double selfRepeat(const Signature& sig, int y0, int y1, long long sigPos) const;
+  // rowsDiffer: the share of its rows of tiles in which some cell disagrees.
+  double wholeCells(const Signature& cur, const Signature& ref, int d, double* rowsDiffer = nullptr) const;
+  // With `moved`, only on the tiles that moved with that candidate, whose rows
+  // of the incoming frame lie `shift` above those of `sig`.
+  double selfRepeat(const Signature& sig, int y0, int y1, long long sigPos, const Candidate* moved = nullptr,
+                    int shift = 0) const;
   bool repeatingMatch(const Signature& cur, const Candidate& c) const;
+  int rowStep(const Signature& sig, const uint16_t* closed) const;
+  int findRowStep(const Signature& sig, const uint16_t* closed) const;
+  mutable const Signature* rowStepOf_ = nullptr;  // the frame rowStep_ was found in, with rowStepClosed_
+  mutable std::vector<uint16_t> rowStepClosed_;
+  mutable int rowStep_ = 0;
+  bool sameCell(const Signature& a, int y, const Signature& b, int z, int c) const;
+  void closeRowInFront(const Signature& sig, std::vector<uint16_t>& closed, int step) const;
+  void closeBesideList(const Signature& sig, const Signature& other, std::vector<uint16_t>& closed, int step) const;
+  bool movedByRows(const Signature& cur, const Signature& ref, const std::vector<uint16_t>& curClosed,
+                   const std::vector<uint16_t>& refClosed, int step) const;
+  // True when the frame has repeating rows (rowStep > 0) and the candidate's
+  // moving overlap rests on repeating boilerplate rather than distinctive cells
+  // that actually agree (#3510).
+  bool lacksDistinctiveRows(const Signature& cur, const Signature& ref, const Candidate& c) const;
   // When peerOffsets is supplied (refusal-only pair checks in addFrame), also
   // run the joint-frame check across strictly larger-overlap accepted peers.
   bool overlapRepeats(const Signature& cur, const Signature& ref, int d, double* shareOut = nullptr,
@@ -472,10 +637,85 @@ class ScrollTracker {
     int rows = 0;
   };
   double storeCells(const Signature& cur, long long pos, int y0, int y1, StoreFit* fit) const;
-  bool recoveryConflict(const Signature& cur, long long at, const Signature* previous = nullptr, int step = 0) const;
+  bool recoveryConflict(const Signature& cur, long long at, const Signature* previous = nullptr, int step = 0,
+                        const LatePicture* ignore = nullptr) const;
+  // How a frame agrees with the image's own pixels at pos: the cells that
+  // show something, the rows of tiles and the bands that hold them, and of
+  // both those off by a tenth of their cells or more.
+  struct ImageFit {
+    int cells = 0, agree = 0;
+    int tileRows = 0;  // all of the frame's
+    int rows = 0, rowsOff = 0;
+    int bands = 0, bandsOff = 0;
+  };
+  ImageFit imageFit(const Signature& cur, long long pos, const Signature* before, int step) const;
+  static bool mismatches(const ImageFit& fit);
+  bool wrongColourFill(const std::vector<uint64_t>& unwritten, const std::vector<uint8_t>& staticCols) const;
+  bool doubtfulStep(const Signature& cur, const Signature& ref, int d, double agree) const;
+  bool orderUnsure(const Signature& cur, const Signature& ref, const std::vector<Candidate>& places, const Candidate& strip) const;
+  bool fitsBetweenRows(const Signature& cur, const Signature& ref, int strip, bool oppositeOnly = false) const;
+  void noteSteady(const Signature& cur);
+  // The newest frame, while the tracker says where it is (placed, or not
+  // moved; a skipped one has no place). It points into last_, prev_ or
+  // work_ and holds until the next frame's signatures are computed.
+  const Signature* newest_ = nullptr;
+  // The newest frame as it came (its cells), how its lines were put back on
+  // their rows, and the frame that gave. Empty where nothing had to be.
+  std::vector<uint16_t> given_;
+  std::optional<LineShift> shift_;
+  ColumnRounding rounding_;
+  struct Upright {
+    int x;
+    uint32_t colour;
+    int rows, from;
+    auto operator<=>(const Upright&) const = default;
+  };
+  void noteOverlays(const FrameView& given);
+  std::vector<Upright> uprights_, lastUprights_;  // upright lines a pixel wide in this frame and the last placed one
+  std::vector<uint8_t> overlay_;   // blocks by cells: 1 where one stood still, empty where none did
+  LineSplit pendingSplit_;
+  int skippedInsert_ = 0;
+  bool shiftOfLast_ = false;  // shift_ was found against the frame that is still last_
+  std::vector<uint8_t> straight_;
+  std::vector<uint8_t> goneRow_;  // the pixels of row shift_->gone
+  Side side_, lastSide_;  // of the newest frame, which may yet be refused, and of last_
+  bool besideBar_ = false;  // the pixel on either side of put.gd's bar counts as under it
+  std::vector<uint8_t> sidePixels_, sideTry_;
+  // The cells of last_ as it came.
+  std::vector<uint16_t> lastGiven_;
+  bool stripAligned_ = false;
+  // The last frame placed, as it was taken, and where: kept once lines moved
+  // unevenly, for the row that such a frame loses at its edge.
+  std::vector<uint8_t> taken_;
+  std::optional<long long> takenPos_;
+  // height * cells: what each cell of the screen showed when it last changed,
+  // and when that was, in milliseconds since the first frame. steadyNow_ is the
+  // newest frame's time, movedAt_ that of the newest one placed further on.
+  std::vector<uint16_t> steady_;
+  std::vector<uint32_t> steadyAt_;
+  uint32_t steadyNow_ = 0, movedAt_ = 0;
+  long long firstAt_ = -1;  // the first frame time given
+  long long comparedAt_ = -1;  // when a placed frame was last compared with the image
+  // A block of the screen is the page's area for this many placed frames after
+  // a pair showed the page in it (the page's last rows, seen in the last frame
+  // only, are written where the frames before showed the page).
+  static constexpr uint32_t kAreaFrames = 8;
+  static constexpr int kLivePanelUpdates = 4;  // Repeated changes, not a single redraw (#3844).
+  // Borrowed only while learn() owns the vote arrays for this step.
+  struct PinVotes {
+    const std::vector<uint16_t>& stay;
+    const std::vector<uint16_t>& stayFlat;
+    const std::vector<uint16_t>& move;
+    const std::vector<uint16_t>& astray;
+    const std::vector<uint8_t>& beyond;
+    const std::array<std::vector<uint16_t>, 4>& apart;
+  };
   void learn(const Signature& cur, const Signature& ref, int d);
+  void learnGround(const Signature& cur, const Signature& ref, int d, const PinVotes& evidence);
+  void finishPinMask(const Signature& cur, const Signature& ref, int d, const PinVotes& evidence, std::vector<uint8_t>& weak);
   void closeMask();
   void close(const std::vector<uint8_t>& src, std::vector<uint8_t>& out, bool lists = false) const;
+  void compositionBlockedWords(std::vector<uint64_t>& out, const Signature& current) const;
   void blockedWords(std::vector<uint64_t>& out) const;
   void writeCells(long long p, const uint8_t* row, const uint16_t* bands, const uint16_t* tex, const uint64_t* mask,
                   int level, const uint64_t* blocked);
@@ -490,6 +730,8 @@ class ScrollTracker {
     std::vector<uint16_t> bands;   // full-frame band values when all blocks were kept
     uint32_t serial = 0;
     long long pos = 0;
+    unsigned bgCell = 0;
+    bool bgSwitched = false;
     // The placed frame (serial) at which the columns that may be static were
     // last brought up to date in px (keepCopy); 0 never. And per block, what
     // the excluded rectangle covered in that frame.
@@ -516,14 +758,15 @@ class ScrollTracker {
   // scrolled by whole rows) never changes at any place of the screen either,
   // and is told from a pane only by looking like itself a step away
   // (drawStaticColumns).
-  void noteStatic(const FrameView& frame, int d);
+  void noteStatic(const FrameView& frame, int d, const FrameView* raw = nullptr);
+  void finishLiveChat(const FrameView& screen, std::vector<uint8_t>& staticCols);
   uint32_t printAt(const uint8_t* row, int c) const;
   // anchored: per block of a pinned part, 1 where its rules draw it at the image's top, 2 at its end.
   // fromFrames: per row of the image and cell (words per row), the cells a
   // frame wrote or three frames voted a plain colour for in the page's area;
   // empty when not needed. gaps: cells left for the plain fill after the overlays.
   void drawStaticColumns(const std::vector<uint8_t>& anchored, const std::vector<uint64_t>& fromFrames,
-                         const std::vector<uint64_t>& gaps);
+                         const std::vector<uint64_t>& gaps, std::vector<uint8_t>* drawnCols = nullptr);
   std::vector<int> staticCols_;         // the cell columns still static, ascending
   std::vector<uint8_t> isStatic_;       // the same per cell column
   std::vector<int> watchCols_;          // columns still watched for pane/arrival (static or persistent non-page pane)
@@ -557,6 +800,7 @@ class ScrollTracker {
     int xFrom = 0, xTo = 0;
     int pageCell = -1;
     int dir = 0;  // +1: right of a left pane, -1: left of a right pane
+    bool dynamic = false;  // blocked non-static edge cell (e.g. terminal scroll mark)
     bool operator==(const PaneEdge&) const = default;
   };
   struct EdgeStrip {
@@ -568,13 +812,18 @@ class ScrollTracker {
   };
   bool columnRepeats(int x) const;
   std::vector<PaneEdge> computePaneEdges() const;
+  void updateDynamicEdges(const FrameView& frame, int d, const std::vector<PaneEdge>& staticEdges,
+                          const FrameView* raw);
   void paneNoCross(std::vector<uint8_t>& fromLeft, std::vector<uint8_t>& fromRight) const;
   void recordEdgeStrips(const FrameView& frame, int d, long long pos);
   EdgeStrip* edgeStripFor(int cell, bool create);
   const uint8_t* edgePixelAt(int cell, long long p) const;
   std::vector<PaneEdge> paneEdges_;
+  std::vector<PaneEdge> dynamicEdges_;
   std::vector<EdgeStrip> edgeStrips_;
   void keepCopy(const FrameView& frame, const Signature& cur, FrameCopy& copy, long long pos, bool all, int fromRow);
+  long long endHere() const;
+  void cutTo(long long end, const std::vector<uint64_t>& blocked);
   void placeFrame(const FrameView& frame, Signature& cur, const Signature* ref, int d, long long pos,
                   TrackResult& r);
   // Pinned parts that move again (#1538): a column that sticks beside the
@@ -592,7 +841,20 @@ class ScrollTracker {
     std::vector<int> ys, cs;             // its textured cells: frame row and cell where it was pinned
     std::vector<uint16_t> values;        // and their values
     int shift = 0;                       // rows it lies below its pinned place now; negative above
+    int stillAnchor = 0;                 // shift where it last stayed put while the page scrolled
+    int stillSteps = 0;                  // consecutive moving steps within 1 row of stillAnchor
+    int stillScroll = 0;                 // net page rows scrolled while it stood at stillAnchor
   };
+  // Following a loose part (#1538): it is where it was pinned while this share
+  // of its textured cells shows what they showed there; it has moved to an
+  // offset where this share does, over at least kLooseCells cells; a few rows
+  // more than the page moved are looked through; below kPictureKeep of it in
+  // place, its picture is not refreshed (something changed in it, or covers it).
+  static constexpr double kInPlace = 0.80;
+  static constexpr double kLooseShare = 0.85;
+  static constexpr int kLooseCells = 48;
+  static constexpr int kLooseSlack = 8;
+  static constexpr double kPictureKeep = 0.60;
   void followPinned(const Signature& cur, const Signature& ref, int d);
   bool hiddenAt(const Loose& part, int y, int c) const;
   double looseShare(const Loose& part, const Signature& cur, int s, double floor, int* compared) const;
@@ -608,12 +870,34 @@ class ScrollTracker {
   bool viewMoved_ = false;          // the frame being placed: the whole view moved (followPinned)
   int viewRun_ = 0, viewRunFrames_ = 0;  // the way the whole view last moved (-1, 1; 0 none), and frames since
   std::vector<uint32_t> proofAt_;  // per block: the latest placed frame (serial) in which a pair proved the page there
+  std::vector<uint32_t> textAt_;   // per block: the latest placed frame (serial) in which text there moved with the page
+  std::vector<uint16_t> textOn_;   // per block: the plain colour that text stood on
   std::vector<uint8_t> released_;  // per block: where a part that came loose was pinned (drawn once by finish)
   std::vector<uint64_t> followArea_;  // followPinned: the page's area as the last placed frame left it (words per block row)
   std::vector<uint8_t> ghostPrev_;     // followPinned: where loose parts lay in the last placed frame
   long long extentLo0_ = 0, extentHi0_ = 0;  // the image's extent before the last placed frame (compose)
   int pageBgBin_ = -1;             // the colour bin most often behind text that moved with the page; -1 none yet
   bool pageBackgroundBin(int bin) const;
+  // Active page background when a page changes colour partway down (#3657):
+  // the active colour stays while moving text or moving rows' plain background
+  // still show it. Once the page scrolls past it with none, a new colour takes
+  // over only if it reaches both side edges of the scrolling area on moving
+  // rows (missEdge_), so centered cards and panels never replace the page's
+  // background. modeCount tracks the majority shade within each near-colour
+  // bucket.
+  bool pageSwitched_ = false;
+  uint32_t activeBgColour_ = 0;
+  unsigned activeBgCell_ = 0;
+  int activeBgMissRows_ = 0;
+  struct MissedBg {
+    uint32_t colour = 0;
+    int count = 0;
+    int modeCount = 0;
+  };
+  std::array<MissedBg, 16> missBg_{};
+  int missBgAll_ = 0;
+  std::array<MissedBg, 16> missEdge_{};
+  int missEdgeAll_ = 0;
   // The page's own background as a colour, not a brightness: in a dark window
   // a title bar, a pane, a box and the desktop under the window's edge are as
   // bright as the page and of other colours. The colours seen behind the text
@@ -639,11 +923,21 @@ class ScrollTracker {
   // them whole (keepCopy), and finish() draws what no frame's votes settled
   // there as those screens show it.
   std::vector<uint8_t> pageRows_;
+  // Refine the outer changed blocks to individual scanlines for composition.
+  int firstChange_ = 0, lastChange_ = -1;
+  bool fixedEdgeRow(int y) const;
   // Per block row: only the page's own background colour counts as a plain vote there.
   void strictRows(std::vector<uint8_t>& out, int* first = nullptr, int* last = nullptr) const;
   // The excluded rectangle per block as it lay when last_ was taken (a moved bar
   // uncovers cells that then differ from that frame without the screen changing).
   std::vector<uint8_t> exclRef_;
+  // The rows of blocks a lit row covers in this frame and in last_, while they are left
+  // out of the comparison (leaveOutRowInFront); empty otherwise.
+  std::vector<uint8_t> front_[2];
+  bool inFront(const Signature& sig, int y) const {
+    const std::vector<uint8_t>& rows = front_[&sig == last_.get()];
+    return !rows.empty() && rows[size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1))];
+  }
 
   TrackerCanvas& canvas_;
   TrackerOptions opts_;
@@ -666,6 +960,9 @@ class ScrollTracker {
   // prev_'s place is known (placed, standing still) or was found in the image,
   // not a pair's guess while lost (#1795).
   bool prevPlaceKnown_ = false;
+  // prev_ holds a frame let through as standing where last_ stands. Still so
+  // after frames that were left out.
+  bool prevStood_ = false;
   // prev_ holds a tentative recovery, never evidence for dynamic content.
   bool pendingRecovery_ = false;
   long long lastPos_ = 0;
@@ -680,10 +977,52 @@ class ScrollTracker {
   int skipRun_ = 0;
   // The time of this frame and of the last one placed or taken as still (-1: none).
   long long frameAt_ = -1, settledAt_ = -1;
+  long long passingAt_ = -1;  // the first of the last frames in a row that are `passing` (-1: none)
   // The skip run lasted long enough to be Lost (lostAfterSkips, lostAfterMs).
   bool skipRunLost() const;
+  TrackResult place(const FrameView&, TrackerHint, long long atMs, bool mayWait);
+  struct VideoEdge {
+    std::vector<size_t> rows;
+    int below = 0, moves = 0, lastSeen = 0;
+  } videoEdge_;
+  int pageBelowVideo(const FrameView&, bool driven);
+  // The blank rows a frame begins or ends with (without a header or footer that
+  // stays), their colour, and the drawn row next to them.
+  struct Blank {
+    int rows = 0, edge = 0;
+    uint16_t cell = 0;
+    uint32_t sample = 0;
+  };
+  bool blankRow(const Signature&, int y, const Blank&) const;
+  bool rowStays(const Signature&, const Signature&, int y) const;  // side margins aside
+  Blank blankAt(const Signature& cur, const Signature& ref, bool bottom) const;
+  // Another view's rows that look like those next to a frame's blank part: how
+  // many blank rows they have beside them there (the most, where they repeat).
+  struct BlankSeen {
+    int rows = 0;
+    bool cut = false;       // blank up to the view's end
+    bool sameRow = false;   // they also stand where the frame has them
+  };
+  BlankSeen blankSeen(const Signature& view, const Signature& of, const Blank&, bool bottom) const;
+  bool looksHalfDrawn(const Signature& cur);
+  bool showsWaitingBlank(const Signature& cur) const;
+  // SkipReason::HalfDrawn: the pixels of the frame that waits for the next one
+  // (empty: none), its blank parts at the top and at the bottom, the last such
+  // frame's signatures, whether it was placed in the end, and when the first
+  // of those in a row came (-1: none).
+  std::vector<uint8_t> waiting_;
+  Blank waitingBlank_[2];
+  std::unique_ptr<Signature> waitingSig_;
+  bool waitingOffered_ = false;
+  long long waitingSince_ = -1;
+  std::optional<TrackResult> waited_;
+  std::vector<uint8_t> liveSteps_;  // Steps with independent motion, per cell column (#3844).
   // The pinned mask, per block: steps it stayed, steps it moved, pinned.
-  std::vector<uint8_t> stayed_, wandering_, pinned_, closed_, stillNow_;
+  std::vector<uint8_t> stayed_, wandering_, everWandering_, pinned_, closed_, stillNow_;
+  // Last changing observation, used only to expire the extra composition veto.
+  std::vector<uint32_t> wanderingAt_;
+  // Current stationary votes, including flat coloured captions, retained for finish().
+  std::vector<uint8_t> stationaryForComposition_;
   // Page position span [min, max] seen while wandering_ > 0, so an in-page
   // playing video scrolled slowly or back and forth through the page's area
   // cannot build up pinning evidence until the page actually moves a full
@@ -707,12 +1046,52 @@ class ScrollTracker {
     std::vector<uint16_t> bands;  // saved band values over [p0, p1) x [k0, k1]
   };
   bool hasDyn_ = false;
+  int returningTopRows_ = 0;  // top-edge rows held back while a returning header covers saved page rows (#3942)
+  // Where on the screen the edge of a see-through bar lies that changes the page
+  // under it, for each band at the top and at the bottom (watchVeils()): after
+  // row lo - 1 and up to row hi. It is sure once it stayed there while the page
+  // went on.
+  struct Veil {
+    int lo = 0, hi = 0;
+    long long minPos = 0, maxPos = 0;
+    int fits = 0;
+    bool moved = false;
+    // The rows of the screen where the change's end was in the last two frames.
+    int innerFrom = -1, innerTo = 1 << 30;
+    bool sure() const { return fits >= 3 && maxPos - minPos >= 24; }
+  };
+  std::vector<Veil> veils_;
+  // The bars those bands make up, for each band at the top and at the bottom:
+  // the place all of them allow, hi 0 for none.
+  struct Bar {
+    int lo = 0, hi = 0;
+    bool sure = false;
+  };
+  std::vector<Bar> bars_;
+  std::vector<uint8_t> barKnown_;  // that there was a sure one
+  static constexpr int kBarLine = 4;  // rows a bar's own line may take beyond its edge
+  // The frame the capture started with, and how far it went since.
+  struct Start {
+    long long pos = 0, low = 0, high = 0;
+    std::vector<uint8_t> pixels;
+    std::vector<uint16_t> bands;     // per row: the band values, then their texture
+    std::vector<uint64_t> excluded;  // exclWords_ then
+    static constexpr uint16_t kNever = 0xffff;
+    std::vector<uint16_t> wrote;  // per cell: the row of the screen a later frame proved it on
+  } start_;
+  // Changes of the page that wait until it is known whether a bar made them: the
+  // page row, the band and whether the bar is the one at the foot, with the hits.
+  std::map<std::tuple<long long, int, bool>, int> heldHits_;
   std::vector<DynSnap> dynSnaps_;
   // Colours behind the text that moved with the page, by bin, over every pair learned from.
   std::array<uint64_t, 256> behindSeen_{};
   // What a placed frame does not offer the image: pinned or stood still in
   // the last pair, closed and widened.
   std::vector<uint8_t> blocked_;
+  // Consecutive moving steps a thin 1-2 px stationary rule stayed put, and the
+  // blocks held back for such rules across frames and finish() (#3862).
+  std::vector<uint8_t> thinStayed_;
+  std::vector<uint8_t> weakHold_;
   // Band boundaries in cells; and per row of the frame, the bands and cells
   // that vote (not pinned, not standing still since the last placed frame).
   std::vector<int> bandLo_;
@@ -727,6 +1106,8 @@ class ScrollTracker {
   // the frame rows it leaves [effTop_, effBottom_) (rows it covers across the
   // whole width at the top and the bottom are not).
   TrackerRect excludedRect_;
+  std::vector<uint8_t> behind_;  // showBehindExcluded()'s frame, as the page lies; empty: none
+  long long behindPos_ = 0;      // the page row at its top
   std::vector<uint8_t> excl_;
   std::vector<uint16_t> exclLane16_;
   std::vector<uint64_t> exclWords_;
@@ -741,8 +1122,13 @@ class ScrollTracker {
   // The incoming frame's rows the coarse look compares, spread over it.
   std::vector<int> anchors_;
   // Copies of the topmost and the bottommost placed frames, for what is
-  // pinned; the first screen's most common colour.
-  FrameCopy topCopy_, bottomCopy_;
+  // pinned, and of the last one placed above the bottommost (cutTo); the
+  // first screen's most common colour.
+  FrameCopy topCopy_, bottomCopy_, lastCopy_;
+  // Per cell column: something narrow, a side menu, was stuck in it in some
+  // placed frame. topCopy_ keeps these columns whole (keepCopy, #4365).
+  std::vector<uint8_t> sideColumn_;
+  void noteSideColumns();
   uint32_t pageColour_ = 0;
   unsigned pageCell_ = 0;  // its cell value
   int learnedSteps_ = 0;
@@ -762,11 +1148,23 @@ class ScrollTracker {
     std::vector<uint64_t> open;
     std::vector<uint64_t> plain;   // of those, the plain ones (a vote, not a write)
     std::vector<uint16_t> cells;   // the row's cell values (the signature's)
+    std::vector<uint64_t> passed;  // cells whose place on the screen showed something else in the next frame, the page moved
     std::vector<PendingEdge> edges;  // shared-cell pixels captured directly at compose time
   };
   std::vector<Pending> pending_, spare_;  // spare_: flushed, their buffers kept for reuse
+  // Cells c to e of page row `pos` that one frame showed at row `y` of the
+  // screen, outside the page's area: their pixels are in the image, and
+  // finish() takes them where it has nothing better (#3177).
+  struct SeenOnce {
+    long long pos = 0;
+    int y = 0, c = 0, e = 0;
+  };
+  std::vector<SeenOnce> seenOnce_;
   void narrowPending(Pending& p, const std::vector<uint64_t>& blocked, const Signature& cur, long long pos) const;
   long long allowLo_ = 0, allowHi_ = 0;
+  std::vector<uint64_t> gave_;  // per row of the last placed frame, as words: the cells it wrote as proved
+  void fillDynamic(const Pending& last, const std::vector<uint64_t>& blocked, const std::vector<uint64_t>& area);
+  void clearVeil(const FrameView& f, const std::vector<uint64_t>& blocked, const std::vector<uint64_t>& area);
   uint32_t frameSerial_ = 0;  // placed frames, counted from 1
   std::unique_ptr<Store> store_;
 };

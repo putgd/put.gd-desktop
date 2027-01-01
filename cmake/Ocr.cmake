@@ -39,7 +39,7 @@ endif()
 
 # The engine-free parts: scale and bands, band copies, words, emoji and the
 # copied text. The contract (putgd_text_protocol) owns the sanitizers and the result.
-add_library(putgd_ocr_logic STATIC src/ocr/Layout.cpp src/ocr/Words.cpp src/ocr/Emoji.cpp src/ocr/Cores.cpp src/ocr/Script.cpp)
+add_library(putgd_ocr_logic STATIC src/ocr/Layout.cpp src/ocr/Words.cpp src/ocr/PlainLetters.cpp src/ocr/Emoji.cpp src/ocr/Cores.cpp src/ocr/Script.cpp)
 target_include_directories(putgd_ocr_logic PUBLIC src)
 target_link_libraries(putgd_ocr_logic PUBLIC putgd_text_protocol Qt6::Core putgd_build_options)
 # The emoji templates (#1748), built into the binary that links this. The
@@ -116,6 +116,11 @@ if(BUILD_TESTING)
   add_dependencies(test_ocr_confinement test_ocr_confinement_probe putgd-ocr)
   add_test(NAME ocr_confinement_integration COMMAND test_ocr_confinement)
   set_tests_properties(ocr_confinement_integration PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PUTGD_OCR_PROBE=$<TARGET_FILE:test_ocr_confinement_probe>;PUTGD_OCR_HELPER=$<TARGET_FILE:putgd-ocr>")
+  # The order of the copied text on a page with columns (#2852), with a stand-in engine.
+  add_executable(test_text_order tests/unit/test_text_order.cpp)
+  target_link_libraries(test_text_order PRIVATE putgd_ocr_engine putgd_editor_model putgd_core Qt6::Test)
+  add_test(NAME text_order_contract COMMAND test_text_order)
+  set_tests_properties(text_order_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
   # Measurement tools, not tests: test_ocr_run drives the real helper through
   # TextJob (stage times, the helper's peak RSS); bench_ocr_method runs the
   # method comparisons of decision 4 in process.

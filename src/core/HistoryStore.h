@@ -1,12 +1,17 @@
 #pragma once
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include "Operation.h"
+#include <QHash>
 #include <QSqlDatabase>
 #include <QSet>
 namespace putgd {
 struct HistoryQuery {
  int limit=50,offset=0;
  QString search,category,mime,profileId,uploadStatus,localStatus,remoteStatus,from,to;
+ bool includeCancelled=true;
  // Keyset cursor: only records after this one (its created and id) in list order. A scan that pages with it
  // can't skip a record when another request removes one it already passed, as OFFSET can.
  QString afterCreated,afterId;
@@ -23,6 +28,17 @@ public:
  explicit HistoryStore(QString path);
  ~HistoryStore();
  HistoryStore(const HistoryStore&)=delete;
+ // Test hook for deterministic busy-timeout and write-retry coverage; negative restores defaults.
+ static void setBusyHandlingForTesting(int busyTimeoutMs,int writeRetryWindowMs);
+ // Test hook to reset per-path verified-ready and failed-index caches for optional query indexes.
+ static void clearQueryIndexCacheForTesting(const QString& path={});
+ // Ensures the optional additive query indexes exist for this database without
+ // blocking active writes. Returns true once all indexes are present (or
+ // persistently skipped for this process+path), and false if deferred (busy or
+ // cancelled) or if an error occurred (reported via `error`).
+ bool ensureQueryIndexes(Error* error=nullptr,const std::shared_ptr<std::atomic_bool>& cancel={});
+ // How long a write keeps trying while another connection holds the lock.
+ static int writeRetryWindowMs();
  Error error() const {return error_;}
  Error saveOperation(const Operation&,const ProviderRegistry* = nullptr); // operation and item ledger in one transaction
  // Persist the full operation snapshot atomically with only changed ledger items.
@@ -30,7 +46,10 @@ public:
  // A completed or cancelled text operation leaves no journal row (#1428), so a
  // much-used action does not grow the journal. Failed and interrupted ones stay.
  Error removeTextOperation(const QString& id);
- Operation operation(const QString&,Error* = nullptr) const;
+ Operation operation(const QString&,Error* = nullptr,bool includeSettings=true) const;
+ QHash<QString,Operation> operations(const QStringList& ids,Error* = nullptr,bool includeSettings=true) const;
+ // Page History records (newest first) that hold any of `historyIds`.
+ QJsonArray pagesHolding(const QStringList& historyIds,Error* = nullptr) const;
  QList<Operation> recover(Error* = nullptr);
  // #2436: forgets the key of any record (saved before put.gd checked links, or by an older writer) that pairs an
  // encrypted link's key with an address that isn't safe, as every write does. The resident runs it once at startup.
@@ -58,7 +77,10 @@ public:
  // Operations with an item whose upload journal still names a remote upload (#146).
  QStringList journaledOperations(Error* = nullptr) const;
  Error expireBefore(const QString& timestamp);
- Error clear(); // preserves any identities retained by in-progress deletion
+ // Clears finished History rows and finished itemless operations (such as
+ // failed or cancelled captures/edits), while preserving active operations,
+ // pending remote deletions and pending share-link updates.
+ Error clear(const QSet<QString>& activeOperations={});
  // Removes these records from History the way clear() removes all of them (#1759).
  // Releases the settled deletions that sent nothing and removes the records, in one transaction;
  // `running` are the deletions running in this resident.
@@ -67,6 +89,8 @@ public:
  // (a deletion running or one that may have reached the server), or empty when it would remove it.
  // A finished deletion that ended unsupported_safe_removal or version_retained lets the record go (#1763).
  QString forgetBlocker(const QString& historyId,const QSet<QString>& running) const;
+ // Of these saved files (path to SHA-256), the ones a record outside `except` also names with the same contents (#4550).
+ QSet<QString> savedForOthers(const QHash<QString,QString>& files,const QStringList& except,Error* = nullptr) const;
  // requireRecords: a new deletion, recorded only while each of its records is still in History (#1759).
  // It takes over each record from an earlier deletion that sent nothing for it, and is refused while one
  // may still hold it (#1773). Every other write updates only the records this deletion still holds: an
@@ -107,7 +131,9 @@ public:
  // {total, unresolved, subjects}: the open subjects, so a later success can resolve them.
  QJsonObject errorSummary(Error* = nullptr) const;
 private:
+ template<class Fn> Error runWrite(Fn&&);
  Error ensureErrorLog();
+ Error ensureStartupIndexes();
  Error initialize();
  bool releasable(const QString& historyId,const QSet<QString>& running,QStringList* release=nullptr) const;
  bool writeDeletion(QJsonObject&,bool claim,Error* refused);
@@ -120,7 +146,14 @@ private:
  QJsonObject relocatePage(QJsonObject page,const QString& operationId) const;
  QString root_;
  QString connection_;
- QSqlDatabase db_;
+ std::shared_ptr<std::timed_mutex> writeMutex_;
+ // Keeps the reason when one of these fails, as the queries in HistoryStore.cpp do.
+ struct Database:QSqlDatabase {
+  Database()=default;
+  Database(const QSqlDatabase& db):QSqlDatabase(db) {}
+  bool open();bool transaction();bool commit();
+ };
+ Database db_;
  Error error_;
 };
 }

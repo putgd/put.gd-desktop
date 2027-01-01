@@ -3,16 +3,19 @@
 // made, so the output rule of the routed actions (output_required) and the
 // sensitive text check (#1804) do not apply: nothing is shared.
 #include "OperationService.h"
+#include "core/ScreenReading.h"
+#include "core/FastPng.h"
 #include "core/ImageFormat.h"
 #include "core/ImageJob.h"
 #include "core/Log.h"
+#include "core/SanitizedPng.h"
 #include <QBuffer>
 #include <QDateTime>
 #include <QImageReader>
 #include <QPointer>
 #include <QThread>
 #include <QUuid>
-#include <cstring>
+#include "putgd/strings/core.h"
 #include "putgd/strings/resident.h"
 
 namespace putgd {
@@ -20,8 +23,24 @@ namespace {
 constexpr int imageCopyRecords=32;
 Error unreadableSelection(){return {"capture_failed",putgd::strings::resident::operation_image_copy::the_selected_region_delivered_no(),{}};}
 // The pixels alone: a fresh image with no text chunks, colour profile or pixel
-// ratio of its source, written as a PNG.
+// ratio of its source, written as a PNG. When a capture already arrived as a
+// verified metadata-stripped PNG of these exact pixels with clean alpha, reuse
+// those bytes directly instead of re-encoding them.
 QByteArray sanitizedPng(ClipboardPayload& payload,const ResourceLimits& limits,Error& error,QSize& size) {
+ if(payload.kind=="image"&&!payload.encodedPng.isEmpty()&&!payload.image.isNull()){
+  const auto sz=payload.image.size();
+  if(sz.width()>0&&sz.height()>0&&qint64(sz.width())*sz.height()<=limits.imagePixels&&
+     qint64(sz.width())*sz.height()<=limits.imageBytes/4&&payload.encodedPng.size()<=limits.imageBytes){
+   const QByteArray cleanBytes=sanitizePngBytes(payload.encodedPng,payload.image);
+   if(!cleanBytes.isEmpty()){
+    size=sz;
+    payload.image={};
+    payload.encodedPng.clear();
+    return cleanBytes;
+   }
+  }
+  payload.encodedPng.clear();
+ }
  QImage image;
  if(payload.kind=="image"&&!payload.image.isNull())image=std::exchange(payload.image,{});
  else if(!payload.bytes.isEmpty()&&imageFormatHint(payload.bytes)=="png") {
@@ -36,52 +55,56 @@ QByteArray sanitizedPng(ClipboardPayload& payload,const ResourceLimits& limits,E
  if(error)return {};
  if(image.isNull()){error=unreadableSelection();return {};}
  if(qint64(image.width())*image.height()>limits.imagePixels||image.sizeInBytes()>limits.imageBytes){error={"input_excessive",putgd::strings::resident::operation_image_copy::the_selected_region_exceeds_the(),{}};return {};}
- const auto format=image.hasAlphaChannel()?QImage::Format_ARGB32:QImage::Format_RGB32;
- const QImage pixels=image.convertToFormat(format);image={};
- QImage clean(pixels.size(),format);
- if(pixels.isNull()||clean.isNull()){error={"input_excessive",putgd::strings::resident::operation_image_copy::there_isnt_enough_memory_to(),{}};return {};}
- for(int y=0;y<pixels.height();++y)std::memcpy(clean.scanLine(y),pixels.constScanLine(y),size_t(pixels.width())*4);
- QByteArray png;QBuffer out(&png);out.open(QIODevice::WriteOnly);
- if(!clean.save(&out,"PNG")){error={"encoding_failed",putgd::strings::resident::operation_image_copy::couldnt_encode_the_image(),{}};return {};}
- size=clean.size();return png;
+ bool outOfMemory=false;
+ const auto png=fastpng::encode(image,{.scrubTransparentRgb=true,.stripColorProfile=true,.stripTextMetadata=true},&outOfMemory);
+ if(png.isEmpty()){
+  if(outOfMemory)error={"input_excessive",putgd::strings::resident::operation_image_copy::there_isnt_enough_memory_to(),{}};
+  else error={"encoding_failed",putgd::strings::resident::operation_image_copy::couldnt_encode_the_image(),{}};
+  return {};
+ }
+ size=image.size();return png;
 }
 }
 
-Error OperationService::imageCopySourceError() const {
+Error OperationService::imageCopySourceError(const QString& action) const {
  const auto report=source_.capabilities();
  // An adapter that reports no capture table is asked at acquisition instead.
  if(!report["capture"].isObject())return {};
- const auto entry=report["capture"].toObject().value(Settings::imageCopyActionName());
- if(!entry.isObject())return {"source_unsupported",putgd::strings::resident::operation_image_copy::copy_image_from_region_isnt(),{}};
+ const auto entry=report["capture"].toObject().value(action);
+ if(!entry.isObject())return {"source_unsupported",action=="pin"?strings::core::pins::unsupported():putgd::strings::resident::operation_image_copy::copy_image_from_region_isnt(),{}};
  const auto status=entry.toObject();if(status.value("available").toBool())return {};
  const auto reported=status.value("error");const auto object=reported.toObject();
  const auto message=reported.isString()?reported.toString():object.value("message").toString();
  return {status.value("code").toString(object.value("code").toString("source_unavailable")),message.isEmpty()?putgd::strings::resident::operation_image_copy::desktop_cant_select_a_region():message,{}};
 }
 
-void OperationService::copyRegionImage(const QJsonObject& options,JsonReply reply) {
+void OperationService::copyRegionImage(const QJsonObject& options,JsonReply reply,const QString& action) {
+ const bool tool=Settings::screenTool(action);
+ if(tool&&!options.isEmpty()){reply({"invalid_request",strings::core::screen_tools::no_options(),{}},{});return;}
+ const bool pin=action=="pin";
  const auto delayValue=options.value("delaySeconds");
- if((!options.isEmpty()&&!(options.size()==1&&options.contains("delaySeconds")))||(!delayValue.isUndefined()&&(!delayValue.isDouble()||delayValue.toDouble()!=delayValue.toInt()||!Settings::captureDelayChoices().contains(delayValue.toInt())))){reply({"invalid_request",putgd::strings::resident::operation_image_copy::the_copyimage_action_takes_delayseconds(),{}},{});return;}
+ if((!options.isEmpty()&&!(options.size()==1&&options.contains("delaySeconds")))||(!delayValue.isUndefined()&&(!delayValue.isDouble()||delayValue.toDouble()!=delayValue.toInt()||!Settings::captureDelayChoices().contains(delayValue.toInt())))){reply({"invalid_request",pin?strings::core::pins::bad_options():putgd::strings::resident::operation_image_copy::the_copyimage_action_takes_delayseconds(),{}},{});return;}
  if(!ready_){reply(notReadyError(),{});return;}
- if(imageCopy_){reply({"copy_image_busy",putgd::strings::resident::operation_image_copy::copy_image_is_already_selecting(),{{"operationId",imageCopy_->op.id}}},{});return;}
+ if(imageCopy_&&Settings::screenTool(imageCopy_->op.action)){reply({"busy_selecting",strings::resident::failure::selection_active(),{}},{});return;}
+ if(imageCopy_){reply({"copy_image_busy",strings::core::pins::busy(),{{"operationId",imageCopy_->op.id}}},{});return;}
  // A desktop that cannot select a region says why; nothing else is read in its place.
- if(auto unavailable=imageCopySourceError()){reply(unavailable,{});return;}
+ if(auto unavailable=imageCopySourceError(action)){reply(unavailable,{});return;}
  if(scroll_&&scroll_->active()){reply({"scroll_active",putgd::strings::resident::failure::scroll_active(),{{"operationId",scroll_->activeId()}}},{});return;}
  if(!selectingId_.isEmpty()){reply({"busy_selecting",putgd::strings::resident::failure::selection_active(),{}},{});return;}
  const auto snapshot=settings_.snapshot();
  if(active_.size()>=snapshot.limits.pendingOperations+snapshot.limits.concurrentUploads){reply({"queue_full",putgd::strings::resident::failure::action_limit(),{}},{});return;}
- Operation op;op.id=QUuid::createUuid().toString(QUuid::WithoutBraces);op.action=Settings::imageCopyActionName();op.settings=snapshot;op.settingsRevision=settings_.revision();
+ Operation op;op.id=QUuid::createUuid().toString(QUuid::WithoutBraces);op.action=action;op.settings=snapshot;op.settingsRevision=settings_.revision();
  op.created=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);op.destination={};
  // An explicit copy from the moment it is asked for: it takes the ticket and the
  // clipboard revision now, so a pending link copy never lands over it, and a
  // clipboard the user changes while selecting is left alone.
- op.invocation=invalidateCopyEligibility();op.clipboardRevision=source_.clipboardRevision();op.copyStatus="pending";
+ if(!pin){op.invocation=invalidateCopyEligibility();op.clipboardRevision=source_.clipboardRevision();op.copyStatus="pending";}
  const auto id=op.id;const int delay=delayValue.toInt();const auto limits=snapshot.limits;
  auto flag=std::make_shared<std::atomic_bool>(false);active_.insert(id,flag);selectingId_=id;imageCopy_=ImageCopy{op,flag,false};
 #ifdef __GLIBC__
  heapReclamationPending_=true;
 #endif
- logging::info(logOperation(),"Operation accepted",{{"operationId",id},{"action",op.action},{"output","clipboard"}});
+ logging::info(logOperation(),"Operation accepted",{{"operationId",id},{"action",op.action},{"output",pin?"pin":"clipboard"}});
  QPointer<OperationService> owner(this);
  const auto deliver=[owner,id](PayloadResult result){
   if(!owner)return;
@@ -98,7 +121,9 @@ void OperationService::copyRegionImage(const QJsonObject& options,JsonReply repl
   if(QThread::currentThread()==owner->thread())release();else QMetaObject::invokeMethod(owner.data(),std::move(release),Qt::QueuedConnection);
  };
  // The adapter's own action: a region selected as Capture region selects it, never remembered for Repeat.
- const auto action=Settings::imageCopyActionName();const bool screenshotFirst=snapshot.regionSelectionMode=="screenshot_first";const QString outcome=putgd::strings::resident::operation_image_copy::copies_image();
+ source_.setColorPickerFormat(snapshot.colorPickerFormat);
+ const bool screenshotFirst=tool||snapshot.regionSelectionMode=="screenshot_first";
+ const QString outcome=tool?Settings::actionLabel(action):pin?strings::core::pins::outcome():putgd::strings::resident::operation_image_copy::copies_image();
  source_.setCaptureOutcome(outcome);source_.setRegionScreenshotFirst(screenshotFirst);
  SourceAdapter::PreparedAcquisition prepared;
  if(delay>0&&screenshotFirst) {
@@ -108,9 +133,12 @@ void OperationService::copyRegionImage(const QJsonObject& options,JsonReply repl
    owner->source_.delayed(delay,[owner,id,action,screenshotFirst,outcome,early,released,limits,done=std::move(done)](Error error) mutable {
     if(!owner||owner->stopping_||!owner->imageCopy_||owner->imageCopy_->op.id!=id||owner->imageCopy_->cancel->load()){done({{},{"cancelled",putgd::strings::resident::failure::capture_cancelled(),{}}});return;}
     if(error){done({{},std::move(error)});return;}
-    owner->source_.setCaptureOutcome(outcome);owner->source_.setRegionScreenshotFirst(screenshotFirst);owner->source_.setCaptureDelay(0);
-    owner->preparedOwners_.insert(id);
-    owner->source_.prepareAcquisition(action,limits,early,released)(limits,std::move(done));
+    owner->afterOwnBanners(QStringLiteral("region"),[owner,id,action,screenshotFirst,outcome,early,released,limits,done=std::move(done)]() mutable {
+     if(!owner||owner->stopping_||!owner->imageCopy_||owner->imageCopy_->op.id!=id||owner->imageCopy_->cancel->load()){done({{},{"cancelled",putgd::strings::resident::failure::capture_cancelled(),{}}});return;}
+     owner->source_.setCaptureOutcome(outcome);owner->source_.setRegionScreenshotFirst(screenshotFirst);owner->source_.setCaptureDelay(0);
+     owner->preparedOwners_.insert(id);
+     owner->source_.prepareAcquisition(action,limits,early,released)(limits,std::move(done));
+    });
    });
   };
  }else {
@@ -119,11 +147,17 @@ void OperationService::copyRegionImage(const QJsonObject& options,JsonReply repl
   source_.setCaptureDelay(delay);
   prepared=source_.prepareAcquisition(action,limits,early,released);
   source_.setCaptureDelay(0);
+  if(tool)source_.setRegionScreenshotFirst(snapshot.regionSelectionMode=="screenshot_first");
  }
  op.advance(OperationState::Acquiring);op.phase=op.stateName();imageCopy_->op=op;
  observe(op.publicJson());emit changed(id);emit observationsChanged();
  reply({},{{"operationId",id},{"state","accepted"}});
- prepared(limits,deliver);
+ auto start=[owner,id,prepared,limits,deliver]() mutable {
+  if(!owner||owner->stopping_||!owner->imageCopy_||owner->imageCopy_->op.id!=id||owner->imageCopy_->cancel->load()){deliver({{},{"cancelled",putgd::strings::resident::failure::capture_cancelled(),{}}});return;}
+  prepared(limits,deliver);
+ };
+ if(delay>0&&screenshotFirst)start();
+ else afterOwnBanners(QStringLiteral("region"),std::move(start));
 }
 
 void OperationService::imageCopyAcquired(const QString& id,PayloadResult result) {
@@ -133,13 +167,40 @@ void OperationService::imageCopyAcquired(const QString& id,PayloadResult result)
  if(selectingId_==id&&!preparedOwners_.contains(id))selectingId_.clear();
  if(imageCopy_->cancel->load()||result.error.code=="cancelled"||result.error.code=="source_cancelled"){endImageCopy(id,"cancelled",{},"not_copied");return;}
  if(result.error){endImageCopy(id,"failed",result.error,"not_copied");return;}
+ if(Settings::screenTool(imageCopy_->op.action)){
+  const auto mode=imageCopy_->op.action=="ruler"?QStringLiteral("ruler"):imageCopy_->op.settings.colorPickerFormat;
+  const auto reading=QJsonDocument::fromJson(result.payload.bytes).object();
+  if(result.payload.kind!="screen"||!screen::valid(reading,mode)){
+   endImageCopy(id,"failed",{"capture_protocol",strings::core::screen_tools::failed(),{}},"not_copied");return;
+  }
+  const auto facts=screen::details(reading,mode);
+  CopyPayload copy;copy.kind="text";copy.text=facts["value"].toString();
+  copySelection(id,std::move(copy),facts);return;
+ }
  auto payload=std::make_shared<ClipboardPayload>(std::move(result.payload));auto png=std::make_shared<QByteArray>();auto size=std::make_shared<QSize>();
  const auto limits=imageCopy_->op.settings.limits;
- background([payload,limits,png,size](Error& error){*png=sanitizedPng(*payload,limits,error,*size);*payload={};return QJsonObject{};},[this,id,png,size](Error error,QJsonObject) {
+ const auto rect=payload->selection.toRect();
+ background([payload,limits,png,size](Error& error){*png=sanitizedPng(*payload,limits,error,*size);*payload={};return QJsonObject{};},[this,id,png,size,rect](Error error,QJsonObject) {
   if(!imageCopy_||imageCopy_->op.id!=id)return;
   if(imageCopy_->cancel->load()){endImageCopy(id,"cancelled",{},"not_copied");return;}
   if(error){endImageCopy(id,"failed",error,"not_copied");return;}
   const QJsonObject facts{{"width",size->width()},{"height",size->height()},{"bytes",double(png->size())}};
+  if(imageCopy_->op.action=="pin"){
+   if(rect.isEmpty()){endImageCopy(id,"failed",unreadableSelection(),"not_copied");return;}
+   showPin(std::move(*png),rect,[this,id,facts](Error failure,QJsonObject result){
+    if(!imageCopy_||imageCopy_->op.id!=id)return;
+    if(imageCopy_->cancel->load()){closePin(result["id"].toString());endImageCopy(id,"cancelled",{},"not_copied");return;}
+    auto record=facts;if(!failure)record["pinId"]=result["id"];
+    endImageCopy(id,failure?"failed":"completed",failure,"not_copied",record);
+   });
+   return;
+  }
+  CopyPayload copy;copy.kind="image";copy.encodedImage=std::move(*png);
+  copySelection(id,std::move(copy),facts);
+ });
+}
+
+void OperationService::copySelection(const QString& id,CopyPayload copy,const QJsonObject& facts) {
   const auto ticket=imageCopy_->op.invocation;const auto revision=imageCopy_->op.clipboardRevision;const auto cancelled=imageCopy_->cancel;
   // Suppressed when the user changed the clipboard after acceptance, a later explicit copy took the
   // ticket, or the operation was cancelled before the copy reached the clipboard.
@@ -152,7 +213,6 @@ void OperationService::imageCopyAcquired(const QString& id,PayloadResult result)
    return yes;
   };
   if(!allowed()){endImageCopy(id,"completed",{},"suppressed",facts);return;}
-  CopyPayload copy;copy.kind="image";copy.encodedImage=std::move(*png);*png=QByteArray();
   deliverCopy(copy,[this,id,facts,cancelled](Error copied) {
    // A copy that already reached the clipboard is reported as copied, even after a late cancel.
    if(!copied)endImageCopy(id,"completed",{},"copied",facts);
@@ -160,14 +220,13 @@ void OperationService::imageCopyAcquired(const QString& id,PayloadResult result)
    else if(copied.code=="copy_suppressed")endImageCopy(id,"completed",{},"suppressed",facts);
    else endImageCopy(id,"failed",copied,"failed",facts);
   },eligible);
- });
 }
 
 void OperationService::endImageCopy(const QString& id,const QString& state,Error error,const QString& copyStatus,QJsonObject facts) {
  if(!imageCopy_||imageCopy_->op.id!=id)return;
  const auto op=std::move(imageCopy_->op);imageCopy_.reset();
  auto record=std::move(facts);
- record["operationId"]=id;record["action"]=op.action;record["state"]=state;record["copyStatus"]=copyStatus;record["created"]=op.created;
+ record["operationId"]=id;record["action"]=op.action;record["state"]=state;if(op.action!="pin")record["copyStatus"]=copyStatus;record["created"]=op.created;
  if(error)record["error"]=error.toJson();
  imageCopyRecords_.insert(id,record);imageCopyOrder_.append(id);
  while(imageCopyOrder_.size()>imageCopyRecords)imageCopyRecords_.remove(imageCopyOrder_.takeFirst());
@@ -181,7 +240,7 @@ void OperationService::endImageCopy(const QString& id,const QString& state,Error
 }
 
 bool OperationService::inspectImageCopy(const QString& id,QJsonObject& record) const {
- if(imageCopy_&&imageCopy_->op.id==id){record={{"operationId",id},{"action",imageCopy_->op.action},{"state",imageCopy_->op.stateName()},{"copyStatus","pending"},{"created",imageCopy_->op.created}};return true;}
+ if(imageCopy_&&imageCopy_->op.id==id){record={{"operationId",id},{"action",imageCopy_->op.action},{"state",imageCopy_->op.stateName()},{"created",imageCopy_->op.created}};if(imageCopy_->op.action!="pin")record["copyStatus"]="pending";return true;}
  const auto found=imageCopyRecords_.constFind(id);if(found==imageCopyRecords_.cend())return false;
  record=*found;return true;
 }

@@ -17,7 +17,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / "src/app/file-manager-launcher.sh"
 LOGIN = ROOT / "src/app/appimage-login-start.sh"
-APP_RUN = ROOT / "packaging/appimage/AppRun"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_appimage_login_start import FIXTURE, NIGHTLY  # noqa: E402
 
@@ -81,16 +80,6 @@ class LauncherTest(unittest.TestCase):
         self.assertNotIn("__PUTGD_", text)
         self.write(self.script, text)
 
-    def systemd_run(self, body):
-        """A stand-in systemd-run: records its options, then runs `body`."""
-        self.write(self.bin / "systemd-run", """#!/bin/sh
-for argument do
-    shift
-    [ "$argument" = -- ] && break
-    printf '%s\\n' "$argument" >> "$PG_CALLS"
-done
-""" + body)
-
     def run_launcher(self, *args, env=None, path_first=True):
         environment = dict(os.environ, PG_RECEIPT=str(self.receipt), PG_CALLS=str(self.calls))
         if path_first:
@@ -135,6 +124,42 @@ done
         self.assertFalse(self.script.exists())
 
 
+    @unittest.skipUnless(shutil.which("cc") and shutil.which("sort"), "needs a C compiler for the fixture image")
+    def test_an_update_under_a_new_name_keeps_the_commands_and_notes(self):
+        # #2939: the updated image beside the old name is found first, so nothing is cleaned up.
+        source = self.root / "fixture.c"
+        source.write_text(FIXTURE)
+        image = self.images / "putgd-26.1101.1-x86_64.AppImage"
+        subprocess.run(["cc", "-O1", "-o", str(image), str(source)], check=True)
+        data = bytearray(image.read_bytes())
+        data[8:11] = b"AI\x02"
+        image.write_bytes(bytes(data))
+        info = Path(str(image) + ".info")
+        info.write_text(NIGHTLY + "\n")
+        self.render(info=NIGHTLY)
+        self.image.unlink()
+        command = self.root / "putgd"
+        target = shell_quoted(str(self.image))
+        command.write_text("#!/bin/sh\n# X-putgd-Managed=true\ntarget=" + target + "\n")
+        digest = hashlib.sha256(command.read_bytes()).hexdigest()
+        commands = self.own.parent / "cli-path/appimage.owned"
+        commands.parent.mkdir()
+        commands.write_text(f"# X-putgd-Managed=true\nimage {self.image}\nshim putgd {digest} {command}\n")
+        stamp = self.own / "appimage.stamp"
+        stamp.write_text("26.1031.1\n")
+        (self.own / "appimage.owned").write_text(
+            "# X-putgd-Managed=true\n# X-putgd-IntegrationId=" + "b" * 64 + "\nfile " + str(stamp) + "\n")
+        self.write(self.bin / "sleep", "#!/bin/sh\n")
+        self.write(self.bin / "systemctl", "#!/bin/sh\nprintf 'not-found\\n'\n")
+        completed, _ = self.run_launcher("--cleanup-if-missing", env={"HOME": str(self.root)})
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual([path.exists() for path in (command, commands, stamp)], [True] * 3)
+        # Without that image the same files go.
+        image.unlink()
+        completed, _ = self.run_launcher("--cleanup-if-missing", env={"HOME": str(self.root)})
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual([path.exists() for path in (command, commands, stamp)], [False] * 3)
+
     def test_cleanup_if_missing_refuses_to_prune_folio_dir_through_symlink_ancestor(self):
         real_plugins = self.root / "real-plugins"
         real_putgd = real_plugins / "putgd"
@@ -156,21 +181,6 @@ done
         (runtime / "systemd").mkdir(parents=True, exist_ok=True)
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(runtime / "systemd/private"))
-
-    def stand_in_manager(self, run_status=0, run_message=""):
-        """systemctl and systemd-run that record the XDG_RUNTIME_DIR they were given."""
-        self.write(self.bin / "systemctl", """#!/bin/sh
-printf 'systemctl %s\\n' "$XDG_RUNTIME_DIR" >> "$PG_CALLS"
-case "$*" in
- *--property=LoadState*) echo not-found ;;
-esac
-""")
-        self.write(self.bin / "systemd-run", f"""#!/bin/sh
-printf 'systemd-run %s\\n' "$XDG_RUNTIME_DIR" >> "$PG_CALLS"
-[ -z '{run_message}' ] || printf '%s\\n' '{run_message}' >&2
-exit {run_status}
-""")
-
 
     def test_a_foreign_unit_is_named_and_left_alone(self):
         self.manager_socket(self.user_runtime)

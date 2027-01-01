@@ -13,11 +13,20 @@ An inventory row for a field carries its `echo` mode, and `sensitive: true` when
 field is masked or its widget sets the `putgdSensitive` property (a body text kept
 secret, #1361). The surface driver's secret-control gate counts such a row beside the
 controls whose names match its pattern, and compares every capture with
-`tools/lab/surface_driver/secret-states.json`. A change that adds such a control to a
-capture regenerates that pin in the same commit:
-`python3 -m tools.lab.surface_driver.gate write-pin build/dev/ui-catalog/dark`.
+the [harness pin](https://github.com/putgd/test-harness/blob/trunk/tools/lab/surface_driver/secret-states.json).
+If a new sensitive control appears in a capture, review the exact build's
+`ui-catalog` artifact from nightly or release CI. Regenerating the pin requires
+an isolated container with that catalog and a harness checkout. Inside it, run
+`python3 -m tools.lab.surface_driver.gate write-pin CATALOG` from the harness root.
+Coordinate the harness change with the product change. While product CI also
+checks its own copy, update that copy in the same product commit.
 
 ## Running it
+
+These commands run inside a build container with synthetic data.
+The [available lab jobs](https://github.com/putgd/lab/blob/main/docs/workloads.md)
+render a private catalog during branch checks. They do not export that directory
+or provide a standalone job to regenerate the pin.
 
 ```sh
 QT_QPA_PLATFORM=offscreen putgd-ui-catalog OUTPUT_DIR      # dark
@@ -119,7 +128,9 @@ with a `· continued` day), `history-filter-chips` and `history-filter-chips-mor
 (one line, and two lines with `+N more` in the 1060 × 680 window) and
 `history-gallery-days` (gallery captions and day sections). `history-in-progress`
 shows the `In progress` section; `47-history-filtering` the blank count while a
-query loads and `43-history-no-matches` the `0 of N items` note.
+query loads and `43-history-no-matches` the `0 of N items` note. **Delete…** asks in `confirm-delete-local` (one saved picture),
+`-original` (with its original), `-stays` (files that stay and why), `-online` (the online copy stays),
+`-permanent` (no other copy is left) and `-several`.
 
 ## Album states
 
@@ -157,7 +168,8 @@ holder line).
 ## Window widths
 
 The `widths` part renders every main-window page at four window sizes, 1060 × 680
-(the minimum), 1440 × 880 (the default), 1920 × 1080 and 2560 × 1440: History's
+(compact; the main window's minimum is 620 × 560, #3819), 1440 × 880 (the default),
+1920 × 1080 and 2560 × 1440: History's
 list, gallery and gallery with details, Destinations (Proton Drive, and the
 longer S3 form as `destinations-s3-*`), and each Settings page
 (`settings-hotkeys-1920` and the like). It runs the catalog twice more as child
@@ -213,10 +225,10 @@ the command band pair at 1,440 and 1,060 px (`82-command-band-large-text`,
 `83-command-band-large-text-narrow`, measured in `command-band-measurements-large-text.json`;
 whole groups wrap to three rows at 1,060 px), the sensitive text prompt
 (`70e-sensitive-prompt-large-text`), the Capture, Save & share and Text pages at
-the default and the minimum window size (`settings-capture-large-text`,
+the default and compact (1060 × 680) window sizes (`settings-capture-large-text`,
 `settings-save-share-large-text`, `settings-text-redaction-large-text`, each also
-with `-compact`), the sensitive text kinds and the no-output warning at the minimum
-(`settings-sensitive-kinds-large-text-compact`,
+with `-compact`), the sensitive text kinds and the no-output warning at the compact
+size (`settings-sensitive-kinds-large-text-compact`,
 `settings-no-output-large-text-compact`), and
 `01a-history-preview-focus-large-text`. The default window is compact at
 enlarged text, so History details open over the list.

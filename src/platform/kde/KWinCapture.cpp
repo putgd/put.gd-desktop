@@ -14,6 +14,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <atomic>
+#include "core/NativeUpgrade.h"
+#include "putgd/strings/core.h"
 #include "putgd/strings/platform.h"
 namespace putgd {
 namespace {
@@ -40,7 +42,7 @@ struct Transfer final:QObject {
  void finish(QImage image={},Error error={}){if(finished)return;finished=true;cancelled->store(true);auto cb=std::move(reply);reply={};reader.cancel();QPointer<Transfer> self(this);if(cb)cb(std::move(image),metadata,std::move(error));if(self)deleteLater();}
 };
 }
-KWinCapture::KWinCapture(QObject* parent):QObject(parent),watcher_(service,QDBusConnection::sessionBus(),QDBusServiceWatcher::WatchForOwnerChange,this){
+KWinCapture::KWinCapture(QObject* parent):QObject(parent),error_(putgd::strings::platform::kwin_capture::screenshot2_has_not_been_probed()),watcher_(service,QDBusConnection::sessionBus(),QDBusServiceWatcher::WatchForOwnerChange,this){
  connect(&watcher_,&QDBusServiceWatcher::serviceOwnerChanged,this,[this]{cancel();version_=0;error_=putgd::strings::platform::kwin_capture::kwin_screenshot_service_changed();emit changed();probe();});probe();
 }
 KWinCapture::~KWinCapture(){cancel();for(auto* worker:workers_){worker->wait();delete worker;}}
@@ -74,7 +76,10 @@ void KWinCapture::request(const QString& method,const QVariantList& args,const R
  auto pending=QDBusConnection::sessionBus().asyncCall(message,10000);close(pipes[1]);auto* call=new QDBusPendingCallWatcher(pending,transfer);
  connect(call,&QDBusPendingCallWatcher::finished,transfer,[this,call,guard,maybeDecode]{
   QDBusPendingReply<QVariantMap> reply=*call;call->deleteLater();if(!guard||guard->finished)return;
-  if(reply.isError()){const auto name=reply.error().name();Error error{"capture_failed",putgd::strings::platform::kwin_capture::kwin_capture_failed_check_desktop(),{{"dbus_error",name}}};if(name.endsWith(".NoAuthorized")){error={"capture_permission",putgd::strings::platform::kwin_capture::kwin_denied_screenshot_permission_install(),{}};permissionDenied_=true;error_=error.message;emit changed();}else if(name.endsWith(".Cancelled"))error={"cancelled",putgd::strings::platform::kwin_capture::kwin_capture_cancelled(),{}};else if(name.endsWith(".InvalidWindow")||name.endsWith(".NoActiveWindow"))error={"target_changed",putgd::strings::platform::kwin_capture::the_active_window_is_no(),{}};guard->finish({},error);return;}
+  if(reply.isError()){const auto name=reply.error().name();Error error{"capture_failed",putgd::strings::platform::kwin_capture::kwin_capture_failed_check_desktop(),{{"dbus_error",name}}};if(name.endsWith(".NoAuthorized")){error={"capture_permission",putgd::strings::platform::kwin_capture::kwin_denied_screenshot_permission_install(),{}};
+   // #4571: KWin knows a caller by its executable, and a package update has replaced this one. Only a restart helps.
+   if(nativeUpgrade::replaced(QCoreApplication::applicationPid())){error={"package_updated",putgd::strings::core::native_upgrade::restart(),{}};nativeUpgrade::askToRestart();}
+   else{permissionDenied_=true;error_=error.message;emit changed();}}else if(name.endsWith(".Cancelled"))error={"cancelled",putgd::strings::platform::kwin_capture::kwin_capture_cancelled(),{}};else if(name.endsWith(".InvalidWindow")||name.endsWith(".NoActiveWindow"))error={"target_changed",putgd::strings::platform::kwin_capture::the_active_window_is_no(),{}};guard->finish({},error);return;}
   guard->metadata=reply.value();Error error;auto layout=validateKWinMetadata(guard->metadata,guard->limits,error);if(error){guard->finish({},error);return;}
   guard->dbusDone=true;guard->reader.setBound(layout.bytes);if(guard&&!guard->finished)maybeDecode();
  });

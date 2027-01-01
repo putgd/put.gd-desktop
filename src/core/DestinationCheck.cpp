@@ -2,11 +2,20 @@
 #include <QCryptographicHash>
 #include <QJsonDocument>
 namespace putgd::destinationcheck {
+namespace {
+QString digest(const QString& provider,const QJsonObject& connection,const QJsonObject& credentials) {
+ const QJsonObject canonical{{"provider",provider},{"settings",connection},{"credentials",QJsonObject{{"mode",credentials.value("mode")},{"reference",credentials.value("reference")}}}};
+ // QJsonObject keeps its keys sorted, so equal connections give equal bytes.
+ return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(canonical).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());
+}
+}
 QStringList connectionKeys(const QString& provider) {
  // S3: where requests go (endpoint, bucket, region, addressing), what a policy can scope to
  // (objectPrefix), what the server may refuse (storageClass, aclMode), and the link the
  // test opened (linkMode, publicUrlBase). Timeouts and link validity days only tune it.
  if(provider=="s3")return {"endpoint","bucket","region","addressing","objectPrefix","storageClass","aclMode","linkMode","publicUrlBase"};
+ // R2: the account and jurisdiction make the endpoint; the rest is as for S3.
+ if(provider=="cloudflare-r2")return {"accountId","jurisdiction","bucket","objectPrefix","linkMode","publicUrlBase"};
  if(provider=="backblaze-b2")return {"apiUrl","bucket","objectPrefix","linkMode","publicUrlBase"};
  if(provider=="gcs")return {"apiUrl","bucket","objectPrefix","linkMode","publicUrlBase","storageClass"};
  if(provider=="google-drive")return {"apiUrl","accountId","folderId","shareByDefault"};
@@ -37,9 +46,10 @@ QString fingerprint(const QString& provider,const QJsonObject& settings,const QJ
  // An unknown provider is fingerprinted by all of its settings: a change is never missed.
  if(keys.isEmpty())connection=settings;
  else for(const auto& key:keys)if(settings.contains(key))connection.insert(key,settings.value(key));
- const QJsonObject canonical{{"provider",provider},{"settings",connection},{"credentials",QJsonObject{{"mode",credentials.value("mode")},{"reference",credentials.value("reference")}}}};
- // QJsonObject keeps its keys sorted, so equal connections give equal bytes.
- return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(canonical).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());
+ return digest(provider,connection,credentials);
+}
+QString allSettingsFingerprint(const QJsonObject& profile) {
+ return digest(profile.value("provider").toString(),profile.value("settings").toObject(),profile.value("credentials").toObject());
 }
 QString fingerprint(const QJsonObject& profile) {
  return fingerprint(profile.value("provider").toString(),profile.value("settings").toObject(),profile.value("credentials").toObject());
@@ -54,6 +64,12 @@ bool rejectsDestination(const Error& error) {
   "proton_credentials_invalid","proton_account_changed","proton_folder_unavailable",
   // The Proton helper's own codes, which only the Proton provider passes on.
   "authentication_required","permission_denied","account_changed","destination_unavailable",
+  // Nextcloud, WebDAV and SFTP. Their "no permission" errors aren't here: a server's rule against one file gives them too.
+  "webdav_auth_failed","webdav_folder_missing",
+  // SFTP's include the key files ssh can't sign in with. A host key that differs isn't one:
+  // another network can answer at the same address.
+  "ssh_auth_failed","ssh_needs_one_time_code","ssh_no_sftp","ssh_key_missing","ssh_key_unreadable","ssh_key_permissions","ssh_key_public","ssh_key_putty",
+  "sftp_folder_missing","sftp_not_folder",
   "http_authentication_failed"};
  return codes.contains(error.code);
 }

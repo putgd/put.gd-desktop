@@ -24,7 +24,10 @@ child's pipes, mirroring the capture and editor helpers:
   `preview`, `export`, `review` (the review window's controls, #283) and
   `click` (a pointer press the desktop reported, for click highlights, #1364: `{x, y, button, window?}`, or `{button, pointer: true}` for the helper to place at its capture's pointer). Deadlines (`recording::helper*Ms` in
   `src/app/RecordingBackend.h`): 15 s per command, 30 s for `stop`, 600 s for
-  `prepare` (a hands-on drag selection or OS consent), 600 s for `export`. A missed deadline
+  `prepare` (a hands-on drag selection or OS consent), and 300 s without progress for
+  `export` (renewed whenever a `progress` event raises `exportFraction` in `[0, 1]`; on
+  Linux Qt's timers use `CLOCK_MONOTONIC`, so system sleep does not count against it). A
+  missed deadline
   answers the request with `recording_helper_timeout` and keeps the helper. What happens
   to the session depends on the command. A late `pause` or `resume` leaves the state
   as it was; a late success (`lateResult`) still moves a session that is still `recording`
@@ -37,9 +40,10 @@ child's pipes, mirroring the capture and editor helpers:
   fails as `recording_start_failed` with `details.reason` `pipewire_stopped` or
   `source_failed` instead. The session
   methods that wait on a command reply only after the helper answers, so
-  `putgd-cli` waits 15 s past the helper's deadline for them (45 s for `stop`
-  and `action.invoke`, which can toggle Stop, 30 s for the other recording
-  commands; `LocalServer::replyDeadlineMs`). `prepare` and the exports
+  `putgd-cli` waits 15 s past the helper's deadline for them (70 s for
+  `action.invoke`, 55 s for `capabilities`, `microphones` and `prepare`, 45 s
+  for `stop`, and 30 s for the other recording commands;
+  `LocalServer::replyDeadlineMs`). `prepare` and the exports
   reply when they start.
 - `event {event: progress|stopped|failed, ...}` from the helper is forwarded to
   the service with the session ID; an unexpected exit fails the session with
@@ -48,8 +52,8 @@ child's pipes, mirroring the capture and editor helpers:
   second from its main thread. Record on the helper's own bar starts inside the
   helper with no command to time it, so the helper first sends `starting` and
   the session moves to `starting`. A stop the helper begins itself (its bar's
-  Stop, the byte budget, a lost source) sends `stopping`, and the session moves
-  to `stopping` until `stopped` or `failed`. When no event at all arrives for
+  Stop, the byte budget, a lost source, a capture error) sends `stopping`, and the
+  session moves to `stopping` until `stopped` or `failed`. When no event at all arrives for
   twice the command deadline (30 s) while the session is starting, recording or
   paused, or for 60 s while it is stopping (finishing the clip drains the
   encoder and closes the PipeWire stream), the service takes the helper as
@@ -59,7 +63,8 @@ child's pipes, mirroring the capture and editor helpers:
   `recording_start_failed` (`pipewire_stopped` or `source_failed`). On GNOME the
   bar can take Record while the Shell is still placing it; `starting` is
   followed from then too.
-  Nothing is kept, and the discard below ends that helper (#1994). A stuck
+  Anything already recorded is [kept](session-contract.md#kept-recordings), and
+  the discard below ends that helper (#1994). A stuck
   helper can't read `shutdown`, so it is killed when the 2 s deadline runs out.
 - `appearance {scheme: dark|light}` from the resident whenever the resolved
   interface scheme changes while the helper runs; the bar, review window and
@@ -78,14 +83,23 @@ child's pipes, mirroring the capture and editor helpers:
   remain protocol errors. Cancel on the bar, `recording.cancel` and review
   Discard use this graceful teardown path. Only control metadata crosses the
   pipes: frames, audio and files stay in the helper and its private staging.
+- The helper deletes `working.mkv` only when it is told to cancel. For a
+  recording that must stay, the resident first renames the file to
+  `recording.mkv` in the same folder, which needs no disk space. A helper that
+  ends for any other reason leaves the file: the resident is gone, or the
+  desktop's session manager ended the helper at a logout.
 
 `putgd-record --microphones [device]` is a transient run of its own, never
 cached, that lists the inputs a recording can narrate from and says which one
 the device name (or the system default) resolves to; it asks the sound server
 and opens no device ([Microphone](microphone-and-clicks.md#device)).
 
-`putgd-record --capabilities` is a separate transient run whose JSON the backend
-caches for the resident's lifetime (a failed probe is retried after a minute).
+`putgd-record --capabilities` is a separate transient run with its own 30 s
+probe deadline (`recording::helperProbeMs`), whose JSON the backend caches for
+the resident's lifetime. A definitive unavailability answer (such as no usable
+H.264 encoder) is cached for a minute; a timed-out (`recording_probe_timeout`)
+or failed (`recording_probe_failed`, `recording_probe_invalid`) probe reports
+an honest retry message and retries immediately on the next explicit request.
 It never opens a capture source, audio device or portal session. The result
 carries `session` (x11/wayland/none), the GStreamer version and element
 inventory (`ximagesrc`, `pipewiresrc`, `pulsesrc`, the H.264 encoders in
@@ -132,15 +146,17 @@ while the helper is finalizing. The review banner and tray explain the stop;
 CLI `recording.inspect` and MCP `get_recording` expose the same details.
 
 Sampling cannot prevent an arbitrary writer from consuming all remaining space
-between checks or during finalization. An explicit GStreamer no-space error
-reports `recording_disk_full`, `reason: disk_space`, and `finalized: false`,
+between checks or during finalization. A no-space error during the capture keeps the
+clip as written and opens review with `stopReason: error` and `stopDetails.reason: disk_space`
+(#4589). After a stop, or when nothing in the clip can be played, an explicit GStreamer
+no-space error reports `recording_disk_full`, `reason: disk_space`, and `finalized: false`,
 with the original error under `error.details.cause` (including its existing bounded
 debug details). Other write, encoder, drain or preview errors retain their actual
 error code and message: a prior low-space stop is not proof of their cause.
 When they follow a disk stop, `error.details.stopDetails` retains the triggering
 sample and `error.details.finalized: false` states that no reviewable clip was retained. The operation
-fails and private staging is discarded under the existing lifecycle. Nothing
-is uploaded. Free space may also need to be restored before export; a failed
+fails. Anything already recorded is [kept](session-contract.md#kept-recordings), and the rest of
+private staging is discarded. Nothing is uploaded. Free space may also need to be restored before export; a failed
 export keeps an existing review open. Preview, save copy and review never
 authorize Upload.
 

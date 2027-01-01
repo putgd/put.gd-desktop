@@ -32,7 +32,7 @@ public:
  struct Options {
   Mode mode=Mode::Open;
   QString title;
-  QString folder; // the starting folder; empty lets the chooser pick
+  QString folder; // the starting folder; empty lets the chooser pick, and is the home folder for Folder (as for one that is gone or not absolute)
   QString name;   // Save: the suggested file name
   QList<Filter> filters;
  };
@@ -67,11 +67,6 @@ public:
  QFileDialog* fallbackDialog()const;
  // Themes Qt's widget dialog in the active scheme and follows scheme switches.
  static void theme(QFileDialog* dialog);
- // How long the portal may take to accept the request (tests shorten it).
- static void setPortalCallTimeoutMs(int milliseconds);
- // How soon after the portal accepts the request a Response 2 still counts as
- // the portal failing rather than the person closing its chooser (tests).
- static void setPortalFailureWindowMs(int milliseconds);
  // The portal's parent_window for owner: x11:<xid> on X11, empty elsewhere
  // (Qt has no public xdg-foreign export for a Wayland window).
  static QString parentWindow(const QWidget* owner);
@@ -82,6 +77,7 @@ private slots:
 private:
  enum class Phase { Idle, Portal, Fallback };
  void startPortal();
+ void checkFolder();
  void requestPortal();
  void abandonPortal();
  void openFallback(const QString& reason);

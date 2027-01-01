@@ -3,7 +3,7 @@
   # A fixed build identity (tests/gui/catalog_build_identity.cpp) keeps the version in its renders stable.
   add_executable(putgd-ui-catalog tests/gui/ui_catalog.cpp tests/gui/catalog_build_identity.cpp)
   target_include_directories(putgd-ui-catalog PRIVATE tests src)
-  target_link_libraries(putgd-ui-catalog PRIVATE putgd_ui_application putgd_editor_window putgd_tray putgd_app putgd_s3 Qt6::Test)
+  target_link_libraries(putgd-ui-catalog PRIVATE putgd_ui_application putgd_editor_window putgd_tray putgd_app putgd_s3 putgd_proton_rules Qt6::Test)
   # The manifest still names the real source build (the surface driver's live
   # gate binds a catalog to one exact commit): read at run time, so renders
   # keep the fixed identity above.
@@ -14,12 +14,26 @@
     target_link_libraries(putgd-ui-catalog PRIVATE test_review_window_support Qt6::DBus)
     target_compile_definitions(putgd-ui-catalog PRIVATE PUTGD_CATALOG_REVIEW=1)
   endif()
-  # The tray menu Tier 1's lane expects (tests/fixtures/tray/lane-menu.txt, shared with the lab oracle).
-  add_executable(test_tray_menu tests/unit/test_tray_menu.cpp)
-  target_include_directories(test_tray_menu PRIVATE src)
-  target_link_libraries(test_tray_menu PRIVATE putgd_tray Qt6::Test)
-  target_compile_definitions(test_tray_menu PRIVATE "PUTGD_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
-  add_test(NAME tray_menu_contract COMMAND test_tray_menu)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # A click on a notification's link carries the desktop's activation token to the portal (#3109).
+    add_executable(test_notification_link tests/integration/test_notification_link.cpp)
+    target_include_directories(test_notification_link PRIVATE tests src)
+    target_link_libraries(test_notification_link PRIVATE putgd_tray putgd_host_open Qt6::Test Qt6::DBus)
+    add_test(NAME notification_link_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_notification_link>)
+    set_tests_properties(notification_link_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+    # A recording whose review window the desktop kept behind is announced, with Show (#3156).
+    add_executable(test_recording_notice tests/integration/test_recording_notice.cpp)
+    target_include_directories(test_recording_notice PRIVATE tests src)
+    target_link_libraries(test_recording_notice PRIVATE putgd_tray Qt6::Test Qt6::DBus)
+    add_test(NAME recording_notice_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_recording_notice>)
+    set_tests_properties(recording_notice_integration PROPERTIES TIMEOUT 30)
+    # A live region chosen from Plasma's tray menu opens its selector before the menu has faded out (#3331).
+    add_executable(test_tray_capture tests/integration/test_tray_capture.cpp)
+    target_include_directories(test_tray_capture PRIVATE tests src)
+    target_link_libraries(test_tray_capture PRIVATE putgd_tray Qt6::Test Qt6::DBus)
+    add_test(NAME tray_capture_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_tray_capture>)
+    set_tests_properties(tray_capture_integration PROPERTIES TIMEOUT 30)
+  endif()
   # #237: theme switch timing with History (gallery) and Settings open.
   add_executable(putgd-bench-theme-switch tests/performance/bench_theme_switch.cpp)
   target_include_directories(putgd-bench-theme-switch PRIVATE tests src)
@@ -51,8 +65,7 @@
   set_tests_properties(gui_editor_window PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
   add_executable(test_gui_application tests/gui/test_ui_application.cpp)
   target_link_libraries(test_gui_application PRIVATE putgd_ui_application putgd_app Qt6::Test)
-  add_test(NAME gui_application COMMAND test_gui_application)
-  set_tests_properties(gui_application PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+  putgd_add_test_parts(gui_application test_gui_application 2 TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   # put.gd's dialogs keep the safe choice on Enter and Escape and draw as put.gd's panel.
   add_executable(test_gui_dialogs tests/gui/test_dialogs.cpp)
   target_include_directories(test_gui_dialogs PRIVATE tests src)
@@ -64,7 +77,7 @@
   # name and platform theme; without them the desktop's colour scheme cannot decide these results.
   set(putgd_no_desktop_scheme "DBUS_SESSION_BUS_ADDRESS=set:unix:path=/nonexistent/putgd-test-no-session-bus"
     "XDG_CURRENT_DESKTOP=unset:" "QT_QPA_PLATFORMTHEME=unset:")
-  set_tests_properties(gui_application PROPERTIES ENVIRONMENT_MODIFICATION "${putgd_no_desktop_scheme}")
+  set_tests_properties(gui_application_part_a gui_application_part_b PROPERTIES ENVIRONMENT_MODIFICATION "${putgd_no_desktop_scheme}")
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_parent_death tests/integration/test_parent_death.cpp)
     target_include_directories(test_parent_death PRIVATE src)

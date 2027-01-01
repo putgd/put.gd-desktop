@@ -27,7 +27,7 @@ Transient Qt strings/JSON are released normally; this is not a cryptographic wip
 | --- | --- | --- |
 | `ui.show` | `view`: settings/updates/history/activity/destinations/about/editFile/errors/uploadFiles/albumImages, optional `encrypt` (boolean, `uploadFiles` only) (`updates` is Settings scrolled to Updates, as the rail's Update available link opens it; `errors` is Settings → Error log; `activity` is the same as `history`, kept for older callers; `uploadFiles` opens Upload files…, or with `encrypt: true` Upload encrypted files…, after the resident checks the file manager's route as the bar and tray do; `albumImages` opens Make an album from images…) | `shown` only after helper acknowledgement. `uploadFiles` is refused with the route's error before anything opens (with no destination, the Destinations tab opens too, as for the file manager's entry); `uploadFiles` or `albumImages` while that picker is already open is `file_dialog_open`; with `encrypt` and a destination whose check is required it opens that destination's Encrypted links card and answers `encrypt_check_required` |
 | `ui.quit` | `{}` | `quitting:true`, then explicit resident shutdown |
-| `ui.snapshot` | `{}` | build manifest, resident epoch, readiness, settings document/metadata, diagnostics and `destinationStatus`, each destination's last check ([destination checks](configuration.md#destination-checks)) |
+| `ui.snapshot` | `{}` | build manifest, resident epoch, readiness, settings document/metadata, diagnostics, `destinationStatus` (each destination's last check; [destination checks](configuration.md#destination-checks)) and `destinationCredentials` (each saved destination's in-memory credential state: `available`, `locked` or `missing`, with no keychain IO or secret values) |
 | `ui.moveDestination` | `direction` up/down, optional `profileId` | the open Settings window's new `order`, `selected` ID and `saving`, after the helper's `commandResult` |
 | `ui.viewState` | `{}` | helper `state`; with a Settings checkpoint, `settings.section` and the derived `settings.captureRouting` only, and the derived `appearance` (see [state](ui-process-state.md)) |
 | `settings.save` | `document`, `expectedRevision` | authoritative document and metadata |
@@ -62,7 +62,8 @@ snapshot shows it and, once saved, a later helper or resident reads it back
 ([destination checks](configuration.md#destination-checks)). The helper keeps no
 record of its own.
 Existing settings.patch/reload and CLI/MCP response contracts remain unchanged, except
-that `ui.snapshot` and `settings.get` answer one more field, `destinationStatus`.
+that `ui.snapshot` and `settings.get` answer `destinationStatus`, and `ui.snapshot`
+also answers `destinationCredentials`.
 
 ## Private helper control
 
@@ -82,6 +83,13 @@ The helper sets `XDG_ACTIVATION_TOKEN` only around Qt's activation request and
 clears it afterwards, so the token never reaches a later window or a child
 process. Activations without a token still coalesce per view; each one with a
 token is delivered.
+
+A click on a notification about a file in History sends the view
+`history:<history id>` (#4528). The helper opens History without filters and selects
+that item. If the item is on a later page, History is narrowed to it as **Show in
+History** in the error log does. If it is gone, the whole list stays and the window says
+that the record wasn't found. `ui.show` doesn't take this view: a caller opens
+`history` and then uses `ui.history` with `select`.
 
 The current rules are in [Process and close lifecycle](#process-and-close-lifecycle)
 and the [UI state contract](ui-process-state.md). Ordinary last-window close must

@@ -1,5 +1,7 @@
+#include "putgd/strings/core.h"
 #include "ImageEditor.h"
 #include "core/ByteSize.h"
+#include "core/SaveFile.h"
 #include "EditorWindow.h"
 #include "SensitivePrompt.h"
 #include "TooLargePrompt.h"
@@ -8,6 +10,8 @@
 #include "StagingDirectory.h"
 #include "ipc/UiControl.h"
 #include "core/BuildInfo.h"
+#include "core/NativeUpgrade.h"
+#include "core/FastPng.h"
 #include "editor/EditDocument.h"
 #include "editor/EditorCommands.h"
 #include "core/AnnotationDefaults.h"
@@ -15,11 +19,10 @@
 #include "editor/FalseAlarmReport.h"
 #include "core/Settings.h"
 #include <QJsonArray>
+#include <cmath>
 #include <QSaveFile>
 #include <QHash>
-#include <QBuffer>
 #include <QDir>
-#include <QImageWriter>
 #include <QLocale>
 #include <QApplication>
 #include <QGuiApplication>
@@ -28,12 +31,14 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QJsonDocument>
+#include <QPixelFormat>
 #include <QRegularExpression>
 #include <QTimer>
 #include <QThread>
 #include <QPointer>
 #include <QUuid>
 #include <atomic>
+#include <climits>
 #include <cstdio>
 #include <memory>
 #include <algorithm>
@@ -66,7 +71,9 @@ public:
   inputHash=in["sha256"].toString();
   if(!hashText(inputHash)||!staging_.openFile(input,in,"input.img",0400,inputIdentity)||inputIdentity.st_size<1||inputIdentity.st_size>inputMaximum)return false;
   if(out["sha256"]!=""||!staging_.openFile(output,out,"output.png",0600,outputIdentity)||outputIdentity.st_size!=0)return false;
-  return intact()&&checkInput();
+  // Pin the staging directory and files here; activate verifies the full
+  // input SHA-256 once immediately before reading input.img.
+  return intact();
  }
  // The input is never written after staging, so its size and modification time
  // must not change either; the output is this helper's to write once.
@@ -88,6 +95,13 @@ public:
   if(::fchmod(fd,0600)!=0||written!=bytes.size()||::fsync(fd)!=0){::close(fd);discardCopy();return {};}
   ::close(fd);
   return QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+ }
+ std::shared_ptr<QFile> takePaste(const QJsonObject& frame){
+  auto file=std::make_shared<QFile>();
+  struct stat info{};
+  if(!intact()||!staging_.openFile(*file,frame,"paste.png",0400,info)||::unlinkat(staging_.descriptor(),"paste.png",0)||
+     info.st_size<1||info.st_size>128LL*1024*1024||!hashText(frame["sha256"].toString()))return {};
+  return file;
  }
  void discardCopy(){if(staging_.descriptor()>=0)::unlinkat(staging_.descriptor(),"copy.png",0);}
  // #2134: a false-alarm report's report.json and report-covered.png are written by writeReportAt() through
@@ -201,9 +215,10 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    int width=0,height=0;QByteArray png;
    // #1893: the exported size, which a capture style makes larger than the crop.
    {const auto size=document->exportSize();width=size.width();height=size.height();png=document->exportPng();}
-   if(png.isEmpty()){recover("edit_export_failed",putgd::strings::editor::image_editor::couldnt_encode_the_edited_image());return;}
+   const bool local=window->isLocalOnly();
+   if(png.isEmpty()){recover("edit_export_failed",local?putgd::strings::editor::image_editor::couldnt_encode_the_edited_image_local():putgd::strings::editor::image_editor::couldnt_encode_the_edited_image());return;}
    if(png.size()>outputBytes){
-    recover("input_excessive",putgd::strings::editor::image_editor::edited_image_is_size_over(ByteSize::localized(png.size(),1), ByteSize::localized(outputBytes,1)));
+    recover("input_excessive",local?putgd::strings::editor::image_editor::edited_image_is_size_over_local(ByteSize::localized(png.size(),1), ByteSize::localized(outputBytes,1)):putgd::strings::editor::image_editor::edited_image_is_size_over(ByteSize::localized(png.size(),1), ByteSize::localized(outputBytes,1)));
     return;
    }
    // The destination's own rules (Catbox, Litterbox, an image-only host) with the exact PNG: nothing is
@@ -218,21 +233,21 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    const auto digest=files.write(png);const auto bytes=png.size();png.clear();png.squeeze();
    if(digest.isEmpty()){refuse("image_job_io");return;}
    auto result=envelope(nonce);result["ok"]=true;result["bytes"]=QString::number(bytes);result["sha256"]=digest;result["width"]=width;result["height"]=height;
-   window->setBusy(putgd::strings::editor::image_editor::handing_off_upload());finish(result);
+   window->setBusy(local?putgd::strings::editor::image_editor::keeping_in_archive():putgd::strings::editor::image_editor::handing_off_upload());finish(result);
   });
  };
  // Copy image: the window renders the sanitized PNG off the GUI thread, this
  // stages it as copy.png and the resident puts it on the clipboard through
  // its native adapter. One copy at a time; nothing is handed off for upload.
  static constexpr qint64 copyBytes=128LL*1024*1024;
- bool copyPending=false;std::function<void(QJsonObject,QString,QString)> copyReply;QJsonObject copyInfo;QString copyId;
+ bool copyPending=false,pinning=false;std::function<void(QJsonObject,QString,QString)> copyReply;QJsonObject copyInfo;QString copyId;
  // A copy the resident never answers fails here, so the window never stays busy.
  QTimer copyDeadline;copyDeadline.setSingleShot(true);copyDeadline.setInterval(30000);
  const auto copyFailed=[&](const QString& code,const QString& reason){
-  copyPending=false;copyDeadline.stop();copyId.clear();files.discardCopy();window->showCopyFailed(reason);
-  if(auto reply=std::exchange(copyReply,{}))reply({},code,putgd::strings::editor::failure::copy_failed(reason));
+  copyPending=false;copyDeadline.stop();copyId.clear();files.discardCopy();window->showCopyFailed(reason,pinning);
+  if(auto reply=std::exchange(copyReply,{}))reply({},code,pinning?reason:putgd::strings::editor::failure::copy_failed(reason));
  };
- const std::function<bool(std::function<void(QJsonObject,QString,QString)>)> startCopy=[&](std::function<void(QJsonObject,QString,QString)> reply)->bool{
+ const auto startCopy=[&](std::function<void(QJsonObject,QString,QString)> reply,bool pin=false)->bool{
   if(terminal||finalizing||!window||copyPending)return false;
   // Writing, flushing and hashing the staged copy run on the export worker.
   const bool started=window->exportForCopy([&](const QByteArray& png,const QSize& size,const QString& digest){
@@ -243,13 +258,13 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    copyInfo={{"bytes",double(png.size())},{"sha256",digest},{"width",size.width()},{"height",size.height()}};
    copyId=QUuid::createUuid().toString(QUuid::WithoutBraces);
    auto frame=envelope(nonce);frame["copyId"]=copyId;frame["bytes"]=QString::number(png.size());frame["sha256"]=digest;frame["width"]=size.width();frame["height"]=size.height();
-   if(control.send("copyImage",frame).isEmpty()){fail();return;}
+   if(control.send(pinning?"pinImage":"copyImage",frame).isEmpty()){fail();return;}
    copyDeadline.start();
-  },[&files](const QByteArray& png){return png.size()>copyBytes?QString():files.writeCopy(png);});
-  if(started){copyPending=true;copyReply=std::move(reply);}
+  },[&files](const QByteArray& png){return png.size()>copyBytes?QString():files.writeCopy(png);},pin);
+  if(started){pinning=pin;copyPending=true;copyReply=std::move(reply);}
   return started;
  };
- QObject::connect(&copyDeadline,&QTimer::timeout,&app,[&]{if(copyPending)copyFailed("editor_timeout",putgd::strings::editor::image_editor::the_clipboard_did_not_answer());});
+ QObject::connect(&copyDeadline,&QTimer::timeout,&app,[&]{if(copyPending)copyFailed("editor_timeout",pinning?strings::core::pins::failed():putgd::strings::editor::image_editor::the_clipboard_did_not_answer());});
  // Copy text (#1428): each copy waits for the resident's copyResult by its copyId.
  QHash<QString,std::function<void(Error)>> textCopies;
  // An agent's indexed action names the result it read; any other is stale.
@@ -269,7 +284,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   // A read that stopped early is never a saved copy.
   if(copied!=files.input.size()){target.cancelWriting();return putgd::strings::editor::image_editor::the_capture_couldnt_be_read();}
   if(!files.checkInput()){target.cancelWriting();return putgd::strings::editor::image_editor::put_gds_temporary_copy_of();}
-  if(!target.commit())return target.errorString();
+  if(!putgd::commitSaved(target))return target.errorString();
   return {};
  };
  // #1898: Redact and upload covers what was found: offered whenever the check found something on an image it read.
@@ -318,7 +333,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   falseAlarmWorker=QThread::create([prepared,image,input,directory,delayMs,cancel]{
    if(delayMs)QThread::msleep(ulong(delayMs));
    if(cancel->load()){::close(directory);return;}
-   QByteArray coveredPng;{QBuffer buffer(&coveredPng);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");if(!writer.write(image))coveredPng.clear();}
+   const QByteArray coveredPng=fastpng::encode(image,{.scrubTransparentRgb=true,.stripColorProfile=true,.stripTextMetadata=true});
    if(cancel->load()){::close(directory);return;}
    if(coveredPng.isEmpty()){prepared->failure=putgd::strings::editor::image_editor::the_covered_image_couldnt_be();::close(directory);return;}
    const auto json=QJsonDocument(editor::falseAlarm::build(input)).toJson(QJsonDocument::Compact);
@@ -411,6 +426,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    }
    if(name=="submit"||name=="cancel"){
     if(!params.isEmpty())return denied("invalid_request",name=="submit"?putgd::strings::editor::image_editor::submit_has_no_parameters():putgd::strings::editor::image_editor::cancel_has_no_parameters());
+    if(name=="submit"&&submissionError)return denied(submissionError.code,submissionError.message);
     const auto choice=name=="submit"?QStringLiteral("upload"):QStringLiteral("cancel");
     QTimer::singleShot(0,&app,[&,choice]{if(tooLarge)tooLarge->choose(choice);});
     return name=="submit"?QJsonObject{{"submitted",true},{"withoutEditing",true}}:QJsonObject{{"cancelled",true}};
@@ -421,6 +437,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   // A queued raisePrompt behind the decision never reaches the editor.
   if(!window||name=="decide"||name=="raisePrompt")return denied("editor_finalizing",putgd::strings::editor::image_editor::the_capture_was_already_decided());
   const bool open=!terminal&&!finalizing;
+  if(window->insertingImage()&&QStringList{"cancel","submit","saveCopy","copy","pin","apply"}.contains(name))return denied("editor_busy",strings::editor::layer::loading());
   if(window->savingCopy()&&QStringList{"saveCopy","submit","cancel","copy"}.contains(name))return denied("editor_busy",putgd::strings::editor::image_editor::a_copy_is_still_being());
   if(window->copying()&&QStringList{"saveCopy","submit","cancel","copy"}.contains(name))return denied("editor_busy",putgd::strings::editor::image_editor::the_image_is_still_being());
   if(name=="inspect"){
@@ -478,6 +495,13 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
   if(name=="apply"){
    if(!open)return denied("editor_finalizing",putgd::strings::editor::image_editor::the_edit_was_already_submitted());
    if(params.size()!=1||!params["commands"].isArray())return denied("invalid_request",putgd::strings::editor::image_editor::apply_needs_only_a_commands());
+   const auto batch=params["commands"].toArray();
+   for(const auto& entry:batch)if(entry.toObject()["op"]=="insertImage"){
+    if(batch.size()!=1)return denied("edit_command_invalid",strings::editor::layer::usage());
+    deferred=true;
+    window->insertImage(batch.first().toObject(),replyText(done));
+    return {};
+   }
    // Quick redact (#1428): alone in its batch, checked before any recognition,
    // answering when the marks are added.
    {
@@ -500,7 +524,8 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    // The preview is drawn from the same sanitized render as Upload.
    auto image=document->render();if(image.isNull())return denied("edit_export_failed",putgd::strings::editor::image_editor::preview_render_failed());
    const QSize source=image.size();if(image.width()>edge||image.height()>edge)image=image.scaled(edge,edge,Qt::KeepAspectRatio,Qt::SmoothTransformation);
-   QByteArray png;{QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);QImageWriter writer(&buffer,"png");if(!writer.write(image))return denied("edit_export_failed",putgd::strings::editor::image_editor::the_preview_could_not_be());}
+   const QByteArray png=fastpng::encode(image,{.scrubTransparentRgb=true,.stripColorProfile=true,.stripTextMetadata=true});
+   if(png.isEmpty())return denied("edit_export_failed",putgd::strings::editor::image_editor::the_preview_could_not_be());
    if(png.size()>6*1024*1024)return denied("preview_too_large",putgd::strings::editor::image_editor::request_a_smaller_maxedge());
    return {{"mime","image/png"},{"png",QString::fromLatin1(png.toBase64())},{"width",image.width()},{"height",image.height()},{"sourceWidth",source.width()},{"sourceHeight",source.height()}};
   }
@@ -519,11 +544,11 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    if(!deferred)return denied("editor_busy",putgd::strings::editor::image_editor::a_copy_is_still_being());
    return {};
   }
-  if(name=="copy"){
+  if(name=="copy"||name=="pin"){
    // Copy image as Ctrl+Shift+C does: the sanitized PNG to the clipboard.
-   if(!params.isEmpty())return denied("invalid_request",putgd::strings::editor::image_editor::copy_has_no_parameters());
+   if(!params.isEmpty())return denied("invalid_request",name=="pin"?strings::core::pins::invalid():putgd::strings::editor::image_editor::copy_has_no_parameters());
    if(!open)return denied("editor_finalizing",putgd::strings::editor::image_editor::the_edit_was_already_submitted());
-   deferred=startCopy([done](QJsonObject result,QString code,QString message){done(std::move(result),std::move(code),std::move(message));});
+   deferred=startCopy([done](QJsonObject result,QString code,QString message){done(std::move(result),std::move(code),std::move(message));},name=="pin");
    if(!deferred)return denied("editor_busy",putgd::strings::editor::image_editor::copy_in_progress());
    return {};
   }
@@ -626,6 +651,7 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
  QObject::connect(&control,&UiControl::failed,&app,[&](Error){fail();});
  QObject::connect(&control,&UiControl::frame,&app,[&](const QString& type,const QString&,const QJsonObject& object){
   if(type=="bootstrap"&&!bootstrapped){
+   nativeUpgrade::offerRestart(object,build);
    nonce=object["nonce"].toString();const auto limits=object["limits"].toObject();destination=object["destination"].toString();links=object["links"].toBool(false);
    // The route as data (EditorJob::withRoute): the destination's name and how it shares, never read from the summary.
    destinationLabel=object["destinationLabel"].toString();sharingMode=object["sharingMode"].toString();
@@ -699,15 +725,31 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    if(object.size()!=4||(scheme!="dark"&&scheme!="light")){fail();return;}
    Theme::setScheme(scheme=="light"?Theme::Scheme::Light:Theme::Scheme::Dark);return;
   }
+  if(type=="pasteResult"&&active&&window&&window->insertingImage()){
+   if(object.size()==5&&object["code"].isString()&&object["message"].isString()){
+    window->layerReady({object["code"].toString(),object["message"].toString(),{}});return;
+   }
+   if(object.size()==4&&object["path"].toString().startsWith('/')&&!object["path"].toString().contains(QChar::Null)){
+    window->layerReady({},object["path"].toString());return;
+   }
+   const auto image=object["image"].toObject();
+   auto staged=files.takePaste(image);
+   if(!staged||object.size()!=4){fail();return;}
+   window->layerReady({},{},std::move(staged),image["sha256"].toString());return;
+  }
   if(type=="copyResult"&&active&&window){
    // The resident's answer for the staged copy; copy.png is already gone.
-   if(!object["ok"].isBool()||!object["copyId"].isString()||object.size()!=(object["ok"].toBool()?5:7)||(!object["ok"].toBool()&&(!object["code"].isString()||!object["message"].isString()))){fail();return;}
+   if(!object["ok"].isBool()||!object["copyId"].isString()||object.size()!=(object["ok"].toBool()?(object.contains("pinId")?6:5):7)||(!object["ok"].toBool()&&(!object["code"].isString()||!object["message"].isString()))){fail();return;}
    if(auto text=textCopies.take(object["copyId"].toString())){text(object["ok"].toBool()?Error{}:Error{object["code"].toString().left(64),object["message"].toString().left(256),{}});return;}
    // An answer for a copy that already timed out here is dropped.
    if(!copyPending||object["copyId"].toString()!=copyId)return;
    if(!object["ok"].toBool()){copyFailed(object["code"].toString().left(64),object["message"].toString().left(256));return;}
-   copyPending=false;copyDeadline.stop();copyId.clear();window->showCopied();
-   if(auto reply=std::exchange(copyReply,{})){auto result=copyInfo;result["copied"]=true;reply(result,{},{});}
+   if(pinning){
+    if(QUuid(object["pinId"].toString()).isNull()){fail();return;}
+    copyInfo["pinId"]=object["pinId"];
+   }
+   copyPending=false;copyDeadline.stop();copyId.clear();window->showCopied(pinning);
+   if(auto reply=std::exchange(copyReply,{})){auto result=copyInfo;result[pinning?"pinned":"copied"]=true;reply(result,{},{});}
    return;
   }
   // #2134: the resident's answer for a false-alarm report; its staged files are already gone.
@@ -743,15 +785,17 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    if(format.isEmpty()){refuse("source_unsupported");return;}
    QImageReader reader(&files.input,format);reader.setAutoDetectImageFormat(false);reader.setAutoTransform(true);
    const auto size=reader.size();
-   if((!size.isValid()||reader.supportsAnimation()||reader.imageCount()>1)&&checkMode){deadline.stop();findings.complete=false;findings.reason="recognition_failed";checkRedact=false;checked();return;}
-   if(!size.isValid()||reader.supportsAnimation()||reader.imageCount()>1){refuse("source_unsupported");return;}
+   if((!size.isValid()||size.isEmpty()||reader.supportsAnimation()||reader.imageCount()>1)&&checkMode){deadline.stop();findings.complete=false;findings.reason="recognition_failed";checkRedact=false;checked();return;}
+   if(!size.isValid()||size.isEmpty()||reader.supportsAnimation()||reader.imageCount()>1){refuse("source_unsupported");return;}
    const auto pixels=qint64(size.width())*size.height();
    // #1804: an image too large to read can't be checked, and that is said, never passed over.
    if(pixels>maxPixels&&checkMode){deadline.stop();findings.complete=false;findings.reason="too_large";checkRedact=false;checked();return;}
    if(pixels>maxPixels&&offerTooLarge){
     deadline.stop();
     TooLargePrompt::Model model;model.width=size.width();model.height=size.height();model.limitPixels=maxPixels;model.destination=destination;
-    model.uploads=!sharingMode.isEmpty()&&sharingMode!=QLatin1String("local");model.sensitiveCheck=tooLargeChecks;
+    model.uploads=!sharingMode.isEmpty()&&sharingMode!=QLatin1String("local")&&sharingMode!=QLatin1String("none");
+    model.canSubmit=sharingMode!=QLatin1String("none")&&!submissionError;
+    model.sensitiveCheck=tooLargeChecks;
     tooLarge=std::make_unique<TooLargePrompt>(std::move(model));
     QObject::connect(tooLarge.get(),&TooLargePrompt::chosen,&app,[&](const QString& choice){refuse(choice=="upload"?QStringLiteral("too_large_upload"):QStringLiteral("edit_cancelled"));});
     QObject::connect(tooLarge.get(),&TooLargePrompt::saveRequested,&app,[&](const QString& path){
@@ -765,13 +809,33 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
     return;
    }
    if(pixels>maxPixels){refuse("input_excessive");return;}
-   // A check also opens 16-bit PNG files from a file manager: 8 bytes a pixel, inside the same pixel admission.
-   reader.setAllocationLimit(int(std::min<qint64>(pixels*(checkMode?8:4)/(1024*1024)+2,INT_MAX)));
+   // #3746: size Qt's allocation limit from the real decoded memory (Qt pre-checks at least 4 bytes/pixel before
+   // reading, and 16-bit RGB/RGBA/grey+alpha PNGs allocate 8 bytes/pixel), while keeping protection against giant images.
+   const auto decodedFormat=reader.imageFormat();
+   const int bits=decodedFormat==QImage::Format_Invalid?0:QImage::toPixelFormat(decodedFormat).bitsPerPixel();
+   const qint64 bytesPerPixel=bits>0?std::max<qint64>(4,(bits+7)/8):8;
+   const auto alignedBytes=[bytesPerPixel](int width,int height)->qint64{return ((qint64(width)*bytesPerPixel+3)/4)*4*height;};
+   const qint64 decodedBytes=std::max(alignedBytes(size.width(),size.height()),alignedBytes(size.height(),size.width()));
+   const qint64 maxDecodedBytes=maxPixels*8;
+   if(decodedBytes>maxDecodedBytes){
+    if(checkMode){deadline.stop();findings.complete=false;findings.reason="too_large";checkRedact=false;checked();return;}
+    refuse("input_excessive");return;
+   }
+   const qint64 allocationMiB=(decodedBytes+1024*1024-1)/(1024*1024)+2;
+   reader.setAllocationLimit(int(std::min<qint64>(allocationMiB,INT_MAX)));
    const auto image=reader.read();
    if(image.isNull()&&checkMode){deadline.stop();findings.complete=false;findings.reason="recognition_failed";checkRedact=false;checked();return;}
    if(image.isNull()){refuse("source_unsupported");return;}
+   if(qint64(image.width())*image.height()>maxPixels||image.sizeInBytes()>maxDecodedBytes){
+    if(checkMode){deadline.stop();findings.complete=false;findings.reason="too_large";checkRedact=false;checked();return;}
+    refuse("input_excessive");return;
+   }
    // Keep the pinned input descriptor open: final identity checks use it.
    document=std::make_unique<editor::EditDocument>(image);
+   if(document->base().isNull()){
+    if(checkMode){deadline.stop();findings.complete=false;findings.reason="too_large";checkRedact=false;checked();return;}
+    refuse("input_excessive");return;
+   }
    window=std::make_unique<EditorWindow>(*document);window->setAnnotationDefaults(photoDefaults);window->setRecentColors(recentColors);window->setDestination(destination,destinationLabel,sharingMode,links);window->setEncrypt(encrypt);window->setUploadChoices(upload);
    // The destination switcher's choice goes to the resident, which applies it when the upload starts.
    QObject::connect(window.get(),&EditorWindow::destinationChosen,&app,[&](const QString& profileId){auto frame=envelope(nonce);frame["profileId"]=profileId;if(control.send("destination",frame).isEmpty())fail();});
@@ -782,6 +846,8 @@ int runImageEditor(QApplication& app,QIODevice& pipes){
    if(hasStyle){document->setStyleLimit(styleMaxPixels);window->setSavedStyle(savedStyle);if(styleStart&&!checkMode){auto style=savedStyle;style.enabled=true;document->setInitialStyle(style);window->documentEdited();}}
    QObject::connect(window.get(),&EditorWindow::cancelRequested,&app,[&]{window->setBusy(putgd::strings::editor::image_editor::discarding());refuse("edit_cancelled");});
    QObject::connect(window.get(),&EditorWindow::uploadRequested,&app,submit);
+   QObject::connect(window.get(),&EditorWindow::pinRequested,&app,[&]{startCopy({},true);});
+   QObject::connect(window.get(),&EditorWindow::pasteRequested,&app,[&]{if(control.send("pasteImage",envelope(nonce)).isEmpty())fail();});
    QObject::connect(window.get(),&EditorWindow::copyRequested,&app,[&]{startCopy({});});
    // #2134: Not sensitive in the editor the check opened, as the panel's button.
    QObject::connect(window.get(),&EditorWindow::falseAlarmRequested,&app,[&]{QString code,message;reportFalseAlarm({},code,message);});

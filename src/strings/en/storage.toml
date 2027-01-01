@@ -602,15 +602,6 @@ text = "Invalid %{service} settings: leave the link address out (null) instead o
 params = {service = "string"}
 context = "User feedback and command results for WebDAV and Nextcloud settings and request validation. service is the service name."
 
-[storage.dav_common.signed_out]
-text = "Signed out"
-context = "User feedback and command results for WebDAV and Nextcloud settings and request validation."
-
-[storage.dav_common.signed_in_as]
-text = "Signed in as %{account}"
-params = {account = "string"}
-context = "User feedback and command results for WebDAV and Nextcloud settings and request validation."
-
 [storage.common.credentials_unavailable]
 text = "Credentials for this destination are locked or missing. Unlock saved credentials, or enter them and select Save to keychain or Use for this session."
 context = "Shared response to users and agents from destination setup and file transfers."
@@ -672,7 +663,7 @@ text = "The server reported no ETag for this upload, so put.gd can't delete it w
 context = "Deletion feedback for users and agents from WebDAV and Nextcloud destination actions."
 
 [storage.dav_provider.the_webdav_request_failed]
-text = "The WebDAV request failed"
+text = "The WebDAV request failed."
 context = "User feedback and command results for WebDAV and Nextcloud destination actions."
 
 [storage.dav_provider.these_credentials_were_saved_a]
@@ -964,8 +955,8 @@ text = "The OAuth client JSON must contain an \"installed\" Desktop app client o
 context = "Authentication feedback for users and agents from Google Drive settings and request validation."
 
 [storage.gdrive_provider.a_google_drive_token_refresh]
-text = "A Google Drive token refresh is still in progress. Wait a moment and select Sign out again."
-context = "Authentication feedback for users and agents from Google Drive destination actions."
+text = "A Google Drive upload or another request is still running. Select Sign out again when it finishes."
+context = "Sign-out timed out while waiting for an upload or another Google Drive request."
 
 [storage.gdrive_provider.couldnt_detach_google_drive_destination]
 text = "Couldn't detach this Google Drive destination from its shared keychain reference."
@@ -1480,7 +1471,7 @@ text = "Invalid custom uploader settings: a parameter name is empty, too long or
 context = "Upload feedback for users and agents from Custom uploader settings and request validation."
 
 [storage.http_common.settings_argument_name]
-text = "Invalid custom uploader settings: a argument name is empty, too long or has control characters"
+text = "Invalid custom uploader settings: an argument name is empty, too long or has control characters"
 context = "Upload feedback for users and agents from Custom uploader settings and request validation."
 
 [storage.http_common.settings_header_managed]
@@ -1710,7 +1701,7 @@ text = "A parameter has an empty or unusable name."
 context = "User feedback and command results for Custom uploader settings and request validation."
 
 [storage.http_common.sxcu_argument_name_unusable]
-text = "A argument has an empty or unusable name."
+text = "An argument has an empty or unusable name."
 context = "User feedback and command results for Custom uploader settings and request validation."
 
 [storage.http_common.sxcu_header_name_invalid]
@@ -5903,6 +5894,10 @@ context = "Deletion feedback for users and agents from S3 destination actions."
 text = "Invalid S3 settings. Check Bucket, Endpoint, Addressing, Upload access request, Storage class, and Advanced connection settings."
 context = "Upload feedback for users and agents from S3 destination actions."
 
+[storage.s3_provider.settings_link_domain]
+text = "Invalid S3 settings: Link domain must be an HTTPS URL."
+context = "User feedback and command results for S3 settings and request validation."
+
 [storage.s3_provider.too_many_s3_requests_are]
 text = "Too many S3 requests are already waiting. Wait for current uploads to finish and try again."
 context = "Upload feedback for users and agents from S3 destination actions."
@@ -6297,13 +6292,18 @@ text = "This upload's record is missing the identity details put.gd needs to del
 context = "Deletion feedback for users and agents from S3 file transfers."
 
 [storage.proton_provider.keychain_locked]
-text = "Your system keychain is locked, so put.gd can't read the saved Proton session. Unlock the keychain and try again. If Proton still asks you to sign in, reconnect the account."
+text = "Your system keychain is locked, so put.gd can't read the saved Proton session. Use Refresh folders in Destinations or unlock the keychain from your desktop, then try again."
 context = "User feedback and command results for Proton Drive destination actions. Shown when the helper found no saved session and the desktop keychain's default collection is locked."
 
 [storage.proton_provider.deadline_file]
-text = "Proton Drive didn't finish within the %{seconds}-second Request deadline, so the file may already be in Proton Drive. Check there before retrying, or raise Request deadline in Advanced link settings."
+text = "Proton Drive upload made no progress for %{seconds} seconds, so the file may already be in Proton Drive. Check there before retrying, or raise Request deadline in Advanced link settings."
 params = {seconds = "string"}
-context = "User feedback and command results for Proton Drive destination actions. seconds is the time in seconds."
+context = "User feedback and command results for Proton Drive destination actions. Shown when an upload sends no new bytes for the stall limit. seconds is the wait in seconds."
+
+[storage.proton_provider.deadline_file_finalizing]
+text = "Proton Drive didn't finish saving the file within %{seconds} seconds after the upload was sent, so the file may already be in Proton Drive. Check there before retrying, or raise Request deadline in Advanced link settings."
+params = {seconds = "string"}
+context = "User feedback and command results for Proton Drive destination actions. Shown when Proton Drive doesn't confirm a file after all bytes were sent. seconds is the wait in seconds."
 
 [storage.proton_provider.deadline_share_link]
 text = "Proton Drive didn't finish within the %{seconds}-second Request deadline, so the share link may already have changed in Proton Drive. Check there before retrying, or raise Request deadline in Advanced link settings."
@@ -6555,3 +6555,39 @@ context = "Service name in the upload conflict error. Keep the brand or protocol
 text = "Proton Drive"
 translate = false
 context = "Service name in the upload conflict error. Keep the brand or protocol name intact."
+
+[storage.s3_provider.credentials_destination_missing]
+text = "No credentials are entered for this destination. Enter an access key ID and secret access key in Destinations."
+context = "Authentication feedback when an S3 or R2 destination has no saved or typed credentials."
+
+[storage.b2_provider.credentials_destination_missing]
+text = "No credentials are entered for this destination. Enter the Backblaze B2 key ID and application key in Destinations."
+context = "Authentication feedback when a Backblaze B2 destination has no saved or typed credentials."
+
+[storage.gcs_provider.credentials_destination_missing]
+text = "No credentials are entered for this destination. Import or paste a Google Cloud Service Account JSON key in Destinations."
+context = "Authentication feedback when a Google Cloud Storage destination has no saved or typed credentials."
+
+[storage.dav_provider.credentials_destination_missing]
+text = "No credentials are entered for this destination. Enter the WebDAV user and password in Destinations."
+context = "Authentication feedback when a WebDAV destination has no saved or typed credentials."
+
+[storage.dav_provider.not_signed_in_nextcloud]
+text = "Not signed in to this Nextcloud destination. Select Sign in… in Destinations, or enter an app password."
+context = "Authentication feedback when a Nextcloud destination has no saved or typed credentials."
+
+[storage.http_provider.credentials_destination_missing]
+text = "No secret values are entered for this destination. Enter them in Destinations."
+context = "Authentication feedback when a Custom uploader destination has no saved or typed secret values."
+
+[storage.catbox_provider.userhash_not_entered]
+text = "This Catbox destination uploads with your userhash, and none is entered. Enter your userhash in Destinations, or choose Anonymous under Uploads."
+context = "Authentication feedback when a Catbox destination needs a userhash and none is saved or typed."
+
+[storage.dropbox_provider.not_signed_in]
+text = "Not signed in to this Dropbox destination. Select Sign in with Dropbox… in Destinations."
+context = "Authentication feedback when a Dropbox destination has no saved sign-in."
+
+[storage.gdrive_provider.not_signed_in]
+text = "Not signed in to this Google Drive destination. Select Sign in with Google… in Destinations."
+context = "Authentication feedback when a Google Drive destination has no saved sign-in."

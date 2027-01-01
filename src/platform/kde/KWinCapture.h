@@ -1,13 +1,14 @@
 #pragma once
 #include "platform/Geometry.h"
-#include "core/Settings.h"
+#include "core/Error.h"
+#include "core/ResourceLimits.h"
 #include <QObject>
 #include <QJsonObject>
 #include <QVariantMap>
 #include <QDBusServiceWatcher>
 #include <QPointer>
 #include <QThread>
-#include "putgd/strings/platform.h"
+#include <functional>
 namespace putgd {
 class KWinCapture final:public QObject {
  Q_OBJECT
@@ -22,7 +23,7 @@ public:
 signals:
  void changed();
 private:
- quint64 probeGeneration_=0;bool entryMatches_=false,permissionDenied_=false;uint version_=0;QString error_=putgd::strings::platform::kwin_capture::screenshot2_has_not_been_probed();
+ quint64 probeGeneration_=0;bool entryMatches_=false,permissionDenied_=false;uint version_=0;QString error_;
  QDBusServiceWatcher watcher_;QList<QObject*> requests_;QList<QThread*> workers_;
 };
 }

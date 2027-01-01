@@ -16,6 +16,7 @@ struct RecognizedWord {
  int confidence=0;
  int line=0; // which line of the result it is on, in reading order
  bool second=false; // #1911: from the second read of an uncertain token's line
+ bool underlinedEmail=false; // #3220: the separate clean read confirmed this token
 };
 struct RecognizedCode {
  QString format;
@@ -29,7 +30,7 @@ struct RecognizedCode {
 class TextLayer {
 public:
  // The recognition revision: what recognition reads changes only with a
- // Redact mark (added, moved, resized, removed) or the crop, by any route,
+ // Redact mark, an inserted picture or the crop, by any route,
  // undo and redo included. Arrows, text and other marks leave it alone.
  static QByteArray inputSignature(const EditDocument&);
  // True when a box or a code touches a Redact mark (sharing an edge counts).
@@ -38,7 +39,8 @@ public:
  static bool touchesRedaction(const QRect&,const QList<QRect>& redactions);
  static bool touchesRedaction(const QPolygon&,const QList<QRect>& redactions);
  // Drops every word and code that touches a Redact mark and numbers the
- // words' lines; what is left is all a result may show, copy or return.
+ // words' lines, never joining two whose given lines differ; what is left is
+ // all a result may show, copy or return.
  static void exclude(QList<RecognizedWord>&,QList<RecognizedCode>&,const QList<QRect>& redactions);
  // Words in reading order joined as text: a space between words of a line,
  // a newline between lines. from and to are inclusive, in any order.

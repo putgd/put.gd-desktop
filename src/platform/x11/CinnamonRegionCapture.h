@@ -1,5 +1,6 @@
 #pragma once
-#include "core/Settings.h"
+#include "core/Error.h"
+#include "core/ResourceLimits.h"
 #include "platform/Geometry.h"
 #include <QHash>
 #include <QObject>
@@ -17,8 +18,6 @@ public:
  ~CinnamonRegionCapture() override;
  void start();
  void cancel();
- // Makes the next start() see this errno from inotify_init1 (0 restores it).
- static void setWatchErrorForTesting(int error);
 signals:
  void acquired(QList<CaptureFrame>,const Error&);
 private:

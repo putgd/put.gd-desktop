@@ -1,4 +1,13 @@
 #include "S3Module.h"
+#include "putgd/strings/storage.h"
+
+// The resident, worker and SDK module all build this part of the driver interface.
+namespace putgd {
+void S3Driver::refreshLink(const StorageReceipt& value, std::function<void(StatResult)> reply) {
+    reply({"unknown",value,{"unsupported",strings::storage::s3_driver::link_refresh_unavailable(),{}}});
+}
+}
+
 #if defined(Q_OS_LINUX) && !defined(PUTGD_S3_WORKER_HOST)
 #include "S3ProcessDriver.h"
 #endif
@@ -22,7 +31,6 @@ extern "C" Q_DECL_EXPORT const putgd::S3ModuleApi* putgd_s3_module_v1() {
 #include <future>
 #include <mutex>
 #include <thread>
-#include "putgd/strings/storage.h"
 namespace putgd {
 namespace {
 Error unavailable() {

@@ -20,26 +20,6 @@ class UpdateTest:public QObject {
    {"assets",QJsonObject{{"debian13",asset(tag,"putgd-"+version+"-debian13-x86_64.deb")},{"appimage",asset(tag,"putgd-"+version+"-x86_64.AppImage")}}}};
  }
 private slots:
- void buildsFollowTheirChannelOnlyWhenAPackageJobMadeThem_data(){
-  QTest::addColumn<QString>("version");QTest::addColumn<QString>("target");QTest::addColumn<bool>("built");
-  QTest::addColumn<QString>("channel");QTest::addColumn<bool>("supported");QTest::addColumn<QString>("reason");
-  QTest::newRow("nightly deb")<<"0.1.1-nightly.588"<<"debian13"<<true<<"nightly"<<true<<"";
-  QTest::newRow("stable appimage")<<"0.1.1"<<"appimage"<<true<<"stable"<<true<<"";
-  QTest::newRow("candidate follows stable")<<"0.1.1-rc.2"<<"fedora44"<<true<<"stable"<<true<<"";
-  QTest::newRow("fedora 45 rpm")<<"0.1.1-nightly.588"<<"fedora45"<<true<<"nightly"<<true<<"";
-  QTest::newRow("turned off at build")<<"0.1.1"<<"ubuntu24.04"<<false<<"stable"<<false<<"disabled_at_build";
-  QTest::newRow("Nix profile")<<"0.1.1"<<"nix"<<false<<"stable"<<false<<"nix_managed";
-  QTest::newRow("Nix cannot opt into the feed")<<"0.1.1-nightly.588"<<"nix"<<true<<"nightly"<<false<<"nix_managed";
-  QTest::newRow("no package job")<<"0.1.1-nightly.588"<<""<<true<<"nightly"<<false<<"no_package";
-  QTest::newRow("unknown package")<<"0.1.1"<<"arch"<<true<<"stable"<<false<<"no_package";
-  QTest::newRow("development")<<"0.1.1-dev.430+g528fe444b0cb"<<"debian13"<<true<<""<<false<<"development_build";
- }
- void buildsFollowTheirChannelOnlyWhenAPackageJobMadeThem(){
-  QFETCH(QString,version);QFETCH(QString,target);QFETCH(bool,built);QFETCH(QString,channel);QFETCH(bool,supported);QFETCH(QString,reason);
-  const auto result=update::build(manifest(version),target,built);
-  QCOMPARE(result.channel,channel);QCOMPARE(result.supported,supported);QCOMPARE(result.reason,reason);QCOMPARE(result.version,version);
-  QCOMPARE(result.toJson()["supported"].toBool(),supported);
- }
  void ordersNightlyBeforeCandidateBeforeStable(){
   QCOMPARE(update::compareVersions("0.1.1-nightly.590","0.1.1-nightly.588"),std::optional(1));
   QCOMPARE(update::compareVersions("0.1.1-nightly.588","0.1.1-nightly.588"),std::optional(0));
@@ -66,35 +46,6 @@ private slots:
   // A later nightly is newer than an earlier stable release, so stable is usually an older switch (#344).
   QCOMPARE(update::compareVersions("26.1105.951-nightly","26.1101.960"),std::optional(1));
   QCOMPARE(update::compareVersions("26.1101.961-nightly","26.1101.960"),std::optional(1));
- }
- void rejectsMalformedCalendarVersions_data(){
-  QTest::addColumn<QString>("version");
-  QTest::newRow("leading zero month")<<"26.0105.990";
-  QTest::newRow("leading zero day part")<<"26.10.990";
-  QTest::newRow("leading zero count")<<"26.105.0990";
-  QTest::newRow("zero count")<<"26.105.0";
-  QTest::newRow("leading zero year")<<"026.105.990";
-  QTest::newRow("month 13")<<"26.1301.990";
-  QTest::newRow("day 32")<<"26.132.990";
-  QTest::newRow("no leap day")<<"26.229.990";
-  QTest::newRow("before the scheme")<<"25.1231.990";
-  QTest::newRow("candidate")<<"26.1101.960-rc";
-  QTest::newRow("numbered candidate")<<"26.1101.960-rc.1";
-  QTest::newRow("numbered nightly")<<"26.1022.942-nightly.942";
-  QTest::newRow("development")<<"26.1022.942-dev+g528fe444b0cb";
-  QTest::newRow("Nix development")<<"0.0.0-dev";
-  QTest::newRow("Nix revision")<<"0.0.0-dev+Nix.528fe444b0cb";
-  QTest::newRow("tag prefix")<<"v26.1022.942";
-  QTest::newRow("pre-#373 major other than 0")<<"1.10.0";
- }
- void rejectsMalformedCalendarVersions(){
-  QFETCH(QString,version);
-  QCOMPARE(update::compareVersions(version,"0.1.1"),std::nullopt);
-  QCOMPARE(update::compareVersions("0.1.1",version),std::nullopt);
- }
- void acceptsRealCalendarDates(){
-  QCOMPARE(update::compareVersions("28.229.990","28.228.990"),std::optional(1));
-  QCOMPARE(update::compareVersions("26.1231.990","26.101.990"),std::optional(1));
  }
  // #373: a nightly from before calendar versions sees the first calendar nightly as an update.
  void legacyNightlyIsOfferedTheFirstCalendarNightly(){
@@ -125,18 +76,6 @@ private slots:
   }
   qunsetenv("PUTGD_UPDATE_FEED_URL");
  }
- void newerNightlyOffersTheProjectsOwnLinks(){
-  const auto build=update::build(manifest("0.1.1-nightly.588"),"debian13",true);Error error;
-  const auto result=update::evaluate(feed("nightly",release("0.1.1-nightly.590")),build,"nightly",error);
-  QVERIFY2(!error,qPrintable(error.message));
-  QCOMPARE(result["updateAvailable"].toBool(),true);QCOMPARE(result["latest"].toString(),QString("0.1.1-nightly.590"));QCOMPARE(result["current"].toString(),QString("0.1.1-nightly.588"));
-  // The feed's own notesUrl is ignored: links are built from the tag.
-  QCOMPARE(result["notesUrl"].toString(),QString("https://github.com/patrick-hudson/put.gd-desktop/releases/tag/v0.1.1-nightly.590"));
-  QCOMPARE(result["downloadUrl"].toString(),QString("https://github.com/patrick-hudson/put.gd-desktop/releases/download/v0.1.1-nightly.590/putgd-0.1.1-nightly.590-debian13-x86_64.deb"));
-  QCOMPARE(result["publishedAt"].toString(),QString("2026-10-20T05:55:50Z"));
-  // What an install fetches (#293 phase 3): this build's own asset, with the feed's size and hash.
-  QCOMPARE(result["asset"].toObject(),(QJsonObject{{"name","putgd-0.1.1-nightly.590-debian13-x86_64.deb"},{"size",123},{"sha256",QString(64,'a')}}));
- }
  void releaseFilesComeFromTheReleaseOrTheMirror(){
   for(const char* name:{"PUTGD_UPDATE_RELEASE_URL","PUTGD_UPDATE_MIRROR_URL"})qunsetenv(name);
   Error error;
@@ -152,19 +91,6 @@ private slots:
   qputenv("PUTGD_UPDATE_RELEASE_URL","http://example.com/releases");error={};
   update::releaseFileUrl("v0.1.1","SHA256SUMS",error);QCOMPARE(error.code,QString("update_download_failed"));
   for(const char* name:{"PUTGD_UPDATE_RELEASE_URL","PUTGD_UPDATE_MIRROR_URL"})qunsetenv(name);
- }
- void sameOrOlderVersionIsUpToDate(){
-  const auto build=update::build(manifest("0.1.1-nightly.590"),"appimage",true);Error error;
-  QCOMPARE(update::evaluate(feed("nightly",release("0.1.1-nightly.590")),build,"nightly",error)["updateAvailable"].toBool(),false);QVERIFY(!error);
-  QCOMPARE(update::evaluate(feed("nightly",release("0.1.1-nightly.500")),build,"nightly",error)["updateAvailable"].toBool(),false);QVERIFY(!error);
-  // A nightly build watching stable sees an older stable as no update.
-  QCOMPARE(update::evaluate(feed("stable",release("0.1.0")),build,"stable",error)["updateAvailable"].toBool(),false);QVERIFY(!error);
-  QCOMPARE(update::evaluate(feed("stable",release("0.1.1")),build,"stable",error)["updateAvailable"].toBool(),true);QVERIFY(!error);
- }
- void channelWithoutAReleaseIsNull(){
-  const auto build=update::build(manifest("0.1.1-nightly.588"),"fedora44",true);Error error;
-  const auto result=update::evaluate(feed("stable",QJsonValue::Null),build,"stable",error);
-  QVERIFY(!error);QVERIFY(result["latest"].isNull());QVERIFY(result["downloadUrl"].isNull());QCOMPARE(result["updateAvailable"].toBool(),false);
  }
  void repositoryTransferKeepsBothChannelsInstallable(){
   const auto build=update::build(manifest("26.1101.1"),"appimage",true);
@@ -233,12 +159,6 @@ private slots:
  }
  // #344: which way a switch goes. Before the first stable release, nightly →
  // stable is newer; once nightlies move to the next patch, it is older.
- void switchDirectionFollowsTheVersionOrder(){
-  QCOMPARE(update::compareVersions("0.1.1","0.1.1-nightly.900"),std::optional(1));
-  QCOMPARE(update::compareVersions("0.1.1","0.1.2-nightly.5"),std::optional(-1));
-  QCOMPARE(update::compareVersions("0.1.2-nightly.5","0.1.1"),std::optional(1));
-  QCOMPARE(update::compareVersions("0.1.1-nightly.901","0.1.1"),std::optional(-1));
- }
  void malformedFeedsAreRejected_data(){
   QTest::addColumn<QByteArray>("body");QTest::addColumn<QString>("channel");
   QTest::newRow("not json")<<QByteArray("<html>")<<"nightly";

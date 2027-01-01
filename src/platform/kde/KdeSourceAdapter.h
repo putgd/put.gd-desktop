@@ -33,6 +33,7 @@ public:
  using SourceAdapter::prepareAcquisition;
  void acquire(const QString&,const ResourceLimits&,std::function<void(PayloadResult)>) override;
  void cancelAcquisition() override;
+ bool holdsPixels() const override {return true;}
  void copy(const CopyPayload&,std::function<void(Error)>) override;
  void invalidateCopyEligibility() override;
  void setShortcutStatePath(const QString& path){shortcuts_.setStatePath(path);}
@@ -60,7 +61,7 @@ private:
  QList<CaptureFrame> layout()const;
  bool unchanged(const QList<CaptureFrame>&,quint64)const;
  // remember=false for a text capture (#1428): Repeat last region keeps its rectangle.
- void capture(QString,QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool screenshotFirst=false,int delay=0,bool remember=true);
+ void capture(QString,QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool screenshotFirst=false,int delay=0,bool remember=true,QString tool={});
  // Reads just the outputs the selection lies on.
  void captureScreens(QList<CaptureFrame>,quint64,QRectF,ResourceLimits,std::function<void(PayloadResult)>);
  // Capture monitor and Repeat last region (#1363): a known logical rectangle, no selector.
@@ -74,7 +75,7 @@ private:
  // Reads the given outputs through ScreenShot2, in layout order.
  void captureFrames(QList<CaptureFrame> frames,QList<CaptureFrame> frozen,quint64,ResourceLimits,std::function<void(QList<CaptureFrame>,Error)>);
  // Screenshot first (#629): select over frames already read, then cut from them.
- void selectFrozen(QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool remember=true);
+ void selectFrozen(QList<CaptureFrame>,quint64,ResourceLimits,std::function<void(PayloadResult)>,const QString& outcome,bool remember=true,QString tool={});
  void compose(QList<CaptureFrame>,QList<CaptureFrame>,quint64,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>);
  ResourceLimits limits_;
  qint64 uiProcess_=0;

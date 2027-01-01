@@ -143,7 +143,7 @@ Records at the default level:
 - **Notifications:** `Notification shown` (`putgd.ui`) for each toast, with a
   `notificationId` counted from 1 in each resident, a `summary` code (the error code
   for a failure, `operation_completed`, `operation_failed`, `recording_budget_stopped`,
-  `scroll_height_cap`, `scroll_top_not_reached`, `scroll_blank_stretch`, `scroll_found_again`,
+  `scroll_height_cap`, `scroll_top_not_reached`, `scroll_blank_stretch`, `scroll_found_again`, `scroll_mismatch`, `scroll_wrong_order`,
   `diagnostics_saved` and so on), the `title` and the text as `notificationText`,
   which a package hashes unless `includeNames` is set. `Tray tooltip changed` is a
   debug record with the tooltip's `title` and `activity` lines.
@@ -529,11 +529,11 @@ own pixels.
 | `recognition` | `engine` (`name` `tesseract` or `paddle`, `version`, `scale`, `bands`, `banded`), `languagesUsed`, `languagesSkipped`, `detection`, `truncated`, `engineStartMs`, `recognizeMs`, `totalMs`, `cropOffset`, and how many `candidates` and `codes` were read. `scale` is the largest scale a panel was read at, so 2 means read at twice the size. Boxes are already mapped back to the image's pixels |
 | `findings[]` | Each match: `kind`, `automatic` (covered without asking), `rule`, `text` (the recognized text of the match), `words` (indexes into `words.list`), `lines`, `box`, `marks` (the cover rectangles placed), `covered` and `confidence` as `{lowest, mean}` |
 | `words` | `total`, `listed`, `omitted` and `list[]` of `{text, box, confidence, line, second}`: every recognized word. Past 50,000 words, or when the helper's compact JSON would pass 8 MiB, only the words on each match's lines and two lines either side; if that is still over, only the matched words themselves, halved until it fits. 8 MiB is the helper's trimming target; the hard limit is the transport's 9 MiB (`EditorJob::maximumReportJsonBytes`), past which the resident refuses the report with `edit_output_invalid`. Findings are never cut, so one whose findings alone pass 8 MiB is saved if it stays under 9 MiB. A finding's `words` index points into `list`, or is `-1` for a word left out |
-| `codes[]` | QR codes covered as secrets: `kind` (`otp`, `wifi` or `key`) and `box`, never their content |
+| `codes[]` | QR codes covered by Quick redact: `kind` (`otp`, `wifi`, `key`, `payment`, `card`, `email`, `phone`, `ip`, `name` or `list`) and `box`, never their content |
 | `files[]` | `name`, `bytes` and `sha256` of each picture |
 
 `rule` names what matched: `email`, `card`, `ip.v4`, `ip.v6`, `phone`, `name.account`,
-`name.prompt`, `list.word`, `list.pattern.<n>` (the 1-based position of the saved
+`name.prompt`, `name.home`, `list.word`, `list.pattern.<n>` (the 1-based position of the saved
 pattern, never the word or pattern itself), and for keys `key.<source>`, several
 joined with commas: `key.pem`, `key.jwt`, `key.prefix.<n>` (the index of the known token
 prefix), `key.run` (an unbroken hex or base64 run), `key.structural`, `key.labelled`,
@@ -670,7 +670,8 @@ A preview writes nothing, so it takes none of `upload`, `profileId` and `copyLin
 - **`output`:** an absolute `.zip` path, which must not exist yet (a package never
   replaces a file), or an existing folder. The CLI makes a relative path absolute.
   The default is `<archive root>/diagnostics/`, `~/Documents/put.gd/diagnostics/`
-  unless the archive root was changed.
+  unless the archive root was changed. When that folder can't be used, the package goes
+  to [put.gd's data folder](#the-default-folder).
 
 Packages are named `putgd-diagnostics-<UTC yyyyMMdd-HHmmss>Z.zip` and written 0600.
 The reply gives `path`, `bytes`, `sha256`, `redaction` (`hashed` or `names`), `files`,
@@ -765,9 +766,17 @@ skipped or failed upload still answers successfully with `path`, plus
   on 2026-10-20, [evidence](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-20-round10-proton/README.md)).
   On Catbox the warning says anyone with the link can download the package until it is deleted
   in History, and on Litterbox until Litterbox deletes it at the destination's expiry, which can't
-  come sooner. An anonymous Catbox destination is refused, and nothing is uploaded
-  (`diagnostics_destination_unsuitable`), because the package could never be deleted.
-  `diagnostics.uploadTarget` answers `available: false` with that reason.
+  come sooner. On Nextcloud put.gd asks for a 7-day share link (or the server's enforced limit if
+  shorter), and the warning and `shareExpirationDays` report those 7 days and note revoking the
+  link or deleting the file in History. On WebDAV, SFTP (with a Link address) and custom uploaders
+  with a deletion URL, the warning says anyone with the link can download the package and to delete
+  it from History when no longer needed; on a custom uploader without a deletion URL, it warns that
+  put.gd can't delete the file from the destination. An anonymous Catbox destination (whose files
+  can't be deleted and never expire), a destination that doesn't accept `.zip` files (such as Imgur
+  or a custom uploader whose **Uploads** setting doesn't include **Files**), or a destination that
+  doesn't create links (such as SFTP without a Link address) is refused upfront
+  (`diagnostics_destination_unsuitable`), and nothing is uploaded. `diagnostics.uploadTarget`
+  answers `available: false` with that reason.
 - **History:** the upload is an ordinary history entry (operation action
   `diagnostics`). On S3 it can be deleted from the destination like any upload.
   Proton refuses remote deletion (`unsupported_capability`), as for every
@@ -777,7 +786,7 @@ skipped or failed upload still answers successfully with `path`, plus
   one whose upload failed stays in, like any failure.
 
 The reply adds `upload` (`profileId`, `label`, `provider`, `publicLink`,
-`warning`, `shareExpirationDays` for Proton, `operationId`, `historyId`, `name`,
+`warning`, `shareExpirationDays` for Proton and Nextcloud, `operationId`, `historyId`, `name`,
 `state`), and `link` (with `linkCopied` when asked), or `uploadError`:
 
 | Code | Meaning |
@@ -785,7 +794,7 @@ The reply adds `upload` (`profileId`, `label`, `provider`, `publicLink`,
 | `diagnostics_no_destination` | No action uploads anywhere; the package is local only |
 | `diagnostics_destination_failing` | The last upload to this destination failed with a credential or configuration error (`details.lastError`, `details.operationId`); fix it in Destinations first |
 | `diagnostics_destination_unavailable` | Test connection failed (`details.error`) |
-| `diagnostics_destination_unsuitable` | The destination is Catbox with anonymous uploads, whose files can't be deleted (`details.profileId`); choose another destination, or switch it to uploads with the userhash |
+| `diagnostics_destination_unsuitable` | The destination is an anonymous Catbox destination (whose files can't be deleted and never expire), doesn't accept `.zip` files (such as Imgur or a custom uploader whose **Uploads** setting doesn't include **Files**), or doesn't create links (such as SFTP without a Link address) (`details.profileId`); choose another destination, switch Catbox to uploads with your userhash, or add a Link address in Destinations |
 | `diagnostics_link_unavailable` | Uploaded, but the destination gives it no link (an S3 profile without a public URL) |
 | a provider code | The upload itself failed, such as `s3_permission_denied`; `details.operationId` names the operation |
 
@@ -799,8 +808,17 @@ uses it to offer the upload (see below).
 
 `<archive root>/diagnostics/` belongs to put.gd. After saving a package there, put.gd
 deletes the packages beyond the newest 10 and any older than 30 days, matching only
-its own `putgd-diagnostics-*.zip` names. A package saved anywhere else is never
-deleted, and other files in the folder are left alone.
+its own `putgd-diagnostics-*.zip` names.
+
+The archive root itself can be what is broken: a missing disk, or a folder put.gd may
+not write to. Then the package goes to `$XDG_DATA_HOME/putgd/diagnostics/` (normally
+`~/.local/share/putgd/diagnostics/`, #4449), with the same limits, and the reply has
+`defaultFolder: false`. The preview, the reply and the notice name the folder that is
+used. This is only for the default folder: an `output` that can't be written is still
+refused with `diagnostics_output_unavailable`.
+
+A package saved anywhere else is never deleted, and other files in these two folders are
+left alone.
 
 ## Error log
 
@@ -830,7 +848,11 @@ An entry is added for:
   clearing History or temporary files, and `action.invoke`. Malformed requests, busy
   or not-yet-ready answers and closed windows are left out. The reply's
   `details.errorLogId` names the entry;
-- the failure notifications nothing above covers: a refused capture or upload action,
+- a refusal only the file manager's upload client knows of, such as no files selected,
+  which the client hands to the running put.gd;
+- the failure notifications nothing above covers: a refused capture or upload action
+  (**Upload files…** and albums from the tray or a hotkey included), an Imgur hand-over
+  whose image didn't reach the clipboard,
   a scrolling capture's warning, a recording stopped by its size budget, uploads a
   cleanup had to leave, History results that couldn't be saved, a diagnostics package
   that couldn't be saved or shown, a file manager menu problem and desktop setup
@@ -908,17 +930,18 @@ operation, item, deletion, link change or setup IDs, and its next steps as butto
 
 | Button | Does |
 | --- | --- |
-| Unlock saved credentials | `history.unlockCredentials` for the item's original destination (the keyring may prompt), or `setup.unlockCredentials` for the destination. Offered only when the credentials aren't loaded (`credential_setup_required`, or the keyring didn't answer or refused access), never for a key the destination refused (`s3_permission_denied`, `credential_invalid` …), which offers Open destination settings |
+| Unlock saved credentials | For a failed upload, `setup.unlockCredentials` for the destination, which Retry uses too. The same for an entry about a destination only, such as a failed test. For an item already uploaded, `history.unlockCredentials` for the destination its receipt names. The keyring may prompt. Offered only when the credentials aren't loaded (`credential_setup_required`, or the keyring didn't answer or refused access), never for a key the destination refused (`s3_permission_denied`, `credential_invalid` …), which offers Open destination settings |
 | Open destination settings | opens Destinations on that destination |
 | Retry deletion, Retry upload, Retry local copy, Copy again, Test connection again | `delete.retry`, `operation.retry`, `operation.retryLocalSave`, `operation.copy` or `setup.testDestination`; offered only for a failed outcome, never for a refused call, whose repeat could do something else (a refused share-only retry is not an upload retry) |
-| Remove from History only | offered for `destination_removed` while the item is in History. Opens History's deletion dialog for the file from a new `delete.prepare`, so it says the same and refuses the same: no button while an earlier deletion may have reached the destination or a link change hasn't finished, and none when the destination is in Destinations again (`destination_not_removed`). Its button runs `history.forget`; the file stays where it was uploaded |
+| Remove from History only | offered for `destination_removed` while the item is in History and can be forgotten (no unsettled deletion that may have reached the destination and no unfinished share-link change; offered again once a hold clears). Opens History's deletion dialog for the file from a new `delete.prepare`, so it says the same and refuses the same if a hold appears or the destination is in Destinations again (`destination_not_removed`). Its button runs `history.forget`; the file stays where it was uploaded |
 | Show in History | opens History with the item selected |
 | Save diagnostics for this operation | a local package for that operation |
 
 A resolved entry keeps Show in History and Save diagnostics, not the steps that would
 fix it. An entry whose destination was removed from Destinations (`destination_removed`)
 offers neither Unlock, Open destination settings nor Retry, and offers Remove from
-History only. **Technical details** shows the entry as recorded, with **Copy details**.
+History only while the record is not retained. **Technical details** shows the entry as
+recorded, with **Copy details**.
 
 ### History
 
@@ -984,20 +1007,23 @@ destination settings** when they were for one session only).
   error, or Test connection failed (with the destination's own message).
 
 A failed, partial or interrupted operation's notification has a **Save diagnostics
-for this upload** button, and so do failed History rows (in the inspector and the row
-menu). Each builds a package for that one operation, in the remembered folder or the
-default one. The resident then posts **Diagnostics saved** with the file name,
+for this upload** button, and so do failed History rows (in the inspector and the
+row menu). Each builds a package for that one operation, in the remembered folder or
+the default one. The resident then posts **Diagnostics saved** with the file name,
 size and folder, and a **Show in folder** button; after an upload from the dialog it
 also says where the package went, or why it wasn't uploaded. Notification buttons
-need the desktop's notification server to support actions (GNOME, Plasma and
-Cinnamon do). Plain notifications ask for 10 seconds. On GNOME Shell and Plasma a
+need the desktop's notification server to support actions (GNOME, Plasma, Cinnamon
+and Budgie do). Plain notifications ask for 10 seconds. On GNOME Shell and Plasma a
 notification with buttons does too: both keep it, buttons and all, in their
-notification lists after the popup. Elsewhere, including Cinnamon, it is sent with
-the `resident` hint and `expire_timeout` 0 (#151): Cinnamon otherwise removes an
-app's notifications as soon as one of its windows takes focus, and with them the
-buttons. put.gd closes a resident notification itself once a button or its body is
-clicked. The server is identified by `GetServerInformation`. The History row offers
-the same action.
+notification lists after the popup. Plasma does that only for a notification that
+names put.gd's desktop entry (#4510). Budgie shows every notification for 6 to 12
+seconds, whatever is asked, and its list has no buttons, so there a notification
+with buttons asks for 12. Elsewhere, including Cinnamon, it is sent with the
+`resident` hint and `expire_timeout` 0 (#151): Cinnamon otherwise removes an app's
+notifications as soon as one of its windows takes focus, and with them the buttons.
+put.gd closes a resident notification itself once a button or its body is clicked.
+The server is identified by `GetServerInformation`. The History row offers the same
+action.
 
 **Show in folder** is the session method `diagnostics.reveal` with an absolute `path`
 (MCP `show_diagnostics_package`). It asks the file manager to select the package

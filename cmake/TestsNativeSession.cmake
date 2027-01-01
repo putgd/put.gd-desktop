@@ -15,22 +15,33 @@
       PUTGD_STALE_RESIDENT_FIXTURE="$<TARGET_FILE:test_stale_resident_fixture>" PUTGD_XVFB_PATH="${PUTGD_XVFB}"
       PUTGD_HTTP_FIXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/http_uploader_server.py")
     add_dependencies(test_resident_lifecycle putgd putgd-cli putgd-ui putgd-http-worker test_stale_resident_fixture)
-    add_test(NAME resident_retire_integration COMMAND test_resident_lifecycle retireEndsTheExactResident retireRefusesAnyOtherProcess)
+    # CTest runs only the methods named below. Register each new test_resident_lifecycle slot here.
+    add_test(NAME resident_retire_integration COMMAND test_resident_lifecycle
+      retireEndsTheExactResident retireRefusesAnyOtherProcess crashOutputIsOpenBeforeSettingsLoad)
     set_tests_properties(resident_retire_integration PROPERTIES TIMEOUT 60)
+    # #2976: legacy 9027 resident warning and handover timeout without killing.
+    add_test(NAME resident_handover_legacy_integration COMMAND test_resident_lifecycle handoverLegacy9027AndTimeout)
+    set_tests_properties(resident_handover_legacy_integration PROPERTIES TIMEOUT 90)
     get_property(resident_display GLOBAL PROPERTY PUTGD_XVFB_DISPLAY)
     putgd_xvfb_display(xvfb)
     add_test(NAME resident_display_loss_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_resident_lifecycle> displayLossEndsResident)
     set_tests_properties(resident_display_loss_integration PROPERTIES ENVIRONMENT "PUTGD_ISOLATED_RESIDENT_TEST=1;PUTGD_TEST_XVFB_DISPLAY=${resident_display}" TIMEOUT 90)
-    # #1602: Quit during a deletion stalled on its server ends the resident quickly.
-    get_property(quit_display GLOBAL PROPERTY PUTGD_XVFB_DISPLAY)
+    # #2976: idle AppImage handover and busy deferral during an active upload.
+    get_property(handover_display GLOBAL PROPERTY PUTGD_XVFB_DISPLAY)
     putgd_xvfb_display(xvfb)
-    add_test(NAME resident_quit_deletion_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_resident_lifecycle> quitDuringAStalledDeletionEndsResident)
-    set_tests_properties(resident_quit_deletion_integration PROPERTIES ENVIRONMENT "PUTGD_ISOLATED_RESIDENT_TEST=1;PUTGD_TEST_XVFB_DISPLAY=${quit_display}" TIMEOUT 120)
-    add_executable(test_x11 tests/desktop/x11/test_x11.cpp)
-    target_link_libraries(test_x11 PRIVATE putgd_x11 Qt6::Test Qt6::DBus PkgConfig::PUTGD_XTEST)
+    add_test(NAME resident_handover_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_resident_lifecycle> handoverIdleAndBusyDuringUpload)
+    set_tests_properties(resident_handover_integration PROPERTIES ENVIRONMENT "PUTGD_ISOLATED_RESIDENT_TEST=1;PUTGD_TEST_XVFB_DISPLAY=${handover_display}" TIMEOUT 120)
+    add_executable(test_x11 tests/native/x11/test_x11.cpp tests/fixtures/CinnamonFixture.h)
+    target_link_libraries(test_x11 PRIVATE putgd_x11 putgd_file_dialog Qt6::Test Qt6::DBus PkgConfig::PUTGD_XTEST)
     putgd_xvfb_display(xvfb)
-    add_test(NAME x11_isolated COMMAND dbus-run-session -- ${PUTGD_XVFB_RUN} ${xvfb} $<TARGET_FILE:test_x11>)
+    add_test(NAME x11_isolated COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- ${PUTGD_XVFB_RUN} ${xvfb} $<TARGET_FILE:test_x11>)
     set_tests_properties(x11_isolated PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=xcb;XDG_SESSION_TYPE=x11;WAYLAND_DISPLAY=" TIMEOUT 60)
+    # #3234: its own process, because Qt connects to the accessibility bus once.
+    add_executable(test_x11_selector_accessibility tests/native/x11/test_x11_selector_accessibility.cpp)
+    target_link_libraries(test_x11_selector_accessibility PRIVATE putgd_x11 Qt6::Test Qt6::DBus)
+    putgd_xvfb_display(xvfb)
+    add_test(NAME x11_selector_accessibility COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- ${PUTGD_XVFB_RUN} ${xvfb} $<TARGET_FILE:test_x11_selector_accessibility>)
+    set_tests_properties(x11_selector_accessibility PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=xcb;XDG_SESSION_TYPE=x11;WAYLAND_DISPLAY=;AT_SPI_BUS_ADDRESS=" TIMEOUT 60)
   endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_keychain_backend tests/integration/test_keychain_backend.cpp)

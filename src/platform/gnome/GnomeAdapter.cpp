@@ -1,29 +1,25 @@
 #include "GnomeAdapter.h"
+#include "core/ScreenReading.h"
 #include "platform/SessionLock.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <memory>
 #include "GnomeProtocol.h"
-#include "GnomeExtensionSetup.h"
 #include "platform/NativeSession.h"
 #include "core/ImageJob.h"
-#include "core/RecordingModel.h"
 #include "core/Log.h"
+#include "core/Settings.h"
 #include <QThread>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QGuiApplication>
-#include <QDir>
-#include <QFileInfo>
 #include <QKeySequence>
 #include <QUrl>
 #include <QUuid>
-#include <cmath>
 #include <limits>
 #include <utility>
 #include "putgd/strings/core.h"
@@ -73,6 +69,10 @@ GnomeAdapter::GnomeAdapter(QObject* parent):QObject(parent),bus_(QDBusConnection
  // few seconds. Each retry reports itself, so the resident can release the pages
  // it mapped again (#1187).
  discoveryRetry_.setSingleShot(true);connect(&discoveryRetry_,&QTimer::timeout,this,[this]{if(!ready_){discover();emit discoveryRetried();}});
+ // The Shell saves the extension lists after it unloads an extension, so the look
+ // that follows CapabilitiesChanged can be too early. dconf tells when they changed (#4252).
+ // It uses /ca/desrt/dconf/Writer/NAME, NAME being the profile's user-db.
+ bus_.connect(QString(),QString(),"ca.desrt.dconf.Writer","Notify",this,SLOT(dconfNotified(QString,QStringList,QString)));
  uiProcessRetry_.setSingleShot(true);uiProcessRetry_.setInterval(firstRetryMs);
  connect(&uiProcessRetry_,&QTimer::timeout,this,[this]{
   // Closing the UI must not leave window hotkeys disabled after a transient
@@ -82,13 +82,10 @@ GnomeAdapter::GnomeAdapter(QObject* parent):QObject(parent),bus_(QDBusConnection
  });
  discover();
 }
-void GnomeAdapter::setDiscoveryRetryForTesting(int firstMs,int capMs){
- retryFirstMs_=firstMs;retryCapMs_=capMs;retryMs_=firstMs;uiProcessRetry_.setInterval(firstMs);
- if(discoveryRetry_.isActive())discoveryRetry_.start(retryMs_);
-}
 GnomeAdapter::~GnomeAdapter(){
  stopping_=true;discoveryRetry_.stop();uiProcessRetry_.stop();cancelAll("source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed());
  auto pending=std::move(pending_);pending_.clear();for(auto& reply:pending)reply({"source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed(),{}},{});
+ for(auto* worker:workers_)worker->requestInterruption();
  for(auto* worker:workers_){worker->wait();delete worker;}
  if(ownsName_)bus_.unregisterService(client);
 }
@@ -117,14 +114,14 @@ void GnomeAdapter::followOwner(const QString& owner){
  if(owner_==owner)return;
  // Signals stay subscribed while the Shell keeps its connection, so none can be
  // lost between an extension disable and the next enable.
- if(!owner_.isEmpty()){bus_.disconnect(owner_,path,interface,"Action",this,SLOT(helperAction(QString,QString)));bus_.disconnect(owner_,path,interface,"ClipboardChanged",this,SLOT(helperClipboardChanged(qulonglong)));bus_.disconnect(owner_,path,interface,"CapabilitiesChanged",this,SLOT(helperChanged()));bus_.disconnect(owner_,path,interface,"Click",this,SLOT(helperClick(QString)));}
+ if(!owner_.isEmpty()){bus_.disconnect(owner_,path,interface,"Action",this,SLOT(helperAction(QString,QString)));bus_.disconnect(owner_,path,interface,"ClipboardChanged",this,SLOT(helperClipboardChanged(qulonglong)));bus_.disconnect(owner_,path,interface,"CapabilitiesChanged",this,SLOT(helperChanged()));bus_.disconnect(owner_,path,interface,"Click",this,SLOT(helperClick(QString)));bus_.disconnect(owner_,path,interface,"ScreenWanted",this,SLOT(helperScreenWanted(QString)));bus_.disconnect(owner_,path,interface,"ScreenRead",this,SLOT(helperScreenRead(QString)));}
  if(!owner_.isEmpty()&&pointerSink_)bus_.disconnect(owner_,path,interface,"Pointer",this,SLOT(helperPointer(QString)));
  // A Shell that went away took its click and pointer watches with it.
  clickSink_={};
  pointerSink_={};
  ++pointerGeneration_;
  owner_=owner;
- if(!owner_.isEmpty()){bus_.connect(owner_,path,interface,"Action",this,SLOT(helperAction(QString,QString)));bus_.connect(owner_,path,interface,"ClipboardChanged",this,SLOT(helperClipboardChanged(qulonglong)));bus_.connect(owner_,path,interface,"CapabilitiesChanged",this,SLOT(helperChanged()));}
+ if(!owner_.isEmpty()){bus_.connect(owner_,path,interface,"Action",this,SLOT(helperAction(QString,QString)));bus_.connect(owner_,path,interface,"ClipboardChanged",this,SLOT(helperClipboardChanged(qulonglong)));bus_.connect(owner_,path,interface,"CapabilitiesChanged",this,SLOT(helperChanged()));bus_.connect(owner_,path,interface,"ScreenWanted",this,SLOT(helperScreenWanted(QString)));bus_.connect(owner_,path,interface,"ScreenRead",this,SLOT(helperScreenRead(QString)));}
 }
 void GnomeAdapter::discover(){
  if(!ownsName_||stopping_)return;
@@ -133,13 +130,16 @@ void GnomeAdapter::discover(){
  const auto owner=bus_.interface()->serviceOwner(service);followOwner(owner.isValid()?owner.value():QString());
  if(owner_.isEmpty()){helperUnavailable({"helper_unavailable",putgd::strings::platform::gnome_adapter::gnome_shell_is_unavailable_on(),{}});return;}
  call("Hello",{},[this](Error error,QJsonObject hello){
+  const bool recovered=!error&&!ready_&&helperSeen_;
+  if(!error)helperSeen_=true;
   if(!error&&(hello["version"].toInt()!=gnome::protocolVersion||!gnome::supportedShellMajor(hello["shellMajor"].toInt())))error={"helper_incompatible",putgd::strings::platform::gnome_adapter::protocol_requirement(),{}};
   if(error){helperUnavailable(error);evaluateSetup();return;}
-  discoveryRetry_.stop();retryMs_=retryFirstMs_;
+  discoveryRetry_.stop();retryMs_=firstRetryMs;
   // Setup may have run before Shell could answer. Recheck on recovery, even
   // if the bus owner stayed the same, so an AppImage update gets staged.
   if(!ready_)setupCheckedForOwner_=false;
   ready_=true;helperError_={};helper_=hello;setUiProcess(uiProcess_);helperRevision_=quint64(hello["clipboardRevision"].toDouble());++revision_;bindShortcuts(requested_);emit capabilitiesChanged();
+  if(recovered)emit shellRecovered();
   evaluateSetup();
  });
 }
@@ -149,7 +149,7 @@ void GnomeAdapter::discover(){
 void GnomeAdapter::helperUnavailable(const Error& error){
  const auto before=capabilities();ready_=false;helperError_=error;invalidateShortcutBindings();
  if(capabilities()!=before)emit capabilitiesChanged();
- if(!stopping_&&!discoveryRetry_.isActive()){discoveryRetry_.start(retryMs_);retryMs_=std::min(retryCapMs_,retryMs_*2);}
+ if(!stopping_&&!discoveryRetry_.isActive()){discoveryRetry_.start(retryMs_);retryMs_=std::min(safetyProbeMs,retryMs_*2);}
 }
 void GnomeAdapter::setUiProcess(qint64 pid){
  uiProcess_=pid>0&&pid<=std::numeric_limits<quint32>::max()?pid:0;uiProcessError_={};
@@ -164,8 +164,19 @@ void GnomeAdapter::setUiProcess(qint64 pid){
 }
 void GnomeAdapter::helperChanged(){
  // A real change: rediscover now and restart the backoff from its first step.
- discoveryRetry_.stop();retryMs_=retryFirstMs_;setupCheckedForOwner_=false;
+ discoveryRetry_.stop();retryMs_=firstRetryMs;setupCheckedForOwner_=false;
  ready_=false;invalidateShortcutBindings();helper_={};++revision_;cancelAll("helper_unavailable",putgd::strings::platform::gnome_adapter::extension_disconnected());emit capabilitiesChanged();discover();
+}
+void GnomeAdapter::dconfNotified(const QString& prefix,const QStringList& changes,const QString&){
+ if(ready_&&setup_.state=="ready")return;
+ for(const auto& change:changes.isEmpty()?QStringList{QString()}:changes){
+  const auto changed=prefix+change;
+  for(const char* key:{"enabled-extensions","disabled-extensions","disable-user-extensions"}){
+   const auto path=QStringLiteral("/org/gnome/shell/")+QLatin1String(key);
+   // A path that ends in a slash is a whole directory that was reset.
+   if(changed==path||(changed.endsWith('/')&&path.startsWith(changed))){evaluateSetup(true);return;}
+  }
+ }
 }
 void GnomeAdapter::invalidateShortcutBindings(){
  bindings_={};for(const auto& action:Settings::shortcutOrder()){
@@ -199,6 +210,8 @@ QJsonObject GnomeAdapter::capabilities()const{
   return result;
  };
  const auto region=capture("region");
+ auto pin=region;
+ if(ready_&&helper_["pinVersion"].toInt()!=1)pin={{"available",false},{"error",featureError(strings::core::pins::logout()).toJson()}};
  auto clipboard=QJsonObject{{"available",ready_},{"types",QJsonArray{"files","image","text"}},{"import","bounded-mutter-selection"},{"result","st-clipboard-only"}};
  if(!ready_)clipboard["error"]=helperError.toJson();
  const auto monitor=capture("monitor");
@@ -206,13 +219,23 @@ QJsonObject GnomeAdapter::capabilities()const{
  QJsonObject delay{{"available",monitor["available"].toBool()},{"seconds",QJsonArray{3,5,10}},{"indicator","shell-actor"}};if(!monitor["available"].toBool())delay["error"]=monitor["error"];
  QJsonObject shortcuts{{"holder","gnome"},{"available",ready_},{"bindings",shortcutStatus()}};
  if(!ready_&&!helperError.message.isEmpty())shortcuts["error"]=helperError.message;
- return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
+ return {{"adapter","gnome-wayland"},{"helper",QJsonObject{{"available",ready_},{"uuid","putgd@put.gd"},{"protocol",gnome::protocolVersion},{"shellMajor",helper_["shellMajor"]},{"extensionVersion",helper_["extensionVersion"]},{"packagedExtensionVersion",gnome::extensionVersion},{"outdated",outdated()},{"recordingVersion",helper_["recordingVersion"].toInt()},{"captureVersion",helper_["captureVersion"].toInt()},{"previewVersion",helper_["previewVersion"].toInt()},{"bannerDismissVersion",helper_["bannerDismissVersion"].toInt()},{"screenClearVersion",helper_["screenClearVersion"].toInt()},{"error",helperError.toJson()},{"setup",currentSetup().toJson()}}},{"capture",QJsonObject{{"region",region},{"text",region},{"copyimage",region},{"pickcolor",capture("pickcolor")},{"ruler",capture("ruler")},{"pin",pin},{"window",capture("window")},{"desktop",capture("desktop")},{"monitor",monitor},{"repeat",repeat}}},{"delay",delay},{"clipboard",clipboard},{"shortcuts",shortcuts}};
+}
+QJsonArray GnomeAdapter::ownNotificationIdsJson()const{
+ if(!hidesOwnBanners()||!ownNotificationIds_)return {};
+ QJsonArray ids;
+ for(const uint id:ownNotificationIds_()){
+  if(id==0)continue;
+  ids.append(qint64(id));
+  if(ids.size()>=64)break;
+ }
+ return ids;
 }
 SourceAdapter::PreparedAcquisition GnomeAdapter::prepareAcquisition(const QString& requested){
  // Copy text and Copy image use a region ticket without changing Repeat's memory.
  const bool text=SourceAdapter::regionOnly(requested);const QString action=text?QStringLiteral("region"):requested;
  QPointer<GnomeAdapter> guard(this);const bool hotkey=!hotkeyPrepared_[requested].isEmpty();const auto id=hotkey?hotkeyPrepared_[requested].takeFirst():uuid();
- auto error=acquisitionError(action);
+ auto error=acquisitionError(Settings::screenTool(requested)?requested:action);
  if(!error&&action=="repeat"&&!lastRegion_)error=noLastRegion();
  if(error){if(hotkey)release(id);}
  else if(!hotkey){const auto result=sync("Prepare",{id,action},error);if(!error&&(result["version"].toInt()!=gnome::protocolVersion||result["requestId"].toString()!=id))error={"bridge_protocol",putgd::strings::platform::gnome_adapter::invalid_capture_request(),{}};if(!error){prepared_.append(id);QTimer::singleShot(120000,this,[this,id]{if(prepared_.removeOne(id))release(id);});}}
@@ -224,20 +247,24 @@ SourceAdapter::PreparedAcquisition GnomeAdapter::prepareAcquisition(const QStrin
  // 120 s timeout, so an unconsumed preview is released on the session thread.
  auto started=std::make_shared<std::atomic_bool>(false);std::shared_ptr<void> preview;
  if(!error&&action=="region"&&!regionScreenshotFirst_){
-  call("Preview",{id,json({{"appearance",captureAppearance_},{"outcome",captureOutcome_}})},[](Error,QJsonObject){});
+  QJsonObject previewOptions{{"appearance",captureAppearance_},{"outcome",captureOutcome_}};
+  if(const auto ids=ownNotificationIdsJson();!ids.isEmpty())previewOptions["ownNotificationIds"]=ids;
+  call("Preview",{id,json(previewOptions)},[](Error,QJsonObject){});
   preview=std::shared_ptr<void>(nullptr,[guard,id,started](void*){
    if(started->load()||!guard)return;
    QMetaObject::invokeMethod(guard,[guard,id]{if(guard&&guard->prepared_.removeOne(id))guard->release(id);},Qt::QueuedConnection);
   });
  }
- return [guard,id,action,error,text,outcome=captureOutcome_,screenshot=action=="region"&&regionScreenshotFirst_,started,preview,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0,repeat=action=="repeat"?lastRegion_:std::optional<RegionMemory>{}](const ResourceLimits& limits,std::function<void(PayloadResult)> reply){started->store(true);if(error){reply({{},error});return;}if(!guard){reply({{},{"source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed(),{}}});return;}guard->start(id,action,limits,std::move(reply),outcome,screenshot,delay,repeat,!text);};
+ return [guard,id,action,error,text,tool=screenToolMode(requested),outcome=captureOutcome_,screenshot=action=="region"&&regionScreenshotFirst_,started,preview,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0,repeat=action=="repeat"?lastRegion_:std::optional<RegionMemory>{}](const ResourceLimits& limits,std::function<void(PayloadResult)> reply){started->store(true);if(error){reply({{},error});return;}if(!guard){reply({{},{"source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed(),{}}});return;}guard->start(id,action,limits,std::move(reply),outcome,screenshot,delay,repeat,!text,tool);};
 }
 Error GnomeAdapter::featureError(const QString& feature)const{
  const auto loaded=helper_["extensionVersion"].toInt();
  const auto setup=currentSetup();
  const auto message=outdated()&&!setup.message.isEmpty()
   ?strings::platform::gnome_adapter::feature_recovery(feature,setup.message):feature;
- return {outdated()?"helper_outdated":"helper_incompatible",message,{{"loaded",loaded},{"packaged",gnome::extensionVersion}}};
+ QJsonObject details{{"loaded",loaded},{"packaged",gnome::extensionVersion}};
+ if(outdated()&&setup.state=="login_required")details["loginRequired"]=true;
+ return {outdated()?"helper_outdated":"helper_incompatible",message,std::move(details)};
 }
 Error GnomeAdapter::acquisitionError(const QString& action)const{
  if(!ready_)return helperAvailabilityError(true);
@@ -245,6 +272,10 @@ Error GnomeAdapter::acquisitionError(const QString& action)const{
   if(uiProcess_&&helper_["uiProcessVersion"].toInt()!=1)
    return featureError(strings::platform::gnome_adapter::update_the_put_gd_gnome());
   return uiProcessError_;
+ }
+ if(Settings::screenTool(action)){
+  if(!supportsShortcut(action))return featureError(strings::platform::gnome_adapter::screen_tools());
+  return acquisitionError("region");
  }
  if(action=="monitor"||action=="repeat")return captureVersionError();
  // Both modes pass appearance and outcome. v25 is the oldest verified selector;
@@ -286,11 +317,11 @@ void GnomeAdapter::lockAware(Error error,std::function<void(Error)> reply,int at
 }
 void GnomeAdapter::sessionLocked(std::function<void(bool)> reply){querySessionLocked(this,std::move(reply));}
 void GnomeAdapter::acquire(const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> reply){prepareAcquisition(action)(limits,std::move(reply));}
-void GnomeAdapter::start(const QString& id,const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> reply,const QString& outcome,bool screenshotFirst,int delaySeconds,const std::optional<RegionMemory>& repeat,bool remember){
+void GnomeAdapter::start(const QString& id,const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> reply,const QString& outcome,bool screenshotFirst,int delaySeconds,const std::optional<RegionMemory>& repeat,bool remember,QString tool){
  if(!prepared_.removeOne(id)){reply({{},{"bridge_protocol",putgd::strings::platform::gnome_adapter::gnome_capture_request_expired_was(),{}}});return;}
  // A delayed live region counts down inside Acquire: the same lock question as countdown().
  if(delaySeconds>0){auto inner=std::move(reply);reply=[this,inner=std::move(inner)](PayloadResult result){if(!result.error){inner(std::move(result));return;}lockAware(std::move(result.error),[inner](Error error){inner({{},std::move(error)});});};}
- auto transfer=std::make_shared<Transfer>();transfer->id=id;transfer->outcome=outcome;transfer->action=action;transfer->delaySeconds=delaySeconds;if(repeat){transfer->area=repeat->area;transfer->layoutKey=repeat->layoutKey;}transfer->screenshotFirst=screenshotFirst;transfer->remember=remember;transfer->limits=limits;transfer->reply=std::move(reply);transfer->generation=generation_;transfers_[id]=transfer;
+ auto transfer=std::make_shared<Transfer>();transfer->id=id;transfer->tool=tool;transfer->outcome=outcome;transfer->action=action;transfer->delaySeconds=delaySeconds;if(repeat){transfer->area=repeat->area;transfer->layoutKey=repeat->layoutKey;}transfer->screenshotFirst=screenshotFirst;transfer->remember=remember;transfer->limits=limits;transfer->reply=std::move(reply);transfer->generation=generation_;transfers_[id]=transfer;
  // Only clipboard imports choose among image types; screen captures are PNG.
  // Listing Qt's readers instantiates every installed image plugin (30 plugins,
  // 12 MiB with KDE's kimageformats), so the transient image job lists them,
@@ -314,15 +345,28 @@ void GnomeAdapter::requestTransfer(const std::shared_ptr<Transfer>& transfer,con
  const auto limits=transfer->limits;
  QJsonObject bounds{{"appearance",captureAppearance_},{"outcome",transfer->outcome},{"imageMimes",imageMimes},{"textBytes",double(limits.clipboardTextBytes)},{"imageBytes",double(limits.imageBytes)},{"imagePixels",double(limits.imagePixels)},{"maxFiles",limits.maxFiles}};
  // Screenshot first (#629): the Shell freezes the stage before selecting.
+ if(!transfer->tool.isEmpty())bounds["tool"]=transfer->tool;
  if(transfer->screenshotFirst)bounds["regionMode"]="screenshot_first";
  // Capture version 2 (#1363): a live region's delay, and a repeat's remembered area.
  if(transfer->delaySeconds>0&&!transfer->screenshotFirst)bounds["delaySeconds"]=transfer->delaySeconds;
  if(transfer->action=="repeat"){bounds["area"]=transfer->area;bounds["layoutKey"]=transfer->layoutKey;}
+ if(transfer->action!="clipboard"&&transfer->action!="window"){
+  if(const auto ids=ownNotificationIdsJson();!ids.isEmpty())bounds["ownNotificationIds"]=ids;
+  if(supportsScreenClear()&&screenNeedsClearing())bounds["clearScreen"]=true;
+ }
  call("Acquire",{transfer->id,json(bounds)},[this,transfer](Error error,QJsonObject metadata){
   if(!transfers_.contains(transfer->id))return;
+  ++transfer->screenAsk;transfer->screenHeld.reset();
   const auto bytes=metadata["bytes"].toDouble(-1);const auto bound=std::max(transfer->limits.clipboardTextBytes,transfer->limits.imageBytes);
   if(!error&&(metadata["version"].toInt()!=gnome::protocolVersion||metadata["requestId"].toString()!=transfer->id||bytes<0||bytes>bound||bytes!=std::floor(bytes)))error={"bridge_protocol",putgd::strings::platform::gnome_adapter::invalid_bounds(),{}};
   if(error){transfers_.remove(transfer->id);release(transfer->id);auto reply=std::move(transfer->reply);reply({{},error});return;}
+  if(!transfer->tool.isEmpty()){
+   transfers_.remove(transfer->id);release(transfer->id);
+   const auto reading=metadata["reading"].toObject();
+   if(bytes!=0||!screen::valid(reading,transfer->tool))transfer->reply({{},{"bridge_protocol",strings::core::screen_tools::failed(),{}}});
+   else transfer->reply(screen::payload(reading));
+   return;
+  }
   transfer->metadata=metadata;read(transfer);
  },125000);
 }
@@ -341,6 +385,7 @@ void GnomeAdapter::decode(const std::shared_ptr<Transfer>& transfer){
  connect(worker,&QThread::finished,this,[this,worker,transfer,result]{workers_.removeOne(worker);worker->deleteLater();if(!transfers_.remove(transfer->id))return;auto reply=std::move(transfer->reply);if(transfer->generation!=generation_){reply({{},{"cancelled",putgd::strings::platform::gnome_adapter::gnome_transfer_cancelled(),{}}});return;}
   // Repeat last region remembers a region that was captured, here in memory only.
   const auto selection=transfer->metadata["selection"].toArray();const auto key=transfer->metadata["layoutKey"].toString();
+  if(selection.size()==4)result->payload.selection=QRectF(selection[0].toDouble(),selection[1].toDouble(),selection[2].toDouble(),selection[3].toDouble());
   if(!result->error&&transfer->remember&&transfer->action=="region"&&selection.size()==4&&!key.isEmpty())lastRegion_=RegionMemory{selection,key};
   reply(std::move(*result));});worker->start();
 }
@@ -370,6 +415,12 @@ void GnomeAdapter::selectRegionImpl(RecordingShell::Reply reply,bool scroll){
  },125000);
 }
 void GnomeAdapter::cancelSelection(){if(recordingSelection_.isEmpty())return;const auto id=std::exchange(recordingSelection_,QString{});release(id);}
+void GnomeAdapter::placePin(const QJsonObject& request,Reply reply){
+ if(!ready_||helper_["pinVersion"].toInt()!=1){
+  reply(ready_?featureError(strings::core::pins::logout()):helperAvailabilityError(),{});return;
+ }
+ call("PlacePin",{json(request)},std::move(reply),request["drag"].toBool()?32000:4000);
+}
 void GnomeAdapter::showFrame(const QJsonObject& frame,RecordingShell::Reply reply){showFrameImpl(frame,std::move(reply),false);}
 void GnomeAdapter::showFrameImpl(const QJsonObject& shown,RecordingShell::Reply reply,bool scroll){
  if(!(scroll?scrollShell_.selectsRegions():selectsRegions())){reply(ready_?featureError(strings::platform::gnome_adapter::update_for_recording_frames()):recordingShellError(),{});return;}
@@ -384,6 +435,27 @@ void GnomeAdapter::showFrameImpl(const QJsonObject& shown,RecordingShell::Reply 
  call("ShowRecordingFrame",{json(frame)},std::move(reply),4000);
 }
 void GnomeAdapter::hideFrame(){if(selectsRegions())call("HideRecordingFrame",{},[](Error,QJsonObject){});}
+void GnomeAdapter::clearFrame(bool clear,RecordingShell::Reply reply){
+ if(!supportsScreenClear()){reply({},{});return;}
+ call("SetRecordingFrameClear",{clear},std::move(reply),1000);
+}
+void GnomeAdapter::helperScreenWanted(const QString& id){
+ const auto transfer=transfers_.value(id);
+ if(!transfer||!supportsScreenClear())return;
+ const auto ask=++transfer->screenAsk;
+ QPointer<GnomeAdapter> guard(this);
+ clearScreen([guard,id,transfer,ask](ClearScreen held){
+  if(!guard||guard->stopping_||guard->transfers_.value(id)!=transfer||transfer->screenAsk!=ask)return;
+  transfer->screenHeld=std::move(held);
+  guard->call("ScreenClear",{id},[](Error,QJsonObject){},1000);
+ });
+}
+void GnomeAdapter::helperScreenRead(const QString& id){
+ const auto transfer=transfers_.value(id);
+ if(!transfer)return;
+ ++transfer->screenAsk;
+ transfer->screenHeld.reset();
+}
 // Recording protocol 2 adds RecordingWindows. An extension loaded before the
 // upgrade that brought it is still the one running until the user logs out.
 Error GnomeAdapter::windowListError()const{
@@ -417,8 +489,9 @@ QJsonObject GnomeAdapter::clickCapability()const{
 void GnomeAdapter::watchClicks(const QJsonObject&,RecordingClicks::Sink sink,RecordingClicks::Reply reply){
  const auto capability=clickCapability();
  if(!capability["available"].toBool()){reply({capability["reason"].toString("helper_unavailable"),capability["message"].toString(putgd::strings::platform::gnome_adapter::the_gnome_extension_cannot_report()),{}},{});return;}
+ const bool connected=static_cast<bool>(clickSink_);
  clickSink_=std::move(sink);
- bus_.connect(owner_,path,interface,"Click",this,SLOT(helperClick(QString)));
+ if(!connected)bus_.connect(owner_,path,interface,"Click",this,SLOT(helperClick(QString)));
  call("WatchClicks",{},[this,reply](Error error,QJsonObject result){if(error)unwatchClicks();reply(error,result);});
 }
 void GnomeAdapter::unwatchClicks(){
@@ -469,7 +542,7 @@ void GnomeAdapter::release(const QString& id){if(!owner_.isEmpty()&&!stopping_)c
 void GnomeAdapter::cancelAll(const QString& code,const QString& message){
  ++generation_;const auto hotkeys=std::move(hotkeyPrepared_);hotkeyPrepared_.clear();for(const auto& tickets:hotkeys)for(const auto& id:tickets)release(id);
  const auto prepared=std::move(prepared_);prepared_.clear();for(const auto& id:prepared)release(id);
- auto transfers=std::move(transfers_);transfers_.clear();for(const auto& transfer:transfers){release(transfer->id);auto reply=std::move(transfer->reply);if(reply)reply({{},{code,message,{}}});}
+ auto transfers=std::move(transfers_);transfers_.clear();for(const auto& transfer:transfers){++transfer->screenAsk;transfer->screenHeld.reset();release(transfer->id);auto reply=std::move(transfer->reply);if(reply)reply({{},{code,message,{}}});}
 }
 void GnomeAdapter::cancelAcquisition(){
  // Releasing the countdown's request removes its pill; its call then answers cancelled.
@@ -501,6 +574,8 @@ void GnomeAdapter::setShortcutRecording(bool active,std::function<void(Error)> r
 }
 bool GnomeAdapter::supportsShortcut(const QString& action)const{
  const int version=helper_["extensionVersion"].toInt();
+ if(action=="pin")return version>=34&&helper_["pinVersion"].toInt()==1;
+ if(Settings::screenTool(action))return version>=34;
  if(action==Settings::shortenActionName())return version>=30;
  if(Settings::extraShortcutActionNames().contains(action))return version>=28;
  if(action==Settings::scrollEditActionName())return version>=27;
@@ -561,8 +636,11 @@ gnome::SetupStatus GnomeAdapter::currentSetup()const{
  return gnome::reportedSetup(setup_,ready_,helper_["extensionVersion"].toInt(),gnome::extensionVersion);
 }
 void GnomeAdapter::emitSetupNotice(const gnome::SetupStatus& status){
+ const bool updated=status.code=="gnome_extension_updated";
+ // The extension is on, also when an older one is loaded: the next time it is turned off is news.
+ if(updated||status.state=="ready")setupNotified_.removeAll(QStringLiteral("gnome_extension_disabled"));
  // A staged update can wait for the next normal login. Keep setup failures visible.
- if(status.code=="gnome_extension_updated")return;
+ if(updated)return;
  if(!status.needsUser()||setupNotified_.contains(status.code))return;
  setupNotified_.append(status.code);
  emit setupNotice(status.code,status.message);
@@ -578,8 +656,9 @@ void GnomeAdapter::evaluateSetup(bool force){
  // Loaded and current with no owned copy to retire: nothing to do. The check needs
  // the session's data directory, which only the worker may look up.
  const bool idle=ready_&&!outdated()&&!force;
- auto* worker=QThread::create([idle,result]{
-  const auto inputs=gnome::defaultSetupInputs();
+ auto* worker=QThread::create([idle,seen=helperSeen_,result]{
+  auto inputs=gnome::defaultSetupInputs();
+  inputs.wasActive=seen;
   if(idle&&!gnome::ownedCopyMarkerExists(inputs)){*result={"ready",{},{},{}};return;}
   *result=gnome::runExtensionSetup(inputs);
  });

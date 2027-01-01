@@ -4,6 +4,7 @@
 #include "HelperFiles.h"
 #include "Log.h"
 #include "BuildInfo.h"
+#include "FastPng.h"
 #include "SanitizedPng.h"
 #include "TextJobProtocol.h"
 #include "Settings.h"
@@ -17,7 +18,6 @@
 #include <QHash>
 #include <QSet>
 #include <QScopeGuard>
-#include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -57,10 +57,16 @@ QString EditorSession::takeAppearance(){std::lock_guard lock(mutex_);return std:
 QString EditorSession::phase() const {std::lock_guard lock(mutex_);return phase_;}
 void EditorSession::setPhase(const QString& phase){std::lock_guard lock(mutex_);phase_=phase;}
 QList<EditorSession::Pending> EditorSession::take(){std::lock_guard lock(mutex_);return std::exchange(queue_,{});}
+void EditorSession::setPinHandler(PinHandler handler){std::lock_guard lock(mutex_);pinHandler_=std::move(handler);}
+EditorSession::PinHandler EditorSession::pinHandler() const {std::lock_guard lock(mutex_);return pinHandler_;}
+void EditorSession::setPasteHandler(PasteHandler handler){std::lock_guard lock(mutex_);pasteHandler_=std::move(handler);}
+EditorSession::PasteHandler EditorSession::pasteHandler() const {std::lock_guard lock(mutex_);return pasteHandler_;}
+void EditorSession::finishPaste(PayloadResult result){std::lock_guard lock(mutex_);paste_=std::move(result);}
+std::optional<PayloadResult> EditorSession::takePaste(){std::lock_guard lock(mutex_);return std::exchange(paste_,std::nullopt);}
 void EditorSession::setCopyHandler(CopyHandler handler){std::lock_guard lock(mutex_);copyHandler_=std::move(handler);}
 EditorSession::CopyHandler EditorSession::copyHandler() const {std::lock_guard lock(mutex_);return copyHandler_;}
-void EditorSession::finishCopy(Error error){std::lock_guard lock(mutex_);copyResult_=std::move(error);}
-std::optional<Error> EditorSession::takeCopyResult(){std::lock_guard lock(mutex_);return std::exchange(copyResult_,std::nullopt);}
+void EditorSession::finishCopy(Error error,const QString& pinId){std::lock_guard lock(mutex_);newPinId_=pinId;copyResult_=std::move(error);}
+std::optional<Error> EditorSession::takeCopyResult(QString& pinId){std::lock_guard lock(mutex_);pinId=std::exchange(newPinId_,{});return std::exchange(copyResult_,std::nullopt);}
 void EditorSession::setEncryptHandler(EncryptHandler handler){std::lock_guard lock(mutex_);encryptHandler_=std::move(handler);}
 EditorSession::EncryptHandler EditorSession::encryptHandler() const {std::lock_guard lock(mutex_);return encryptHandler_;}
 void EditorSession::setDestinationHandler(DestinationHandler handler){std::lock_guard lock(mutex_);destinationHandler_=std::move(handler);}
@@ -136,9 +142,9 @@ EditorResult EditorJob::run(QImage& image,const QString& destination,qint64 outp
   const bool excessive=!image.isNull();image=QImage();
   EditorResult result;result.error=failure(excessive?"input_excessive":"source_unsupported");session->setPhase("closed");return result;
  }
- // Fast zlib staging keeps the private source handoff short; it is never published.
+ // Fast lossless PNG staging keeps the private source handoff short; it is never published.
  return supervise([&image](QFile& input){
-  QImageWriter writer(&input,"png");writer.setQuality(80);const bool written=writer.write(image);image=QImage();return written;
+  const bool written=fastpng::write(input,image);image=QImage();return written;
  },destination,outputBytes,session);
 }
 
@@ -245,6 +251,23 @@ EditorResult EditorJob::supervise(const std::function<bool(QFile&)>& stage,const
  const int stagingFd=::open(QFile::encodeName(directory.path()).constData(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_DIRECTORY);
  const auto closeStaging=qScopeGuard([stagingFd]{if(stagingFd>=0)::close(stagingFd);});
  struct stat stagingIdentity{};const bool stagingPinned=stagingFd>=0&&!::fstat(stagingFd,&stagingIdentity)&&sameFile(stagingIdentity,directoryIdentity);
+ // Paste takes the reverse path. Only the worker writes the raster, in this
+ // editor's private directory. The helper unlinks it as soon as it opens it.
+ bool pasting=false;
+ const auto stagePaste=[&](const QImage& image)->QJsonObject{
+  if(!stagingPinned||image.isNull()||qint64(image.width())*image.height()>admissionPixels)return {};
+  const int fd=::openat(stagingFd,"paste.png",O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+  if(fd<0)return {};
+  QFile file;
+  auto discard=qScopeGuard([&]{::unlinkat(stagingFd,"paste.png",0);});
+  if(!file.open(fd,QIODevice::ReadWrite,QFileDevice::AutoCloseHandle)){::close(fd);return {};}
+  struct stat info{};
+  if(!fastpng::write(file,image)||!file.flush()||::fchmod(fd,0400)||::fstat(fd,&info)||!privateFile(info,0400)||info.st_size>maximumCopyBytes)return {};
+  const auto hash=digest(file,info.st_size);
+  if(hash.isEmpty())return {};
+  discard.dismiss();
+  return descriptor(directory.path()+"/paste.png",info,hash);
+ };
  const auto takeCopy=[&](const QJsonObject& payload,QByteArray& bytes)->Error{
   const Error invalid{"edit_output_invalid",putgd::strings::core::validation::unsanitized_image(),{}};
   qint64 count=0;const auto hash=payload["sha256"].toString();
@@ -372,7 +395,13 @@ EditorResult EditorJob::supervise(const std::function<bool(QFile&)>& stage,const
    handler(std::move(report),[session,id](Error error,QJsonObject saved){session->finishReport(id,std::move(error),std::move(saved));});
    return;
   }
-  if(type=="copyImage"&&editing&&!oversized&&!finalizing&&!checkpoint){
+  if(type=="pasteImage"&&editing&&!oversized&&!finalizing&&!checkpoint&&!pasting&&payload.size()==3){
+   pasting=true;
+   if(const auto read=session->pasteHandler())read([session](PayloadResult result){session->finishPaste(std::move(result));});
+   else session->finishPaste({{},{"clipboard_unavailable",strings::core::editor_job::the_clipboard_is_not_available(),{}}});
+   return;
+  }
+  if((type=="copyImage"||type=="pinImage")&&editing&&!oversized&&!finalizing&&!checkpoint){
    if(payload.size()!=8||!payload["width"].isDouble()||!payload["height"].isDouble()||!payload["copyId"].isString()||payload["copyId"].toString().size()>64){protocolFailed=true;return;}
    if(copying){
     // The helper gave up on an earlier copy that the clipboard still holds:
@@ -383,6 +412,13 @@ EditorResult EditorJob::supervise(const std::function<bool(QFile&)>& stage,const
     return;
    }
    copying=true;copyId=payload["copyId"].toString();QByteArray bytes;auto error=takeCopy(payload,bytes);
+   if(type=="pinImage"){
+    const auto handler=session->pinHandler();
+    if(!error&&!handler)error={"pin_unsupported",strings::core::pins::unsupported(),{}};
+    if(error){session->finishCopy(error);return;}
+    handler(std::move(bytes),[session](Error result,QString pinId){session->finishCopy(std::move(result),pinId);});
+    return;
+   }
    const auto handler=session->copyHandler();
    if(!error&&!handler)error={"clipboard_unavailable",putgd::strings::core::editor_job::the_clipboard_is_not_available(),{}};
    if(error){session->finishCopy(error);return;}
@@ -469,8 +505,23 @@ EditorResult EditorJob::supervise(const std::function<bool(QFile&)>& stage,const
    const auto scheme=session->takeAppearance();
    if(!scheme.isEmpty()){auto frame=envelope(nonce);frame["scheme"]=scheme;if(control.send("appearance",frame).isEmpty()){protocolFailed=true;break;}}
   }
-  if(copying)if(const auto copied=session->takeCopyResult()){
+  if(pasting)if(auto paste=session->takePaste()){
+   pasting=false;
+   auto frame=envelope(nonce);
+   const auto& data=paste->payload;
+   if(!paste->error&&data.kind=="image"){
+    const auto staged=stagePaste(data.image);
+    if(staged.isEmpty())paste->error=failure("edit_staging_failed");
+    else frame["image"]=staged;
+   }else if(!paste->error&&data.kind=="files"&&data.files.size()==1&&data.files.first().size()<=4096&&data.files.first().startsWith('/')&&!data.files.first().contains(QChar::Null))frame["path"]=data.files.first();
+   else if(!paste->error)paste->error=failure("source_unsupported");
+   if(paste->error){frame["code"]=paste->error.code.left(64);frame["message"]=paste->error.message.left(256);}
+   if(!checkpoint&&control.send("pasteResult",frame).isEmpty()){protocolFailed=true;break;}
+  }
+  QString pinId;
+  if(copying)if(const auto copied=session->takeCopyResult(pinId)){
    copying=false;auto frame=envelope(nonce);frame["copyId"]=copyId;frame["ok"]=!*copied;
+   if(!pinId.isEmpty())frame["pinId"]=pinId;
    if(*copied){frame["code"]=copied->code.left(64);frame["message"]=copied->message.left(256);}
    if(!checkpoint&&control.send("copyResult",frame).isEmpty()){protocolFailed=true;break;}
   }

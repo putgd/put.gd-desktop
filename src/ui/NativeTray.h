@@ -3,6 +3,7 @@
 #include "IconArt.h"
 #include "TrayMenu.h"
 #include <QDBusConnection>
+#include <QDBusMessage>
 #include <QJsonObject>
 #include <QObject>
 #include <QColor>
@@ -21,14 +22,15 @@ struct NotificationAction {QString key, label, value; bool onClick = false;};
 class NativeTray final : public QObject {
  Q_OBJECT
 public:
+ // notificationAction's key for a click that opens History, at the item whose ID is the value if there is one.
+ // An action with this key adds no button.
+ static constexpr const char* openWindowKey = "open-window";
  explicit NativeTray(QObject* parent = nullptr);
  NativeTray(const QDBusConnection& bus, QObject* parent = nullptr);
  ~NativeTray() override;
  bool available() const;
  bool availabilityKnown() const;
  void setActivity(const QColor& color, const QString& description, int percent = -1,int recording = 0,const QString& title = {},IconArt::TrayGlyph glyph = IconArt::TrayGlyph::Mark,bool done = false);
- // Shows the "update" menu entry with this label; empty hides it (#293).
- void setUpdateLabel(const QString& label);
  // The menu's live state (TrayMenu's table): the live block, shortcuts,
  // capture delay, output rows and update label. The host hears what changed.
  void setMenu(const traymenu::State& state);
@@ -53,11 +55,33 @@ public:
  // `gone` is called once, when the server has reported all of them closed and
  // every dismissal has run, or closeConfirmMs after the call; never when
  // there was nothing to close.
- int closeNotifications(std::function<void()> gone = {});
+ int closeNotifications(std::function<void()> gone = {}, int plasmaPopupWindowMs = plasmaPopupCloseWindowMs);
  static constexpr int closeConfirmMs = 1000;
+ static constexpr int plasmaPopupCloseWindowMs = 11000;
+ // Closes only recent routine notifications (no warning, no action buttons) whose
+ // banner may still be on screen, waiting for NotificationClosed (bounded by
+ // recentCloseConfirmMs) before calling `gone`. Returns 0 without calling `gone`
+ // when none is open, so captures with no banner on screen pay nothing (#3763).
+ int closeRecentBanners(std::function<void()> gone = {}, int maxAgeMs = recentBannerWindowMs);
+ static constexpr int recentBannerWindowMs = 8000;
+ static constexpr int recentCloseConfirmMs = 400;
+ // Live notification IDs sent by this tray and not yet reported closed.
+ QList<uint> openNotificationIds() const;
+ // Name reported by org.freedesktop.Notifications.GetServerInformation, empty until answered.
+ QString notificationServer() const;
+ // Closes the notifications that carry a button with this key, one still on its way to the server included.
+ void closeNotificationsWith(const QString& actionKey);
  // expire_timeout for a notification on this server (GetServerInformation name):
- // 10 s, or 0 (until used or dismissed) for buttons the server would otherwise lose.
+ // 10 s, or for buttons the server would otherwise lose 0 (until used or dismissed), on Budgie its longest.
  static int notificationTimeoutMs(const QString& server, bool actions);
+ // The Notify call for a notice, and how it behaves. Every notice of the resident's is built
+ // here, for this tray and for Qt's (TrayController), so that the name, the logo and the
+ // desktop entry are the same on every desktop (#4510). Plasma lists only notices whose entry it finds.
+ // values: what each button acts on, by its key; "default" is a click on the notice.
+ struct Notice { QDBusMessage call; QHash<QString,QString> values; bool dismissible = false, resident = false, plasmaResident = false; };
+ static Notice notice(const QString& server, const QString& title, const QString& message, bool warning, const QUrl& link, const QList<NotificationAction>& actions, bool takesActions = true);
+ // Whether a Notice's values are those of a notice with a button, not only of its click.
+ static bool hasButton(const QHash<QString,QString>& values) {for(auto it=values.cbegin();it!=values.cend();++it)if(it.key()!="default")return true;return false;}
 signals:
  void menuAboutToShow();
  // The host is showing the root menu (AboutToShow, AboutToShowGroup or an
@@ -66,8 +90,8 @@ signals:
  // `opened` is true for the host's "opened" event: a host that sends it reports events.
  void menuShown(bool opened);
  void menuClosed();
- void notificationActivated(const QUrl& link);
  // `token`: the notification server's xdg-activation token for the click, when it sent one.
+ void notificationActivated(const QUrl& link, const QString& token);
  void notificationAction(const QString& key, const QString& value, const QString& token);
  // activationToken: the host's xdg-activation token for this click, or empty (#657).
  void actionActivated(const QString& action, const QString& activationToken);

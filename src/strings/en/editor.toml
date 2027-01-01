@@ -255,7 +255,7 @@ text = "Shape has unsupported fields"
 context = "Command feedback for users and agents in editing commands sent to the image editor."
 
 [editor.editor_commands.shape_kind_must_be_redact]
-text = "Shape kind must be redact, blur, arrow, line, rectangle, ellipse, pen, step, text or highlight"
+text = "Shape kind must be redact, blur, arrow, line, rectangle, ellipse, pen, step, text, bubble, magnifier or highlight"
 context = "Command feedback for users and agents in editing commands sent to the image editor."
 
 [editor.editor_commands.shape_lies_outside_the_image]
@@ -319,7 +319,7 @@ text = "Width must be an integer from 1 to 64"
 context = "Command feedback for users and agents in editing commands sent to the image editor."
 
 [editor.editor_text.a_redact_mark_the_crop]
-text = "A Redact mark or the crop changed before recognition finished"
+text = "A picture, Redact mark or the crop changed before recognition finished"
 context = "Text shown to users in text annotations in the image editor."
 
 [editor.editor_text.recognition_was_cancelled]
@@ -347,11 +347,11 @@ text = "A mark was still being dragged while Quick redact waited"
 context = "Command feedback for users and agents in image editing commands."
 
 [editor.editor_window.a_redact_mark_the_crop]
-text = "A Redact mark or the crop changed while Quick redact was matching"
+text = "A picture, Redact mark or the crop changed while Quick redact was matching"
 context = "Text shown to users in image editing commands."
 
 [editor.editor_window.a_redaction_the_crop_changed]
-text = "A redaction or the crop changed, so nothing was added. Try again."
+text = "A picture, redaction or the crop changed, so nothing was added. Try again."
 context = "Command feedback for users and agents in image editing commands."
 
 [editor.editor_window.a_visual_effect_only]
@@ -475,7 +475,7 @@ text = "Choose another location…"
 context = "Button label in the image editor."
 
 [editor.editor_window.choose_redact_blur_arrow_line]
-text = "Choose redact, blur, arrow, line, rectangle, ellipse, pen, highlight or step first. Add text with editor.apply"
+text = "Choose redact, blur, arrow, line, rectangle, ellipse, pen, highlight, magnifier or step first. Add text and speech bubbles with editor.apply"
 context = "Command feedback for users and agents in image editor view controls."
 
 [editor.editor_window.clear_quick_redact_suggestions_keeping]
@@ -938,6 +938,10 @@ context = "Command feedback for users and agents in image editor view controls."
 text = "No matches found. Check the image manually."
 context = "Status or error for users in image editing commands."
 
+[editor.editor_window.no_matches_in_checked_part]
+text = "No matches found in the part that was checked."
+context = "Quick redact result line when it stopped before the end of the picture."
+
 [editor.editor_window.no_save_failure_details_are]
 text = "No save failure details are showing"
 context = "Command feedback for users and agents in image editor view controls."
@@ -1118,8 +1122,12 @@ context = "Command feedback for users and agents in image editing commands."
 text = "Quick redact is already waiting for recognition"
 context = "Text shown to users in image editing commands."
 
+[editor.editor_window.quick_redact_stopped_early]
+text = "Quick redact stopped before checking every line. Check the whole picture by hand."
+context = "Quick redact result line, under what it found or that it found nothing."
+
 [editor.editor_window.reads_the_original_image_marks]
-text = "Reads the original image. Marks you added are not included, and Blur does not hide text from it."
+text = "Reads the capture and inserted pictures. Redact hides text from this tool. Blur does not."
 context = "Text shown to users in the image editor."
 
 [editor.editor_window.reads_the_text_in_the]
@@ -2177,7 +2185,7 @@ params = {action = "code"}
 context = "Agent error: an editor action given parameters it does not take. action is the action's API name."
 
 [editor.editor_window.tool_must_be]
-text = "tool must be select, redact, blur, crop, arrow, line, rectangle, ellipse, pen, highlight, text, step, copyText or style"
+text = "tool must be select, redact, blur, crop, arrow, line, rectangle, ellipse, pen, highlight, text, bubble, magnifier, step, copyText or style"
 context = "Agent error: editor tool action with an unknown tool. The words are API names."
 
 [editor.editor_window.choose_the_step_tool_first]
@@ -2189,7 +2197,7 @@ text = "Choose the Crop tool first"
 context = "Agent error: applyCrop or cancelCrop without a pending crop."
 
 [editor.editor_window.action_must_be]
-text = "action must be inspect, tool, select, removeMark, removeSuggestions, selectNext, selectPrevious, selectAffectedText, place, geometry, applyCrop, cancelCrop, zoom, fit, actualSize, pan, propertiesWidth, blurStyle, stepNumber, keyboardHelp, geometryDetails, showSavedCopy, copySavedPath, saveDetails, dismissSavedCopy, discard, keepEditing or confirmDiscard"
+text = "action must be inspect, tool, select, removeMark, removeSuggestions, selectNext, selectPrevious, selectAffectedText, place, geometry, applyCrop, cancelCrop, zoom, fit, actualSize, pan, propertiesWidth, blurStyle, stepNumber, magnifier, keyboardHelp, geometryDetails, showSavedCopy, copySavedPath, saveDetails, dismissSavedCopy, discard, keepEditing or confirmDiscard"
 context = "Agent error: an unknown editor action. The words are API names."
 
 [editor.editor_window.code_kind_binary]
@@ -2313,3 +2321,156 @@ context = "The editor's tool heading, read by a screen reader; title is the tool
 text = "Couldn't save the report. %{reason}"
 params = {reason = "string"}
 context = "Not sensitive report. The editor or resident gives a separate reason."
+
+[editor.editor_window.keep_in_archive]
+text = "Keep in archive"
+context = "Primary button label in the image editor when the route saves to the local archive only."
+
+[editor.editor_window.keep_edited_image_in_archive_ctrl_enter]
+text = "Keep edited image in the local archive (Ctrl+Enter)"
+context = "Tooltip and accessible description of the editor's primary button on a local-only route when no route summary is given."
+
+[editor.editor_window.save_failed]
+text = "Save failed"
+context = "Accessible name for the preparation failure banner in the image editor on a local-only route."
+
+[editor.image_editor.keeping_in_archive]
+text = "Keeping in archive…"
+context = "Short busy status while handing off an edited image on a local-only route."
+
+[editor.image_editor.couldnt_encode_the_edited_image_local]
+text = "Couldn't encode the edited image as PNG. Select Keep in archive again, or select Save a copy… instead."
+context = "Status or error for users when encoding fails on a local-only route."
+
+[editor.image_editor.edited_image_is_size_over_local]
+text = "Edited image is %{size}, over the %{output_bytes} limit. Crop it and select Keep in archive again, or select Save a copy… instead."
+params = {size = "string", output_bytes = "string"}
+context = "Status or error for users when the edited PNG exceeds the size limit on a local-only route."
+
+[editor.layer.name]
+text = "Image"
+context = "Selected image layer in the editor and accessible canvas summary."
+
+[editor.layer.insert]
+text = "Insert image"
+context = "Editor toolbar menu and file chooser title."
+
+[editor.layer.tip]
+text = "Insert an image from a file or paste one (Ctrl+V)"
+context = "Editor toolbar tooltip."
+
+[editor.layer.paste]
+text = "Paste image (Ctrl+V)"
+context = "Insert image menu item."
+
+[editor.layer.choose]
+text = "Choose image file…"
+context = "Insert image menu item."
+
+[editor.layer.formats]
+text = "PNG and JPEG images"
+context = "File type filter in the Insert image chooser."
+
+[editor.layer.usage]
+text = "Use insertImage on its own with source clipboard or source file and an absolute path."
+context = "Invalid editor.apply image insertion command."
+
+[editor.layer.busy]
+text = "Finish the current edit before inserting an image."
+context = "The editor cannot insert a layer during another edit."
+
+[editor.layer.loading]
+text = "Inserting image…"
+context = "Editor status while reading an image layer."
+
+[editor.layer.empty_clipboard]
+text = "Copy an image first."
+context = "The clipboard has no image to paste."
+
+[editor.layer.too_large]
+text = "Choose an image up to 24 megapixels and 64 MB."
+context = "The image to insert exceeds the pixel or file size limit."
+
+[editor.layer.unreadable]
+text = "Couldn't read the image. Choose a PNG or JPEG file."
+context = "An image to insert is unreadable or unsupported."
+
+[editor.layer.full]
+text = "Inserted images can total up to 24 megapixels. Remove one or choose a smaller image."
+context = "The added image would exceed the editor's image layer budget."
+
+[editor.bubble.name]
+text = "Speech bubble"
+context = "Editor tool and selected mark."
+
+[editor.bubble.place]
+text = "Place speech bubble"
+context = "Button to start typing in a new balloon on the canvas."
+
+[editor.bubble.insert]
+text = "Press Insert to type in a speech bubble."
+context = "Keyboard help on the canvas."
+
+[editor.bubble.help]
+text = "Click the image, type your message and press Enter."
+context = "How to add a speech bubble."
+
+[editor.bubble.selected]
+text = "Drag the tip to point at something. Double-click the bubble to edit the text."
+context = "How to aim and edit a selected speech bubble."
+
+[editor.bubble.tail]
+text = "Only a speech bubble takes a tail. Use [x, y] inside the image."
+context = "The tail field in an editor command is invalid."
+
+[editor.lens.name]
+text = "Magnifier"
+context = "Editor tool and selected mark."
+
+[editor.lens.place]
+text = "Place magnifier"
+context = "Button to add a magnifier in the middle of the picture."
+
+[editor.lens.insert]
+text = "Press Insert to add a magnifier."
+context = "Keyboard help on the canvas."
+
+[editor.lens.help]
+text = "Drag over a detail to enlarge it."
+context = "How to add a magnifier."
+
+[editor.lens.shape]
+text = "Lens shape"
+context = "Choice of round or rectangular magnifier."
+
+[editor.lens.round]
+text = "Round"
+context = "Circular magnifier."
+
+[editor.lens.zoom]
+text = "Magnification"
+context = "Zoom inside the lens, independent of the canvas zoom."
+
+[editor.lens.times]
+text = "×"
+context = "Suffix after the magnification factor."
+
+[editor.lens.invalid_zoom]
+text = "Only a magnifier takes zoom. Use a whole number from 2 to 8."
+context = "Invalid zoom field in an editor command."
+
+[editor.lens.invalid_style]
+text = "Use round or rectangle for the magnifier style."
+context = "Invalid lens shape in an editor command."
+
+[editor.lens.fields]
+text = "The magnifier action takes zoom, style or both."
+context = "An agent supplied no magnifier setting or an unexpected field."
+
+[editor.lens.outside]
+text = "Keep the magnifier inside the image."
+context = "The lens rectangle crosses the image boundary."
+
+[editor.lens.choose]
+text = "Choose the Magnifier tool or select a magnifier first."
+context = "The magnification controls are unavailable."

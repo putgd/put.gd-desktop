@@ -4,7 +4,7 @@
   "distributionReady": true,
   "published": true,
   "distributionRequirement": "Retain public availability of this current corresponding-source transport and deliver the current application source and catalog beside installers. Earlier SDK/Crypto/Bun transports remain historical.",
-  "helperSha256": "51b50c9c8f4a6edc6952ba697ba44a449024a7ff3b09d0386d6b2b67b0acf09c",
+  "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
   "sourcePins": {
     "sdk": "792634361d6f8c5f0f7b7bd83b28bd7ddde459a0",
     "crypto": "68b93b7d2cadd043cd08203710af382706ed1458",
@@ -65,11 +65,11 @@
     }
   ],
   "rebuildToolchains": {
-    "nativeCpp": "LLVM 23.1.5",
+    "nativeCpp": "LLVM 23.1.8",
     "rustNightly": "2026-09-15",
     "rustSource": "574ff7d98bd6d037e5236a8453029173b32631fd",
     "cargoSource": "7941be6fb416b4cd9666aef7b858dfea25587a8c",
-    "profile": "release-local with local JSC and system ICU 78.3 (Aurora Fedora 45 putgd-build Toolbx)",
+    "profile": "release-local with local JSC and system ICU 74.2 (Ubuntu 24.04 container of native_relink/Dockerfile)",
     "emscriptenImage": "emscripten/emsdk@sha256:e92eed60a35c9b43588e3fa3dae56c4236b4e7462e6ee5276fae6e98f914b4e4",
     "nativeOrWasmByteIdentityClaimed": false
   },
@@ -110,27 +110,27 @@
       {
         "source": "tools/proton/runtime.ts",
         "destination": "build-source/runtime.ts",
-        "sha256": "86e9795bec7468d1c5a0c472fbaad59da44a8fa2229bb4022782534b063ce6eb"
+        "sha256": "1d1f4e3c765a8d19e9384a19cf2cac8198b9427ea5b15b47ade56f70be96f97e"
       },
       {
         "source": "tools/proton/runtime.test.ts",
         "destination": "build-source/runtime.test.ts",
-        "sha256": "4c5ecfdecc8a84781250dff9b8e885949940672d3e4b296f128898137dae509d"
+        "sha256": "ab004ff8955d4d13698d957f7aa31f4eba5ba0fa59053e92a37d3d2768df3e4e"
       },
       {
         "source": "tools/proton/protocol.ts",
         "destination": "build-source/protocol.ts",
-        "sha256": "45b2d48c952cbc9fc9808e8caf4025330bd7bab39ba15877f759ebf456ad9014"
+        "sha256": "8bb207145638b43d6e9454511b1a0fdd321851d635b8519943f2224aa436ea22"
       },
       {
         "source": "tools/proton/protocol.test.ts",
         "destination": "build-source/protocol.test.ts",
-        "sha256": "4871074adc4d26e8e48cc2ad51fd6bd8fc00b90b190bcc2e65fdae9ca740c4f8"
+        "sha256": "5266eaf1a2e5490f14079a6fcdd5a79c23239f619afe87efb723b46f4406e3b1"
       },
       {
         "source": "tools/proton/account.ts",
         "destination": "build-source/account.ts",
-        "sha256": "25ffe988b6c65042df7a7309b644aa9c2473dcc7bddf306b1fb994fe3dd73cec"
+        "sha256": "dfc00ddeb9164af2af2be8804ce8864073301f27def23fc1872968c7490c2e9b"
       },
       {
         "source": "tools/proton/crypto-cache.ts",
@@ -175,7 +175,7 @@
     "preferredRustSourceClaimed": false
   },
   "nativeRelinkProof": {
-    "helperSha256": "51b50c9c8f4a6edc6952ba697ba44a449024a7ff3b09d0386d6b2b67b0acf09c",
+    "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
     "sourcePins": {
       "sdk": "792634361d6f8c5f0f7b7bd83b28bd7ddde459a0",
       "crypto": "68b93b7d2cadd043cd08203710af382706ed1458",
@@ -185,17 +185,17 @@
       "tinycc": "05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
       "argon2id": "6fc76bcf69fbe07b5ec532a7912772d28f1ea43a"
     },
-    "receipt": "tools/proton/native_relink/evidence/native-proof-51b50c9c.json",
-    "receiptSha256": "7bcaafc5eaefc3fab1939057cc276de7b2f01afd171914dc35166e42f08fee05",
-    "nativeBunSha256": "3a405012a6a83083205a554793857677a126141eacb09ca5203deec1d4444869",
-    "proofHelperSha256": "f3d0f17dedb97701df1146472a698a7057b8d8ef7462914665c3bd5e639fcedd",
-    "scope": "Fresh Aurora Toolbx source build of Bun 1.4.5 with Bun Rust, JavaScriptCore and TinyCC markers from the published packet, and current-overlay relink of helper 51b50c9c (SDK 0.25.0 / ky 2.2.0, #2459). Native byte identity is not claimed. Retained archive verified by full readback."
+    "receipt": "tools/proton/native_relink/evidence/native-proof-47e0c9c7.json",
+    "receiptSha256": "a646d2eb1ac991581ee3e9ef85d38c2b4fd5f0052ba7aa51daf44492d77e2acf",
+    "nativeBunSha256": "e49627380a0c2c21eeb589ebedfe18d1254a00155bfe5889d8ec288242d688ba",
+    "proofHelperSha256": "0f7f66ae1ce0aa4e5962ba3a30f63ce3fbaddcd57b4bd1bf19efbd3abbbd08d9",
+    "scope": "Fresh source build of Bun 1.4.5 in one Kubernetes pod with Bun Rust, JavaScriptCore and TinyCC markers from the published packet, and current-overlay relink of helper 47e0c9c7 (SDK 0.25.0 / ky 2.2.0, #3982). Native byte identity is not claimed."
   },
   "desktopResourceAcceptance": {
-    "helperSha256": "51b50c9c8f4a6edc6952ba697ba44a449024a7ff3b09d0386d6b2b67b0acf09c",
+    "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
     "status": "passed",
-    "receipt": "tools/proton/native_relink/evidence/desktop-resource-51b50c9c.json",
-    "receiptSha256": "e683a5ccae95afd90453a7bf5738cf7f58924785e84a97bd62a2d96858d1f47d",
+    "receipt": "tools/proton/native_relink/evidence/desktop-resource-47e0c9c7.json",
+    "receiptSha256": "06a53ce3fd0394deaabecd64876b3ed863f2f4ab96c47d80e2dc11bce6f1d1de",
     "historicalProofTransferred": false,
     "sourcePins": {
       "sdk": "792634361d6f8c5f0f7b7bd83b28bd7ddde459a0",
@@ -206,6 +206,6 @@
       "tinycc": "05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
       "argon2id": "6fc76bcf69fbe07b5ec532a7912772d28f1ea43a"
     },
-    "scope": "Current-helper pull-request CI packages of #2459 (CI run 48168289282, built from test merge b51d948a8 of 367a73c49 into nightly c4652cbba; not a published nightly): installed-package functional including a link password saved in each desktop keychain, region-helper lifetime and kept-helper counts after uploads and cancellations, normal UI exit plus kept-helper wait, 180-second settle and two quiet >=300-second windows on each physical Cinnamon/GNOME/KDE desktop; seven installer Proton audits."
+    "scope": "Published nightly 27.101.13251-nightly (641b1694f) on one Kubuntu Wayland desktop in a lab container: real account with an 8 MB upload slowed to 140 seconds, a link password, a delayed picture, three links opened before and after the revoke, and the sign-out; two quiet windows of 301 seconds afterwards, signed out. A stand-in for the helper ran 14 cases that need no account. 7 of the earlier 27 cases did not run as such; the receipt names the nearest evidence, such as the daily provider test on Mint with this helper. Seven installer Proton audits. Smaller than the earlier runs on three physical desktops; no measurement under load."
   }
 }
