@@ -460,8 +460,21 @@ void ScrollSession::checkOwnWay() {
     OwnWay& way = ownWay_;
     if (way.end && way.furthest > *way.end + slack) way.wrong = true;
     const int step = std::exchange(way.step, 0);
-    // Steps that run into each other say nothing one by one: only those from rest to rest count.
-    if (!step || way.unplaced || !way.fromRest || !way.still) return;
+    if (!step || !way.still) return;
+    const double tolerance = slack + double(way.most - way.least) / 2;  // a notch may be measured half a pixel off
+    const auto off = [&] { return double(way.position - way.base) - double(way.turned - way.baseTurned) * way.notch; };
+    // Whole notches are turns of the wheel the page never got, and no rows lost: a menu or a dialog over it took them.
+    const auto whole = [&](double px) { return std::abs(px - std::round(px / way.notch) * way.notch) <= tolerance; };
+    const auto stray = [&] { return way.lost && !whole(off()) && !whole(off() - way.owed); };
+    // Further down than the wheel can have taken it: unless the page's top stopped the wheel's way up.
+    const auto tooFar = [&] { return stray() && off() > 0 && double(way.base) + double(way.least - way.baseTurned) * way.notch > 0; };
+    // Steps that run into each other say nothing one by one: only those from rest to rest tell the distance. After any
+    // other the page may have fallen short, but it never goes further. Looked at once it rests and not later: where
+    // the list ends next, the wheel runs on and makes up for the rows that are twice (#4624).
+    if (way.unplaced || !way.fromRest) {
+        if (way.notch > 0 && tooFar()) way.wrong = true;
+        return;
+    }
     const double sample = double(way.position - way.from) / step, before = std::exchange(way.sample, sample);
     if (sample * std::abs(step) < -slack) way.lost = true;  // against the wheel: found in a wrong place without a frame skipped
     if (way.notch <= 0 || sample <= 0 || std::abs(sample - way.notch) * std::abs(step) > 4) {
@@ -472,17 +485,11 @@ void ScrollSession::checkOwnWay() {
         if (!first && (agreed || !way.lost)) compareFromHere(), way.owed = owed;
         if (!first || !agreed) return;
     }
-    const double off = double(way.position - way.base) - double(way.turned - way.baseTurned) * way.notch;
-    const double tolerance = slack + double(way.most - way.least) / 2;  // a notch may be measured half a pixel off
-    // Whole notches are turns of the wheel the page never got, and no rows lost: a menu or a dialog over it took them.
-    const auto whole = [&](double px) { return std::abs(px - std::round(px / way.notch) * way.notch) <= tolerance; };
-    const bool stray = way.lost && !whole(off) && !whole(off - way.owed);
-    if (stray && off < 0) {
-        const long long end = std::llround(double(way.base) + double(way.most - way.baseTurned) * way.notch + off);
+    if (stray() && off() < 0) {
+        const long long end = std::llround(double(way.base) + double(way.most - way.baseTurned) * way.notch + off());
         way.end = std::min(end, way.end.value_or(end));
     }
-    // Further down: unless the page's top stopped the wheel's way up.
-    if (stray && off > 0 && double(way.base) + double(way.least - way.baseTurned) * way.notch > 0) way.wrong = true;
+    if (tooFar()) way.wrong = true;
     if (way.end && way.furthest > *way.end + slack) way.wrong = true;
     compareFromHere();
 }

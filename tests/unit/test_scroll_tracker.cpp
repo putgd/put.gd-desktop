@@ -7319,13 +7319,17 @@ void testFoundOffTheWheel() {
   using namespace putgd::record;
   // The page is hidden from a step on, until the wheel has gone back `back` times (0: it isn't), and is then `off` from its place.
   // A person who turns auto-scroll off after a step moves it by `byHand` and turns it on again.
-  struct Case { const char* name; int step, off; bool warns; int notches = 1, start = 0, back = 1, pause = 0, byHand = 0; bool changesOnly = false; };
+  // `again`: the last picture of the way back has no place either, so the next step doesn't begin at rest.
+  struct Case { const char* name; int step, off; bool warns; int notches = 1, start = 0, back = 1, pause = 0, byHand = 0; bool changesOnly = false, again = false; };
   for (const Case& c : {Case{"in its place", 9, 0, false}, Case{"further up", 9, -200, true}, Case{"further down", 9, 90, true},
                         Case{"behind a turn it never got", 9, -240, false}, Case{"at its end", 19, 0, false},
                         Case{"further up, two notches a step", 5, -200, true, 2}, Case{"in its place, two notches a step", 5, 0, false, 2},
                         Case{"further up at once", 2, -300, true, 1, 400, 0}, Case{"at its top", 3, 0, false, 1, 50, 4}, Case{"after a move by hand", 7, 0, false, 1, 0, 1, 6, 90},
                         Case{"further up after a move by hand", 9, -200, true, 1, 0, 1, 6, 90},
-                        Case{"further up, only changes sent", 9, -200, true, 1, 0, 1, 0, 0, true}, Case{"in its place, only changes sent", 9, 0, false, 1, 0, 1, 0, 0, true}}) {
+                        Case{"further up, only changes sent", 9, -200, true, 1, 0, 1, 0, 0, true}, Case{"in its place, only changes sent", 9, 0, false, 1, 0, 1, 0, 0, true},
+                        Case{"further down and hidden again just before its end", 17, 90, true, 1, 0, 1, 0, 0, true, true},
+                        Case{"in its place and hidden again just before its end", 17, 0, false, 1, 0, 1, 0, 0, true, true},
+                        Case{"in its place and hidden again", 9, 0, false, 1, 0, 1, 0, 0, true, true}}) {
     struct Sim : RunFrames, RunClock, RunInjector, SessionCanvas {
       Buf page = whitePage(320, 2700), other = darkPage(320, 2700), shown;
       MemoryCanvas canvas{320};
@@ -7355,17 +7359,19 @@ void testFoundOffTheWheel() {
       }
       std::optional<RunFrame> nextFrame(int ms) override {
         time += std::min(ms, 16);
-        if (c.changesOnly && seen == offset()) return std::nullopt;
+        if (c.changesOnly && (seen == offset() || (seen == -2 && hidesAgain()))) return std::nullopt;
         return freshFrame(0);
       }
+      bool hidesAgain() const { return c.again && hiddenAt < 0 && sent == c.step + c.back && time - sentAt > 250; }
       std::optional<RunFrame> freshFrame(int) override {
         const bool hides = hiddenAt >= 0 && c.back && (sent < c.step + c.back || time - sentAt < 200);
         if (hiddenAt >= 0 && !hides) {
           hiddenAt = -1;
           from = target = std::clamp(target + c.off, 0, page.h - 480);
         }
-        seen = hides ? -1 : offset();
-        shown = hides ? cropFrame(other, int(time * 7 % 2000), 480) : cropFrame(page, offset(), 480);
+        const bool again = hidesAgain();
+        seen = hides ? -1 : again ? -2 : offset();
+        shown = hides ? cropFrame(other, int(time * 7 % 2000), 480) : again ? cropFrame(other, 700, 480) : cropFrame(page, offset(), 480);
         return RunFrame{shown.view(), time};
       }
       void clear() override { canvas = MemoryCanvas(320); }
