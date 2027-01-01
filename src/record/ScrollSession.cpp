@@ -522,8 +522,6 @@ static double barLeft(const FrameView& with, const FrameView& now, const scroll:
 // more. Without a frame that shows the page there the image stays as it is.
 void ScrollSession::takeBehindBar() {
     if (!opts_.uncover || !screen_ || source_.lost() || discard_->load() || tracker_->state() == TrackState::Lost || !tracker_->behindExcluded()) return;
-    // A painted pointer would stand in the picture: where the bar was, after a click on Done.
-    if (opts_.pointerOffPage && !opts_.pointerOffPage()) return;
     const int64_t began = clock_.nowMs();
     if (opts_.barLeftOut && opts_.barLeftOut()) {
         stats_.uncovered = tracker_->showBehindExcluded(*screen_);
@@ -540,20 +538,27 @@ void ScrollSession::takeBehindBar() {
     const int y0 = std::clamp(area.y, 0, with.height), y1 = std::clamp(area.y + area.h, y0, with.height);
     int64_t changedAt = clock_.nowMs();
     std::vector<uint8_t> pixels;
+    const auto pointer = [this] { return opts_.pointerAtBar ? opts_.pointerAtBar() : PointerAtBar::Away; };
     opts_.uncover(true);
     while (!discard_->load() && !source_.lost()) {
         const int64_t now = clock_.nowMs(), left = began + opts_.uncoverMs - now;
         if (left <= 0) break;
         const FrameView kept{pixels.data(), with.width, with.height, std::ptrdiff_t(with.width) * 4};
         if (!pixels.empty() && now - changedAt >= opts_.uncoverStillMs) {
-            if (barLeft(with, kept, opts_.bar) < 0.1 && (!opts_.pointerOffPage || opts_.pointerOffPage()))
+            if (barLeft(with, kept, opts_.bar) < 0.1)
                 stats_.uncovered = tracker_->showBehindExcluded(kept);
             if (stats_.uncovered) break;
             changedAt = now;  // the bar still stands there, or the page is not back yet
         }
         // Each look is at the screen itself: a stream can be behind it (takeScreenAtDone()).
+        // A painted pointer would stand in the picture, and people move the mouse right
+        // after a click on Done. A frame counts only if the pointer was on the bar before
+        // and after it, or away from it both times.
+        const auto before = pointer();
+        if (before == PointerAtBar::Near) { pixels.clear(); clock_.sleepMs(10); continue; }
         const auto frame = source_.freshFrame(int(left));
         if (!frame) continue;
+        if (pointer() != before) { pixels.clear(); continue; }
         const FrameView& view = frame->view;
         if (!view.data || view.width != with.width || view.height != with.height) break;
         bool changed = pixels.empty();

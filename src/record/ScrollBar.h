@@ -54,6 +54,10 @@ public:
     void setPicture(bool picture);
     // The key that finishes the capture here ("Esc", a hotkey), named in the hint; empty: none.
     void setFinishKey(const QString& key);
+    // Draws nothing, without a mouse pointer over it, and keeps its place: for a
+    // picture of what is under it on a desktop that paints the pointer into its
+    // frames. Only where the window was made see-through (WA_TranslucentBackground).
+    void setClear(bool clear);
     // The height as the bar writes it: "12,340 px".
     static QString heightText(int rows);
     // Whether Auto-scroll can be turned on or off in this state. Lost with
@@ -82,6 +86,7 @@ private:
     // for, and the pointer that has come to the button by then.
     bool pauseSign_ = false, onPauseSign_ = false;
     QTimer* pauseSignTime_ = nullptr;
+    QWidget* cleared_ = nullptr;
     Ui::Dot* dot_ = nullptr;
     QLabel *label_ = nullptr, *height_ = nullptr, *hint_ = nullptr;
     QPushButton *autoScroll_ = nullptr, *done_ = nullptr, *cancel_ = nullptr;
