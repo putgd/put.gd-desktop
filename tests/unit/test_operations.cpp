@@ -451,8 +451,9 @@ private slots:
  // #4616: an upload that waits for its server holds up the next upload, never a capture that is only saved.
  void onlySavedCapturesDontWaitForUploads() {
   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->dispatcher=this;provider->deferUploads=true;provider->concurrency=8;registry.add("opaque",provider);SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
-  auto doc=configuration(d.path());auto limits=doc["limits"].toObject();limits["concurrentUploads"]=1;doc["limits"]=limits;QVERIFY(settings.save(doc,{}));const auto uploads=doc["actions"].toObject();
+  auto doc=configuration(d.path());auto limits=doc["limits"].toObject();limits["concurrentUploads"]=1;doc["limits"]=limits;auto archive=doc["archive"].toObject();archive["keepUploads"]=true;doc["archive"]=archive;QVERIFY(settings.save(doc,{}));const auto uploads=doc["actions"].toObject();
   Source source;source.payload=textPayload();OperationService ops(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
+  const auto drain=qScopeGuard([&]{provider->deferUploads=false;for(auto complete:provider->completions)complete();provider->completions.clear();});
   const auto start=[&](bool upload){auto actions=uploads;if(!upload){auto action=actions["clipboard"].toObject();action["destination"]="local";action["profileId"]=QJsonValue(QJsonValue::Null);actions["clipboard"]=action;}doc["actions"]=actions;if(!settings.save(doc,settings.revision()))return QString();auto id=std::make_shared<QString>();auto replied=std::make_shared<bool>(false);ops.invoke("clipboard",[id,replied](Error e,QJsonObject r){if(!e)*id=r["operationId"].toString();*replied=true;});(void)putgd::test::waitFor([&]{return *replied;},5000);return *id;};
   HistoryStore journal(ops.databasePath());
   const auto slow=start(true);QVERIFY(!slow.isEmpty());PUTGD_TRY_COMPARE(provider->completions.size(),1);
