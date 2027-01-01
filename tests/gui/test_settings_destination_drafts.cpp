@@ -234,7 +234,7 @@ private slots:
   QCOMPARE(secrets.deleted,refusal.isEmpty()&&!shared?QStringList{"putgd/synthetic-alternate"}:QStringList());QCOMPARE(signOuts,0);
   if(!refusal.isEmpty())PUTGD_TRY_VERIFY(status->isVisible()&&status->text().contains("may still be in the system keychain"));
   // #3151: Proton didn't confirm the sign-out, but the login is gone.
-  if(provider=="proton-drive"&&!shared)PUTGD_TRY_VERIFY(status->isVisible()&&status->text().contains("Couldn't confirm that Proton signed put.gd out")&&status->text().contains("Proton Drive Generic Client"));
+  if(provider=="proton-drive"&&!shared)PUTGD_TRY_VERIFY(status->isVisible()&&status->text().contains("Couldn't confirm that Proton signed put.gd out")&&status->text().contains("\"Proton Drive Generic Client\" session that started when you connected put.gd"));
  }
  // #3090: a login two destinations share is deleted with the second one, also when the first removal isn't saved
  // yet. A destination that can't be saved yet doesn't hold it up, and closing the window waits for the keychain.
