@@ -32,9 +32,12 @@ python3 tools/proton/native_relink/prepare.py \
 before creating its output. The stage contains the current Bun/helper source
 packets, the unchanged historical supplement's portable fixtures, and these
 current build/marker/proof scripts. The image installs version-pinned LLVM
-23.1.5 distro packages and four checksum-pinned Rust nightly 2026-09-15
+23.1.8 packages from apt.llvm.org and four checksum-pinned Rust nightly 2026-09-15
 components inside the disposable environment. No host compiler is installed.
-LLVM 23.1.5 satisfies upstream's 23.1.x toolchain range. Supporting distro
+LLVM 23.1.8 satisfies upstream's 23.1.x toolchain range. apt.llvm.org drops older
+builds of a series, so a later replay can find the pinned one gone (23.1.5 was,
+on 2027-01-01): pin the 23.1.x build it serves then, and say so in
+the receipt. Supporting distro
 packages are recorded; this is not a hermetic distro snapshot.
 Upstream probes an optional `bun-ninja` download. In the network-disabled
 container that probe fails and the build uses distro Ninja; preserve that log
@@ -102,6 +105,30 @@ source markers. Its exact source commit is the pinned Bun 1.4.4 commit; this
 proof does not substitute that marked native executable for the production Bun.
 
 
+## Bun 1.4.5 run for helper 47e0c9c7 (#3982)
+
+On 2027-01-01 the recipe ran for helper `47e0c9c7` (#3982's upload limits) in one
+private Kubernetes pod on lab69 with 4 CPUs and 12 GiB of memory. The pod used the
+Dockerfile's base image and ran the Dockerfile's steps in place. The build and the
+proof then ran as uid 1000, without capabilities, in a network namespace that had
+only loopback. The transport was downloaded again from the release's public URLs,
+and both parts, the combined archive and all six packets matched
+`../notices/SOURCES.json`.
+
+Two things differ from the earlier runs. LLVM is 23.1.8, because apt.llvm.org no
+longer serves 23.1.5. And the build was resumed once: `npm ci` for
+`src/node-fallbacks` hung for 46 minutes with every package present. The cause is
+not known. That process was ended, the same step passed alone in under 3 seconds,
+and `resume_build.py` built the rest in the same tree. If a build's log stands
+still and no compiler runs, look for a waiting `npm ci` first.
+
+The marker patch matches the earlier runs byte for byte. The relinked helper calls
+both native markers and compiles and runs TinyCC code. The run passed 114 helper
+tests (1,038 assertions), 12 compiled stdio cases, 3 session cases, the
+1,048,337-byte stdout drain and the modified Argon/OpenPGP fixture. See
+[the receipt](evidence/native-proof-47e0c9c7.json) and
+[retention.json](evidence/retention.json) for what is kept.
+
 ## Bun 1.4.5 run for helper 51b50c9c (#2459)
 
 On 2026-12-08 the run below was repeated for helper `51b50c9c` (#2459's reads
@@ -117,8 +144,8 @@ helper relinked from the current overlay calls both native markers and compiles
 and runs TinyCC code. The run passed 104 helper tests (963 assertions), 12
 compiled stdio cases, 3 session cases, the 1,048,337-byte stdout drain and the
 modified Argon/OpenPGP fixture. See [the receipt](evidence/native-proof-51b50c9c.json).
-Its archive is kept on aurora, and the superseded 148d4c62 archive is retired
-(#1504); see [retention.json](evidence/retention.json).
+Its archive is superseded by the 47e0c9c7 run, and the 148d4c62 archive is
+retired (#1504); see [retention.json](evidence/retention.json).
 
 ## Bun 1.4.5 run for helper 148d4c62 (#592, #2378)
 
@@ -265,9 +292,10 @@ keeps helpers:
 ## Historical desktop/resource acceptance (helper 9fd4d72f)
 
 This section and its receipt describe an earlier helper, not the current helper
-`51b50c9c`. The current desktop/resource and package acceptance (P6) for `51b50c9c`
-is [desktop-resource-51b50c9c.json](evidence/desktop-resource-51b50c9c.json) (#2459),
-bound in `../notices/SOURCES.json`. The P6 receipts of helper `148d4c62`
+`47e0c9c7`, whose desktop/resource and package acceptance (P6) is still open. The
+latest completed P6, for helper `51b50c9c`, is
+[desktop-resource-51b50c9c.json](evidence/desktop-resource-51b50c9c.json) (#2459).
+The P6 receipts of helper `148d4c62`
 ([desktop-resource-148d4c62.json](evidence/desktop-resource-148d4c62.json), #592,
 #2378) and earlier helpers are history.
 
