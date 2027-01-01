@@ -1243,6 +1243,16 @@ QString HistoryStore::forgetBlocker(const QString& historyId,const QSet<QString>
  if(q.next())return QStringLiteral("sharing");
  return releasable(historyId,running)?QString{}:QStringLiteral("deletion");
 }
+QSet<QString> HistoryStore::savedForOthers(const QHash<QString,QString>& files,const QStringList& except,Error* error) const {
+ QSet<QString> shared;
+ if(error_){if(error)*error=error_;return shared;}
+ if(files.isEmpty())return shared;
+ auto q=forwardQuery(db_);
+ if(!q.exec("SELECT id,json_extract(data,'$.local.path'),json_extract(data,'$.sha256') FROM history WHERE local_status='saved'")){if(error)*error=sqlError();return shared;}
+ while(q.next()){const auto path=q.value(1).toString();const auto found=files.constFind(path);if(found!=files.cend()&&*found==q.value(2).toString()&&!except.contains(q.value(0).toString()))shared.insert(path);}
+ if(q.lastError().isValid()&&error)*error=sqlError();
+ return shared;
+}
 // Remove from History only (#1759): as clear(), for these records alone, after releasing the
 // settled deletions that sent nothing. One transaction, so a retry can't start in between: its
 // running save needs the record still in History.

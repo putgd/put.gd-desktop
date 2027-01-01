@@ -4092,3 +4092,43 @@ context = "The running version did not quit after a package update."
 text = "%{reason} Open put.gd again when you're done."
 params = {reason = "string"}
 context = "Explanation when a running system package deferred an update because work is in progress."
+
+[resident.history_service.delete_item_active]
+text = "“%{name}” is still uploading, recording or open in the editor. Finish or cancel that, then delete it."
+params = {name = "string"}
+context = "Why Delete… in History refuses an item; name is its file name."
+
+[resident.history_service.delete_item_in_album]
+text = "“%{name}” is in your unfinished album “%{album}”. Remove it from the album, then delete it."
+params = {name = "string", album = "string"}
+context = "Why Delete… in History refuses an item; name is its file name, album the album's title."
+
+[resident.history_service.delete_item_in_untitled_album]
+text = "“%{name}” is in your unfinished album, which has no title yet. Remove it from the album, then delete it."
+params = {name = "string"}
+context = "Why Delete… in History refuses an item; name is its file name."
+
+[resident.history_service.delete_item_album_running]
+text = "An album with “%{name}” is being shared. Wait until that finishes, then delete it."
+params = {name = "string"}
+context = "Why Delete… in History refuses an item; name is its file name."
+
+[resident.history_service.delete_item_upload]
+text = "“%{name}” has an upload that put.gd can still finish, check or delete. Do that first, then delete the item."
+params = {name = "string"}
+context = "Why Delete… in History refuses an item that Delete from destination…, Retry upload or Edit album is for; name is its file name."
+
+[resident.history_service.couldnt_trash]
+text = "Couldn't move “%{name}” to the trash, so put.gd left it in %{folder}. That folder may be read-only, its disk may have no trash, or the name may be too long for the trash."
+params = {name = "string", folder = "path"}
+context = "Delete… in History failed and the item stays in History; name is the saved file, folder where it is."
+
+[resident.history_service.partly_trashed]
+text = "“%{moved}” is in the trash now, but “%{name}” couldn't go there and is still in %{folder}. The item stays in History, so you can delete it again."
+params = {moved = "string", name = "string", folder = "path"}
+context = "Delete… in History stopped halfway; moved is the original file already in the trash, name the saved file."
+
+[resident.history_service.changed_into_trash]
+text = "“%{name}” changed while put.gd was moving it to the trash. It's in the trash now: restore it there to get it back."
+params = {name = "string"}
+context = "Delete… in History stopped because another file took the saved file's place at that moment."

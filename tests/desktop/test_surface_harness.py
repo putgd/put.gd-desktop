@@ -533,6 +533,7 @@ def test_pinned_registry_moves_the_update_checks_without_losing_claims(pin, monk
         'everyday.show_qr': {'history.show-qr'},
         'everyday.view_filmstrip': {'history.view-filmstrip'},
         'everyday.remove_only': {'history.remove-only'},
+        'history_copy_delete.delete_local': {'history.delete-local', 'confirm.delete-local'},
         'shell_menus.main_action': {'capture.main-action'},
         'shell_menus.delay_in_settings': {'capture.delay'},
         'notices.auto_scroll': {'capture.auto-scroll'},

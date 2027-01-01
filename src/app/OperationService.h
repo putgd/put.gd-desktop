@@ -81,6 +81,8 @@ public:
  void setFalseAlarmReports(FalseAlarmReports* reports) {falseAlarms_=reports;}
  FalseAlarmReports* falseAlarmReports() const {return falseAlarms_;}
  QString editingOperation() const {return editingId_;}
+ // The file the open editor was given (Edit of a saved file); empty when none is open or it edits a capture.
+ QString editingFile() const {return editingId_.isEmpty()?QString():editingFile_;}
  // Handover busy probes (#2976): every active work path on OperationService.
  bool hasActiveEditor() const {return !editingId_.isEmpty()||bool(editor_);}
  bool hasActiveCaptureOrSelection() const {return !selectingId_.isEmpty()||imageCopy_.has_value();}
@@ -187,6 +189,7 @@ public:
  void pinSources(const QStringList& operationIds);
  void unpinSources(const QStringList& operationIds);
  QStringList pinnedSources() const {std::lock_guard lock(pinsMutex_);return pins_.keys();}
+ int pinCount(const QString& operationId) const {std::lock_guard lock(pinsMutex_);return pins_.value(operationId);}
  // A draft is being saved and its pins looked up (#2179 Sol P6): from before its write until its pins are taken,
  // cleanup removes no operation folder at all, since it can't yet know which ones the draft will hold.
  void beginPinning() {std::lock_guard lock(pinsMutex_);++pinsPending_;}
@@ -752,7 +755,7 @@ private:
  quint64 invocation_=0;
  QString selectingId_;
  // At most one editor session exists; it holds no pixels on the session thread.
- QString editingId_,editorAppearance_=QStringLiteral("dark");std::shared_ptr<EditorSession> editor_;
+ QString editingId_,editingFile_,editorAppearance_=QStringLiteral("dark");std::shared_ptr<EditorSession> editor_;
  Error acceptScroll(Operation&);
  Error acceptDestination(Destination&) const;
  QHash<QString,std::function<void()>> scrollEditorReleases_;

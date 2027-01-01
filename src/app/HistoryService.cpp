@@ -2,13 +2,18 @@
 #include "OperationService.h"
 #include "core/LinkFormat.h"
 #include "core/SaveFile.h"
+#include "core/ArtifactStore.h"
 #include "core/PreviewSize.h"
 #include "core/Log.h"
 #include "core/QrImage.h"
 #include <QFileInfo>
+#include <QStandardPaths>
+#include <QStorageInfo>
+#include <algorithm>
 #include <chrono>
 #include <QSaveFile>
 #include <QTemporaryFile>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <cerrno>
 #include <QCryptographicHash>
@@ -21,6 +26,7 @@
 #include <QUuid>
 #include <map>
 #include <optional>
+#include "putgd/strings/core.h"
 #include "putgd/strings/resident.h"
 namespace putgd {
 namespace {
@@ -62,6 +68,7 @@ private:
  const HistoryStore& store_;std::map<QString,std::optional<Operation>> operations_;
 };
 QJsonArray livePagesHolding(const HistoryStore&,const QStringList&,OperationCache&,const ProviderRegistry&,const QJsonArray&,Error&);
+bool localDeletable(const QJsonObject& record,const Operation*,const ProviderRegistry&,const QJsonArray& profiles);
 // #2287: History shows each stored file as its own row. A file of a batch says, in brief and bounded whatever the
 // batch's size, what its operation's Retry upload, Finish share link and Copy result would act on (OperationService
 // retry and performCopy): how many files a Retry sends and the first ten of them, how many links a Finish makes, how
@@ -189,13 +196,13 @@ void HistoryService::list(const HistoryQuery& query,JsonReply reply) {
  const auto path=operations_.databasePath();const auto profiles=operations_.settingsSnapshot().document["profiles"].toArray();
  // #2179: the running operations, read here on the session thread, for pageAddable.
  const auto keys=operations_.activeOperationIds();const QSet<QString> active(keys.begin(),keys.end());
- operations_.background([path,query,profiles,active](Error& e) {HistoryStore store(path);auto page=store.list(query);e=page.error;auto result=page.toJson();auto records=result["records"].toArray();OperationCache operations(store);
+ operations_.background([this,path,query,profiles,active](Error& e) {HistoryStore store(path);auto page=store.list(query);e=page.error;auto result=page.toJson();auto records=result["records"].toArray();OperationCache operations(store);
   QStringList opIds;opIds.reserve(records.size());
   for(const auto& value:records)if(const auto opId=value.toObject().value("operationId").toString();!opId.isEmpty())opIds.append(opId);
   operations.prefetch(opIds);
   for(qsizetype i=0;i<records.size();++i){auto record=records[i].toObject();if(record.contains("shareProgress"))record["shareProgress"]=publicProgress(record["shareProgress"].toObject());markRemovedDestinations(record,profiles);
    const auto* op=operations.find(record.value("operationId").toString());
-   record["pageAddable"]=pageAddable(record,op,active);if(const auto batch=batchOf(op);!batch.isEmpty())record["batch"]=batch;records[i]=forClients(record);}
+   record["pageAddable"]=pageAddable(record,op,active);if(!active.contains(record.value("operationId").toString())&&localDeletable(record,op,operations_.providers(),profiles))record["localDeletable"]=true;if(const auto batch=batchOf(op);!batch.isEmpty())record["batch"]=batch;records[i]=forClients(record);}
   result["records"]=records;return result;},std::move(reply));
 }
 void HistoryService::counts(const HistoryQuery& query,const QList<std::pair<QString,QString>>& days,JsonReply reply) {if(!operations_.ready()){reply(operations_.notReadyError(),{});return;}const auto path=operations_.databasePath();operations_.background([path,query,days](Error& e) {HistoryStore store(path);return store.counts(query,days,&e);},std::move(reply));}
@@ -211,6 +218,7 @@ void HistoryService::detail(const QString& id,JsonReply reply) {
   else if(operation)if(auto planned=operations_.providers().find(operation->destination.providerId))data["capabilities"]=planned->capabilities(operation->destination).toJson();
   // #2179: whether it can go on a page, the live pages that hold it, and for a page what it holds.
   data["pageAddable"]=pageAddable(data,operation,active);
+  if(!active.contains(data.value("operationId").toString())&&localDeletable(data,operation,operations_.providers(),profiles))data["localDeletable"]=true;
   const auto pages=livePagesHolding(store,{id},operations,operations_.providers(),profiles,e);if(e)return QJsonObject{};
   data["onPages"]=onPages(pages,id);
   if(data.contains("page"))data["page"]=pageDetail(data,operation,operations,active);
@@ -425,6 +433,86 @@ bool sftpCleanupUnconfirmed(const QJsonObject& record,const Operation* op) {
  return !error.value("details").toObject().value("path").toString().isEmpty()
   &&error.value("message").toString().contains(QStringLiteral("confirm whether the partial file"),Qt::CaseInsensitive);
 }
+// Whether Delete… is this item's command (#4550): put.gd put nothing of it online, or can't take down what is there.
+// Never true where Delete from destination… or Remove from History only… is, so an item offers one of them.
+bool localDeletable(const QJsonObject& record,const Operation* op,const ProviderRegistry& providers,const QJsonArray& profiles) {
+ const auto status=record.value("uploadStatus").toString(),remote=record.value("remoteStatus").toString();
+ if(record.value("kind").toString()==QLatin1String("shortenedLink")||QStringList{"pending","deleting","unknown","changed","hidden_version_retained"}.contains(remote))return false;
+ const auto page=record.value("page").toObject();
+ // An album that wasn't shared goes back to Edit album. An upload that may have arrived is checked first.
+ if(status!="uploaded")return page.isEmpty()&&QStringList{"local_only","stored","failed","cancelled","skipped","conflict"}.contains(status)&&!sftpCleanupUnconfirmed(record,op);
+ if(remote=="removed"||remote=="already_missing")return !page.value("secondCopy").toBool()&&page.value("partials").toArray().isEmpty();
+ if(destinationGone(record,profiles)||record.value("deleteProgress").toObject().contains("phase"))return false;
+ const auto receipt=StorageReceipt::fromJson(record.value("receipt").toObject());
+ const auto provider=providers.find(receipt.destination.providerId);
+ return provider&&!receipt.validate()&&!provider->receiptCapabilities(receipt).safeRemoval();
+}
+// A file put.gd saved, as it is now. Only "trash" may be moved; in every other state the file stays where it is.
+QString savedFileState(const ArtifactStore& artifacts,const QJsonObject& file) {
+ const auto path=file.value("path").toString();const auto name=QFile::encodeName(path);struct stat info{};
+ // "missing" only when it isn't there. A folder put.gd may not look into, or a file it may not read, it can't check.
+ if(::lstat(name.constData(),&info))return errno==ENOENT||errno==ENOTDIR?QStringLiteral("missing"):QStringLiteral("unchecked");
+ // A link put there since is someone else's, wherever it leads.
+ if(!S_ISREG(info.st_mode))return QStringLiteral("changed");
+ if(file.value("sha256").toString().isEmpty()||::access(name.constData(),R_OK))return QStringLiteral("unchecked");
+ Artifact saved;saved.path=path;saved.sha256=file.value("sha256").toString();saved.bytes=file.value("bytes").toInteger();
+ return artifacts.verify(saved)?QStringLiteral("changed"):QStringLiteral("trash");
+}
+// Size and modification time to the nanosecond, which a move to the trash keeps and another file won't share.
+QByteArray fileStamp(const QString& path) {
+ struct stat info{};
+ if(path.isEmpty()||::lstat(QFile::encodeName(path).constData(),&info)||!S_ISREG(info.st_mode))return {};
+ return QByteArray::number(qint64(info.st_size))+':'+QByteArray::number(qint64(info.st_mtim.tv_sec))+':'+QByteArray::number(qint64(info.st_mtim.tv_nsec));
+}
+// Whether the trash can't take this file, asked first because QFile::moveToTrash goes wrong instead of refusing: Qt 6.4
+// uses the current folder when there's no trash and never returns when the trash can't hold the file's .trashinfo (a
+// folder that isn't ours, a name too long for the ending); Qt 6.8 reports success for a file in a read-only folder.
+bool trashRefuses(const QString& path) {
+ const QFileInfo file(path);const auto cannotWrite=[](const QString& folder){return ::access(QFile::encodeName(folder).constData(),W_OK|X_OK)!=0;};
+ // An encrypted home folder allows shorter names than the usual 255 bytes.
+ const auto longest=[](const QString& folder){const long bytes=::pathconf(QFile::encodeName(folder).constData(),_PC_NAME_MAX);return bytes>0?bytes:255L;};
+ const auto home=QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)+"/Trash";
+ if(!QFileInfo(home).isDir()&&::mkdir(QFile::encodeName(home).constData(),0700))return true;
+ if(cannotWrite(file.absolutePath())||long(QFile::encodeName(file.fileName()).size()+sizeof("-0000.trashinfo"))>std::min(longest(home),longest(file.absolutePath())))return true;
+ QStringList trashes{home};
+ if(const QStorageInfo disk(path);disk!=QStorageInfo(QDir::home()))for(const auto* trash:{"/.Trash/","/.Trash-"})trashes<<disk.rootPath()+trash+QString::number(::getuid());
+ for(const auto& trash:std::as_const(trashes))
+  for(const auto& folder:QStringList{trash,trash+"/info",trash+"/files"})if(QFileInfo::exists(folder)&&(!QFileInfo(folder).isDir()||cannotWrite(folder)))return true;
+ return false;
+}
+// Moves an item's files to the desktop's trash, the originals first. The first that can't go stops it: what moved
+// stays in the trash, the rest where it is. Never deletes a file for good: Qt only renames into a trash on the same
+// disk. `gone` holds what this deletion moved already.
+Error trashSavedFiles(const ArtifactStore& artifacts,const QJsonArray& files,QSet<QString>& gone) {
+ namespace words=putgd::strings::resident::history_service;
+ QStringList moved;
+ for(const bool original:{true,false})for(const auto& value:files) {
+  const auto file=value.toObject();const auto path=file.value("path").toString();const QFileInfo info(path);
+  if(file.value("original").toBool()!=original||file.value("state")!="trash"||gone.contains(path))continue;
+  // Read again now: only the bytes put.gd saved may go, and what arrived in the trash must be the file just read.
+  const auto stamp=fileStamp(path);QString inTrash;Error failure;
+  if(stamp.isEmpty()||savedFileState(artifacts,file)!="trash"||fileStamp(path)!=stamp)failure={"delete_confirmation_changed",words::the_files_to_their_status(),{{"path",path}}};
+  else if(trashRefuses(path)||!QFile::moveToTrash(path,&inTrash)||fileStamp(path)==stamp)failure={"trash_unavailable",words::couldnt_trash(info.fileName(),info.absolutePath()),{{"path",path}}};
+  else if(fileStamp(inTrash)!=stamp)return {"trash_incomplete",words::changed_into_trash(info.fileName()),{{"path",path}}};
+  if(failure)return moved.isEmpty()?failure:Error{"trash_incomplete",words::partly_trashed(QFileInfo(moved.first()).fileName(),info.fileName(),info.absolutePath()),{{"path",path},{"trashed",QJsonArray::fromStringList(moved)}}};
+  moved<<path;gone.insert(path);
+ }
+ return {};
+}
+// put.gd's own copies of one item: its operation's whole folder once no other item of it is in History or, `needed`,
+// in an album.
+Error removeWorkingCopy(const HistoryStore& store,ArtifactStore& artifacts,const QString& root,const Operation* op,const QString& operationId,const QString& id,bool needed) {
+ if(QUuid(operationId).isNull())return {};
+ bool last=op&&!needed;QStringList names{id};
+ if(op)for(const auto& item:op->items) {
+  if(item.artifact.id==id){names<<item.encrypt.value("page").toObject().value("id").toString()<<item.encrypt.value("data").toObject().value("artifact").toObject().value("id").toString();continue;}
+  Error found;store.detail(item.artifact.id,&found);if(found.code!="history_not_found")last=false;
+ }
+ if(last)return artifacts.remove(operationId);
+ for(const auto& name:std::as_const(names))if(!QUuid(name).isNull())if(const auto path=root+'/'+operationId+'/'+name;!QFile::remove(path)&&QFileInfo::exists(path))
+  return {"artifact_io",putgd::strings::core::artifact_store::couldnt_remove_the_queued_files(),{}};
+ return {};
+}
 // The live pages in History holding any of `historyIds`, newest first: a page whose bytes may still be
 // at its destination (uploaded, unknown, or an SFTP failure whose cleanup the server didn't confirm, and
 // not removed or already missing).
@@ -553,6 +641,131 @@ QJsonObject HistoryService::prepare(const QStringList& ids,const QJsonArray& pro
  }
  const auto digest=QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(targets).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());
  return {{"targets",targets},{"acknowledgement",digest},{"localCopiesPreserved",true},{"cacheNotice",putgd::strings::resident::history_service::copies_already_cached_by_browsers()}};
+}
+// Delete… (#4550).
+HistoryService::LocalHolds HistoryService::localHolds() const {
+ LocalHolds holds;
+ const auto active=operations_.activeOperationIds(),pinned=operations_.pinnedSources();
+ holds.active={active.cbegin(),active.cend()};holds.running={active_.keyBegin(),active_.keyEnd()};holds.pinned={pinned.cbegin(),pinned.cend()};
+ if(const auto editing=operations_.editingFile();!editing.isEmpty())holds.editing=QFileInfo(editing).canonicalFilePath();
+ const auto draft=draftHold_?draftHold_():QJsonObject{};
+ holds.album=draft.value("title").toString();
+ for(const auto& id:draft.value("ids").toArray())holds.drafted.insert(id.toString());
+ // What only the draft pins is asked for by item; any other pin is an album being shared.
+ for(const auto& id:draft.value("operations").toArray())if(operations_.pinCount(id.toString())<2)holds.pinned.remove(id.toString());
+ return holds;
+}
+Error HistoryService::LocalHolds::refusal(const QString& id,const QString& name,const QString& operationId,const QJsonArray& files) const {
+ namespace words=putgd::strings::resident::history_service;
+ const QJsonObject details{{"historyId",id}};
+ const bool open=!editing.isEmpty()&&std::any_of(files.cbegin(),files.cend(),[this](const QJsonValue& file){return QFileInfo(file.toObject().value("path").toString()).canonicalFilePath()==editing;});
+ if(open||active.contains(operationId))return {"history_busy",words::delete_item_active(name),details};
+ if(drafted.contains(id))return {"history_in_album",album.isEmpty()?words::delete_item_in_untitled_album(name):words::delete_item_in_album(name,album),details};
+ if(pinned.contains(operationId))return {"history_busy",words::delete_item_album_running(name),details};
+ return {};
+}
+QJsonObject HistoryService::prepareLocal(const QStringList& ids,const LocalHolds& holds,Error& e) const {
+ namespace words=putgd::strings::resident::history_service;
+ HistoryStore store(operations_.databasePath());OperationCache operations(store);const auto profiles=currentProfiles();
+ const ArtifactStore artifacts(QFileInfo(operations_.databasePath()).absolutePath()+"/artifacts");
+ const auto pages=livePagesHolding(store,ids,operations,operations_.providers(),profiles,e);if(e)return {};
+ QJsonArray targets;QSet<QString> seen;QHash<QString,QString> leaving;
+ for(const auto& id:ids) {
+  if(seen.contains(id)){e={"invalid_selection",words::duplicate_history_id(),{}};return {};}
+  seen.insert(id);
+  const auto data=store.detail(id,&e);if(e)return {};
+  const auto name=data.value("name").toString(),operationId=data.value("operationId").toString();
+  const auto* op=operations.find(operationId);
+  // The saved copy, then the originals kept beside it. One saved before put.gd recorded its bytes can't be checked.
+  QJsonArray files;
+  if(const auto local=data.value("local").toObject();local.value("status")=="saved"&&!local.value("path").toString().isEmpty())
+   files.append(QJsonObject{{"path",local.value("path")},{"sha256",data.value("sha256")},{"bytes",data.value("bytes")},{"original",false}});
+  if(op)for(const auto& kept:{op->style.value("original").toObject(),op->sensitive.value("original").toObject()}) {
+   if(!kept.contains("files")){if(op->items.size()==1)for(const auto& path:kept.value("paths").toArray())files.append(QJsonObject{{"path",path},{"original",true}});}
+   else for(const auto& value:kept.value("files").toArray())if(auto file=value.toObject();file.value("itemId")==id){file.remove("itemId");file["original"]=true;files.append(file);}
+  }
+  if((e=holds.refusal(id,name,operationId,files)))return {};
+  if(!localDeletable(data,op,operations_.providers(),profiles)){e={"delete_target_invalid",words::delete_item_upload(name),{{"historyId",id}}};return {};}
+  if(const auto blocker=store.forgetBlocker(id,holds.running);!blocker.isEmpty()) {
+   e={"history_record_retained",blocker=="sharing"?putgd::strings::resident::local_server::couldnt_remove_file_from_history():putgd::strings::resident::local_server::pending_delete_progress(),{{"historyId",id},{"retainedBy",blocker}}};return {};
+  }
+  for(qsizetype i=0;i<files.size();++i){auto file=files[i].toObject();file["state"]=savedFileState(artifacts,file);files[i]=file;if(file["state"]=="trash")leaving.insert(file["path"].toString(),file["sha256"].toString());}
+  QJsonObject target{{"historyId",id},{"operationId",operationId},{"name",name},{"files",files},{"onPages",onPages(pages,id)}};
+  if(data.value("uploadStatus")=="uploaded"&&!QStringList{"removed","already_missing"}.contains(data.value("remoteStatus").toString())) {
+   const auto receipt=StorageReceipt::fromJson(data.value("receipt").toObject());
+   const auto label=servingProfileForReceipt(receipt,profiles).value("label").toString();
+   target["onlineCopyStays"]=true;target["destinationLabel"]=label.isEmpty()?receipt.destination.profileId:label;
+  }
+  targets.append(target);
+ }
+ // A file another item in History also names stays for that item.
+ const auto shared=store.savedForOthers(leaving,ids,&e);if(e)return {};
+ for(qsizetype t=0;t<targets.size();++t) {
+  auto target=targets[t].toObject();auto files=target["files"].toArray();bool left=target["onlineCopyStays"].toBool();
+  for(qsizetype i=0;i<files.size();++i) {
+   auto file=files[i].toObject();
+   if(file["state"]=="trash"&&shared.contains(file["path"].toString())){file["state"]="in_use";files[i]=file;}
+   left|=file["state"]!="missing";
+  }
+  // Nothing that put.gd knows of is left to get it back from.
+  target["files"]=files;target["permanent"]=!left;targets[t]=target;
+ }
+ const auto digest=QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(targets).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());
+ return {{"targets",targets},{"acknowledgement",digest}};
+}
+void HistoryService::prepareLocalDelete(const QStringList& ids,JsonReply reply) {
+ if(!operations_.ready()){reply(operations_.notReadyError(),{});return;}
+ operations_.background([this,ids,holds=localHolds()](Error& e){return prepareLocal(ids,holds,e);},std::move(reply));
+}
+void HistoryService::deleteLocalConfirmed(const QStringList& ids,const QString& acknowledgement,JsonReply reply) {
+ if(!operations_.ready()){reply(operations_.notReadyError(),{});return;}
+ operations_.background([this,ids,acknowledgement,holds=localHolds()](Error& e) {
+  const auto prepared=prepareLocal(ids,holds,e);
+  if(!e&&prepared["acknowledgement"]!=acknowledgement)e={"delete_confirmation_changed",putgd::strings::resident::history_service::the_files_to_their_status(),{}};
+  return prepared;
+ },[this,reply=std::move(reply)](Error e,QJsonObject prepared) {
+  if(e){reply(e,{});return;}
+  // Asked again here, where uploads, edits and the album start, and held from now on: no Retry begins meanwhile.
+  const auto holds=localHolds();const auto targets=prepared["targets"].toArray();QStringList held;
+  const auto release=[this](const QStringList& ids){for(const auto& id:ids)operations_.releaseOperation(id);};
+  for(const auto& value:targets) {
+   const auto target=value.toObject();const auto id=target["historyId"].toString(),name=target["name"].toString(),operationId=target["operationId"].toString();
+   auto refused=holds.refusal(id,name,operationId,target["files"].toArray());
+   if(!refused&&!operationId.isEmpty()&&!held.contains(operationId)) {
+    if(operations_.holdOperation(operationId))held<<operationId;
+    else refused={"history_busy",putgd::strings::resident::history_service::delete_item_active(name),{{"historyId",id}}};
+   }
+   if(refused){release(held);reply(refused,{});return;}
+  }
+  operations_.background([this,targets,running=holds.running,database=operations_.databasePath()](Error& e) {
+   const auto root=QFileInfo(database).absolutePath()+"/artifacts";
+   HistoryStore store(database);ArtifactStore artifacts(root);OperationCache operations(store);
+   QJsonArray items;QStringList removed;QSet<QString> gone;Error first;
+   for(const auto& value:targets) {
+    const auto target=value.toObject();const auto id=target["historyId"].toString(),operationId=target["operationId"].toString();
+    // The record goes last. Stopped before that, the item is still in History and can be deleted again.
+    Error error;
+    if(!store.forgetBlocker(id,running).isEmpty())error={"history_record_retained",putgd::strings::resident::local_server::deletion_in_progress(),{}};
+    if(!error)error=trashSavedFiles(artifacts,target["files"].toArray(),gone);
+    if(!error)error=removeWorkingCopy(store,artifacts,root,operations.find(operationId),operationId,id,operations_.cleanupMustKeep(operationId));
+    QStringList taken;
+    if(!error)error=store.forget({id},running,nullptr,&taken);
+    if(!error&&taken.isEmpty())error={"history_record_retained",putgd::strings::resident::local_server::deletion_in_progress(),{}};
+    QJsonObject item{{"historyId",id},{"name",target["name"]},{"removed",!error}};
+    if(error){error.details["historyId"]=id;item["error"]=error.toJson();if(!first)first=error;}
+    else{removed<<id;item["files"]=target["files"];}
+    items.append(item);
+   }
+   if(removed.isEmpty())e=first;
+   logging::info(logHistory(),"Local items deleted",{{"items",targets.size()},{"removed",removed.size()},{"trashedFiles",gone.size()},{"error",logging::errorFields(first)}});
+   return QJsonObject{{"removed",removed.size()},{"items",items}};
+  },[this,held,release,reply](Error e,QJsonObject result) {
+   release(held);notifyChanged();
+   QStringList removed;for(const auto& item:result["items"].toArray())if(item.toObject()["removed"].toBool())removed<<item.toObject()["historyId"].toString();
+   if(!removed.isEmpty())emit recordsForgotten(removed);
+   reply(e,e?QJsonObject{}:result);
+  });
+ });
 }
 void HistoryService::prepareDelete(const QStringList& ids,JsonReply reply) {if(!operations_.ready()){reply(operations_.notReadyError(),{});return;}const auto running=QSet<QString>(active_.keyBegin(),active_.keyEnd());operations_.background([this,ids,running](Error& e) {return prepare(ids,currentProfiles(),running,e);},reply);}
 namespace {Error quittingError() {return {"cancelled",putgd::strings::resident::history_service::put_gd_is_quitting_again(),{}};}}

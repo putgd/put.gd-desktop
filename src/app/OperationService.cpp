@@ -316,7 +316,7 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
  scrollHost.shortcuts=[this]{return shortcutStatus();};
  scrollHost.accept=[this](Operation& op){return acceptScroll(op);};
  scrollHost.admit=[this,admit=host.admit](Operation op,ClipboardPayload payload,std::function<void()> released){
-  if(op.action=="edit") {editingId_=op.id;editor_=std::make_shared<EditorSession>();scrollEditorReleases_[op.id]=std::move(released);if(op.settings.captureStyle.enabled)styledEdits_.insert(op.id);startEditing(op,active_.value(op.id),std::move(payload));}
+  if(op.action=="edit") {editingId_=op.id;editingFile_.clear();editor_=std::make_shared<EditorSession>();scrollEditorReleases_[op.id]=std::move(released);if(op.settings.captureStyle.enabled)styledEdits_.insert(op.id);startEditing(op,active_.value(op.id),std::move(payload));}
   // One scrolling capture at a time: the mode is the one its invoke or scroll.prepare set (#1804).
   else {if(!sensitiveModes_.contains(op.id))sensitiveModes_.insert(op.id,scrollSensitiveMode_);admit(op,std::move(payload),std::move(released));}
  };
@@ -640,7 +640,7 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
    if(privateRefusal){reply(privateRefusal,{});return;}
    if(to!=route.profileId){if(auto moved=moveDestination(op,to,encrypting)){reply(moved,{});return;}routed(op,snapshot,route.profileId,privateBecause(),QStringLiteral("private"));}}}
  if(encryptValue.isBool())op.encrypt={{"requested",encryptValue.toBool()}};
- auto flag=std::make_shared<std::atomic_bool>(false);active_.insert(op.id,flag);sensitiveModes_.insert(op.id,sensitiveMode);if(upload)beginUploadCopies(op,source=="clipboard");if(interactive)selectingId_=op.id;if(action=="edit"){editingId_=op.id;editor_=std::make_shared<EditorSession>();{std::lock_guard lock(encryptHooksMutex_);encryptOpen_.insert(op.id);}if((interactive&&snapshot.captureStyle.enabled)||styleValue.toBool())styledEdits_.insert(op.id);}
+ auto flag=std::make_shared<std::atomic_bool>(false);active_.insert(op.id,flag);sensitiveModes_.insert(op.id,sensitiveMode);if(upload)beginUploadCopies(op,source=="clipboard");if(interactive)selectingId_=op.id;if(action=="edit"){editingId_=op.id;editingFile_=sourcePath;editor_=std::make_shared<EditorSession>();{std::lock_guard lock(encryptHooksMutex_);encryptOpen_.insert(op.id);}if((interactive&&snapshot.captureStyle.enabled)||styleValue.toBool())styledEdits_.insert(op.id);}
  // An edit uploads only when its editor is done; every other upload follows its capture at once.
  if(upload&&action!="edit")anticipate(op);
 #ifdef __GLIBC__
@@ -1565,10 +1565,14 @@ void OperationService::styleCapture(Job& job,Operation& op) {
 }
 void OperationService::keepOriginals(Job& job,Operation& op) {
  // Straight to the archive, outside the artifact store: never uploaded, never counted as a waiting upload.
- QJsonArray paths;int failed=0;
+ QJsonArray paths,files;int failed=0;
  const auto keep=[&](Artifact artifact,const QString& path,const QString& name){
   const QFileInfo named(name);artifact.path=path;artifact.name=named.completeBaseName()+QStringLiteral("-original")+(named.suffix().isEmpty()?QString():"."+named.suffix());
-  const auto copy=LocalArchive::save(artifact,op.settings.archive);if(copy.status=="saved")paths.append(copy.path);else ++failed;
+  const auto copy=LocalArchive::save(artifact,op.settings.archive);if(copy.status!="saved"){++failed;return;}
+  paths.append(copy.path);
+  // #4550: whose original it is and its bytes, so Delete… can tell it from a file someone changed or put there.
+  QFile saved(copy.path);QCryptographicHash hash(QCryptographicHash::Sha256);const bool read=saved.open(QIODevice::ReadOnly)&&hash.addData(&saved);
+  files.append(QJsonObject{{"itemId",artifact.id},{"path",copy.path},{"bytes",double(saved.size())},{"sha256",read?QString::fromLatin1(hash.result().toHex()):QString{}}});
  };
  if(!job.originalPath.isEmpty()){
   // A capture: its PNG, written privately when the check ended; removed once copied.
@@ -1582,7 +1586,7 @@ void OperationService::keepOriginals(Job& job,Operation& op) {
   keep(op.items[index].artifact,path,QFileInfo(path).fileName());
  }
  job.originalFiles.clear();
- const QJsonObject original{{"status",failed?"failed":"saved"},{"paths",paths}};
+ const QJsonObject original{{"status",failed?"failed":"saved"},{"paths",paths},{"files",files}};
  if(job.styleOriginal)op.style["original"]=original;else op.sensitive["original"]=original;
  if(failed)logging::warning(logOperation(),"The original of a covered upload was not saved locally",{{"operationId",op.id},{"saved",paths.size()},{"failed",failed}});
 }
@@ -4534,7 +4538,7 @@ void OperationService::startCleanup(bool automatic,JsonReply reply) {
  // Retry is refused or waits while cleanup runs, and active operations are skipped,
  // so no upload aborted here is one a Retry is about to resume (#146).
  // #2179: the sources pinned by a page draft or a page job are skipped like active operations.
- auto skipped=active_.keys();for(const auto& id:pinnedSources())if(!skipped.contains(id))skipped.append(id);
+ auto skipped=active_.keys()+held_.values();for(const auto& id:pinnedSources())if(!skipped.contains(id))skipped.append(id);
  CleanupPass pass{automatic,settings_.snapshot().failedArtifactDays,cleanupSchedule_.batch,clock_(),skipped,cleanupStop_};
  background([this,pass](Error& e){return cleanArtifacts(pass,e);},[this,automatic,reply=std::move(reply)](Error e,QJsonObject result){
   if(e)logging::warning(logOperation(),"Artifact cleanup failed",{{"trigger",automatic?"automatic":"manual"},{"error",logging::errorFields(e)}});

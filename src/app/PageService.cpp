@@ -282,6 +282,11 @@ void PageService::replace(const QJsonObject& given,std::function<void(Error,qint
  //    names this change's revision and rows; the later change reaches the caller as a newer revision.
  repin([this,done,committed=revision_,saved=draft_]{operations_.endPinning();if(done)done({},committed,saved);});
 }
+QJsonObject PageService::draftHold() const {
+ QJsonArray ids;
+ for(const auto& row:draft_.value("rows").toArray())for(const auto* key:{"historyId","pageSource"})if(const auto id=row.toObject().value(QLatin1String(key)).toString();!id.isEmpty())ids.append(id);
+ return {{"title",draft_.value("title").toString().trimmed()},{"ids",ids},{"operations",QJsonArray::fromStringList(draftPins_)}};
+}
 void PageService::repin(std::function<void()> done) {
  const auto generation=++pinGeneration_;
  if(!operations_.ready()){if(done)done();return;}

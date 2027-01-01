@@ -790,6 +790,13 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   QStringList ids;for(const auto& id:p["ids"].toArray()){if(!id.isString()||id.toString().isEmpty()||id.toString().size()>138){reply(invalid("ids"),{});return;}ids<<id.toString();}
   history_.forget(ids,std::move(reply));return;
  }
+ // Delete… (#4550): the files on this computer, to the desktop's trash.
+ if(method=="history.prepareDelete"||method=="history.confirmDelete") {
+  const bool confirm=method=="history.confirmDelete";
+  if(!fields(p,confirm?QStringList{"ids","acknowledgement"}:QStringList{"ids"})||!check("ids",!p["ids"].toArray().isEmpty()&&p["ids"].toArray().size()<=1000)||(confirm&&!string(p,"acknowledgement",64))){reply(invalid(),{});return;}
+  QStringList ids;for(const auto& id:p["ids"].toArray()){if(!id.isString()||id.toString().isEmpty()||id.toString().size()>128){reply(invalid("ids"),{});return;}ids<<id.toString();}
+  if(confirm)history_.deleteLocalConfirmed(ids,p["acknowledgement"].toString(),std::move(reply));else history_.prepareLocalDelete(ids,std::move(reply));return;
+ }
  if(method=="delete.prepare"||method=="delete.confirm") {
   if(!fields(p,method=="delete.confirm"?QStringList{"ids","acknowledgement"}:QStringList{"ids"})||!check("ids",p["ids"].isArray()&&p["ids"].toArray().size()<=1000)||(method=="delete.confirm"&&!string(p,"acknowledgement",64))) {reply(invalid(),{});return;}
   QStringList ids;for(const auto& id:p["ids"].toArray()) {if(!id.isString()||id.toString().isEmpty()||id.toString().size()>128) {reply(invalid("ids"),{});return;}ids.append(id.toString());}
@@ -1139,7 +1146,7 @@ void LocalServer::noteOutcome(const QString& method,const QJsonObject& p,Error& 
   {"operation.retry","upload"},{"page.share","upload"},{"operation.retryLocalSave","local_save"},{"operation.cancel","upload"},{"operation.encrypt","upload"},{"upload.files","upload"},
   {"recording.start","recording"},{"recording.stop","recording"},{"recording.upload","recording"},{"recording.saveCopy","recording"},
   {"diagnostics.bundle","diagnostics"},{"operation.reportFalseAlarm","diagnostics"},{"settings.save","settings_save"},{"settings.patch","settings_save"},{"settings.reorderProfiles","settings_save"},{"settings.importUploader","settings_save"},
-  {"history.deleteShortLink","history"},{"history.clear","history"},{"history.forget","history"},{"cache.clear","history"},{"action.invoke",""}};
+  {"history.deleteShortLink","history"},{"history.clear","history"},{"history.forget","history"},{"history.confirmDelete","history"},{"cache.clear","history"},{"action.invoke",""}};
  if(!kinds.contains(method))return;
  // A diagnostics preview writes nothing; its refusal is the dialog's own message.
  if(method=="diagnostics.bundle"&&p["preview"].toBool())return;
@@ -1149,7 +1156,7 @@ void LocalServer::noteOutcome(const QString& method,const QJsonObject& p,Error& 
  else if(method=="delete.prepare"||method=="delete.confirm"){key=error.details.value("historyId").toString();if(key.isEmpty()&&p["ids"].toArray().size()==1)key=p["ids"].toArray().first().toString();}
  else if(method.startsWith("setup."))key=p["profileId"].toString();
  // Remove from History only takes a list; an entry names its one record.
- if(method=="history.forget")key=error.details.value("historyId").toString(p["ids"].toArray().size()==1?p["ids"].toArray().first().toString():QString());
+ if(method=="history.forget"||method=="history.confirmDelete")key=error.details.value("historyId").toString(p["ids"].toArray().size()==1?p["ids"].toArray().first().toString():QString());
  else if(method=="action.invoke")key=p["action"].toString();
  else if(method=="text.recognize")key=p["historyId"].toString(p["source"].toString());
  else if(method=="upload.files"||method=="page.share")key=p["profileId"].toString();

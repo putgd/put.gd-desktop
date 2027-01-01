@@ -272,6 +272,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ('copy_history_link', {'id': 'synthetic-entry', 'format': 'bbcode'}),
             ('copy_history_links', {'ids': ['synthetic-entry'], 'format': 'Markdown'}),
             ('delete_history_uploads', {'ids': [], 'acknowledgement': ''}),
+            ('delete_history_files', {'ids': []}),
+            ('delete_history_files', {'ids': ['synthetic-entry'], 'acknowledgement': ''}),
             ('setup_shortener', {'action': 'test', 'shortener_id': 's', 'expected_revision': 'r', 'definition': {'id': 's', 'token': 'inline'}}),
             ('perform_action', {'action': 'shorten', 'encrypt': True}),
             ('perform_action', {'action': 'shorten', 'delay_seconds': 3}),
@@ -1274,6 +1276,14 @@ class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
                 removed = await until('get_history_entry', {'id': record['id']}, lambda result: result['remoteStatus'] == 'removed')
                 self.assertEqual(removed['result']['remoteStatus'], 'removed', removed)
                 self.assertEqual(self.fetch(link)[0], 404)
+                # Gone online, it's now only here: Delete… lists what goes, and nothing goes without that list.
+                listed = await call('delete_history_files', {'ids': [record['id']]})
+                self.assertEqual([target['historyId'] for target in listed['result']['targets']], [record['id']])
+                refused = await call('delete_history_files', {'ids': [record['id']], 'acknowledgement': 'f' * 64})
+                self.assertEqual(refused['error']['code'], 'delete_confirmation_changed')
+                deleted = await call('delete_history_files', {'ids': [record['id']], 'acknowledgement': listed['result']['acknowledgement']})
+                self.assertEqual(deleted['result']['removed'], 1, deleted)
+                self.assertEqual((await call('get_history_entry', {'id': record['id']}))['error']['code'], 'history_not_found')
 
                 # A reply lost after the file was stored: unknown, never resent on its own,
                 # and the explicit retry leaves a second copy, as History says it may.
