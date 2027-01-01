@@ -344,14 +344,17 @@ public:
   return std::max({floor, layout()->totalMinimumSize().height(), layout()->totalHeightForWidth(w)});
  }
 
+ void syncMinimumHeight() {
+  if (!layout()) return;
+  const int h = heightForWidth(placedWidth(this, sizeHint().width()));
+  if (minimumHeight() != h) setMinimumHeight(h);
+ }
+
 protected:
  bool event(QEvent* e) override {
   const bool handled = QWidget::event(e);
   if (e->type() == QEvent::Resize && widthChanged && static_cast<QResizeEvent*>(e)->oldSize().width() != width()) widthChanged();
-  if (layout() && (e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest || e->type() == QEvent::Show)) {
-   const int h = heightForWidth(placedWidth(this, sizeHint().width()));
-   if (minimumHeight() != h) setMinimumHeight(h);
-  }
+  if (layout() && (e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest || e->type() == QEvent::Show)) syncMinimumHeight();
   return handled;
  }
 };
@@ -1603,6 +1606,9 @@ void ShortcutEditor::updateWidthsAndStacking() {
    if (auto* ctrl = qobject_cast<QHBoxLayout*>(r->controlGroup->layout())) ctrl->setStretch(0, 0);
   }
   applyStacking(r);
+  // Seed each row's minimumHeight before Show so QFormLayout reports real section heights
+  // on CardColumns' first two-column placement when Hotkeys is built lazily (#4622).
+  static_cast<HotkeyRow*>(r->wrapper)->syncMinimumHeight();
  }
 }
 
