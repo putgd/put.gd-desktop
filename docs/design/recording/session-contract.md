@@ -177,8 +177,16 @@ nobody sees a notice on a desktop that is closing.
 - A recording that is saved, uploaded or waiting as an unfinished copy isn't
   kept a second time. **Discard** and `recording.cancel` delete it. A recording
   without a single picture leaves nothing.
-- The failed operation's `error.details` holds the same entry as `recovered`
-  and the notice's text as `recoveredMessage`.
+- In `recording.recovered`, an entry for such a clip has `original: true` and
+  `moved`: `false` when it couldn't be moved and is still at `path`. An
+  unfinished copy from **Save a copy** has `destination` instead of these two,
+  and contains the edits. `message` is about the original clips only, and empty
+  when there are none.
+- When the recording itself failed, for example because the helper stopped, the
+  operation's `error.details` holds the same entry as `recovered` and the
+  notice's text as `recoveredMessage`. An upload that failed before put.gd had
+  its own copy, and a recording interrupted by a quit, a logout or a crash,
+  don't have them; `recording.recovered` does.
 - With notifications off there is no notice; `recording.recovered` (MCP
   `list_recovered_recordings`) still answers.
 - put.gd never deletes anything from the folder. While it holds a file, **Manage**

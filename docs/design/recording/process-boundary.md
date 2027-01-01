@@ -63,7 +63,8 @@ child's pipes, mirroring the capture and editor helpers:
   `recording_start_failed` (`pipewire_stopped` or `source_failed`). On GNOME the
   bar can take Record while the Shell is still placing it; `starting` is
   followed from then too.
-  Nothing is kept, and the discard below ends that helper (#1994). A stuck
+  Anything already recorded is [kept](session-contract.md#kept-recordings), and
+  the discard below ends that helper (#1994). A stuck
   helper can't read `shutdown`, so it is killed when the 2 s deadline runs out.
 - `appearance {scheme: dark|light}` from the resident whenever the resolved
   interface scheme changes while the helper runs; the bar, review window and
@@ -154,8 +155,8 @@ debug details). Other write, encoder, drain or preview errors retain their actua
 error code and message: a prior low-space stop is not proof of their cause.
 When they follow a disk stop, `error.details.stopDetails` retains the triggering
 sample and `error.details.finalized: false` states that no reviewable clip was retained. The operation
-fails and private staging is discarded under the existing lifecycle. Nothing
-is uploaded. Free space may also need to be restored before export; a failed
+fails. Anything already recorded is [kept](session-contract.md#kept-recordings), and the rest of
+private staging is discarded. Nothing is uploaded. Free space may also need to be restored before export; a failed
 export keeps an existing review open. Preview, save copy and review never
 authorize Upload.
 
