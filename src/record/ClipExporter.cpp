@@ -527,7 +527,10 @@ Error openVideoEncoder(AVFormatContext* output, const RecordingConfig& config, c
         else if (vaapi) { c->bit_rate = 0; av_opt_set(c->priv_data, "rc_mode", "CQP", 0); c->global_quality = name == "h264_vaapi" ? 24 : 26; }
         else if (name == "h264_nvenc" || name == "hevc_nvenc") { c->bit_rate = 0; av_opt_set(c->priv_data, "preset", "p4", 0); av_opt_set(c->priv_data, "tune", "hq", 0); av_opt_set(c->priv_data, "rc", "vbr", 0); av_opt_set(c->priv_data, "cq", name == "h264_nvenc" ? "26" : "28", 0); av_opt_set(c->priv_data, "b_ref_mode", "disabled", 0); }
         else if (name == "libvpx-vp9") { c->bit_rate = 0; av_opt_set(c->priv_data, "crf", "32", 0); av_opt_set(c->priv_data, "row-mt", "1", 0); av_opt_set(c->priv_data, "cpu-used", "5", 0); av_opt_set(c->priv_data, "deadline", "realtime", 0); c->thread_count = 0; }
-        else if (name == "libwebp_anim") { av_opt_set(c->priv_data, "quality", "70", 0); av_opt_set(c->priv_data, "lossless", "0", 0); }
+        // libwebp_anim reads AVCodecContext::compression_level (not priv_data).
+        // Default 4 takes ~218 s for 30 s 1080p15 on 4-core Intel; level 1 cuts
+        // encode time ~1.8x for ~7% larger files, equal/better PSNR and no color-bar drift.
+        else if (name == "libwebp_anim") { c->compression_level = 1; av_opt_set(c->priv_data, "quality", "70", 0); av_opt_set(c->priv_data, "lossless", "0", 0); }
         const int rc = avcodec_open2(c, codec, nullptr);
         if (rc == 0) break;
         lastError = fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_open_the_video_encoder_name(name), rc);

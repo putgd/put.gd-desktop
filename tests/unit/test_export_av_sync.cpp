@@ -1762,6 +1762,53 @@ private slots:
             }
         }
     }
+    void animatedWebpExportPreservesFramesAndColors() {
+        ExportRequest req;
+        req.input = cut_;
+        req.output = dir_.filePath("animated-webp-fidelity.webp");
+        req.durationUs = cutclip::durationUs;
+        req.canvas = {cutclip::width, cutclip::height};
+        req.config.format = QStringLiteral("webp");
+        req.config.codec.clear();
+        req.config.fps = 15;
+        req.edit.trimStart = 300'000;
+        req.edit.trimEnd = 1'300'000;
+        ExportResult result;
+        std::atomic_bool cancelled{false};
+        const auto error = putgd::record::exportClip(req, result, cancelled);
+        if (error.code == "recording_unsupported") QSKIP(qPrintable(error.message));
+        QVERIFY2(!error, qPrintable(error.message));
+        QCOMPARE(result.videoEncoder, QStringLiteral("libwebp_anim"));
+        QVERIFY(result.bytes > 0);
+        QVERIFY2(result.frames >= 14 && result.frames <= 16, qPrintable(QStringLiteral("unexpected frame count %1").arg(result.frames)));
+
+        QFile file(req.output);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray bytes = file.readAll();
+        QVERIFY2(bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP" && bytes.mid(12, 4) == "VP8X" && bytes.contains("ANMF"),
+                 "exported WebP is not a multi-frame animated container");
+
+        cutclip::Decoded decoded;
+        const auto failure = cutclip::analyse(req.output, decoded);
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QVERIFY2(decoded.frames.size() >= 12, qPrintable(QStringLiteral("too few decoded WebP frames: %1").arg(decoded.frames.size())));
+        for (qsizetype i = 0; i < decoded.frames.size(); ++i) {
+            const auto& f = decoded.frames[i];
+            QVERIFY2(f.source >= 8 && f.source <= 40,
+                     qPrintable(QStringLiteral("frame %1 decoded out-of-range bar position %2").arg(i).arg(f.source)));
+            QVERIFY2(std::abs(f.coveredV - 128.0) < 12.0,
+                     qPrintable(QStringLiteral("frame %1 chroma drifted: V=%2").arg(i).arg(f.coveredV)));
+            if (i > 0) {
+                QVERIFY2(f.us > decoded.frames[i - 1].us,
+                         qPrintable(QStringLiteral("frame %1 timestamp did not advance: %2 <= %3").arg(i).arg(f.us).arg(decoded.frames[i - 1].us)));
+                QVERIFY2(f.source >= decoded.frames[i - 1].source,
+                         qPrintable(QStringLiteral("frame %1 bar moved backward: %2 < %3").arg(i).arg(f.source).arg(decoded.frames[i - 1].source)));
+            }
+        }
+        QVERIFY2(decoded.frames.last().source - decoded.frames.first().source >= 24,
+                 qPrintable(QStringLiteral("bar progressed too little across 1 s WebP: %1 -> %2")
+                                .arg(decoded.frames.first().source).arg(decoded.frames.last().source)));
+    }
 };
 QTEST_MAIN(ExportAvSync)
 #include "test_export_av_sync.moc"
