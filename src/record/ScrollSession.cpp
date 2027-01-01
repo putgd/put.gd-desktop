@@ -468,12 +468,14 @@ void ScrollSession::checkOwnWay() {
     way.sample = sample;
     const double off = double(way.position - way.base) - double(way.turned - way.baseTurned) * way.notch;
     const double tolerance = slack + double(way.most - way.least) / 2;  // a notch may be measured half a pixel off
-    if (way.lost && off < -tolerance) {
+    // Whole notches are turns of the wheel the page never got, and no rows lost: a menu or a dialog over it took them.
+    const bool stray = way.lost && std::abs(off - std::round(off / way.notch) * way.notch) > tolerance;
+    if (stray && off < 0) {
         const long long end = std::llround(double(way.base) + double(way.most - way.baseTurned) * way.notch + off);
         way.end = std::min(end, way.end.value_or(end));
     }
     // Further down: unless the page's top stopped the wheel's way up.
-    if (way.lost && off > tolerance && double(way.base) + double(way.least - way.baseTurned) * way.notch > 0) way.wrong = true;
+    if (stray && off > 0 && double(way.base) + double(way.least - way.baseTurned) * way.notch > 0) way.wrong = true;
     if (way.end && way.furthest > *way.end + slack) way.wrong = true;
     way.base = way.position;
     way.baseTurned = way.most = way.least = way.turned;

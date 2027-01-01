@@ -7313,11 +7313,12 @@ void testListStepInParts() {
 
 // #4624: pictures that fit nowhere, and then the page again, somewhere else than
 // auto-scroll's wheel took it: rows are missing or twice, and the result says so. Not
-// where the page is found in its place, nor where it had ended meanwhile.
+// where the page is found in its place, nor where it had ended meanwhile, nor where
+// something over it took whole turns of the wheel.
 void testFoundOffTheWheel() {
   using namespace putgd::record;
   struct Case { const char* name; int step, off; bool warns; };
-  for (const Case& c : {Case{"in its place", 9, 0, false}, Case{"further up", 9, -240, true}, Case{"further down", 9, 120, true}, Case{"at its end", 19, 0, false}}) {
+  for (const Case& c : {Case{"in its place", 9, 0, false}, Case{"further up", 9, -200, true}, Case{"further down", 9, 90, true}, Case{"behind a turn it never got", 9, -240, false}, Case{"at its end", 19, 0, false}}) {
     struct Sim : RunFrames, RunClock, RunInjector, SessionCanvas {
       Buf page = whitePage(320, 2700), other = darkPage(320, 2700), shown;
       MemoryCanvas canvas{320};
