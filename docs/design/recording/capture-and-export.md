@@ -141,7 +141,7 @@ review. When the muxer or the file itself failed, the clip stays as written, wit
 an index. `stopReason` is `error`, and `stopDetails` holds a `reason` (`encoder_failed`,
 `source_failed`, `disk_space` or `capture_failed`), the `message` that the review
 banner, the notification and the error log show, `durationUs`, and the original error
-as `cause`. The resident logs `Recording ended by an error, clip kept`. The session
+as `cause`. The resident logs `Recording ended by itself, clip kept`. The session
 fails only when nothing in the clip can be decoded.
 
 Each export runs in a new `putgd-record` process, on every graphics card

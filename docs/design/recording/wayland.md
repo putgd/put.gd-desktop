@@ -146,7 +146,9 @@ Screen Sharing indicator), a running or paused recording of any target
 `stopReason: target_closed` and keeps the clip so far; a session still in
 `ready` or `starting` fails with `recording_target_closed` and a plain
 message (#4097). (`wlr-capture` keeps `source_lost` when a non-window output
-goes away.)
+goes away.) Except when the recorded window closed, the review, a
+notification and `stopDetails` say that the desktop no longer shared the screen,
+for example because the display went off (#4604).
 `tests/unit` covers the portal stream
 demarshalling; the PipeWire paths are exercised on the Fedora GNOME and Debian
 KDE desktops and `wlr-capture` on the Fedora 45 and Ubuntu Budgie 26.04 goldens.
