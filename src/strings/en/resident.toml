@@ -3594,6 +3594,11 @@ text = "Recording stopped at %{at} because free disk space ran low. Free up disk
 params = {at = "string", free = "string", reserved = "string", needed = "string"}
 context = "Recording stopped for low disk space: at is the clip time it stopped at, the rest are sizes."
 
+[resident.recording_service.stopped_display_gone]
+text = "Recording stopped at %{at} because the desktop no longer shared the screen. That happens when the display goes off or is unplugged, or when sharing is stopped. The clip so far is ready for review."
+params = {at = "string"}
+context = "In the review window, a notification and recording.inspect, after a recording ended by itself: at is the clip time it stopped at."
+
 [resident.recording_service.stopped_encoder_failed]
 text = "Recording stopped at %{at} because the video encoder failed. The clip so far is ready for review."
 params = {at = "string"}

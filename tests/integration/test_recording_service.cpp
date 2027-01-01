@@ -123,6 +123,27 @@ private slots:
   QCOMPARE(early.count(),1);QCOMPARE(early[0][1].toString(),QString("recording_stopped_early"));
   QCOMPARE(h.backend->discards,0);QVERIFY(QFileInfo(h.backend->staging).isDir());
  }
+ // #4604: the display went off, and a clip that was too short opened without a word about why.
+ void lostSourceSaysWhy_data(){
+  QTest::addColumn<QString>("kind");QTest::addColumn<QString>("ended");QTest::addColumn<QString>("reason");QTest::addColumn<QString>("message");
+  namespace label=putgd::strings::resident::recording_service;
+  QTest::newRow("display off")<<"region"<<"target_closed"<<"display_gone"<<label::stopped_display_gone("0:12");
+  QTest::newRow("output gone")<<"region"<<"source_lost"<<"display_gone"<<label::stopped_display_gone("0:12");
+  QTest::newRow("window stream lost")<<"window"<<"source_lost"<<"source_failed"<<label::stopped_source_failed("0:12");
+  QTest::newRow("window closed")<<"window"<<"target_closed"<<QString()<<QString();
+ }
+ void lostSourceSaysWhy(){
+  QFETCH(QString,kind);QFETCH(QString,ended);QFETCH(QString,reason);QFETCH(QString,message);
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());const auto id=h.prepareReady(kind=="window"?QJsonObject{{"target",QJsonObject{{"kind",kind}}}}:QJsonObject{});QVERIFY(!id.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",id}}).error);
+  QSignalSpy early(&h.operations->recording(),&RecordingService::stoppedEarly);
+  h.backend->sink({{"id",id},{"event","stopped"},{"reason",ended},{"durationUs",12000000}});
+  PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+  const auto now=h.rec("inspect",{{"id",id}}).result,details=now["stopDetails"].toObject();
+  QCOMPARE(now["stopReason"].toString(),ended);QCOMPARE(details["reason"].toString(),reason);QCOMPARE(details["message"].toString(),message);
+  QCOMPARE(early.count(),message.isEmpty()?0:1);QCOMPARE(h.backend->log.contains("notice"),!message.isEmpty());
+  if(!message.isEmpty())QCOMPARE(h.backend->lastControlParams["text"].toString(),message);
+ }
  void incompatibleWindowListDoesNotOpenPortal(){
   struct Windows final:RecordingWindows {
    Error windowListError()const override{return {"helper_incompatible","unsupported protocol",{}};}
