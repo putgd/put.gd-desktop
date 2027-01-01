@@ -148,15 +148,26 @@ void ScrollTracker::finishPinMask(const Signature& cur, const Signature& ref, in
     // Do not widen the bars over it when every textured row in the overlap
     // follows the page (allowing independent rounding). On a long step the
     // overlap is shorter, and the middle blocks have no votes of their own.
-    if (!viewMoved_ && beyond.front() && beyond.back()) {
+    // So may the first letters of a page's lines beside what stands still at its
+    // edge: without bars only the margin of that is theirs, no spot that stood
+    // still itself (#4665).
+    const bool barred = beyond.front() && beyond.back();
+    const auto besideStill = [&](int r, int c) {
+      for (int k = std::max(0, r - 1); k <= std::min(blockRowCount_ - 1, r + 1); ++k)
+        if (stillNow_[size_t(k) * C + c - 1] || stillNow_[size_t(k) * C + c + 1]) return true;
+      return false;
+    };
+    if (!viewMoved_) {
       const int needed = shift_ || !apart[0].empty() ? 12 : 24;
       bool unpinned = false;
       for (int c = 1; c + 1 < C; ++c) {
         // This check can only clear a blocked or weak vote or release a pin.
         const auto canClear = [&](int r) {
           const size_t i = size_t(r) * C + c;
-          return !beyond[size_t(r)] && !ghost_[i] && !excl_[i] && !weakHold_[i] &&
-                 (blocked_[i] || weak[i] || pinned_[i]);
+          if (beyond[size_t(r)] || ghost_[i] || excl_[i] || weakHold_[i]) return false;
+          if (!barred)
+            return blocked_[i] && !pinned_[i] && !stillNow_[i] && !stay[i] && !wandering_[i] && besideStill(r, c);
+          return blocked_[i] || weak[i] || pinned_[i];
         };
         int first = 0;
         while (first < blockRowCount_ && !canClear(first)) ++first;
@@ -182,14 +193,14 @@ void ScrollTracker::finishPinMask(const Signature& cur, const Signature& ref, in
         // rows beside it before bridging a long step in that column.
         const bool repeat = changes < needed;
         if (repeat) {
-          if (apart[0].empty()) continue;
+          if (barred && apart[0].empty()) continue;
           int beside = 0;
           for (int y = std::max(0, -d); y < std::min(H, H - d); ++y) {
             if (!onPage(y) || !onPage(y + d) || !cur.cellTexRow(y)[c]) continue;
             if (excl_[size_t(y / R) * C + c] || exclRef_[size_t((y + d) / R) * C + c]) continue;
-            for (int k = c + 1; k < std::min(C, c + 5); ++k) {
+            for (int k = c + 1; k < std::min(C, c + (barred ? 5 : 17)); ++k) {
               if (excl_[size_t(y / R) * C + k] || exclRef_[size_t((y + d) / R) * C + k]) break;
-              if (!cur.cellTexRow(y)[k] || cur.cellRow(y)[k] != ref.cellRow(y + d)[k]) break;
+              if ((barred && !cur.cellTexRow(y)[k]) || cur.cellRow(y)[k] != ref.cellRow(y + d)[k]) break;
               if (!exclRef_[size_t(y / R) * C + k] && absDiff(cur.cellRow(y)[k], ref.cellRow(y)[k]) > tol) {
                 ++beside;
                 break;
