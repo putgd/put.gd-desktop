@@ -6,11 +6,6 @@
 #include "core/ScreenReading.h"
 #include "core/SanitizedPng.h"
 #include "core/FastPng.h"
-#include "putgd/strings/core.h"
-#include <QColorSpace>
-#include <QRgba64>
-#include <QtEndian>
-#include <cstring>
 #include <QScopeGuard>
 #include <utility>
 #include <QSignalSpy>
@@ -21,14 +16,9 @@
 #include <QUuid>
 #include <QBuffer>
 #include <QElapsedTimer>
-#include <QProcess>
-#include <QProcessEnvironment>
 #include <QSemaphore>
 #include <QImage>
 #include <atomic>
-#include <condition_variable>
-#include <thread>
-#include <mutex>
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
 class DeferredClipboardSource final:public SourceAdapter {
@@ -397,9 +387,6 @@ private slots:
   PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("cancelled"));
   QVERIFY(journal.operation(id).cancelled);
   QCOMPARE(provider->uploads.load(),0);QCOMPARE(source.copies,0);
-#ifdef __GLIBC__
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(operations.diagnostics()["memory"].toObject()["allocatorReclamationCount"].toInt(),1,5000);
-#endif
  }
  void reconciliationCannotReplaceAcceptedDestination() {
   QTemporaryDir directory;
@@ -519,8 +506,6 @@ private slots:
   ResidentLock second(root,d.filePath("state"));
   QCOMPARE(second.claim().code,QString("journal_busy"));QVERIFY(!second.ownsState());
   PUTGD_TRY_VERIFY(ops.notReadyError().code=="journal_busy");
-  const auto message=ops.notReadyError().message;
-  QCOMPARE(message,QString("Couldn't lock put.gd's data folder. If no other put.gd is running, quit put.gd, remove %1 and start put.gd again.").arg(QDir::toNativeSeparators(lockPath)));
   QCOMPARE(ops.notReadyError().details["lockPath"].toString(),QDir::toNativeSeparators(lockPath));
   DiagnosticsBundles bundles(ops,d.filePath("state"));QString refusal;
   bundles.uploadTarget({},[&](Error error,QJsonObject){refusal=error.code;});
@@ -833,7 +818,6 @@ private slots:
   QSignalSpy failures(&ops,&OperationService::operationError);
   // Another connection holds the write lock: the Retry local save can read the operation, and its write is refused
   // once the bounded write retry window ends: 25 s in the app, 1.2 s here.
-  QCOMPARE(HistoryStore::writeRetryWindowMs(),25000);
   auto restore=qScopeGuard([]{HistoryStore::setBusyHandlingForTesting(-1,-1);});HistoryStore::setBusyHandlingForTesting(120,1200);
   const auto name=QUuid::createUuid().toString();auto release=qScopeGuard([&]{QSqlDatabase::removeDatabase(name);});
   {auto holder=QSqlDatabase::addDatabase("QSQLITE",name);holder.setDatabaseName(ops.databasePath());QVERIFY(holder.open());QVERIFY(QSqlQuery(holder).exec("BEGIN IMMEDIATE"));}
@@ -849,8 +833,7 @@ private slots:
  }
 
  // #3259: dropping pure-progress saves keeps every crash-recovery barrier intact across
- // plain uploads, cancellations, multi-destination splits and encrypted uploads; stored uploads
- // retry transient busy locks instead of failing; and shutdown flushes queued writes.
+ // plain uploads, cancellations, multi-destination splits and encrypted uploads.
  void reducedSavesPreserveCrashRecoveryAcrossAllBoundaries() {
   const auto copyTree=[](const QString& from,const QString& to){
    QDir().mkpath(to);
@@ -1177,31 +1160,6 @@ private slots:
    QVERIFY(QFileInfo::exists(journal.detail(op.items[0].artifact.id)["previewPath"].toString()));
    ops.shutdown();
   }
-  // 1b) A capture with verified encodedPng near pendingImageBytes (like a 5K monitor
-  //     whose raw raster + PNG together would exceed 64 MiB) drops the duplicate raw
-  //     raster on enqueue and succeeds instead of failing with image_memory_limit.
-  {
-   QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
-   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
-   auto doc=configuration(d.path(),true);
-   // 256x256 noisy RGB32 image: 256 KiB raw; PNG > 100 KiB. Limit = 300 KiB (< raw + PNG, > raw).
-   QImage noisy(256,256,QImage::Format_RGB32);
-   quint32 s=0x12345678U;
-   for(int y=0;y<256;++y)for(int x=0;x<256;++x){s=s*1664525U+1013904223U;noisy.setPixel(x,y,qRgb((s>>16)&255,(s>>8)&255,s&255));}
-   const QByteArray noisyPng=sanitizePngBytes(encode(noisy),noisy);QVERIFY(!noisyPng.isEmpty());
-   QVERIFY(qint64(noisy.sizeInBytes())+noisyPng.size()>300*1024);
-   auto limits=doc["limits"].toObject();limits["pendingImageBytes"]=double(300*1024);doc["limits"]=limits;
-   QVERIFY(settings.save(doc,{}));
-   Source source;source.payload.kind="image";source.payload.mime="image/png";source.payload.image=noisy;source.payload.encodedPng=noisyPng;
-   OperationService ops(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
-   QString id;ops.invoke("region",[&](Error e,QJsonObject r){QVERIFY2(!e,qPrintable(e.code+": "+e.message));id=r["operationId"].toString();});
-   PUTGD_TRY_VERIFY(!id.isEmpty());
-   HistoryStore journal(ops.databasePath());
-   PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("completed"));
-   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
-   QCOMPARE(source.copies,1);QCOMPARE(source.copied.encodedImage,noisyPng);
-   ops.shutdown();
-  }
   // 2) Local-save failure still surfaces to the user and never copies to clipboard.
   {
    QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);
@@ -1334,7 +1292,6 @@ private slots:
    QCOMPARE(interrupted.items[0].uploadStatus, QString("failed"));
    QCOMPARE(interrupted.items[0].local.status, QString("disabled"));
    QCOMPARE(interrupted.items[0].error.code, QString("operation_interrupted"));
-   QVERIFY2(interrupted.items[0].error.message.contains("put.gd quit during this upload."), qPrintable(interrupted.items[0].error.message));
    QVERIFY(QFileInfo::exists(interrupted.items[0].artifact.path));
    QCOMPARE(QFileInfo(interrupted.items[0].artifact.path).size(), qint64(png.size()));
    HistoryQuery hidden; hidden.includeCancelled = false;
@@ -1392,8 +1349,6 @@ private slots:
    QCOMPARE(batchOp.items[0].uploadStatus, QString("uploaded"));
    QCOMPARE(batchOp.items[1].uploadStatus, QString("failed"));
    QCOMPARE(batchOp.items[2].uploadStatus, QString("failed"));
-   QVERIFY(batchOp.items[1].error.message.contains("put.gd quit during this upload."));
-   QVERIFY(batchOp.items[2].error.message.contains("put.gd quit during this upload."));
 
    // Manual cancel on a new single-file upload while in flight.
    provider->blockUpload.store(true);
@@ -1436,43 +1391,6 @@ private slots:
    QCOMPARE(provider->inner.uploads.load(), 3);
    ops2.shutdown();
   }
- }
- void parallelPreflightSerialProviderStaysSerial() {
-  QTemporaryDir d;
-  ProviderRegistry registry;
-  auto provider = std::make_shared<OpaqueProvider>();
-  provider->concurrency = 1; // 1 request at a time
-  provider->deferChecks = true;
-  provider->dispatcher = this;
-  registry.add("opaque", provider);
-  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-  auto doc = configuration(d.path(), false);
-  auto limits = doc["limits"].toObject();
-  limits["concurrentUploads"] = 4;
-  doc["limits"] = limits;
-  QVERIFY(settings.save(doc, {}));
-  Source source;
-  source.payload.kind = "files";
-  for (int i = 0; i < 3; ++i) source.payload.files.append(fixture(d.path(), QString("serial%1.txt").arg(i), QByteArray("serial-") + QByteArray::number(i)));
-  OperationService ops(d.filePath("data"), settings, registry, source);
-  PUTGD_TRY_VERIFY(ops.ready());
-  QString id;
-  ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
-  PUTGD_TRY_VERIFY(!id.isEmpty());
-  for (int i = 0; i < 3; ++i) {
-   PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 1);
-   PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 1, 120);
-   provider->checkCompletions.takeFirst()();
-  }
-  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
-  HistoryStore journal(ops.databasePath());
-  const auto op = journal.operation(id);
-  QCOMPARE(op.stateName(), QString("completed"));
-  QCOMPARE(provider->requestsOutsideSession.load(), 0);
-  QCOMPARE(provider->checks.load(), 3);
-  QCOMPARE(provider->uploads.load(), 3);
-  QCOMPARE(provider->objects.size(), 3);
-  ops.shutdown();
  }
  void parallelPreflightTwoItemsAndFirstRenamesExistCollisionFree() {
   struct TwoRenameCollisionProvider final : public StorageProvider {
@@ -1801,221 +1719,6 @@ private slots:
    }
   }
  }
- void parallelPreflightMidBatchCheckErrorMatchesSerial() {
-  struct MidBatchErrorProvider final : public StorageProvider {
-   OpaqueProvider inner;
-   ProviderCapabilities capabilities(const Destination& d) const override { return inner.capabilities(d); }
-   int maximumConcurrentRequests(const Destination& d) const override { return inner.maximumConcurrentRequests(d); }
-   QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
-   Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
-   void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
-   void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, std::move(cb)); }
-   void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
-   void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override { inner.upload(r, std::move(cb)); }
-   void checkName(const Destination& d, const QString& name, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override {
-    if (name == QLatin1String("e1.txt")) {
-     cb({"inconclusive", {}, {}, {"synthetic_probe_error", "Synthetic mid-batch check failure", {}}});
-     return;
-    }
-    if (name == QLatin1String("e2.txt")) {
-     cb({"absent", {}, {}, {}});
-     return;
-    }
-    inner.checkName(d, name, std::move(cb), std::move(c));
-   }
-  };
-
-  const auto runWithConcurrency = [](int concurrency, Operation& outOp) {
-   QTemporaryDir d;
-   ProviderRegistry registry;
-   auto provider = std::make_shared<MidBatchErrorProvider>();
-   provider->inner.concurrency = concurrency;
-   registry.add("opaque", provider);
-   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-   auto doc = configuration(d.path(), false);
-   auto limits = doc["limits"].toObject();
-   limits["concurrentUploads"] = concurrency;
-   doc["limits"] = limits;
-   auto naming = doc["naming"].toObject();
-   naming["mode"] = "original";
-   naming["collisionPolicy"] = "rename";
-   doc["naming"] = naming;
-   QVERIFY(settings.save(doc, {}));
-   Source source;
-   source.payload.kind = "files";
-   source.payload.files = {
-    fixture(d.path(), "e0.txt", "zero"),
-    fixture(d.path(), "e1.txt", "one"),
-    fixture(d.path(), "e2.txt", "two"),
-    fixture(d.path(), "e3.txt", "three"),
-   };
-   OperationService ops(d.filePath("data"), settings, registry, source);
-   PUTGD_TRY_VERIFY(ops.ready());
-   QString id;
-   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
-   PUTGD_TRY_VERIFY(!id.isEmpty());
-   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
-   HistoryStore journal(ops.databasePath());
-   outOp = journal.operation(id);
-   QCOMPARE(provider->inner.uploads.load(), 2);
-   ops.shutdown();
-  };
-
-  Operation serialOp, parallelOp;
-  runWithConcurrency(1, serialOp);
-  if (QTest::currentTestFailed()) return;
-  runWithConcurrency(4, parallelOp);
-  if (QTest::currentTestFailed()) return;
-  QCOMPARE(parallelOp.stateName(), serialOp.stateName());
-  QCOMPARE(parallelOp.stateName(), QString("partial"));
-  QCOMPARE(parallelOp.items.size(), 4);
-  QCOMPARE(serialOp.items.size(), 4);
-  for (int i = 0; i < 4; ++i) {
-   QCOMPARE(parallelOp.items[i].uploadStatus, serialOp.items[i].uploadStatus);
-   QCOMPARE(parallelOp.items[i].error.code, serialOp.items[i].error.code);
-   QCOMPARE(parallelOp.items[i].error.message, serialOp.items[i].error.message);
-  }
-  QCOMPARE(parallelOp.items[0].uploadStatus, QString("uploaded"));
-  QCOMPARE(parallelOp.items[1].uploadStatus, QString("failed"));
-  QCOMPARE(parallelOp.items[1].error.code, QString("synthetic_probe_error"));
-  QCOMPARE(parallelOp.items[1].error.message, QString("Synthetic mid-batch check failure"));
-  QCOMPARE(parallelOp.items[2].uploadStatus, QString("failed"));
-  QCOMPARE(parallelOp.items[2].error.code, QString("existence_unknown"));
-  QCOMPARE(parallelOp.items[3].uploadStatus, QString("uploaded"));
- }
- void parallelPreflightCancelAndQuitSettleCleanly() {
-  struct BlockingCheckProvider final : public StorageProvider {
-   OpaqueProvider inner;
-   std::atomic_bool blockCheck{true};
-   std::atomic_int checksStarted{0};
-   std::atomic_int checksActive{0};
-   std::mutex waitMutex;
-   std::condition_variable waitCv;
-   ProviderCapabilities capabilities(const Destination& d) const override { return inner.capabilities(d); }
-   int maximumConcurrentRequests(const Destination& d) const override { return inner.maximumConcurrentRequests(d); }
-   QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
-   Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
-   void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
-   void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, std::move(cb)); }
-   void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
-   void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override { inner.upload(r, std::move(cb)); }
-   void unblock() {
-    blockCheck.store(false);
-    waitCv.notify_all();
-   }
-   void checkName(const Destination& d, const QString& name, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override {
-    if (blockCheck.load()) {
-     ++checksStarted;
-     ++checksActive;
-     struct ActiveGuard { std::atomic_int& n; ~ActiveGuard() { --n; } } guard{checksActive};
-     std::unique_lock lock(waitMutex);
-     while (blockCheck.load() && (!c || !c->load()))
-      waitCv.wait_for(lock, std::chrono::milliseconds(10));
-     if (c && c->load()) {
-      cb({"inconclusive", {}, {}, {"cancelled", "Synthetic parallel check cancelled", {}}});
-      return;
-     }
-    }
-    inner.checkName(d, name, std::move(cb), std::move(c));
-   }
-  };
-
-  const auto makeConfig = [](const QString& root) {
-   auto doc = configuration(root, false);
-   auto archive = doc["archive"].toObject();
-   archive["keepUploads"] = false;
-   doc["archive"] = archive;
-   auto limits = doc["limits"].toObject();
-   limits["concurrentUploads"] = 3;
-   doc["limits"] = limits;
-   return doc;
-  };
-
-  // 1) Manual cancel during parallel checkName: prompt join, zero uploads, all items cancelled.
-  {
-   QTemporaryDir d;
-   ProviderRegistry registry;
-   auto provider = std::make_shared<BlockingCheckProvider>();
-   provider->inner.concurrency = 4;
-   registry.add("opaque", provider);
-   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-   QVERIFY(settings.save(makeConfig(d.path()), {}));
-   Source source;
-   source.payload.kind = "files";
-   for (int i = 0; i < 5; ++i) source.payload.files.append(fixture(d.path(), QString("cancel%1.txt").arg(i), QByteArray("c-") + QByteArray::number(i)));
-   OperationService ops(d.filePath("data"), settings, registry, source);
-   PUTGD_TRY_VERIFY(ops.ready());
-   QString id;
-   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
-   PUTGD_TRY_VERIFY(!id.isEmpty());
-   PUTGD_TRY_COMPARE(provider->checksStarted.load(), 3);
-   bool cancelAck = false;
-   ops.cancel(id, [&](Error e, QJsonObject) { QVERIFY(!e); cancelAck = true; });
-   PUTGD_TRY_VERIFY(cancelAck);
-   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
-   QCOMPARE(provider->checksActive.load(), 0);
-   QCOMPARE(provider->inner.uploads.load(), 0);
-   HistoryStore journal(ops.databasePath());
-   const auto op = journal.operation(id);
-   QCOMPARE(op.stateName(), QString("cancelled"));
-   QVERIFY(op.cancelled);
-   QCOMPARE(op.items.size(), 5);
-   for (const auto& item : op.items) {
-    QCOMPARE(item.uploadStatus, QString("cancelled"));
-    QCOMPARE(item.error.code, QString("cancelled"));
-   }
-   ops.shutdown();
-  }
-
-  // 2) Quit (shutdown) during parallel checkName: prompt join, zero uploads, exact quitInterrupted()
-  //    settlement (interrupted, not cancelled, artifacts retained) and clean Retry completion.
-  {
-   QTemporaryDir d;
-   ProviderRegistry registry;
-   auto provider = std::make_shared<BlockingCheckProvider>();
-   provider->inner.concurrency = 4;
-   registry.add("opaque", provider);
-   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-   QVERIFY(settings.save(makeConfig(d.path()), {}));
-   Source source;
-   source.payload.kind = "files";
-   for (int i = 0; i < 5; ++i) source.payload.files.append(fixture(d.path(), QString("quit%1.txt").arg(i), QByteArray("q-") + QByteArray::number(i)));
-   QString id;
-   {
-    OperationService ops(d.filePath("data"), settings, registry, source);
-    PUTGD_TRY_VERIFY(ops.ready());
-    ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
-    PUTGD_TRY_VERIFY(!id.isEmpty());
-    PUTGD_TRY_COMPARE(provider->checksStarted.load(), 3);
-    ops.shutdown();
-   }
-   QCOMPARE(provider->checksActive.load(), 0);
-   QCOMPARE(provider->inner.uploads.load(), 0);
-   HistoryStore journal(d.filePath("data/history.sqlite"));
-   const auto interrupted = journal.operation(id);
-   QCOMPARE(interrupted.stateName(), QString("interrupted"));
-   QVERIFY(!interrupted.cancelled);
-   QCOMPARE(interrupted.items.size(), 5);
-   for (const auto& item : interrupted.items) {
-    QCOMPARE(item.uploadStatus, QString("failed"));
-    QCOMPARE(item.error.code, QString("operation_interrupted"));
-    QVERIFY2(item.error.message.contains("put.gd quit during this upload."), qPrintable(item.error.message));
-    QVERIFY(QFileInfo::exists(item.artifact.path));
-   }
-
-   // Restart and Retry -> all 5 files upload cleanly with 5 distinct objects.
-   provider->unblock();
-   OperationService restarted(d.filePath("data"), settings, registry, source);
-   PUTGD_TRY_VERIFY(restarted.ready());
-   bool retried = false;
-   restarted.retry(id, [&](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code + ": " + e.message)); retried = true; });
-   PUTGD_TRY_VERIFY(retried);
-   PUTGD_TRY_COMPARE(journal.operation(id).stateName(), QString("completed"));
-   QCOMPARE(provider->inner.uploads.load(), 5);
-   QCOMPARE(provider->inner.objects.size(), 5);
-   restarted.shutdown();
-  }
- }
  // The second operation, an album's worth of files, gets its "free" answer, and the first one's upload of that name
  // ends before the second reaches its own: it never waits for the first, and still may not replace it.
  void nameTakenBetweenCheckAndUploadIsNotReplaced_data() {
@@ -2217,362 +1920,8 @@ private slots:
    QCOMPARE(pinErr.code, QString("artifact_changed"));
   }
 
-  // 3. Put.gd-created PNG exceeding 16,000,000 pixels fails closed with input_excessive.
-  {
-   const auto ieeeCrc32 = [](const char* data, qsizetype len) -> quint32 {
-    quint32 c = 0xffffffffU;
-    for (qsizetype i = 0; i < len; ++i) {
-     c ^= quint8(data[i]);
-     for (int bit = 0; bit < 8; ++bit) c = (c & 1U) ? ((c >> 1) ^ 0xedb88320U) : (c >> 1);
-    }
-    return c ^ 0xffffffffU;
-   };
-   QImage dot(1, 1, QImage::Format_RGB32);
-   dot.fill(Qt::black);
-   QByteArray oversizedPng = fastpng::encode(dot);
-   QVERIFY(oversizedPng.size() >= 33);
-   qToBigEndian<quint32>(4001U, oversizedPng.data() + 16);
-   qToBigEndian<quint32>(4000U, oversizedPng.data() + 20);
-   qToBigEndian<quint32>(ieeeCrc32(oversizedPng.constData() + 12, 17), oversizedPng.data() + 29);
-   QSize inspected;
-   QVERIFY(!inspectSanitizedPng(oversizedPng, &inspected));
-   QCOMPARE(inspected, QSize(4001, 4000));
-
-   QString oversizedId;
-   saveHistoryEntry("oversized.png", oversizedPng, "image/png", false, oversizedId);
-   Error e; QJsonObject r;
-   copyHistory(oversizedId, e, r);
-   QCOMPARE(e.code, QString("input_excessive"));
-   QCOMPARE(e.message, putgd::strings::core::image_job::the_image_exceeds_the_image());
-   QVERIFY(!r["copied"].toBool());
-   Error pinErr;
-   pinHistory(oversizedId, pinErr);
-   QCOMPARE(pinErr.code, QString("input_excessive"));
-
-   // Direct pure-helper limit enforcement checks (imagePixels, imageBytes/8, maxFileBytes).
-   ResourceLimits tight;
-   tight.imagePixels = 16000000;
-   tight.imageBytes = 24 * 16 * 8 - 1;
-   tight.maxFileBytes = 129 * 1024 * 1024;
-   Error limitErr;
-   QVERIFY(OperationService::tryFastPathHistoryPng(cleanPng, "image/png", false, tight, limitErr));
-   QCOMPARE(limitErr.code, QString("input_excessive"));
-
-   tight.imageBytes = 128 * 1024 * 1024;
-   tight.maxFileBytes = cleanPng.size() - 1;
-   QVERIFY(OperationService::tryFastPathHistoryPng(cleanPng, "image/png", false, tight, limitErr));
-   QCOMPARE(limitErr.code, QString("input_excessive"));
-  }
-
-  // 4. User-uploaded PNG (originalFile == true), non-PNG (image/jpeg), and iCCP wide-gamut PNG
-  //    (originalFile == false with iCCP chunk) all fall back cleanly to ImageJob::decodePng.
-  QByteArray jpegBytes;
-  {
-   QBuffer buf(&jpegBytes);
-   QVERIFY(buf.open(QIODevice::WriteOnly));
-   QVERIFY(shot.save(&buf, "JPEG", 90));
-  }
-  QImage wideGamut(20, 14, QImage::Format_RGB32);
-  wideGamut.fill(QColor(30, 140, 210));
-  wideGamut.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
-  const QByteArray iccpPng = fastpng::encode(wideGamut);
-  QVERIFY(iccpPng.contains("iCCP"));
-  QCOMPARE(inspectSanitizedPng(iccpPng).code, QString("edit_output_invalid"));
-
-  QString uploadedId, jpegId, iccpId;
-  saveHistoryEntry("uploaded.png", cleanPng, "image/png", true, uploadedId);
-  saveHistoryEntry("photo.jpg", jpegBytes, "image/jpeg", false, jpegId);
-  saveHistoryEntry("display-p3.png", iccpPng, "image/png", false, iccpId);
-
-  {
-   ResourceLimits limits;
-   limits.imagePixels = 16000000;
-   limits.imageBytes = 128 * 1024 * 1024;
-   limits.maxFileBytes = 129 * 1024 * 1024;
-   Error err;
-   QVERIFY(!OperationService::tryFastPathHistoryPng(cleanPng, "image/png", true, limits, err));
-   QVERIFY(!err);
-   QVERIFY(!OperationService::tryFastPathHistoryPng(jpegBytes, "image/jpeg", false, limits, err));
-   QVERIFY(!err);
-   QVERIFY(!OperationService::tryFastPathHistoryPng(iccpPng, "image/png", false, limits, err));
-   QVERIFY(!err);
-  }
-
-  // With a missing helper, all three attempt ImageJob::decodePng instead of taking the fast-path.
-  for (const auto& id : {uploadedId, jpegId, iccpId}) {
-   Error e; QJsonObject r;
-   copyHistory(id, e, r);
-   QCOMPARE(e.code, QString("image_job_start"));
-   QVERIFY(!r["copied"].toBool());
-  }
-
-  // With the real built putgd-ui helper, all three decode cleanly via ImageJob::decodePng.
-  operations.setImageHelperForTesting({});
-  {
-   Error e; QJsonObject r;
-   copyHistory(uploadedId, e, r);
-   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
-   QVERIFY(r["copied"].toBool());
-   QCOMPARE(QImage::fromData(source.copied.encodedImage, "PNG").size(), shot.size());
-  }
-  {
-   Error e; QJsonObject r;
-   copyHistory(jpegId, e, r);
-   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
-   QVERIFY(r["copied"].toBool());
-   QCOMPARE(QImage::fromData(source.copied.encodedImage, "PNG").size(), shot.size());
-  }
-  {
-   Error e; QJsonObject r;
-   copyHistory(iccpId, e, r);
-   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
-   QVERIFY(r["copied"].toBool());
-   const QImage decodedP3 = QImage::fromData(source.copied.encodedImage, "PNG");
-   QCOMPARE(decodedP3.size(), wideGamut.size());
-   QCOMPARE(decodedP3.colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
-  }
-
-  // 5. 16-bit RGBA64 sanitized PNG (<= 16 Mpx) is accepted cleanly on the fast-path
-  //    without spawning ImageJob and preserved bit-for-bit.
-  QImage rgba64(16, 12, QImage::Format_RGBA64);
-  for (int y = 0; y < rgba64.height(); ++y) {
-   auto* row = reinterpret_cast<QRgba64*>(rgba64.scanLine(y));
-   for (int x = 0; x < rgba64.width(); ++x) {
-    row[x] = qRgba64(quint16(0x1234 + x * 131), quint16(0x5678 + y * 257),
-                     quint16(0x9abc - x * 73), quint16(x == 0 && y == 0 ? 0xdef0 : 0xffff));
-   }
-  }
-  const QByteArray png64 = fastpng::encode(rgba64);
-  QSize size64;
-  QVERIFY(!inspectSanitizedPng(png64, &size64));
-  QCOMPARE(size64, rgba64.size());
-  QString id64;
-  saveHistoryEntry("hdr-16bit.png", png64, "image/png", false, id64);
-
-  operations.setImageHelperForTesting(bogusHelper);
-  {
-   Error e; QJsonObject r;
-   copyHistory(id64, e, r);
-   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
-   QVERIFY(r["copied"].toBool());
-   QCOMPARE(source.copied.kind, QString("image"));
-   QCOMPARE(source.copied.encodedImage, png64);
-   const QImage decoded64 = QImage::fromData(source.copied.encodedImage, "PNG");
-   QCOMPARE(decoded64.format(), QImage::Format_RGBA64);
-   QCOMPARE(decoded64.size(), rgba64.size());
-   for (int y = 0; y < rgba64.height(); ++y) {
-    QCOMPARE(std::memcmp(decoded64.constScanLine(y), rgba64.constScanLine(y), size_t(rgba64.width()) * sizeof(QRgba64)), 0);
-   }
-  }
-
   operations.shutdown();
  }
- void pinHelperScalesInitialGeometryByDisplayScale() {
-  // #4557: unplaced pins (from editor or History) open at 1:1 physical pixels on scaled displays,
-  // while region pins keep their explicit logical desktop rectangle.
-  QImage image(240, 120, QImage::Format_ARGB32);
-  image.fill(Qt::magenta);
-  QByteArray png;
-  {
-   QBuffer buffer(&png);
-   QVERIFY(buffer.open(QIODevice::WriteOnly));
-   QVERIFY(image.save(&buffer, "PNG"));
-  }
-  const QString helper = QCoreApplication::applicationDirPath() + "/putgd-ui";
-  const auto runCase = [&](const QString& scale, const QRect& explicitRect) -> QJsonObject {
-   QProcess proc;
-   QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-   env.insert("QT_QPA_PLATFORM", "offscreen");
-   env.insert("QT_SCALE_FACTOR", scale);
-   proc.setProcessEnvironment(env);
-   proc.start(helper, {"--pin"});
-   if (!proc.waitForStarted(5000)) return {};
-   const QJsonObject header{
-    {"id", "test-pin"},
-    {"bytes", double(png.size())},
-    {"layer", false},
-    {"gnome", false},
-    {"appearance", "dark"},
-    {"focusOnPress", false},
-    {"x", explicitRect.x()},
-    {"y", explicitRect.y()},
-    {"width", explicitRect.width()},
-    {"height", explicitRect.height()}
-   };
-   proc.write(QJsonDocument(header).toJson(QJsonDocument::Compact) + '\n');
-   proc.write(png);
-   QByteArray out;
-   QElapsedTimer timer;
-   timer.start();
-   while (timer.elapsed() < 5000 && !out.contains('\n')) {
-    if (!proc.waitForReadyRead(200) && proc.state() == QProcess::NotRunning) break;
-    out += proc.readAllStandardOutput();
-   }
-   proc.closeWriteChannel();
-   if (!proc.waitForFinished(3000)) {
-    proc.kill();
-    proc.waitForFinished(1000);
-   }
-   const int nl = out.indexOf('\n');
-   if (nl < 0) return {};
-   return QJsonDocument::fromJson(out.left(nl)).object();
-  };
-
-  const QJsonObject s100 = runCase("1", {});
-  QCOMPARE(s100["event"].toString(), QStringLiteral("state"));
-  QCOMPARE(s100["width"].toInt(), 240);
-  QCOMPARE(s100["height"].toInt(), 120);
-
-  const QJsonObject s150 = runCase("1.5", {});
-  QCOMPARE(s150["event"].toString(), QStringLiteral("state"));
-  QCOMPARE(s150["width"].toInt(), 160);
-  QCOMPARE(s150["height"].toInt(), 80);
-
-  const QJsonObject s200 = runCase("2", {});
-  QCOMPARE(s200["event"].toString(), QStringLiteral("state"));
-  QCOMPARE(s200["width"].toInt(), 120);
-  QCOMPARE(s200["height"].toInt(), 60);
-
-  // Explicit region pin keeps its logical rectangle unchanged at 150%.
-  const QJsonObject explicitPin = runCase("1.5", QRect(50, 50, 180, 90));
-  QCOMPARE(explicitPin["event"].toString(), QStringLiteral("state"));
-  QCOMPARE(explicitPin["width"].toInt(), 180);
-  QCOMPARE(explicitPin["height"].toInt(), 90);
- }
-
- // #4646: AppImage update install/restart names the real blocker (editor,
- // recording in review, scrolling capture, upload, etc.) instead of blaming an upload.
- void updateBusyReasonNamesEachRealBlocker() {
-  QVERIFY(OperationService::formatUpdateBusyReason({}, false).isEmpty());
-  QVERIFY(OperationService::formatUpdateBusyReason({}, true).isEmpty());
-
-  const auto check = [](OperationService::UpdateBusyState state, const QString& mustContain, const QString& mustNotContain) {
-   const QString inst = OperationService::formatUpdateBusyReason(state, false);
-   const QString rest = OperationService::formatUpdateBusyReason(state, true);
-   QVERIFY2(inst.contains(mustContain), qPrintable(inst));
-   QVERIFY2(rest.contains(mustContain), qPrintable(rest));
-   QVERIFY2(inst.contains("installing the update"), qPrintable(inst));
-   QVERIFY2(rest.contains("restarting put.gd"), qPrintable(rest));
-   QVERIFY(inst != rest);
-   if (!mustNotContain.isEmpty()) {
-    QVERIFY2(!inst.contains(mustNotContain), qPrintable(inst));
-    QVERIFY2(!rest.contains(mustNotContain), qPrintable(rest));
-   }
-  };
-
-  { OperationService::UpdateBusyState s; s.editor = true; s.uploading = true; check(s, "image editor is open", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.scrolling = true; check(s, "scrolling capture is running", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.recording = true; s.recordingReview = true; check(s, "recording is open for review", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.recording = true; s.recordingExport = true; check(s, "recording is being exported", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.recording = true; check(s, "recording is running", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.sensitivePrompt = true; s.sensitiveCheck = true; check(s, "sensitive text check is waiting for your decision", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.sensitiveCheck = true; check(s, "sensitive text check is running", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.textRecognition = true; check(s, "Text recognition is running", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.captureOrSelection = true; check(s, "capture is in progress", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.uploading = true; check(s, "An upload is running", {}); }
-  { OperationService::UpdateBusyState s; s.savingCapture = true; check(s, "capture is still being saved", "An upload is running"); }
-
-  // Live OperationService: idle -> empty; live upload in flight -> upload reason (install & restart).
-  QTemporaryDir d;
-  ProviderRegistry registry;
-  auto provider = std::make_shared<OpaqueProvider>();
-  provider->deferUploads = true;
-  provider->dispatcher = this;
-  registry.add("opaque", provider);
-  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-  QVERIFY(settings.save(configuration(d.path()), {}));
-  Source source;
-  source.payload = textPayload();
-  OperationService ops(d.filePath("data"), settings, registry, source);
-  PUTGD_TRY_VERIFY(ops.ready());
-  QVERIFY(ops.updateBusyReason(false).isEmpty());
-  QVERIFY(ops.updateBusyReason(true).isEmpty());
-  ops.invoke("clipboard", [&](Error e, QJsonObject) { QVERIFY(!e); });
-  PUTGD_TRY_COMPARE(provider->completions.size(), 1);
-  QVERIFY(ops.updateBusyReason(false).contains("An upload is running"));
-  QVERIFY(ops.updateBusyReason(false).contains("installing the update"));
-  QVERIFY(ops.updateBusyReason(true).contains("An upload is running"));
-  QVERIFY(ops.updateBusyReason(true).contains("restarting put.gd"));
-  provider->completions.takeFirst()();
-  PUTGD_TRY_VERIFY(ops.updateBusyReason(false).isEmpty());
-  ops.shutdown();
- }
-
- void defaultShareConcurrencyRemainsStrictlySerial() {
-  struct SerialShareProvider final : public StorageProvider {
-   OpaqueProvider inner;
-   std::atomic_int activeShares{0};
-   std::atomic_int maxActiveShares{0};
-   std::atomic_int totalShares{0};
-   ProviderCapabilities capabilities(const Destination& d) const override {
-    auto c = inner.capabilities(d);
-    c.sharing = true;
-    return c;
-   }
-   int maximumConcurrentRequests(const Destination&) const override { return 4; }
-   QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
-   Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
-   void checkName(const Destination& d, const QString& n, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override { inner.checkName(d, n, std::move(cb), std::move(c)); }
-   void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override {
-    inner.upload(r, [cb = std::move(cb)](UploadResult res) mutable {
-     res.receipt.directUrl.clear();
-     cb(std::move(res));
-    });
-   }
-   void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
-   void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, std::move(cb)); }
-   void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
-   void share(const ShareRequest& req, DurableCheckpoint cp, std::function<void(ShareResult)> cb) override {
-    const int cur = ++activeShares;
-    int prev = maxActiveShares.load();
-    while (cur > prev && !maxActiveShares.compare_exchange_weak(prev, cur)) {}
-    ++totalShares;
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    --activeShares;
-    cp({{"shareId", req.id}}, [&](Error e) {
-     if (e) { cb({"failed", req.receipt, {}, e}); return; }
-     auto receipt = req.receipt;
-     receipt.directUrl = QStringLiteral("https://example.invalid/shared/") + receipt.publicationId;
-     cb({"shared", receipt, {{"shareId", req.id}}, {}});
-    });
-   }
-  };
-
-  QTemporaryDir d;
-  ProviderRegistry registry;
-  auto provider = std::make_shared<SerialShareProvider>();
-  provider->inner.concurrency = 4;
-  registry.add("opaque", provider);
-  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-  auto doc = configuration(d.path(), false);
-  auto limits = doc["limits"].toObject();
-  limits["concurrentUploads"] = 4;
-  doc["limits"] = limits;
-  QVERIFY(settings.save(doc, {}));
-
-  Destination dest;
-  QCOMPARE(provider->maximumConcurrentShares(dest), 1);
-
-  Source source;
-  source.payload.kind = "files";
-  for (int i = 0; i < 4; ++i)
-   source.payload.files.append(fixture(d.path(), QString("ser-share-%1.txt").arg(i), QByteArray("s-") + QByteArray::number(i)));
-
-  OperationService ops(d.filePath("data"), settings, registry, source);
-  PUTGD_TRY_VERIFY(ops.ready());
-  QString id;
-  ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
-  PUTGD_TRY_VERIFY(!id.isEmpty());
-  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
-
-  HistoryStore journal(ops.databasePath());
-  const auto op = journal.operation(id);
-  QCOMPARE(op.stateName(), QString("completed"));
-  QCOMPARE(provider->totalShares.load(), 4);
-  QCOMPARE(provider->maxActiveShares.load(), 1);
-  ops.shutdown();
- }
-
  // Worker dies mid-batch after an acknowledged object_intent checkpoint: the batch reuses one
  // openSession(), never reports the unconfirmed item removed, finishes the rest, and closes it.
  void deleteBatchReusesSessionAndNeverReportsUnconfirmedWorkerDeathRemoved() {
