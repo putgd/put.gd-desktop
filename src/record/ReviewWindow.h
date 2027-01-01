@@ -23,7 +23,6 @@ class QAction;
 class QActionGroup;
 class QCheckBox;
 class QComboBox;
-class QDBusServiceWatcher;
 class QGridLayout;
 class QHBoxLayout;
 class QLabel;
@@ -418,7 +417,7 @@ private:
     // Discard, the close button and the drive's discard ask before anything is
     // lost; recording.cancel (an agent's explicit cancel) never asks.
     void askDiscard();
-    bool closeForLogout();
+    bool plasmaLogsOut() const;
     void answerDiscard(bool discard);
     // Save a copy…: the desktop's chooser (#259); false while one is open or exporting.
     bool chooseCopy(std::optional<quint64> refusalsAtPress = std::nullopt);
@@ -657,9 +656,7 @@ private:
     QString messageCode_;
     bool messageNamesStep_ = false;
     QPointer<QMessageBox> discard_;
-    QDBusServiceWatcher* logoutWatcher_ = nullptr;
-    // The session's end takes the recorder with it well before this; only a logout that was called off gets here.
-    static constexpr int logoutCancelledMs_ = 3000;
+    QTimer logoutEnds_; // Runs while a logout has the window closed.
     QToolButton *select_ = nullptr, *cut_ = nullptr, *redact_ = nullptr, *blur_ = nullptr, *annotate_ = nullptr, *undo_ = nullptr, *redo_ = nullptr, *pictureZoom_ = nullptr, *pictureZoomActual_ = nullptr, *editsToggle_ = nullptr;
     Ui::SegmentTrack* pictureZoomTrack_ = nullptr;
     QToolButton *play_ = nullptr, *previousFrame_ = nullptr, *nextFrame_ = nullptr, *timelineZoom_ = nullptr, *skimToggle_ = nullptr, *snapToggle_ = nullptr, *playSpeed_ = nullptr;

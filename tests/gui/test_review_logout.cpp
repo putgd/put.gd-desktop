@@ -65,6 +65,31 @@ private slots:
         QVERIFY(asks(window));
         QCOMPARE(cancelled.size(), 0);
     }
+    void aSecondLogoutKeepsTheReviewClosed() {
+        Plasma plasma;
+        ReviewWindow window(options(), config());
+        window.show();
+        QVERIFY(putgd::test::waitForWindowExposed(&window));
+        QVERIFY(plasma.bus.registerService(logoutService));
+        QVERIFY(window.close());
+        // Called off and asked for again at once: nobody asks the closed review a second time.
+        QVERIFY(plasma.bus.unregisterService(logoutService));
+        QVERIFY(plasma.bus.registerService(logoutService));
+        PUTGD_VERIFY_STEADY(!window.isVisible(), 2500);
+        QVERIFY(plasma.bus.unregisterService(logoutService));
+        PUTGD_TRY_VERIFY(window.isVisible());
+    }
+    void aLogoutCalledOffDuringASaveBringsTheReviewBack() {
+        Plasma plasma;
+        ReviewWindow window(options(), config());
+        window.show();
+        QVERIFY(putgd::test::waitForWindowExposed(&window));
+        window.setExporting(true, "Saving");
+        QVERIFY(plasma.bus.registerService(logoutService));
+        QVERIFY(window.close());
+        QVERIFY(plasma.bus.unregisterService(logoutService));
+        PUTGD_TRY_VERIFY(window.isVisible());
+    }
 };
 
 QTEST_MAIN(ReviewLogoutTest)
