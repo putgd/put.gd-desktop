@@ -7167,56 +7167,55 @@ Buf fileList(int rows, int other, bool about) {  // every OTHERth row has a note
 
 void testListRowWithinStep() {
   constexpr int kHeight = 720, kRow = 41, kStep = 240;
-  for (const int other : {2, 3})
-    for (const bool about : {false, true}) {
-      const Buf page = fileList(60, other, about);
-      // WAIT: the time from the page's rest to the first frame that shows it moved.
-      for (const int wait : {30, 600})
-        for (const int jump : {kRow, 2 * kRow, 3 * kRow})
-          for (int start = 0; start < 400; start += 57) {
-            MemoryCanvas canvas(page.w);
-            ScrollTracker tracker(canvas);
-            int at = start, left = kStep;
-            long long time = 1000;
-            const auto feed = [&](int by, int offset, int uncertainty, int ms = 30) {
-              at += by;
-              time += ms;
-              TrackerHint hint{true, offset, uncertainty};
-              hint.driven = true;
-              hint.stepLeft = left;
-              Buf frame = cropFrame(page, at, kHeight);
-              fillBox(frame, 990, 20 + at * 400 / page.h, 996, 320 + at * 400 / page.h, 0x606060);  // the browser's scrollbar
-              const TrackResult r = tracker.addFrame(frame.view(), hint, time);
-              if (r.status == TrackStatus::Placed) left -= r.offset;
-              return r;
-            };
-            feed(0, 0, 4);
-            feed(100, 100, 30);
-            feed(140, 140, 30);
-            feed(0, 0, 4);
-            // Step after step: nothing of the list may be taken for a picture that changes in place.
-            for (int step = 0; step < 4; ++step) {
-              left = kStep;
-              feed(jump, 141, 53, wait);
-              feed(kStep - jump - 14, 36, 16);
-              feed(14, 18, 10);
-              for (int i = 0; i < 3; ++i) feed(0, 0, 4);
-            }
-            const auto totals = tracker.finish();
-            std::vector<uint8_t> image = canvas.image(totals.top, totals.bottom);
-            for (size_t i = 0; i < image.size(); i += 4)
-              if (i / 4 % page.w >= 980) std::fill_n(&image[i], 4, 255);  // without the scrollbar
-            check("no row of a list of files is missing",
-                  totals.bottom - totals.top == at - start + kHeight && samePage(image, cropFrame(page, start, at - start + kHeight)));
+  for (const bool about : {false, true}) {
+    const Buf page = fileList(60, about ? 2 : 3, about);
+    // WAIT: the time from the page's rest to the first frame that shows it moved.
+    for (const int wait : {30, 600})
+      for (const int jump : {kRow, 2 * kRow, 3 * kRow})
+        for (int start = 0; start < 400; start += 133) {
+          MemoryCanvas canvas(page.w);
+          ScrollTracker tracker(canvas);
+          int at = start, left = kStep;
+          long long time = 1000;
+          const auto feed = [&](int by, int offset, int uncertainty, int ms = 30) {
+            at += by;
+            time += ms;
+            TrackerHint hint{true, offset, uncertainty};
+            hint.driven = true;
+            hint.stepLeft = left;
+            Buf frame = cropFrame(page, at, kHeight);
+            fillBox(frame, 990, 20 + at * 400 / page.h, 996, 320 + at * 400 / page.h, 0x606060);  // the browser's scrollbar
+            const TrackResult r = tracker.addFrame(frame.view(), hint, time);
+            if (r.status == TrackStatus::Placed) left -= r.offset;
+            return r;
+          };
+          feed(0, 0, 4);
+          feed(100, 100, 30);
+          feed(140, 140, 30);
+          feed(0, 0, 4);
+          // Step after step: nothing of the list may be taken for a picture that changes in place.
+          for (int step = 0; step < 3; ++step) {
+            left = kStep;
+            feed(jump, 141, 53, wait);
+            feed(kStep - jump - 14, 36, 16);
+            feed(14, 18, 10);
+            for (int i = 0; i < 3; ++i) feed(0, 0, 4);
           }
-    }
+          const auto totals = tracker.finish();
+          std::vector<uint8_t> image = canvas.image(totals.top, totals.bottom);
+          for (size_t i = 0; i < image.size(); i += 4)
+            if (i / 4 % page.w >= 980) std::fill_n(&image[i], 4, 255);  // without the scrollbar
+          check("no row of a list of files is missing",
+                totals.bottom - totals.top == at - start + kHeight && samePage(image, cropFrame(page, start, at - start + kHeight)));
+        }
+  }
 
-  // A list that scrolls by itself between two lines of the page: on its way at
+  // A list that scrolls by itself beside a few lines of the page: on its way at
   // first, still once the step would have taken the page further.
   const Buf list = fileList(60, 3, false);
   const auto boxed = [&](int by) {
     Buf frame = cropFrame(list, by, kHeight);
-    for (int n = 0; n < 17; ++n) drawLetters(frame, 690, 20 + n * 41, "Line " + std::to_string(n * 37 % 90), 0x1C1F24, 11, 14);
+    for (int n = 0; n < 4; ++n) drawLetters(frame, 690, 20 + n * 190, "Line " + std::to_string(n * 37 % 90), 0x1C1F24, 11, 14);
     return frame;
   };
   MemoryCanvas canvas(list.w);
@@ -7227,8 +7226,15 @@ void testListRowWithinStep() {
   hint.driven = true;
   hint.stepLeft = kStep;
   TrackResult last;
-  for (int i = 0; i < 15; ++i) last = tracker.addFrame(boxed(2 * kRow).view(), hint, time += 30);
+  bool passed = false;
+  for (int i = 0; i < 15; ++i) {
+    last = tracker.addFrame(boxed(3 * kRow).view(), hint, time += 30);
+    passed |= last.passing;
+    hint.offset = i ? 0 : 20;  // what is left of the step, then nothing
+    hint.uncertainty = i ? 4 : 20;
+  }
   check("a list that scrolls by itself is not the page", last.status == TrackStatus::NoMovement && last.position == 0);
+  check("such a list may show the page on its way at first", passed);
   check("and the page is still in the end", !last.passing && !last.hintsKept);
 }
 

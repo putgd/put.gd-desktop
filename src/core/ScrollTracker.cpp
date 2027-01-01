@@ -3023,7 +3023,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         // the last proved one, until the page would have gone on. A box that did
         // scroll by itself is still then.
         if (passingAt_ <= settledAt_) passingAt_ = frameAt_;
-        const bool onItsWay = owedStep(c) && frameAt_ >= 0 && frameAt_ - passingAt_ < kStepPassesMs;
+        const bool onItsWay = !still && owedStep(c) && frameAt_ >= 0 && frameAt_ - passingAt_ < kStepPassesMs;
         return noMovement(!onItsWay, onItsWay);
       }
       // Placed only where the margins agree, too, and nothing else fits as well.
