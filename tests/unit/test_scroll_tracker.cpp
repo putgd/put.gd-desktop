@@ -12180,7 +12180,8 @@ struct LostWheelHarness {
       if (r.addedBottom > 0) page.grewAt = page.time;
       const bool now = r.state == TrackState::Lost;
       if (std::exchange(lost, now) && !now) out.found = page.steps;
-      if (out.found && page.steps == out.found + 1 && hint.stepLeft > 0) out.sure |= hint.stepKnown;
+      // Only while it is under way: the step after that is announced before its wheel turns.
+      if (out.found && page.steps == out.found + 1 && page.offset() < page.to) out.sure |= hint.stepKnown;
     };
     ScrollSession session(page, page, page, page, opts);
     out.end = session.run(page.stop, discard);
