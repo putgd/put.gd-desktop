@@ -192,6 +192,11 @@ def nix_eval_only(paths):
         # The flake sets BUILD_TESTING=OFF and only smoke-tests the installed package.
         if path in PR_NARROWED or path.startswith(NIX_UNREAD_PREFIXES):
             continue
+        if path in ('cmake/TestParts.cmake', 'cmake/TestPolicy.cmake', 'cmake/TestSupport.cmake', 'cmake/Fuzz.cmake'):
+            continue
+        # NativeMetadata.cmake installs the package notices even in the Nix build.
+        if path.startswith('tools/releases/') and path != 'tools/releases/native_metadata.py':
+            continue
         if _packaging(path):
             return False
         if _documentation(path) or _contract_only(path) or path.startswith('tests/'):

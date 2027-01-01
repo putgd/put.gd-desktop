@@ -77,11 +77,14 @@ class Selection(unittest.TestCase):
 
     def test_only_ordinary_source_and_tests_can_defer_nix_build(self):
         ordinary = ['src/core/Settings.cpp', 'src/ui/Ui.h', 'src/strings/en/app.toml',
-                    'tests/gui/test_history_view.cpp', 'cmake/TestsScroll.cmake', 'docs/release/ci.md']
+                    'tests/gui/test_history_view.cpp', 'cmake/TestsScroll.cmake', 'docs/release/ci.md',
+                    'cmake/TestParts.cmake', 'cmake/TestSupport.cmake', 'cmake/TestPolicy.cmake', 'cmake/Fuzz.cmake',
+                    'tools/releases/changelog.py', 'tests/releases/test_changelog.py']
         self.assertTrue(changes.nix_eval_only(ordinary))
         self.assertFalse(changes.nix_eval_only(None))
         for path in ('flake.nix', 'flake.lock', 'packaging/nix/package.nix', 'packaging/nix/appimage.nix',
-                     'src/filemanager/plugin.cpp', 'cmake/Recording.cmake', 'tools/proton/runtime-lock.json',
+                     'src/filemanager/plugin.cpp', 'cmake/Recording.cmake', 'cmake/Ocr.cmake',
+                     'tools/releases/native_metadata.py', 'tools/proton/runtime-lock.json',
                      'tools/verify_dependencies.py', '.github/actions/nix-build/action.yml', 'unknown/input'):
             with self.subTest(path=path):
                 self.assertFalse(changes.nix_eval_only(ordinary + [path]))
