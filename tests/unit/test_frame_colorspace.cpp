@@ -673,6 +673,8 @@ private slots:
     void colorspaceFastPathMeasuredBt709_data() {
         QTest::addColumn<QString>("format");
         QTest::addColumn<QString>("codec");
+        QTest::addColumn<int>("space");
+        QTest::addColumn<int>("range");
         QTest::addColumn<int>("primaries");
         QTest::addColumn<int>("transfer");
         QTest::addColumn<QSize>("size");
@@ -680,28 +682,36 @@ private slots:
         QTest::addColumn<int>("maxEdge");
         QTest::addColumn<bool>("expectColorspace");
 
-        const QSize small(640, 360), nonMod16Even(638, 358), odd(639, 359);
+        const QSize small(640, 360), hd(1280, 720), nonMod16Even(638, 358), odd(639, 359);
+        const int spc709 = AVCOL_SPC_BT709, spcNone = AVCOL_SPC_UNSPECIFIED;
+        const int tv = AVCOL_RANGE_MPEG, rangeNone = AVCOL_RANGE_UNSPECIFIED;
         const int pri709 = AVCOL_PRI_BT709, priNone = AVCOL_PRI_UNSPECIFIED;
-        const int srgb = AVCOL_TRC_IEC61966_2_1, trc709 = AVCOL_TRC_BT709, trcNone = AVCOL_TRC_UNSPECIFIED;
+        const int srgb = AVCOL_TRC_IEC61966_2_1, trc709 = AVCOL_TRC_BT709,
+                  gamma22 = AVCOL_TRC_GAMMA22, trcNone = AVCOL_TRC_UNSPECIFIED;
         const QString mp4 = QStringLiteral("mp4"), h264 = QStringLiteral("h264");
         const QString webm = QStringLiteral("webm"), vp9 = QStringLiteral("vp9");
-        // Real put.gd VA-API working.mkv tags (2:3:7:1 = tv/bt709/iec61966-2-1/bt709)
-        QTest::newRow("mp4 iec61966-2-1") << mp4 << h264 << pri709 << srgb << small << false << 0 << true;
-        QTest::newRow("mp4 bt709 trc") << mp4 << h264 << pri709 << trc709 << small << false << 0 << true;
-        QTest::newRow("webm iec61966-2-1") << webm << vp9 << pri709 << srgb << small << false << 0 << true;
-        QTest::newRow("webp iec61966-2-1") << QStringLiteral("webp") << QString() << pri709 << srgb << small << false << 0 << true;
-        QTest::newRow("mp4 iec61966-2-1 with cut") << mp4 << h264 << pri709 << srgb << small << true << 0 << true;
-        QTest::newRow("mp4 even non-mod16") << mp4 << h264 << pri709 << srgb << nonMod16Even << false << 0 << true;
+        // Real put.gd VA-API working.mkv tags: AMD tags iec61966-2-1, Intel tags bt470m.
+        QTest::newRow("mp4 iec61966-2-1") << mp4 << h264 << spc709 << tv << pri709 << srgb << small << false << 0 << true;
+        QTest::newRow("mp4 bt470m trc") << mp4 << h264 << spc709 << tv << pri709 << gamma22 << small << false << 0 << true;
+        QTest::newRow("mp4 bt709 trc") << mp4 << h264 << spc709 << tv << pri709 << trc709 << small << false << 0 << true;
+        QTest::newRow("mp4 untagged primaries and trc") << mp4 << h264 << spc709 << tv << priNone << trcNone << small << false << 0 << true;
+        QTest::newRow("webm iec61966-2-1") << webm << vp9 << spc709 << tv << pri709 << srgb << small << false << 0 << true;
+        QTest::newRow("webp iec61966-2-1") << QStringLiteral("webp") << QString() << spc709 << tv << pri709 << srgb << small << false << 0 << true;
+        QTest::newRow("mp4 iec61966-2-1 with cut") << mp4 << h264 << spc709 << tv << pri709 << srgb << small << true << 0 << true;
+        QTest::newRow("mp4 even non-mod16") << mp4 << h264 << spc709 << tv << pri709 << srgb << nonMod16Even << false << 0 << true;
         // Guard exclusions stay on scale cleanly
-        QTest::newRow("mp4 untagged primaries and trc") << mp4 << h264 << priNone << trcNone << small << false << 0 << false;
-        QTest::newRow("webm odd dimensions") << webm << vp9 << pri709 << srgb << odd << false << 0 << false;
-        QTest::newRow("mp4 resized") << mp4 << h264 << pri709 << srgb << small << false << 320 << false;
-        QTest::newRow("gif excluded") << QStringLiteral("gif") << QString() << pri709 << srgb << small << false << 0 << false;
+        QTest::newRow("mp4 untagged matrix hd") << mp4 << h264 << spcNone << tv << pri709 << trc709 << hd << false << 0 << false;
+        QTest::newRow("mp4 untagged range") << mp4 << h264 << spc709 << rangeNone << pri709 << trc709 << small << false << 0 << false;
+        QTest::newRow("webm odd dimensions") << webm << vp9 << spc709 << tv << pri709 << srgb << odd << false << 0 << false;
+        QTest::newRow("mp4 resized") << mp4 << h264 << spc709 << tv << pri709 << srgb << small << false << 320 << false;
+        QTest::newRow("gif excluded") << QStringLiteral("gif") << QString() << spc709 << tv << pri709 << srgb << small << false << 0 << false;
     }
 
     void colorspaceFastPathMeasuredBt709() {
         QFETCH(QString, format);
         QFETCH(QString, codec);
+        QFETCH(int, space);
+        QFETCH(int, range);
         QFETCH(int, primaries);
         QFETCH(int, transfer);
         QFETCH(QSize, size);
@@ -709,9 +719,11 @@ private slots:
         QFETCH(int, maxEdge);
         QFETCH(bool, expectColorspace);
 
-        const QString clip = dir_.filePath(QStringLiteral("measured_%1x%2_%3_%4.mkv").arg(size.width()).arg(size.height()).arg(primaries).arg(transfer));
+        const QString clip = dir_.filePath(QStringLiteral("measured_%1x%2_%3_%4_%5_%6.mkv")
+                                               .arg(size.width()).arg(size.height())
+                                               .arg(space).arg(range).arg(primaries).arg(transfer));
         QVERIFY(writeClip(clip, AV_CODEC_ID_FFV1, AV_PIX_FMT_YUV420P,
-                          AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, true, false, size,
+                          AVColorSpace(space), AVColorRange(range), true, false, size,
                           AVColorPrimaries(primaries), AVColorTransferCharacteristic(transfer)));
 
         ExportRequest req;
@@ -810,6 +822,105 @@ private slots:
         QCOMPARE(int(exported.transfer), int(AVCOL_TRC_BT709));
         QCOMPARE(int(exported.range), int(AVCOL_RANGE_MPEG));
         verifySwatches(exported.image, QStringLiteral("fallback"), 0.5, 8);
+    }
+
+    // All four transfers seen on BT.709 limited-range yuv420p clips (Intel bt470m,
+    // untagged, bt709, AMD iec61966-2-1) take the matrix-only colorspace filter,
+    // decode to identical pixels and tags, and match or beat scale on every swatch.
+    void colorspaceAllTransfersMatchIdentically() {
+        struct TransferCase {
+            const char* name;
+            AVColorPrimaries primaries;
+            AVColorTransferCharacteristic transfer;
+        };
+        const std::array<TransferCase, 4> cases{{
+            {"bt470m", AVCOL_PRI_BT709, AVCOL_TRC_GAMMA22},
+            {"untagged", AVCOL_PRI_UNSPECIFIED, AVCOL_TRC_UNSPECIFIED},
+            {"bt709", AVCOL_PRI_BT709, AVCOL_TRC_BT709},
+            {"iec61966-2-1", AVCOL_PRI_BT709, AVCOL_TRC_IEC61966_2_1},
+        }};
+        auto swatchMaxErr = [](const QImage& image, int index) {
+            const auto& expected = kSwatches[size_t(index)];
+            const int x = (2 * index + 1) * image.width() / (2 * int(kSwatches.size()));
+            const QColor actual(image.pixel(x, image.height() / 2));
+            return std::max({std::abs(actual.red() - expected.r),
+                             std::abs(actual.green() - expected.g),
+                             std::abs(actual.blue() - expected.b)});
+        };
+
+        const QSize size(640, 360);
+        QImage referenceImage;
+        QString referenceEncoder;
+
+        for (const auto& tc : cases) {
+            const QString label = QString::fromLatin1(tc.name);
+            const QString clip = dir_.filePath(QStringLiteral("trc_%1.mkv").arg(label));
+            QVERIFY(writeClip(clip, AV_CODEC_ID_FFV1, AV_PIX_FMT_YUV420P,
+                              AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, true, false, size,
+                              tc.primaries, tc.transfer));
+
+            ExportRequest req;
+            req.input = clip;
+            req.output = dir_.filePath(QStringLiteral("trc_%1_colorspace.mp4").arg(label));
+            req.durationUs = 1'000'000;
+            req.canvas = size;
+            req.softwareOnly = true;
+            req.config.format = QStringLiteral("mp4");
+            req.config.codec = QStringLiteral("h264");
+            req.config.fps = kFps;
+            req.config.audio.system = false;
+
+            ExportResult csResult;
+            std::atomic_bool cancelled{false};
+            const auto csErr = exportClip(req, csResult, cancelled);
+            if (csErr.code == QLatin1String("recording_unsupported")) QSKIP(qPrintable(csErr.message));
+            QVERIFY2(!csErr, qPrintable(csErr.message));
+            QCOMPARE(csResult.frames, kFrames);
+            QVERIFY2(csResult.usedColorspaceFilter, tc.name);
+
+            Exported csExported;
+            QVERIFY(readExport(req.output, csExported));
+            QCOMPARE(int(csExported.space), int(AVCOL_SPC_SMPTE170M));
+            QCOMPARE(int(csExported.primaries), int(AVCOL_PRI_BT709));
+            QCOMPARE(int(csExported.transfer), int(AVCOL_TRC_BT709));
+            QCOMPARE(int(csExported.range), int(AVCOL_RANGE_MPEG));
+            verifySwatches(csExported.image, QStringLiteral("colorspace/%1").arg(label), 0.5, 8);
+
+            if (referenceImage.isNull()) {
+                referenceImage = csExported.image;
+                referenceEncoder = csResult.videoEncoder;
+            } else {
+                QCOMPARE(csResult.videoEncoder, referenceEncoder);
+                QVERIFY2(csExported.image == referenceImage,
+                         qPrintable(QStringLiteral("decoded pixels differed for transfer %1").arg(label)));
+            }
+
+            req.output = dir_.filePath(QStringLiteral("trc_%1_scale.mp4").arg(label));
+            req.simulateColorspaceMissing = true;
+            ExportResult scaleResult;
+            const auto scaleErr = exportClip(req, scaleResult, cancelled);
+            QVERIFY2(!scaleErr, qPrintable(scaleErr.message));
+            QCOMPARE(scaleResult.frames, kFrames);
+            QVERIFY2(!scaleResult.usedColorspaceFilter, tc.name);
+            QCOMPARE(scaleResult.videoEncoder, referenceEncoder);
+
+            Exported scaleExported;
+            QVERIFY(readExport(req.output, scaleExported));
+            QCOMPARE(int(scaleExported.space), int(AVCOL_SPC_SMPTE170M));
+            QCOMPARE(int(scaleExported.primaries), int(AVCOL_PRI_BT709));
+            QCOMPARE(int(scaleExported.transfer), int(AVCOL_TRC_BT709));
+            QCOMPARE(int(scaleExported.range), int(AVCOL_RANGE_MPEG));
+            verifySwatches(scaleExported.image, QStringLiteral("scale/%1").arg(label), 0.5, 8);
+
+            for (int i = 0; i < int(kSwatches.size()); ++i) {
+                const int csErrSwatch = swatchMaxErr(csExported.image, i);
+                const int scaleErrSwatch = swatchMaxErr(scaleExported.image, i);
+                QVERIFY2(csErrSwatch <= scaleErrSwatch,
+                         qPrintable(QStringLiteral("%1 %2: colorspace err=%3 > scale err=%4")
+                                        .arg(label, QLatin1String(kSwatches[size_t(i)].name))
+                                        .arg(csErrSwatch).arg(scaleErrSwatch)));
+            }
+        }
     }
 #endif
 };

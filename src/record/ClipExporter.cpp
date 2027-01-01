@@ -1161,9 +1161,8 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
         // through rgb24. Keep #4291's limited-range BT.601 output contract (for MP4,
         // WebM and WebP): skip scale altogether only when the input is already
         // limited-range BT.601 in the encoder's pixel format at the output size;
-        // for unresized, even-sized, measured BT.709 limited-range yuv420p clips
-        // (put.gd's own recordings), prefer FFmpeg's slice-threaded colorspace
-        // filter and fall back silently to scale if unavailable or rejected;
+        // for unresized, even-sized, tagged BT.709 limited-range yuv420p clips,
+        // prefer FFmpeg's slice-threaded colorspace filter (falling back to scale);
         // otherwise run one explicit scale carrying the input matrix/range and
         // out_color_matrix=bt601:out_range=tv so FFmpeg 6.1 and 8.0 agree on
         // direct YUV->YUV matrix conversions and VA-API yuv420p->nv12 repacks.
@@ -1174,14 +1173,13 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
                                 || input.video->colorspace == AVCOL_SPC_BT470BG;
         const bool inLimited = input.video->color_range == AVCOL_RANGE_MPEG && !isFullRangeInput(*input.video);
         const bool needColorConvert = inIsRgb || !inTaggedBt601 || !inLimited;
+        // Primaries and transfer stay ungated: identical on both sides of colorspace ->
+        // matrix-only conversion matching scale (Intel VA-API tags bt470m, AMD iec61966-2-1).
         const bool inMeasuredBt709 = !resize
             && input.video->pix_fmt == AV_PIX_FMT_YUV420P
             && input.video->width > 0 && input.video->height > 0
             && (input.video->width % 2 == 0) && (input.video->height % 2 == 0)
-            && inLimited
-            && input.video->colorspace == AVCOL_SPC_BT709
-            && input.video->color_primaries == AVCOL_PRI_BT709
-            && (input.video->color_trc == AVCOL_TRC_BT709 || input.video->color_trc == AVCOL_TRC_IEC61966_2_1);
+            && inLimited && input.video->colorspace == AVCOL_SPC_BT709;
         auto scaleSuffix = [&] {
             QStringList args;
             if (resize) {
