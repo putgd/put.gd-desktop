@@ -207,9 +207,9 @@ constexpr double kLookAlikeRows = 0.80;
 // Auto-scroll's wheel step asks for at most this share of the frame
 // (SessionOptions::stepFraction).
 constexpr double kWheelStepShare = 0.40;
-// Milliseconds within which such a step has moved the page a little further, on
-// its way from the last frame that was placed or stood still.
-constexpr int kStepPassesMs = 400;
+// Milliseconds within which such a step has moved the page on from where one of
+// its frames looked like a box that scrolled.
+constexpr int kStepPassesMs = 300;
 // Milliseconds between two placed frames compared with the image.
 constexpr int kCompareEveryMs = 200;
 }  // namespace
@@ -2037,9 +2037,10 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     // still is not made the reference, and what was expected since the last
     // placed frame stays: if the page did move after all, the next frame is
     // placed against the last placed one, never off by this frame's movement.
-    if (prevHasPos_ && prevPos_ == lastPos_ && prevSig())
+    // Nor does a frame on its way (PASSING) say what changes in place.
+    if (!passing && prevHasPos_ && prevPos_ == lastPos_ && prevSig())
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
-    if (!viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
+    if (!passing && !viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
     if (still) {
       std::swap(last_, work_);
       prevStood_ = false;
@@ -2065,7 +2066,6 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // proved where this frame is. Keeping it at lastPos_ as the previous
       // anchor lets a later sparse stripe alias place against that invented
       // position (#2708, consolidated #2720).
-      // Nor is it proved where a frame shows the page on its way (PASSING).
       const bool insufficientHintOverlap = passing || (hinted && 2 * std::abs(expected) > height_);
       newest_ = &cur;
       if (insufficientHintOverlap) {
@@ -2082,6 +2082,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         prevViewMoved_ = false;
       }
       r.hintsKept = true;
+      r.passing = passing;
     }
     r.status = TrackStatus::NoMovement;
     r.position = lastPos_;
@@ -3019,9 +3020,10 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         // A list narrower than the page, moved on by whole rows while auto-scroll's step
         // is under way, looks like a box, too: GitHub's list of files lost a row each time
         // such a frame became the reference (#4592). The next frames are matched against
-        // the last proved one, until the page would have come to rest. A box that did
+        // the last proved one, until the page would have gone on. A box that did
         // scroll by itself is still then.
-        const bool onItsWay = owedStep(c) && frameAt_ - settledAt_ < kStepPassesMs;
+        if (passingAt_ <= settledAt_) passingAt_ = frameAt_;
+        const bool onItsWay = owedStep(c) && frameAt_ >= 0 && frameAt_ - passingAt_ < kStepPassesMs;
         return noMovement(!onItsWay, onItsWay);
       }
       // Placed only where the margins agree, too, and nothing else fits as well.

@@ -690,9 +690,10 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
         lostSincePlaced_ = false;
         if (!auto_ || phase_ == Phase::Off || r.joinedVideo) ++stats_.foundAgain;
     }
-    lastSkipped_ = r.status == TrackStatus::Skipped;
+    // One that may show the page on its way counts as skipped here: only the next frames say where the page is (#4592).
+    lastSkipped_ = r.status == TrackStatus::Skipped || r.passing;
     // Whether this frame showed the page where the last placed frame had it.
-    lastShowedStill_ = r.status == TrackStatus::NoMovement || (r.status == TrackStatus::Placed && r.offset == 0);
+    lastShowedStill_ = (r.status == TrackStatus::NoMovement && !r.passing) || (r.status == TrackStatus::Placed && r.offset == 0);
     // And whether it proved it: not a frame the tracker let through as still
     // without proving it (hintsKept). Only such a frame shows the rest the
     // first distance per notch is measured between (#1535).
@@ -793,8 +794,8 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 if (chainHinted_) pending_ += attributed_;
                 resetChain();
             }
-            lastStill_ = true;
-            ++stillRun_;
+            lastStill_ = !r.passing;
+            stillRun_ = r.passing ? 0 : stillRun_ + 1;
             break;
         case TrackStatus::Skipped:
             lastStill_ = false;

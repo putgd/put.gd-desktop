@@ -307,6 +307,9 @@ struct TrackResult {
   // moved as the page): the sum of hints since the last placed frame is kept
   // for the next frame. A frame proved still starts the sum again.
   bool hintsKept = false;
+  // Of those, one that may show the page on its way through auto-scroll's wheel
+  // step: no sign that it stands still.
+  bool passing = false;
   // The offset the frame was expected at: the sum of the driver's hints
   // since the last placed frame (hinted), else the last pace.
   int expected = 0;
@@ -968,6 +971,7 @@ class ScrollTracker {
   int skipRun_ = 0;
   // The time of this frame and of the last one placed or taken as still (-1: none).
   long long frameAt_ = -1, settledAt_ = -1;
+  long long passingAt_ = -1;  // the first frame since settledAt_ that may show the page on its way
   // The skip run lasted long enough to be Lost (lostAfterSkips, lostAfterMs).
   bool skipRunLost() const;
   TrackResult place(const FrameView&, TrackerHint, long long atMs, bool mayWait);

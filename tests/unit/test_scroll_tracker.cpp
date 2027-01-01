@@ -7148,52 +7148,135 @@ void testTableRowAfterSamePicture() {
 // #4592: a list of files narrower than the page, as on GitHub, where most rows have
 // the same note. Moved on by whole rows in the middle of a wheel step it looks like a
 // box in a page that stands still.
-void testListRowWithinStep() {
-  constexpr int kWidth = 1000, kHeight = 720, kRow = 41, kRows = 40, kStep = 240;
+Buf fileList(int rows, int other, bool about) {  // every OTHERth row has a note of its own
+  constexpr int kWidth = 1000, kRow = 41;
   const char* const names[] = {"assets", "build", "config", "docs", "examples", "include", "scripts", "source", "tests", "tools"};
   const char* const notes[] = {"Update the build", "Fix a typo", "Add more tests", "First version", "Move the files", "Clean up"};
-  for (const int other : {2, 3})  // every second or third row has a note of its own
+  Buf page{kWidth, kRow * rows, std::vector<uint8_t>(size_t(kWidth) * kRow * rows * 4, 255)};
+  for (int n = 0; n < rows; ++n) {
+    const int y = n * kRow;
+    fillBox(page, 80, y + kRow - 1, 640, y + kRow, 0xD8DCE0);
+    fillBox(page, 92, y + 12, 108, y + 27, 0x54A0E0);
+    drawLetters(page, 120, y + 13, std::string(names[n * 7 % 10]) + std::to_string(n), 0x1C1F24, 9, 14);
+    drawLetters(page, 300, y + 13, n % other ? notes[3] : notes[n * 5 % 6], 0x606870, 9, 14);
+    drawLetters(page, 540, y + 13, "last week", 0x606870, 9, 14);
+  }
+  for (int n = 0; about && n < 12; ++n) drawLetters(page, 690, 20 + n * 31, notes[n * 5 % 6], 0x1C1F24, 11, 14);
+  return page;
+}
+
+void testListRowWithinStep() {
+  constexpr int kHeight = 720, kRow = 41, kStep = 240;
+  for (const int other : {2, 3})
     for (const bool about : {false, true}) {
-      Buf page{kWidth, kRow * kRows, std::vector<uint8_t>(size_t(kWidth) * kRow * kRows * 4, 255)};
-      for (int n = 0; n < kRows; ++n) {
-        const int y = n * kRow;
-        fillBox(page, 80, y + kRow - 1, 640, y + kRow, 0xD8DCE0);
-        fillBox(page, 92, y + 12, 108, y + 27, 0x54A0E0);
-        drawLetters(page, 120, y + 13, std::string(names[n * 7 % 10]) + std::to_string(n), 0x1C1F24, 9, 14);
-        drawLetters(page, 300, y + 13, n % other ? notes[3] : notes[n * 5 % 6], 0x606870, 9, 14);
-        drawLetters(page, 540, y + 13, "last week", 0x606870, 9, 14);
-      }
-      for (int n = 0; about && n < 12; ++n) drawLetters(page, 690, 20 + n * 31, notes[n * 5 % 6], 0x1C1F24, 11, 14);
-      for (const int jump : {kRow, 2 * kRow, 3 * kRow})
-        for (int start = 0; start < 400; start += 57) {
-          MemoryCanvas canvas(kWidth);
-          ScrollTracker tracker(canvas);
-          int at = start, left = kStep;
-          long long time = 1000;
-          const auto feed = [&](int by, int offset, int uncertainty) {
-            at += by;
-            time += 30;
-            TrackerHint hint{true, offset, uncertainty};
-            hint.driven = true;
-            hint.stepLeft = left;
-            Buf frame = cropFrame(page, at, kHeight);
-            fillBox(frame, 990, 20 + at * 680 / page.h, 996, 320 + at * 680 / page.h, 0x606060);  // the browser's scrollbar
-            const TrackResult r = tracker.addFrame(frame.view(), hint, time);
-            if (r.status == TrackStatus::Placed) left -= r.offset;
-          };
-          feed(0, 0, 4);
-          feed(100, 100, 30);
-          feed(140, 140, 30);
-          feed(0, 0, 4);
-          left = kStep;
-          feed(jump, 141, 53);
-          feed(kStep - jump - 14, 36, 16);
-          feed(14, 18, 10);
-          for (int i = 0; i < 3; ++i) feed(0, 0, 4);
-          const auto totals = tracker.finish();
-          check("no row of a list of files is missing", totals.bottom - totals.top == at - start + kHeight);
-        }
+      const Buf page = fileList(60, other, about);
+      // WAIT: the time from the page's rest to the first frame that shows it moved.
+      for (const int wait : {30, 600})
+        for (const int jump : {kRow, 2 * kRow, 3 * kRow})
+          for (int start = 0; start < 400; start += 57) {
+            MemoryCanvas canvas(page.w);
+            ScrollTracker tracker(canvas);
+            int at = start, left = kStep;
+            long long time = 1000;
+            const auto feed = [&](int by, int offset, int uncertainty, int ms = 30) {
+              at += by;
+              time += ms;
+              TrackerHint hint{true, offset, uncertainty};
+              hint.driven = true;
+              hint.stepLeft = left;
+              Buf frame = cropFrame(page, at, kHeight);
+              fillBox(frame, 990, 20 + at * 400 / page.h, 996, 320 + at * 400 / page.h, 0x606060);  // the browser's scrollbar
+              const TrackResult r = tracker.addFrame(frame.view(), hint, time);
+              if (r.status == TrackStatus::Placed) left -= r.offset;
+              return r;
+            };
+            feed(0, 0, 4);
+            feed(100, 100, 30);
+            feed(140, 140, 30);
+            feed(0, 0, 4);
+            // Step after step: nothing of the list may be taken for a picture that changes in place.
+            for (int step = 0; step < 4; ++step) {
+              left = kStep;
+              feed(jump, 141, 53, wait);
+              feed(kStep - jump - 14, 36, 16);
+              feed(14, 18, 10);
+              for (int i = 0; i < 3; ++i) feed(0, 0, 4);
+            }
+            const auto totals = tracker.finish();
+            std::vector<uint8_t> image = canvas.image(totals.top, totals.bottom);
+            for (size_t i = 0; i < image.size(); i += 4)
+              if (i / 4 % page.w >= 980) std::fill_n(&image[i], 4, 255);  // without the scrollbar
+            check("no row of a list of files is missing",
+                  totals.bottom - totals.top == at - start + kHeight && samePage(image, cropFrame(page, start, at - start + kHeight)));
+          }
     }
+
+  // A list that scrolls by itself between two lines of the page: on its way at
+  // first, still once the step would have taken the page further.
+  const Buf list = fileList(60, 3, false);
+  const auto boxed = [&](int by) {
+    Buf frame = cropFrame(list, by, kHeight);
+    for (int n = 0; n < 17; ++n) drawLetters(frame, 690, 20 + n * 41, "Line " + std::to_string(n * 37 % 90), 0x1C1F24, 11, 14);
+    return frame;
+  };
+  MemoryCanvas canvas(list.w);
+  ScrollTracker tracker(canvas);
+  long long time = 1000;
+  tracker.addFrame(boxed(0).view(), {}, time);
+  TrackerHint hint{true, 141, 53};
+  hint.driven = true;
+  hint.stepLeft = kStep;
+  TrackResult last;
+  for (int i = 0; i < 15; ++i) last = tracker.addFrame(boxed(2 * kRow).view(), hint, time += 30);
+  check("a list that scrolls by itself is not the page", last.status == TrackStatus::NoMovement && last.position == 0);
+  check("and the page is still in the end", !last.passing && !last.hintsKept);
+}
+
+// #4592: a slow desktop shows the list two rows further on for longer than the
+// page takes to count as still. The step isn't over then.
+void testListStepInParts() {
+  using namespace putgd::record;
+  struct Sim : RunFrames, RunClock, RunInjector, SessionCanvas {
+    Buf page = fileList(80, 3, false), shown;
+    MemoryCanvas canvas{1000};
+    int64_t time = 0, sentAt = -1000;
+    int from = 0, target = 0;
+    std::atomic<bool> stop{false};
+    int offset() const {
+      const int64_t since = time - sentAt;
+      const int part = since < 40 ? 0 : since < 190 ? 60 : since < 400 ? 142 : 100000;
+      return std::min(target, from + part);
+    }
+    int64_t nowMs() override { return time; }
+    void sleepMs(int ms) override { time += ms; }
+    bool movePointer(int, int) override { return true; }
+    bool scroll(int notches) override {
+      from = offset();
+      target = std::clamp(target + notches * 120, 0, page.h - 720);
+      sentAt = time;
+      return true;
+    }
+    std::optional<RunFrame> nextFrame(int ms) override {
+      time += std::min(ms, 16);
+      return freshFrame(0);
+    }
+    std::optional<RunFrame> freshFrame(int) override {
+      shown = cropFrame(page, offset(), 720);
+      return RunFrame{shown.view(), time};
+    }
+    void clear() override { canvas = MemoryCanvas(1000); }
+    long long top() const override { return canvas.top(); }
+    long long bottom() const override { return canvas.bottom(); }
+    bool readRow(long long y, uint8_t* p) const override { return canvas.readRow(y, p); }
+    void writeSpan(long long y, int a, int b, const uint8_t* p) override { canvas.writeSpan(y, a, b, p); }
+  } sim;
+  SessionOptions opts;
+  opts.autoScroll = true;
+  std::atomic<bool> discard{false};
+  ScrollSession session(sim, sim, sim, sim, opts);
+  session.run(sim.stop, discard);
+  check("the whole list is kept in order", session.tracker().height() == sim.page.h &&
+                                               samePage(sim.canvas.image(sim.canvas.top(), sim.canvas.bottom()), sim.page));
 }
 
 // #4465: the hints of auto-scroll say how far its own wheel step can still take
@@ -11666,6 +11749,7 @@ void testSnapping() {
   testShortLastNotch();
   testTableRowAfterSamePicture();
   testListRowWithinStep();
+  testListStepInParts();
   testStepLeft();
   testPaneMargins();
   testPanelOverlap();
