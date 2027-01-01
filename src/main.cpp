@@ -45,6 +45,9 @@
 #include "app/PackageUpdate.h"
 #include "app/UploadClient.h"
 #include "app/RecordingHelperBackend.h"
+#ifdef PUTGD_RECORDING_INHIBIT
+#include "platform/DbusRecordingInhibit.h"
+#endif
 #include "app/ScrollHelperBackend.h"
 #include "app/SetupService.h"
 #include "app/EncryptCheck.h"
@@ -650,6 +653,9 @@ int main(int argc,char* argv[]) {
   QObject::connect(&appearance,&putgd::Appearance::changed,&appearance,follow);
  }
  operations.setRecordingBackend(std::move(recordingBackend));
+#ifdef PUTGD_RECORDING_INHIBIT
+ operations.recording().setInhibit(new putgd::DbusRecordingInhibit(QCoreApplication::instance()));
+#endif
  if(QFileInfo(QCoreApplication::applicationDirPath()+"/putgd-record").isExecutable()){
   auto scrollBackend=std::make_unique<putgd::ScrollHelperBackend>();
   auto* scrollHelper=scrollBackend.get();

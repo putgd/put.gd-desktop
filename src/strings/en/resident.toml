@@ -3716,6 +3716,10 @@ text = "saveCopy needs an absolute path ending in .%{extension}"
 params = {extension = "code"}
 context = "recording.saveCopy refusal for agents: extension is the recording format's (mp4, webm). saveCopy is the command as typed."
 
+[resident.recording_service.stay_awake_reason]
+text = "Recording the screen"
+context = "Reason shown by the desktop's power manager while put.gd keeps the screen awake during a recording."
+
 [resident.operation_service.encrypt_unavailable_refusal]
 text = "%{reason} Or upload it without encryption."
 params = {reason = "string"}
