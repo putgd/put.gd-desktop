@@ -60,7 +60,7 @@ class Shards(unittest.TestCase):
             (build / 'seconds.json').write_text('{}')
             args = ['--build', tmp, '--shard', '1/1', '--seconds', str(build / 'seconds.json'), '--output', tmp]
             targets = {name: 'CXX_EXECUTABLE_LINKER' for name in ('putgd', 'putgd-ui', 'test_new', 'test_other')}
-            ctest = ['--preset', 'clang-asan', '-LE', '^asan-scroll-[1-5]$']
+            ctest = ['--preset', 'clang-asan', '-LE', '^asan-scroll-1$']
             with patch.object(ctest_shard, 'build_targets', return_value=targets), \
                     patch.object(ctest_shard.subprocess, 'check_output', return_value='{"tests":[{"name":"new_contract"}]}') as listing:
                 for flags, expected in [([], ['putgd', 'putgd-ui', 'test_new']), (['--only-test-programs'], ['test_new'])]:

@@ -345,7 +345,7 @@ def scroll_test_inputs(root=ROOT):
 
 
 class ScrollSelection(unittest.TestCase):
-    """The five sanitized scroll jobs may skip a pull request only when their test can't notice it (#4249)."""
+    """The sanitized scroll job may skip a pull request only when its test can't notice it (#4249)."""
     def scroll(self, *paths):
         result = changes.select_pr(['src/app/OperationService.cpp', *paths], 'nightly')
         self.assertTrue(result['sanitizers'])

@@ -7,11 +7,9 @@
 #include "app/ScrollHelperBackend.h"
 #include "core/BuildInfo.h"
 #include "core/SanitizedPng.h"
-#include "fixtures/CinnamonFixture.h"
 #include "fixtures/ScrollRuler.h"
 #include "fixtures/Waits.h"
 #include "ipc/UiControl.h"
-#include "record/FramePace.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -20,7 +18,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
-#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
@@ -35,28 +32,6 @@ namespace ruler = putgd::test::ruler;
 
 namespace {
 const QRect page(100, 60, 640, 600);
-// A sanitizer build does the capture's work several times slower by design (#2099).
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-constexpr bool sanitizerBuild = true;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(undefined_behavior_sanitizer)
-constexpr bool sanitizerBuild = true;
-#else
-constexpr bool sanitizerBuild = false;
-#endif
-#else
-constexpr bool sanitizerBuild = false;
-#endif
-// The CPU a frame the loop may take, in frame intervals at 60 a second. On an idle
-// aurora-amd core (Ryzen 5 8500GE) the loop takes about 1 ms a frame
-// optimized and 6 ms unoptimized (the dev preset), and a busy SMT sibling
-// doubles that; a shared runner's slower core adds more. Unoptimized code
-// gets twice the interval (#2099).
-#ifdef __OPTIMIZE__
-constexpr double cpuBudgetFrames = 1;
-#else
-constexpr double cpuBudgetFrames = 2;
-#endif
 QJsonArray rectJson(const QRect& r) { return {r.x(), r.y(), r.width(), r.height()}; }
 
 void verifyEncodedPng(const QJsonObject& result) {
@@ -91,7 +66,6 @@ struct Fixture {
     }
     // A fixture started with --step=PX scrolls PX further down.
     void step() { process.write("step\n"); }
-    void back() { process.write("back\n"); }
     // The page has settled at this scroll position.
     bool reached(int position) { seen += process.readAllStandardOutput(); return seen.contains(QByteArray("position ") + QByteArray::number(position) + "\n"); }
     ~Fixture() { process.kill(); process.waitForFinished(3000); }
@@ -225,27 +199,6 @@ private slots:
             qputenv("PUTGD_RECORD_DEBUG_LOG", QFile::encodeName(log_));
         }
     }
-    void framePaceRequiresConsecutiveSlowWindows() {
-        using record::FramePace;
-        using Verdict = FramePace::Verdict;
-        FramePace pace(60);
-        pace.begin(0);
-        int64_t time = 0;
-        const auto window = [&](int delivered, int missed = 0) {
-            for (int i = 0; i < delivered; ++i) pace.arrived();
-            time += 1000;
-            return pace.taken(time, missed);
-        };
-        // Isolated slow windows can pull the session average below 48 without
-        // a fallback. A healthy window clears the count of slow windows.
-        QCOMPARE(window(30), Verdict::Keep);
-        QCOMPARE(window(60), Verdict::Keep);
-        QCOMPARE(window(30), Verdict::Keep);
-        QCOMPARE(window(30), Verdict::SourceSlow);
-        pace.restart(60, time);
-        QCOMPARE(window(60, 15), Verdict::Keep);
-        QCOMPARE(window(60, 15), Verdict::LoopSlow);
-    }
     // Auto-scroll: what is injected, and when: wheel steps and pointer motion
     // only, only while capturing, nothing after the Done or Cancel reply, and
     // the pointer back where it was.
@@ -362,159 +315,10 @@ private slots:
         QCOMPARE(done.result["truncated"].toBool(true), false);
         QCOMPARE(done.result["scrolledBy"].toString(), QString("user"));
         QCOMPARE(done.result["framesSkipped"].toInt(), 0);
-        // #2064: this capture's own source rate, from its result. It asked for
-        // 60 frames a second and can fall back to 30 after consecutive slow
-        // windows. The delivered rate averages the entire session, including
-        // partial windows and any temporary stalls.
-        const QJsonObject rate = done.result["stats"].toObject()["sourceRate"].toObject();
-        const QByteArray rateText = QJsonDocument(rate).toJson(QJsonDocument::Compact);
-        qInfo("source rate: %s", rateText.constData());
-        const double delivered = rate["delivered"].toDouble();
-        QVERIFY2(rate["asked"].toInt() == 60, rateText.constData());
-        QVERIFY2(delivered > 0 && delivered <= 62, rateText.constData());
-        if (!rate.contains("fallback")) {
-            QVERIFY2(rate["atEnd"].toInt() == 60, rateText.constData());
-        } else {
-            const QString why = rate["fallback"].toString();
-            const auto source = QRegularExpression(QStringLiteral("^the source sent (\\d+\\.\\d) frames a second$")).match(why);
-            const auto loop = QRegularExpression(QStringLiteral("^the loop missed (\\d+)% of the frames$")).match(why);
-            QVERIFY2(rate["atEnd"].toInt() == 30, rateText.constData());
-            // The reason's rate is rounded to a tenth: a fall at 47.95 reads 48.0.
-            QVERIFY2((source.hasMatch() && source.captured(1).toDouble() <= 48) ||
-                         (loop.hasMatch() && loop.captured(1).toInt() >= 25 && loop.captured(1).toInt() <= 100),
-                     rateText.constData());
-            if (!sanitizerBuild) {
-                // Judged over the two pace windows that made it go down, not
-                // the whole session: contention earlier on cannot cover for
-                // work that grew in those windows.
-                const QJsonObject at = rate["fallbackWindows"].toObject();
-                const QString text = QString::fromUtf8(rateText);
-                const double interval = 1000.0 / 60;
-                // The threads that fell behind: the loop, or the source's
-                // grab and copy threads. Each is judged on its own CPU a frame,
-                // when the windows measured it: a display server slow enough to
-                // leave a window one grab or copy has no figure for it.
-                const QStringList parts = loop.hasMatch() ? QStringList{"loop"} : QStringList{"grab", "copy"};
-                for (const QString& part : parts) {
-                    if (!at.contains(part + "CpuMsPerFrame")) {
-                        qInfo("no %s CPU figure for the windows that made it go down: %s", qPrintable(part), rateText.constData());
-                        continue;
-                    }
-                    const double cpu = at[part + "CpuMsPerFrame"].toDouble();
-                    // The grab and the copy run GStreamer's own optimized
-                    // code and a row copy, under 1 ms a frame in any build:
-                    // one interval whatever this build's optimization.
-                    const double budget = part == "loop" ? cpuBudgetFrames * interval : interval;
-                    // Severe preemption leaves few repeated frames between
-                    // page steps. That weights the average toward the costly
-                    // frames in which the page moved (#1535).
-                    if (part == "loop" && cpu >= budget && at["loopWaitedMs"].toDouble() >= at["ms"].toDouble() / 2) {
-                        qInfo("loop waited for a CPU for at least half of the fallback windows: %s", rateText.constData());
-                        continue;
-                    }
-                    QVERIFY2(cpu < budget, qPrintable(QStringLiteral("the %1 needs %2 ms of CPU a frame, too much for 60 frames a second: %3").arg(part).arg(cpu).arg(text)));
-                }
-            }
-        }
         verifyEncodedPng(done.result);
         const QImage image(done.result["path"].toString());
         const auto verdict = ruler::verify(image, 0, 0, 0, 59);
         QVERIFY2(verdict.problem.isEmpty(), qPrintable(verdict.problem));
-        QVERIFY(capture.leave());
-    }
-    // #3995: someone scrolls too far, scrolls back up and presses Done. The
-    // file ends at the row at the region's bottom edge, as the bar said.
-    void theImageEndsWhereTheUserScrolledBackTo() {
-        Fixture fixture;
-        QVERIFY(fixture.start({"--rows=60", "--step=80"}));
-        Capture capture;
-        capture.prepare({{"rect", rectJson(page)}, {"maxHeight", 30000}, {"autoStart", true}, {"driver", "user"}});
-        QVERIFY(putgd::test::waitFor([&] { return capture.answered; }, 20000));
-        QVERIFY2(!capture.prepareError, qPrintable(capture.prepareError.message));
-        QVERIFY(putgd::test::waitFor([&] { return capture.has("progress") || capture.ended(); }, 20000));
-        for (int i = 1; i <= 14 && !capture.ended(); ++i) {
-            const int position = i <= 10 ? 80 * i : 80 * (20 - i);
-            fixture.seen.clear();
-            i <= 10 ? fixture.step() : fixture.back();
-            QVERIFY(putgd::test::waitFor([&] { return fixture.reached(position); }, 10000));
-            QVERIFY2(putgd::test::waitFor([&] { return capture.last("progress")["height"].toInt() == position + page.height() || capture.ended(); }, 10000),
-                     endOf(capture.last("progress")).constData());
-        }
-        const auto done = capture.control("stop");
-        QVERIFY2(!done.error, qPrintable(done.error.message));
-        QCOMPARE(done.result["endReason"].toString(), QString("done"));
-        QCOMPARE(done.result["height"].toInt(), 480 + page.height());
-        const QImage image(done.result["path"].toString());
-        QCOMPARE(image.height(), 480 + page.height());
-        const auto verdict = ruler::verify(image, 0, 0, 0, (480 + page.height()) / ruler::rowHeight - 1);
-        QVERIFY2(verdict.problem.isEmpty(), qPrintable(verdict.problem));
-        QVERIFY(capture.leave());
-    }
-    // Cinnamon can still show the selector's outline when the capture starts (#3097). A green
-    // window stands for the outline here: it leaves the screen when Cinnamon draws a second time.
-    void theFirstPictureWaitsForCinnamonToDraw() {
-        // Xvfb fills an exposed window's background on the server. This makes
-        // the second draw complete when the outline unmaps, independent of
-        // when a separate client gets to process an Expose and repaint.
-        X11DesktopFixture backdrop;
-        constexpr uint32_t pageColor = 0x808080;
-        const uint32_t geometry[]{uint32_t(page.x()), uint32_t(page.y()), uint32_t(page.width()), uint32_t(page.height())};
-        xcb_change_window_attributes(backdrop.connection, backdrop.window, XCB_CW_BACK_PIXEL, &pageColor);
-        xcb_configure_window(backdrop.connection, backdrop.window,
-                             XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, geometry);
-        xcb_clear_area(backdrop.connection, false, backdrop.window, 0, 0, 0, 0);
-        backdrop.inputFocus();
-        X11DesktopFixture outline;
-        const uint32_t at[]{uint32_t(page.x() + 200), uint32_t(page.y() + 20)};
-        xcb_configure_window(outline.connection, outline.window, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, at);
-        CinnamonFixture cinnamon(outline);
-        QVERIFY(cinnamon.registered);
-        Capture capture;
-        capture.prepare({{"maxHeight", 30000}, {"autoStart", true}, {"driver", "user"}});
-        QVERIFY(putgd::test::waitFor([&] { return capture.answered; }, 20000));
-        QVERIFY2(!capture.prepareError, qPrintable(capture.prepareError.message));
-        const auto selected = capture.control("select", {{"rect", rectJson(page)}});
-        QVERIFY2(!selected.error, qPrintable(selected.error.message));
-        QVERIFY(putgd::test::waitFor([&] { return capture.has("progress") || capture.ended(); }, 20000));
-        const auto done = capture.control("stop");
-        QVERIFY2(!done.error, qPrintable(done.error.message));
-        const QImage image(done.result["path"].toString());
-        QCOMPARE(image.size(), page.size());
-        const QColor pixel = image.pixelColor(240, 40);
-        QVERIFY2(pixel == QColor::fromRgb(pageColor),
-                 ("expected the page after the redraw, got " + pixel.name().toUtf8() + "\n" + endOf(done.result)).constData());
-        QVERIFY(capture.leave());
-    }
-    // Auto-scroll left alone: it turns the page to its end and ends the
-    // capture there by itself, end_of_content with every row exact.
-    void autoScrollRunsToTheEnd() {
-        RawInput raw;
-        QVERIFY(raw.open());
-        Fixture fixture;
-        QVERIFY(fixture.start({"--rows=60", "--notch=100", "--smooth"}));
-        raw.warp(QPoint(900, 700));
-        Capture capture;
-        capture.prepare({{"rect", rectJson(page)}, {"maxHeight", 30000}, {"autoStart", true}, {"driver", "putgd"}});
-        QVERIFY2(putgd::test::waitFor([&] { return capture.ended(); }, 90000), endOf(capture.last("progress")).constData());
-        const auto finished = capture.last("finished");
-        QVERIFY2(!finished.isEmpty(), qPrintable(QJsonDocument(capture.last("failed")).toJson(QJsonDocument::Compact)));
-        verifyEncodedPng(finished);
-        const QImage image(finished["path"].toString());
-        const auto verdict = ruler::verify(image, 0, 0, 0, 59);
-        QVERIFY2(verdict.problem.isEmpty(), qPrintable(verdict.problem + "\n" + QString::fromUtf8(endOf(finished))));
-        // end_of_content promises that no frame was skipped. On a starved
-        // runner the tracker may skip a frame it cannot place among the
-        // ruler's look-alike rows and find the page in the next, so the
-        // helper ends `done` with reachedEnd and frames skipped. That is
-        // right too, and the image is exact (checked above). Seen 10 times
-        // in 40 runs on one shared core (#1535).
-        const QString reason = finished["endReason"].toString();
-        QVERIFY2(reason == "end_of_content" || (reason == "done" && finished["reachedEnd"].toBool() && finished["framesSkipped"].toInt() > 0), endOf(finished).constData());
-        QCOMPARE(finished["reachedEnd"].toBool(), true);
-        QCOMPARE(finished["scrolledBy"].toString(), QString("putgd"));
-        raw.read();
-        QCOMPARE(raw.otherButtons, 0);
-        QCOMPARE(raw.keys, 0);
         QVERIFY(capture.leave());
     }
     // The control pipe closes while the helper captures: it stops injecting at

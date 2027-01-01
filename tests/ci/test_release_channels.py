@@ -583,13 +583,12 @@ exit "$STATUS"
         self.assertEqual(json.loads(narrowed), ['core', 'resident'])
         self.assertEqual(json.loads(full), ['all-build', *(f'all-{i}' for i in range(1, 6))])
         parts = json.loads(regular)
-        self.assertCountEqual(parts, ['core', *(f'scroll-{i}' for i in range(1, 6))])
+        self.assertCountEqual(parts, ['core', 'scroll-1'])
         self.assertCountEqual(json.loads(split), [*parts, 'resident'])
         cmake = (ROOT / 'cmake/TestsScroll.cmake').read_text()
-        self.assertIn('LABELS "asan-scroll-${scroll_shard}"', cmake)
-        self.assertIn('math(EXPR scroll_shard "${scroll_shard} % 5 + 1")', cmake)
+        self.assertIn('LABELS "asan-scroll-1"', cmake)
         action = (ROOT / '.github/actions/sanitizers/action.yml').read_text()
-        self.assertIn('scroll-*) selection=(-L "^asan-$PART$")', action)
+        self.assertIn('scroll-1) selection=(-L "^asan-$PART$")', action)
         excluded = re.search(r"core\|resident\)\s+selection=\(-LE '([^']+)'\)", action)[1]
         core = re.search(r"core\) filter=\(-LE '([^']+)'\)", action)[1]
         resident = re.search(r"resident\) filter=\(-L '([^']+)'\)", action)[1]

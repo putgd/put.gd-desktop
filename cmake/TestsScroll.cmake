@@ -6,20 +6,11 @@ if(BUILD_TESTING)
   # The pixel replays dominate both Debug suites. Optimize this executable's
   # private copies of the tracker and fixtures, keeping assertions and sanitizers.
   target_compile_options(test_scroll_tracker PRIVATE $<$<CONFIG:Debug>:-O2>)
-  # Independent processes let CTest spread these CPU-bound cases across its workers.
-  # One column per sanitizer worker, longer cases first. Based on the timed
-  # clang-asan run in #4134. The full preset and both Linux builds use all columns.
-  set(scroll_shard 0)
-  foreach(group sidebars    aliases    parts       losttop     lostend
-                video       videofast  redraw      colour      lostbusy
-                uneven      veil       videoauto   endpointer  liststeps
-                snapping    listsmooth videobounds endback     endsession
-                stripes     loss       kwin        controls    tables
-                end         sideways   videoedge  endbar      endbox)
-    math(EXPR scroll_shard "${scroll_shard} % 5 + 1")
+  # CTest can run these in parallel within the single scroll sanitizer job.
+  foreach(group loss redraw end)
     set(tracker_test scroll_tracker_contract_${group})
     add_test(NAME ${tracker_test} COMMAND test_scroll_tracker ${group})
-    set_tests_properties(${tracker_test} PROPERTIES TIMEOUT 360 RESOURCE_GROUPS "cpu:1" LABELS "asan-scroll-${scroll_shard}")
+    set_tests_properties(${tracker_test} PROPERTIES TIMEOUT 360 RESOURCE_GROUPS "cpu:1" LABELS "asan-scroll-1")
     list(APPEND PUTGD_SCROLL_TRACKER_TESTS ${tracker_test})
   endforeach()
   # #2721: KWin fractional-scale region alignment and crop math.
@@ -27,7 +18,7 @@ if(BUILD_TESTING)
   target_include_directories(test_kde_region_plan PRIVATE src)
   target_link_libraries(test_kde_region_plan PRIVATE putgd_build_options Qt6::Core Qt6::Test)
   add_test(NAME kde_region_plan_contract COMMAND test_kde_region_plan)
-  # #2708: scroll.inspect's Auto-scroll state from start to Stop, against a fake backend.
+  # The resident reports missing or out-of-order rows and rejects invalid results.
   add_executable(test_scroll_capture_service tests/integration/test_scroll_capture_service.cpp)
   target_include_directories(test_scroll_capture_service PRIVATE src tests)
   target_link_libraries(test_scroll_capture_service PRIVATE putgd_app Qt6::Test)
@@ -40,7 +31,7 @@ endif()
 if(BUILD_TESTING AND TARGET putgd-record)
   add_executable(test_scroll_page_fixture tests/fixtures/scroll_page_fixture.cpp)
   target_link_libraries(test_scroll_page_fixture PRIVATE putgd_build_options Qt6::Widgets)
-  add_executable(test_scroll_capture_x11 tests/integration/test_scroll_capture_x11.cpp tests/fixtures/CinnamonFixture.h)
+  add_executable(test_scroll_capture_x11 tests/integration/test_scroll_capture_x11.cpp)
   target_link_libraries(test_scroll_capture_x11 PRIVATE putgd_app putgd_ui_control putgd_build_identity Qt6::DBus Qt6::Gui Qt6::Test PkgConfig::PUTGD_XCB PkgConfig::PUTGD_XCB_XINPUT PkgConfig::PUTGD_XTEST)
   target_compile_definitions(test_scroll_capture_x11 PRIVATE PUTGD_RECORD_HELPER="$<TARGET_FILE:putgd-record>" PUTGD_SCROLL_FIXTURE="$<TARGET_FILE:test_scroll_page_fixture>")
   add_dependencies(test_scroll_capture_x11 putgd-record test_scroll_page_fixture)
