@@ -114,7 +114,7 @@ date is the day it was published.
 - **Save to keychain** keeps what you typed until the login is stored. ([#4338](https://github.com/putgd/put.gd-desktop/pull/4338)) ([#4367](https://github.com/putgd/put.gd-desktop/pull/4367)) ([#4371](https://github.com/putgd/put.gd-desktop/pull/4371))
 - Selecting **Test upload and link** while its tooltip shows no longer crashes the window. ([#4334](https://github.com/putgd/put.gd-desktop/pull/4334))
 - Uploads and albums you start right after put.gd opens wait for your saved logins instead of failing. ([#4442](https://github.com/putgd/put.gd-desktop/pull/4442)) ([#4450](https://github.com/putgd/put.gd-desktop/pull/4450))
-<!-- SLOT #4681 (unfinished destination). When merged, add: - An unfinished destination no longer blocks captures and uploads that don't use it, though screen captures still stop if you typed a login or encryption passphrase and haven't saved it. If something does block an action, put.gd names it and has a button that opens the right page. ([#4681](https://github.com/putgd/put.gd-desktop/pull/4681)) -->
+- An unfinished destination no longer blocks captures and uploads that don't use it, though screen captures still stop if you typed a login or encryption passphrase and haven't saved it. If something does block an action, put.gd names it and has a button that opens the right page. ([#4681](https://github.com/putgd/put.gd-desktop/pull/4681))
 
 **Files, History and windows**
 
