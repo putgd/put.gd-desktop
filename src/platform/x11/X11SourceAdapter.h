@@ -64,7 +64,7 @@ private:
  void captureSelected(const X11Target&,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>,quint64);
  void readSelected(const X11Target&,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>,quint64,ClearScreen,QElapsedTimer sinceSelector={});
  void compose(QList<CaptureFrame>,QRectF,const ResourceLimits&,std::function<void(PayloadResult)>);
- // Reads every monitor of the target now: Cinnamon's scene, else the root.
+ // Reads every monitor of the target from the root, after Cinnamon has drawn twice.
  void captureLayout(const X11Target&,const ResourceLimits&,quint64 generation,std::function<void(QList<CaptureFrame>,Error)>);
  void readLayout(const X11Target&,const ResourceLimits&,quint64 generation,std::function<void(QList<CaptureFrame>,Error)>);
  void openSelector(const X11Target&,const ResourceLimits&,quint64 generation,QList<CaptureFrame>,std::function<void(RegionSelectionResult)>);

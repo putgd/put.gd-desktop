@@ -189,15 +189,17 @@ void X11SourceAdapter::captureLayout(const X11Target& target,const ResourceLimit
  });
 }
 void X11SourceAdapter::readLayout(const X11Target& target,const ResourceLimits& limits,quint64 generation,std::function<void(QList<CaptureFrame>,Error)> cb){
- if(!capture_.cinnamonCompositor()){Error error;auto frames=capture_.frames(target,error);cb(std::move(frames),error);return;}
- auto* request=new CinnamonRegionCapture(target.layout,limits,this);regionCaptures_.insert(request);
- connect(request,&CinnamonRegionCapture::acquired,this,[this,request,target,generation,cb=std::move(cb)](QList<CaptureFrame> frames,Error error)mutable{
-  regionCaptures_.remove(request);
-  if(generation!=generation_){cb({},{"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}});return;}
-  if(!error)capture_.unchanged(target,error);
+ const bool cinnamon=capture_.cinnamonCompositor();
+ if(cinnamon)QGuiApplication::sync();
+ // The root shows what the compositor last drew. On Cinnamon, wait for two
+ // 1x1 drawings so a closed menu, window or outline is off the screen before
+ // reading the root directly (#2081, #3076), instead of asking Cinnamon to
+ // write a full-screen PNG for every monitor.
+ afterCinnamonDraws(cinnamon?2:0,QDeadlineTimer(1000),target,limits,generation,[this,target,generation,cb=std::move(cb)](Error error)mutable{
+  if(!error&&generation!=generation_)error={"cancelled",putgd::strings::platform::failure::capture_cancelled(),{}};
+  QList<CaptureFrame> frames;if(!error)frames=capture_.frames(target,error);
   cb(error?QList<CaptureFrame>{}:std::move(frames),error);
  });
- request->start();
 }
 void X11SourceAdapter::openSelector(const X11Target& target,const ResourceLimits& limits,quint64 generation,QList<CaptureFrame> frozen,std::function<void(RegionSelectionResult)> cb){
  if(overlay_){cb({{},0,{"busy_selecting",putgd::strings::platform::failure::selection_active(),{}}});return;}
