@@ -10764,6 +10764,7 @@ struct UnevenText {
   int prefix = 0;            // repeated timestamp/log prefix width beyond the first digit
   bool whole = false;        // a line that doesn't fit whole at the bottom isn't drawn
   std::function<int(int)> mark;  // how many rows from the bottom the mark takes, by the first line
+  bool dense = false;        // no empty lines
   int lines = 400;
   // The text from its first line on, with line `first` at the top of `rows` rows.
   Buf at(int first, int rows) const {
@@ -10771,7 +10772,7 @@ struct UnevenText {
     for (int i = first; i < lines; ++i) {
       const int y = int(std::lround((i - first) * pitch));
       if (y >= rows || (whole && (i - first + 1) * pitch > rows - footer)) break;
-      if (i % 7 == 5) continue;  // an empty line
+      if (i % 7 == 5 && !dense) continue;  // an empty line
       const uint32_t seed = uint32_t(i + 1) * 2654435761u;
       const int charStart = side + markW + 1;
       const int bodyStart = charStart + std::max(9, prefix);
@@ -11443,13 +11444,21 @@ void testUnevenLines() {
   terminal30.markW = 8;
   terminal30.w = 1400;
   terminal30.h = 820;
-  terminal30.mark = [](int first) { return first >= 4 + 7 * 9 && first <= 4 + 11 * 9 ? 810 : 270; };
   std::vector<int> pages{0};
   for (int k = 0; k < 25; ++k) pages.push_back(4 + 9 * k);
-  for (const int prefix : {9, 64}) {
-    terminal30.prefix = prefix;
-    checkUnevenText(("lines of 30 rows beside a mark as high as the window, a prefix of " + std::to_string(prefix) + " pixels").c_str(), terminal30, pages);
-  }
+  // The window's bars may stand still above the text and below it, too.
+  for (const auto& [header, footer] : {std::pair{0, 0}, std::pair{48, 0}, std::pair{48, 24}})
+    for (const bool dense : {false, true})
+      for (const int prefix : {9, 64}) {
+        terminal30.h = 820 + header + footer;
+        terminal30.header = header;
+        terminal30.footer = footer;
+        terminal30.mark = [footer = footer](int first) { return footer + (first >= 4 + 7 * 9 && first <= 4 + 11 * 9 ? 810 : 270); };
+        terminal30.dense = dense;
+        terminal30.prefix = prefix;
+        checkUnevenText(("lines of 30 rows beside a mark as high as the window, a prefix of " + std::to_string(prefix) + " pixels" +
+                         (dense ? ", no empty lines" : "") + (footer ? ", between two bars" : header ? ", under a bar" : "")).c_str(), terminal30, pages);
+      }
   checkUnevenText("lines of 22.5 rows above a panel with more lines than the page", panel, steps(3, 60));
   checkUnevenText("lines of 22.5 rows under put.gd's bar", bar, steps(3, 60));
   checkUnevenText("lines of 18.75 rows", quarter, steps(3, 60));

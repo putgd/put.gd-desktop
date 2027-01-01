@@ -166,7 +166,8 @@ void ScrollTracker::finishPinMask(const Signature& cur, const Signature& ref, in
           const size_t i = size_t(r) * C + c;
           if (beyond[size_t(r)] || ghost_[i] || excl_[i] || weakHold_[i]) return false;
           if (!barred)
-            return blocked_[i] && !pinned_[i] && !stillNow_[i] && !stay[i] && !wandering_[i] && besideStill(r, c);
+            return blocked_[i] && !weak[i] && !pinned_[i] && !stillNow_[i] && !stay[i] && !evidence.stayFlat[i] && !wandering_[i] &&
+                   besideStill(r, c);
           return blocked_[i] || weak[i] || pinned_[i];
         };
         int first = 0;
@@ -198,9 +199,12 @@ void ScrollTracker::finishPinMask(const Signature& cur, const Signature& ref, in
           for (int y = std::max(0, -d); y < std::min(H, H - d); ++y) {
             if (!onPage(y) || !onPage(y + d) || !cur.cellTexRow(y)[c]) continue;
             if (excl_[size_t(y / R) * C + c] || exclRef_[size_t((y + d) / R) * C + c]) continue;
-            for (int k = c + 1; k < std::min(C, c + (barred ? 5 : 17)); ++k) {
+            // A space in a line is crossed, no wider gap: past that is another column.
+            for (int k = c + 1, blank = 0; k < std::min(C, c + (barred ? 5 : 17)) && blank < 5; ++k) {
+              blank = cur.cellTexRow(y)[k] ? 0 : blank + 1;
               if (excl_[size_t(y / R) * C + k] || exclRef_[size_t((y + d) / R) * C + k]) break;
-              if ((barred && !cur.cellTexRow(y)[k]) || cur.cellRow(y)[k] != ref.cellRow(y + d)[k]) break;
+              if (barred ? blank > 0 : pinned_[size_t(y / R) * C + k] || stillNow_[size_t(y / R) * C + k]) break;
+              if (cur.cellRow(y)[k] != ref.cellRow(y + d)[k]) break;
               if (!exclRef_[size_t(y / R) * C + k] && absDiff(cur.cellRow(y)[k], ref.cellRow(y)[k]) > tol) {
                 ++beside;
                 break;
