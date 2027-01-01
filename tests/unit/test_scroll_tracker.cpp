@@ -17,7 +17,9 @@
 #include <utility>
 #include <vector>
 
+#include <QDir>
 #include <QFile>
+#include <memory>
 #include <QFileInfo>
 
 #include "core/ScrollTracker.h"
@@ -14188,8 +14190,49 @@ constexpr Group groups[] = {
 };
 }  // namespace
 
+
+// private (#4644): plays back every recorded capture under fixtures/replay
+int replay() {
+  const QDir root(QFileInfo(QString::fromUtf8(__FILE__)).path() + "/../fixtures/replay");
+  for (const QString& name : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+    QFile list(root.filePath(name + "/frames"));
+    if (!list.open(QIODevice::ReadOnly)) continue;
+    std::unique_ptr<MemoryCanvas> canvas;
+    std::unique_ptr<ScrollTracker> tracker;
+    int placed = 0, skipped = 0, still = 0, n = 0, told = 0;
+    std::printf("== %s\n", qPrintable(name));
+    long long pos = 0;
+    for (const QByteArray& line : list.readAll().split('\n')) {
+      const QList<QByteArray> f = line.split(' ');
+      if (f.size() < 20) continue;
+      QFile file(root.filePath(name + QStringLiteral("/%1.qz").arg(f[0].toInt(), 4, 10, QLatin1Char('0'))));
+      if (!file.open(QIODevice::ReadOnly)) break;
+      const QByteArray px = qUncompress(file.readAll());
+      const int w = f[2].toInt(), h = f[3].toInt();
+      if (!tracker) { canvas = std::make_unique<MemoryCanvas>(w); tracker = std::make_unique<ScrollTracker>(*canvas); }
+      TrackerHint hint;
+      hint.known = f[5].toInt(); hint.offset = f[6].toInt(); hint.uncertainty = f[7].toInt(); hint.notchPixels = f[8].toInt(); hint.sentNotches = f[9].toInt();
+      hint.driven = f[10].toInt(); hint.openingVideo = f[11].toInt(); hint.videoRowsBefore = f[12].toInt(); hint.stepLeft = f[13].toInt(); hint.stepMoved = f[14].toLongLong(); hint.provesEnd = f[15].toInt();
+      trackerTrace.clear();
+      const TrackResult r = tracker->addFrame({reinterpret_cast<const uint8_t*>(px.constData()), w, h, std::ptrdiff_t(w) * 4}, hint, f[1].toLongLong());
+      placed += r.status == TrackStatus::Placed; skipped += r.status == TrackStatus::Skipped; still += r.status == TrackStatus::NoMovement; ++n;
+      pos = r.position;
+      if (r.status == TrackStatus::NoMovement && r.confidence >= 1) continue;
+      if (told++ < 30)
+        std::printf("%s t%s hint %s/%s+-%s left %s | then %s %s %s %s | now %s %s %d %lld conf %.3f%s\n", f[0].constData(), f[1].constData(), f[5].constData(), f[6].constData(), f[7].constData(), f[13].constData(),
+                    f[16].constData(), f[17].constData(), f[18].constData(), f[19].constData(), toString(r.status), toString(r.reason), r.offset, r.position, r.confidence, trackerTrace.substr(0, 1500).c_str());
+    }
+    if (!tracker) continue;
+    const TrackTotals t = tracker->finish();
+    std::printf("SUM %s: %d frames, %d placed, %d still, %d skipped, at %lld, image %lld..%lld mismatched %d\n", qPrintable(name), n, placed, still, skipped, pos, t.top, t.bottom, t.mismatched);
+  }
+  std::fflush(stdout);
+  return 1;
+}
+
 int main(int argc, char** argv) {
   // Running the executable directly still exercises the complete workload.
+  if (argc == 2 && !std::strcmp(argv[1], "tables")) return replay();
   bool ran = false;
   for (const auto& group : groups) {
     if (argc == 1 || (argc == 2 && std::strcmp(argv[1], group.name) == 0)) {

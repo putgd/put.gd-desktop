@@ -63,6 +63,7 @@
 #include <optional>
 #include <tuple>
 #include <utility>
+#include <string>
 #include <vector>
 
 namespace putgd::scroll {
@@ -363,6 +364,7 @@ struct TrackTotals {
   long long filledCells = 0;
 };
 
+inline std::string trackerTrace;  // debug only
 class ScrollTracker {
  public:
   ScrollTracker(TrackerCanvas& canvas, TrackerOptions options = {});

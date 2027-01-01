@@ -24,6 +24,7 @@
 #include "ScrollStore.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <array>
 #include <bit>
 #include <climits>
@@ -1758,6 +1759,20 @@ void ScrollTracker::forgetHints() {
   hintKnown_ = true;
 }
 
+// debug only
+static void trAt(int line, const char* what) { trackerTrace += " " + std::to_string(line) + ":" + what; }
+#define TR(what) trAt(__LINE__, what)
+template <class C> static void traceCands(const C& cands, int pick, int expected, int unc, bool hinted, double share, bool still) {
+  char b[300];
+  std::snprintf(b, sizeof b, "\n      still %d %.4f expected %d+-%d hinted %d pick %d:", still, share, expected, unc, hinted, pick);
+  trackerTrace += b;
+  for (const auto& c : cands) {
+    std::snprintf(b, sizeof b, " [%d cells %.3f bands %.3f area %.3f bk %.2f ck %.2f rows %d edge %.2f ok %d]", c.d, c.cells, c.bands, c.area, c.bandsKept, c.cellsKept, int(c.rows), c.edgeKept, c.accepted);
+    trackerTrace += b;
+  }
+  trackerTrace += "\n     ";
+}
+
 TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long long atMs, bool mayWait) {
   FrameView frame = seen;
   TrackResult r;
@@ -2023,9 +2038,9 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (lostManual && (!still || share < opts_.stillShare || recoveryConflict(cur, lastPos_))) {
       prevViewMoved_ = false;
       prevHasPos_ = false;
-      return skip(SkipReason::Ambiguous);
+      return TR("skip"), skip(SkipReason::Ambiguous);
     }
-    if (restsOnRepeats()) return skip(SkipReason::Ambiguous);
+    if (restsOnRepeats()) return TR("skip"), skip(SkipReason::Ambiguous);
     // A frame that stood still, or in which only a box moved (an inner
     // scroll area under the pointer): the page is where it was and this
     // frame is its latest picture, so that what changes in place (a video,
@@ -2137,6 +2152,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   int unexplainedPick = -1;
   const bool dropPhantom = share < opts_.stillFallback;
   int pick = decide(cands, expected, uncertainty, hinted, &byExp, &why, &unexplainedPick, dropPhantom, &cur, &ref);
+  TR("decided"), traceCands(cands, pick, expected, uncertainty, hinted, share, still);
   // A changing video can make a repeat win on individual tiles even when
   // the shorter step fits many more complete rows. Wait for more movement
   // when neither the wheel nor those rows support the longer step (#4195).
@@ -2158,7 +2174,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     }
     return false;
   };
-  if (pick >= 0 && uncertainRepeat(cands[size_t(pick)])) return skip(SkipReason::Ambiguous);
+  if (pick >= 0 && uncertainRepeat(cands[size_t(pick)])) return TR("skip"), skip(SkipReason::Ambiguous);
   // The pair refused a tie that holds a place agreeing in every cell: the
   // place is known to the pair, beyond what the image holds yet. Set again
   // where the pair is decided again (after marking changing bands).
@@ -2227,7 +2243,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       if (others && pick >= 0 && std::any_of(open.begin(), open.end(), better) && std::none_of(open.begin(), open.end(), same)) {
         pick = -1;
         byExp = false;
-        why = SkipReason::Ambiguous;
+        TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
         for (Candidate& c : cands) c.accepted = false;
         exactTieRefused = true;
       }
@@ -2539,7 +2555,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
           pick = -1;
           byExp = false;
         }
-        if (pick < 0) why = SkipReason::Ambiguous;
+        if (pick < 0) TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
       }
     } else {
       double bestAcc = -1.0;
@@ -2565,7 +2581,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
             pick = -1;
             byExp = false;
           }
-          if (pick < 0) why = SkipReason::Ambiguous;
+          if (pick < 0) TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
         }
       }
     }
@@ -2735,7 +2751,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     } else if (wholeAmbiguous) {
       pick = -1;
       byExp = false;
-      why = SkipReason::Ambiguous;
+      TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
       repeatRejected = true;
       repeatFloor = std::max(repeatFloor, kWholeCells);
     }
@@ -2754,7 +2770,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (share < 1.0 && std::any_of(cands.begin(), cands.end(), [](const Candidate& c) {
           return c.d != 0 && c.cells >= 1.0 && c.bands >= 1.0;
         }) && changedInMostRows())
-      return skip(SkipReason::Ambiguous);
+      return TR("skip"), skip(SkipReason::Ambiguous);
     return noMovement(true);
   }
   // Whether auto-scroll's own wheel step can still take the page as far as C.
@@ -2832,7 +2848,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     SkipReason nw = SkipReason::None;
     const int np = decide(narrow, expected, uncertainty, hinted, &nb, &nw, nullptr, dropPhantom);
     if (np >= 0 && narrowRepeatFloor > 0.0 && narrow[size_t(np)].cells < narrowRepeatFloor - opts_.tieCells) {
-      why = SkipReason::Ambiguous;
+      TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
       repeatRejected = true;
       repeatFloor = std::max(repeatFloor, narrowRepeatFloor);
     } else if (np >= 0) {
@@ -2843,7 +2859,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       byExp = nb;
       why = SkipReason::None;
     } else if (narrowRepeatFloor > 0.0) {
-      why = SkipReason::Ambiguous;
+      TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
       repeatRejected = true;
       repeatFloor = std::max(repeatFloor, narrowRepeatFloor);
     }
@@ -2917,7 +2933,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
             !matches(y, y + c.d, shared, true) ||
             cachedRepeats(c.d))
           continue;
-        if (wider >= 0) return skip(SkipReason::Ambiguous);
+        if (wider >= 0) return TR("skip"), skip(SkipReason::Ambiguous);
         wider = int(i);
       }
       if (wider >= 0) {
@@ -2925,7 +2941,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         byExp = false;
       } else if (fitsBetweenRows(cur, ref, strip, true)) {
         // A subpixel move explains the page, but no whole row can place it.
-        return skip(SkipReason::Ambiguous);
+        return TR("skip"), skip(SkipReason::Ambiguous);
       }
     }
   }
@@ -2969,7 +2985,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // (a jump past what the last frame showed is no match, and is looked up).
   if (why == SkipReason::NoEvidence && texturedRows_.back() >= 4 * opts_.minEvidenceRows &&
       texturedRowCount(ref) >= 4 * opts_.minEvidenceRows)
-    why = SkipReason::NoMatch;
+    TR("why SkipReason::NoMatch"), why = SkipReason::NoMatch;
   long long pos = 0;
   int d = 0;
   bool recovered = false;
@@ -3034,7 +3050,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // Else refused: the next frame is matched against the last placed one.
       // A table narrower than the frame can look like a pane as high as the
       // frame between plain margins. Either way these rows are what comes next.
-      if (!onlyExactStep(c.d)) return skip(SkipReason::Ambiguous);
+      if (!onlyExactStep(c.d)) return TR("skip"), skip(SkipReason::Ambiguous);
     }
   }
   // Nor where the page has not moved yet and part of it changed in place just
@@ -3045,7 +3061,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   if (pick >= 0 && !wholeMove && cands[size_t(pick)].d > 0 && !lastMove_ && prevStood_ && !viewMoved_ &&
       boxAfterChange(cands[size_t(pick)], cur, *prev_) && !wholeAgrees(cands[size_t(pick)].d)) {
     prevHasPos_ = false;
-    return skip(SkipReason::Ambiguous);
+    return TR("skip"), skip(SkipReason::Ambiguous);
   }
   // The image's say on a place. Lenient while following (what changes in
   // place is taken as first seen); after skipped frames the frame must show
@@ -3258,7 +3274,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       }
       if (rival || lookAlike(cur, pos, otherLayers)) {
         pick = -1;
-        why = SkipReason::Ambiguous;
+        TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
         reverseRefused = true;
       }
     }
@@ -3283,7 +3299,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     pick = -1;
     pairD = INT_MIN;
     if (refusedUnexplained) hasRefusedCand = false;  // nor an earlier unexplained candidate's place
-    why = SkipReason::NoMatch;
+    TR("why SkipReason::NoMatch"), why = SkipReason::NoMatch;
   };
   refuseWeakFarAlias();
   // A hinted pair pick outside the driver's hint whose step exceeds half the
@@ -3296,7 +3312,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     cands[size_t(pick)].accepted = false;
     pick = -1;
     pairD = INT_MIN;
-    why = SkipReason::Ambiguous;
+    TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
   }
   // After a jump past all that the last frame showed, every place the pair
   // offers is a look-alike. On a page of rows with one layout the best of them
@@ -3316,7 +3332,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // cells rather than repeating row boilerplate alone (#3510).
   if (pick >= 0 && !hinted && !mark && !expMayStand() && lacksDistinctiveRows(cur, ref, cands[size_t(pick)])) {
     pick = -1;
-    why = SkipReason::Ambiguous;
+    TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
     lookAlikeRefused = true;
     if (refusedUnexplained) hasRefusedCand = false;
   }
@@ -3331,7 +3347,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if ((second(cands) || (numbersDiffer && second(peerPool))) && selfRepeat(cur, y0, y1, pos, &p) >= repeats &&
         selfRepeat(ref, y0 + p.d, y1 + p.d, lastPos_, &p, p.d) >= repeats) {
       pick = -1;
-      why = SkipReason::Ambiguous;
+      TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
       lookAlikeRefused = true;
       if (refusedUnexplained) hasRefusedCand = false;
     }
@@ -3431,13 +3447,13 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     const int dd = cands[size_t(pick)].d, y0 = std::max(0, -dd), y1 = std::min(height_, height_ - dd);
     if (std::max(selfRepeat(cur, y0, y1, pos), selfRepeat(ref, y0 + dd, y1 + dd, lastPos_)) >= cands[size_t(pick)].bands - kRepeatMargin) {
       pick = -1;
-      why = SkipReason::Ambiguous;
+      TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
       pairD = INT_MIN;  // the image lookup does not confirm it either: there it is a place found again
     }
   }
   if (pick >= 0 && skipRun_ > 0 && !hintSays(d) && (pairLookAlike() || lookAlike(cur, pos, pairPlaces))) {
     pick = -1;
-    why = SkipReason::Ambiguous;
+    TR("why SkipReason::Ambiguous"), why = SkipReason::Ambiguous;
   }
   // Nothing moved as the page, and most of the frame stood still: the page
   // did not move, and something changed in place (a video, an inner scroll
@@ -3498,7 +3514,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (exactTieRefused) {
       if (fp >= 0 && found[size_t(fp)].cells < 1.0) {
         fp = -1;
-        fw = SkipReason::Ambiguous;
+        TR("fw SkipReason::Ambiguous"), fw = SkipReason::Ambiguous;
       }
       if (storeUnexp >= 0 && found[size_t(storeUnexp)].cells < 1.0) storeUnexp = -1;
     }
@@ -3550,12 +3566,12 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (reverseRefused && fp >= 0 && !hintSays(found[size_t(fp)].d) &&
         lookAlike(cur, lastPos_ + found[size_t(fp)].d, {})) {
       fp = -1;
-      fw = SkipReason::Ambiguous;
+      TR("fw SkipReason::Ambiguous"), fw = SkipReason::Ambiguous;
     }
     if (repeatRejected && fp >= 0 && !hintSays(found[size_t(fp)].d) &&
         (std::abs(found[size_t(fp)].d) > height_ - opts_.minOverlapRows || cachedRepeats(found[size_t(fp)].d, true))) {
       fp = -1;
-      fw = SkipReason::Ambiguous;
+      TR("fw SkipReason::Ambiguous"), fw = SkipReason::Ambiguous;
     }
     if (fp >= 0 && (elsewhere || skipRun_ > 0) && !hintSays(found[size_t(fp)].d) && refused(found[size_t(fp)], true)) {
       bool retried = false;
@@ -3612,7 +3628,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     // A place found elsewhere in the image must be the only one there that fits.
     if (fp >= 0 && (elsewhere || skipRun_ > 0) && !hintSays(found[size_t(fp)].d) && lookAlike(cur, lastPos_ + found[size_t(fp)].d, {})) {
       fp = -1;
-      fw = SkipReason::Ambiguous;
+      TR("fw SkipReason::Ambiguous"), fw = SkipReason::Ambiguous;
     }
     if (fp >= 0) {
       pick = fp;
@@ -3653,7 +3669,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       prevHasPos_ = false;
       prevViewMoved_ = false;
     }
-    return skip(why);
+    return TR("skip"), skip(why);
   }
   // A short overlap may match a different copy of a table after a gap.
   // Unless the whole frame is back on known rows, require a second
@@ -3691,7 +3707,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       prevHasPos_ = false;
       prevViewMoved_ = false;
       pendingRecovery_ = true;
-      return skip(SkipReason::Ambiguous);
+      return TR("skip"), skip(SkipReason::Ambiguous);
     }
   }
   r.confidence = r.onHint ? 0.0 : cands[size_t(pick)].cells;
