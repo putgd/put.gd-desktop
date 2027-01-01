@@ -7317,13 +7317,13 @@ void testListStepInParts() {
 // something over it took whole turns of the wheel.
 void testFoundOffTheWheel() {
   using namespace putgd::record;
-  // The page is hidden from a step on, until the wheel has gone back `back` times, and is then `off` from its place.
+  // The page is hidden from a step on, until the wheel has gone back `back` times (0: it isn't), and is then `off` from its place.
   // A person who turns auto-scroll off after a step moves it by `byHand` and turns it on again.
   struct Case { const char* name; int step, off; bool warns; int notches = 1, start = 0, back = 1, pause = 0, byHand = 0; };
   for (const Case& c : {Case{"in its place", 9, 0, false}, Case{"further up", 9, -200, true}, Case{"further down", 9, 90, true},
                         Case{"behind a turn it never got", 9, -240, false}, Case{"at its end", 19, 0, false},
                         Case{"further up, two notches a step", 5, -200, true, 2}, Case{"in its place, two notches a step", 5, 0, false, 2},
-                        Case{"at its top", 3, 0, false, 1, 50, 4}, Case{"after a move by hand", 9, 0, false, 1, 0, 1, 6, 90},
+                        Case{"further up at once", 2, -300, true, 1, 400, 0}, Case{"at its top", 3, 0, false, 1, 50, 4}, Case{"after a move by hand", 9, 0, false, 1, 0, 1, 6, 90},
                         Case{"further up after a move by hand", 9, -200, true, 1, 0, 1, 6, 90}}) {
     struct Sim : RunFrames, RunClock, RunInjector, SessionCanvas {
       Buf page = whitePage(320, 2700), other = darkPage(320, 2700), shown;
@@ -7357,7 +7357,7 @@ void testFoundOffTheWheel() {
         return freshFrame(0);
       }
       std::optional<RunFrame> freshFrame(int) override {
-        const bool hides = hiddenAt >= 0 && (sent < c.step + c.back || time - sentAt < 200);
+        const bool hides = hiddenAt >= 0 && c.back && (sent < c.step + c.back || time - sentAt < 200);
         if (hiddenAt >= 0 && !hides) {
           hiddenAt = -1;
           from = target = std::clamp(target + c.off, 0, page.h - 480);
@@ -7385,7 +7385,7 @@ void testFoundOffTheWheel() {
     ScrollSession session(sim, sim, sim, sim, opts);
     const auto end = session.run(sim.stop, discard);
     const auto named = [&](const char* what) { return std::string("found again ") + c.name + ": " + what; };
-    check(named("the page was lost").c_str(), unplaced > 0 && session.stats().stepsBack > 0);
+    check(named("the page was lost").c_str(), (unplaced > 0 && session.stats().stepsBack > 0) == (c.back > 0));
     check(named("the capture reaches the end").c_str(), end == SessionEnd::PageEnd);
     check(named("rows are missing or twice").c_str(), (session.stats().mismatched > 0) == c.warns);
   }
