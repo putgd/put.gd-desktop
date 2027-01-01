@@ -97,9 +97,26 @@ void DestinationStatus::load() {
   const auto profile=profiles.value(it.key());if(profile["provider"]!="cloudflare-r2"||it->fingerprint!=destinationcheck::allSettingsFingerprint(profile))continue;
   it->fingerprint=destinationcheck::fingerprint(profile);renewed=true;}};
  renew(records_);renew(encryptRecords_);
+ // #4620: earlier releases imported .sxcu uploaders into the keychain without recording their
+ // entry in keychainEntries. Backfill existing keychain custom-http destinations with secrets once
+ // (without touching the keychain at startup); schemaVersion stays 1 for downgrade compatibility.
+ const auto backfillCustomHttp=[&]{
+  std::lock_guard lock(keychainMutex_);
+  for(auto it=profiles.cbegin();it!=profiles.cend();++it){
+   const auto& profile=*it;
+   if(profile["provider"]!=QLatin1String("custom-http"))continue;
+   const auto credentials=profile["credentials"].toObject();
+   const auto reference=credentials["reference"].toString();
+   if(credentials["mode"]!=QLatin1String("keychain")||reference.isEmpty())continue;
+   if(usesCredentials_&&!usesCredentials_(profile))continue;
+   keychainEntries_.insert(reference);
+  }
+ };
  // After the records are read, so the upgrade's save keeps them. One save for both: a file with
- // keychainEntries never gets this upgrade again.
- if(!root.contains("keychainEntries"))upgrade(true,true);
+ // keychainEntries never gets the pre-#1890 upgrade again, and keychainEntriesVersion >= 2 skips
+ // the one-time .sxcu backfill so newly added unsaved manual custom uploaders stay unmarked (#3969).
+ if(!root.contains("keychainEntries")){backfillCustomHttp();upgrade(true,true);}
+ else if(root["keychainEntriesVersion"].toInt()<2){backfillCustomHttp();save();}
  else if(renewed)save();
 }
 void DestinationStatus::follow(OperationService& operations) {
@@ -134,7 +151,7 @@ void DestinationStatus::save() {
  entries.sort();
  // A check made with session-only keys ends with the session, as the destination's own does.
  QJsonObject encrypts;for(auto it=encryptRecords_.cbegin();it!=encryptRecords_.cend();++it)if(!it->sessionOnly)encrypts.insert(it.key(),QJsonObject{{"passed",it->passed},{"reason",it->reason},{"fingerprint",it->fingerprint},{"credentialRevision",double(it->credentialRevision)}});
- QJsonObject root{{"schemaVersion",1},{"destinations",destinations},{"credentialRevisions",revisions},{"keychainEntries",QJsonArray::fromStringList(entries)},{"encryptChecks",encrypts}};
+ QJsonObject root{{"schemaVersion",1},{"keychainEntriesVersion",2},{"destinations",destinations},{"credentialRevisions",revisions},{"keychainEntries",QJsonArray::fromStringList(entries)},{"encryptChecks",encrypts}};
  const auto bytes=QJsonDocument(root).toJson(QJsonDocument::Compact);
  QDir().mkpath(QFileInfo(path_).absolutePath());
  QSaveFile file(path_);file.setDirectWriteFallback(false);

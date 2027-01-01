@@ -1573,6 +1573,51 @@ private slots:
         QCOMPARE(f.fetch(operation.items[1].receipt.directUrl).second, QByteArray("second"));
         QCOMPARE(f.stored(), 1);
     }
+    // #4620: importing an .sxcu into the keychain notifies the caller so DestinationStatus records
+    // the keychain entry immediately; session-mode imports do not.
+    void importRecordsKeychainEntryWhenStoredInKeychain() {
+        struct FakeKeychain final : CredentialStore {
+            void save(const QString&, const QJsonObject&, Credentials, std::function<void(Error)> reply) override { reply({}); }
+        };
+        QTemporaryDir dir;
+        FakeKeychain credentials;
+        ProviderRegistry registry;
+        registry.add("custom-http", std::make_shared<HttpUploaderProvider>(credentials));
+        SettingsService settings(dir.filePath("config.json"), [&](auto id, auto value) { return registry.validate(id, value); });
+        QVERIFY(settings.save(putgd::test::configuration(dir.path(), true), {}));
+        const auto path = dir.filePath("host.sxcu");
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            out.write(QJsonDocument(QJsonObject{
+                {"Version", "17.0.0"}, {"Name", "My Host"}, {"DestinationType", "ImageUploader"},
+                {"RequestMethod", "POST"}, {"RequestURL", "https://media.example.test/upload"},
+                {"Headers", QJsonObject{{"Authorization", "Bearer synthetic-token-value"}}},
+                {"Body", "MultipartFormData"}, {"FileFormName", "file"}, {"URL", "{json:url}"},
+            }).toJson());
+        }
+        QList<QPair<QString, QString>> recorded;
+        auto run = [&](const QString& mode, const QString& pid) {
+            bool done = false;
+            Error err;
+            QJsonObject res;
+            http::importUploaderFile(
+                settings, credentials,
+                {{"path", path}, {"expectedRevision", settings.metadata()["observedRevision"].toString()}, {"credentialMode", mode}, {"profileId", pid}},
+                [&](Error e, QJsonObject r) { err = e; res = r; done = true; },
+                http::importStoreDeadline,
+                [&](const QString& id, const QString& ref) { recorded.append({id, ref}); });
+            QVERIFY(waitFor([&] { return done; }, 10000));
+            QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+            return res;
+        };
+        run("session", "host-session");
+        QVERIFY(recorded.isEmpty());
+        run("keychain", "host-keychain");
+        QCOMPARE(recorded.size(), 1);
+        QCOMPARE(recorded[0].first, QString("host-keychain"));
+        QCOMPARE(recorded[0].second, QString("putgd/http/host-keychain"));
+    }
 };
 QTEST_GUILESS_MAIN(HttpUploaderTest)
 #include "test_http_uploader.moc"

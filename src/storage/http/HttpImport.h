@@ -18,7 +18,8 @@ namespace putgd::http {
 // be answered, before it gives up and lets the next import in.
 inline constexpr std::chrono::milliseconds importStoreDeadline{120000};
 void importUploaderFile(SettingsService&, CredentialStore&, const QJsonObject& params, std::function<void(Error, QJsonObject)> reply,
-                        std::chrono::milliseconds storeDeadline = importStoreDeadline);
+                        std::chrono::milliseconds storeDeadline = importStoreDeadline,
+                        std::function<void(const QString& profileId, const QString& reference)> onKeychainWritten = {});
 // What storeCredentials checks for a custom uploader profile: the credential-store keys
 // its settings need, and that typed values are known names holding usable placeholders.
 Error namedCredentials(const QJsonObject& profile, const QMap<QString, QString>& values, QStringList* names);

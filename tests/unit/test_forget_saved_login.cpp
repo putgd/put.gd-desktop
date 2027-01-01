@@ -228,6 +228,108 @@ private slots:
         rig.store.refusal = {};
         QVERIFY(rig.run("forgetCredentials", "first")["result"].toObject()["deleted"].toBool());
     }
+    // #4620: upgrading a stable status file backfills keychainEntries for existing custom-http
+    // destinations with secret values once, without reading the keychain when startup unlock is off,
+    // and leaves newly added manual custom-http destinations unmarked afterwards (#3969).
+    void stableUpgradeBackfillsImportedCustomHttpWithoutStartupKeychainRead() {
+        Rig rig;
+        auto customProfile = [](const QString& id, bool secretHeader, const QString& mode) {
+            QJsonArray headers;
+            if (secretHeader) headers.append(QJsonObject{{"name", "Authorization"}, {"secret", true}});
+            return QJsonObject{
+                {"id", id},
+                {"label", "Synthetic " + id},
+                {"provider", "custom-http"},
+                {"credentials", mode == "keychain" ? keychain("putgd/http/" + id) : QJsonObject{{"mode", "session"}, {"reference", QJsonValue::Null}}},
+                {"settings", QJsonObject{{"requestMethod", "POST"}, {"requestUrl", "http://127.0.0.1:1/upload"}, {"body", "multipart"}, {"fileFormName", "file"}, {"headers", headers}, {"allowInsecureHttp", true}}},
+            };
+        };
+        auto hasSecretHeader = [](const QJsonObject& profile) {
+            if (profile["provider"] != "custom-http") return true;
+            for (const auto& h : profile["settings"].toObject()["headers"].toArray())
+                if (h.toObject()["secret"].toBool()) return true;
+            return false;
+        };
+        rig.status.setUsesCredentials(hasSecretHeader);
+        rig.store.setKeychainKnown([&](const QString& ref) { return rig.status.keychainSaved(ref); });
+        rig.setup.setNamedCredentials([](const QJsonObject& profile, const QMap<QString, QString>&, QStringList* names) {
+            if (profile["provider"] != "custom-http") return Error{"setup_unsupported", "not custom-http", {}};
+            for (const auto& h : profile["settings"].toObject()["headers"].toArray())
+                if (h.toObject()["secret"].toBool()) names->append("headers/" + h.toObject()["name"].toString());
+            return Error{};
+        });
+
+        auto document = test::configuration(rig.dir.path(), true);
+        auto s3 = test::configuration(rig.dir.path())["profiles"].toArray().first().toObject();
+        s3["id"] = "s3-main";
+        s3["provider"] = "s3";
+        s3["credentials"] = keychain("putgd/s3-main");
+        document["profiles"] = QJsonArray{
+            s3,
+            customProfile("custom-imported", true, "keychain"),
+            customProfile("custom-no-secrets", false, "keychain"),
+            customProfile("custom-session", true, "session"),
+        };
+        auto prefs = document["preferences"].toObject();
+        prefs["unlockCredentialsAtStartup"] = false;
+        document["preferences"] = prefs;
+        QVERIFY2(rig.settings.save(document, rig.settings.revision()), "save failed");
+
+        // Write a stable-era destination-status.json that already has keychainEntries (only S3)
+        // and no keychainEntriesVersion.
+        {
+            QFile file(rig.dir.filePath("destination-status.json"));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QJsonDocument(QJsonObject{
+                {"schemaVersion", 1},
+                {"destinations", QJsonObject{}},
+                {"credentialRevisions", QJsonObject{{"s3-main", 1}}},
+                {"keychainEntries", QJsonArray{"putgd/s3-main"}},
+                {"encryptChecks", QJsonObject{}},
+            }).toJson(QJsonDocument::Compact));
+        }
+
+        rig.status.load();
+        rig.setup.unlockSavedCredentials();
+        // Automatic unlocking is off: nothing may read the keychain at startup.
+        QVERIFY(rig.store.asked.isEmpty());
+        QVERIFY(rig.status.keychainSaved("putgd/http/custom-imported"));
+        QVERIFY(!rig.status.keychainSaved("putgd/http/custom-no-secrets"));
+
+        const auto states = rig.setup.destinationCredentials();
+        QCOMPARE(states["s3-main"].toString(), QString("locked"));
+        QCOMPARE(states["custom-imported"].toString(), QString("locked"));
+        QCOMPARE(states["custom-no-secrets"].toString(), QString("available"));
+        QCOMPARE(states["custom-session"].toString(), QString("missing"));
+
+        QJsonObject hint;
+        rig.setup.credentialHint("custom-imported", rig.settings.revision(), [&](Error e, QJsonObject h) { QVERIFY(!e); hint = h; });
+        QVERIFY(hint["locked"].toBool());
+        QVERIFY(rig.store.asked.isEmpty());
+
+        // Explicit unlock and forget both recognize the backfilled entry.
+        QCOMPARE(rig.run("unlockCredentials", "custom-imported")["state"].toString(), QString("completed"));
+        QCOMPARE(rig.store.asked, QStringList{"putgd/http/custom-imported"});
+        QVERIFY(rig.run("forgetCredentials", "custom-imported")["result"].toObject()["deleted"].toBool());
+        QCOMPARE(rig.store.deleted, QStringList{"putgd/http/custom-imported"});
+
+        // After the one-time backfill (keychainEntriesVersion == 2), a newly added unsaved manual
+        // custom-http destination is NOT marked as saved on subsequent loads (#3969).
+        {
+            QFile file(rig.dir.filePath("destination-status.json"));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const auto savedStatus = QJsonDocument::fromJson(file.readAll()).object();
+            QCOMPARE(savedStatus["schemaVersion"].toInt(), 1);
+            QCOMPARE(savedStatus["keychainEntriesVersion"].toInt(), 2);
+        }
+        auto profiles = document["profiles"].toArray();
+        profiles.append(customProfile("custom-manual-new", true, "keychain"));
+        document["profiles"] = profiles;
+        QVERIFY(rig.settings.save(document, rig.settings.revision()));
+        rig.status.load();
+        QVERIFY(!rig.status.keychainSaved("putgd/http/custom-manual-new"));
+        QCOMPARE(rig.setup.destinationCredentials()["custom-manual-new"].toString(), QString("missing"));
+    }
 };
 QTEST_GUILESS_MAIN(ForgetSavedLogin)
 #include "test_forget_saved_login.moc"
