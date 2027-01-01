@@ -2729,6 +2729,90 @@ private slots:
   QCOMPARE(provider->maxActiveShares.load(), 1);
   ops.shutdown();
  }
+
+ // Worker dies mid-batch after an acknowledged object_intent checkpoint: the batch reuses one
+ // openSession(), never reports the unconfirmed item removed, finishes the rest, and closes it.
+ void deleteBatchReusesSessionAndNeverReportsUnconfirmedWorkerDeathRemoved() {
+  struct StubDeleteProvider final : StorageProvider {
+   mutable QMutex mutex;
+   QSet<QString> objects;
+   std::atomic_int openCount{0}, activeCount{0}, noSessionCalls{0}, removeCalls{0};
+   int maximumConcurrentRequests(const Destination&) const override { return 4; }
+   ProviderCapabilities capabilities(const Destination&) const override { return {true, true, true, true, true, true, true, 255, QStringLiteral("Remove synthetic object")}; }
+   QString serializationKey(const Destination& d, const QJsonObject& ref, const QString& name) const override { return d.profileId + QLatin1Char(':') + (ref.isEmpty() ? name : ref["fileId"].toString()); }
+   Error validateSettings(const QJsonObject&) const override { return {}; }
+   void checkName(const Destination&, const QString&, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> = {}) override { cb({"absent", {}, {}, {}}); }
+   void upload(const UploadRequest&, std::function<void(UploadResult)> cb) override { cb({"failed", {}, {"unsupported", "Unused", {}}}); }
+   void reconcile(const UploadRequest&, std::function<void(StatResult)> cb) override { cb({"missing", {}, {}}); }
+   std::shared_ptr<void> openSession(const Destination&) override {
+    ++openCount; ++activeCount;
+    return std::shared_ptr<void>(new char(0), [this](void* p) { delete static_cast<char*>(p); --activeCount; });
+   }
+   void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override {
+    if (activeCount.load() <= 0) ++noSessionCalls;
+    QMutexLocker lock(&mutex); const bool present = objects.contains(r.objectReference["fileId"].toString()); lock.unlock();
+    cb({present ? QStringLiteral("own") : QStringLiteral("missing"), present ? r : StorageReceipt{}, {}});
+   }
+   void remove(const DeleteRequest& req, DurableCheckpoint checkpoint, std::function<void(DeleteResult)> cb) override {
+    if (activeCount.load() <= 0) ++noSessionCalls;
+    ++removeCalls;
+    const QString fileId = req.receipt.objectReference["fileId"].toString();
+    const QJsonObject intent{{"schemaVersion", 1}, {"phase", "object_intent"}, {"target", req.receipt.toJson()}};
+    checkpoint(intent, [this, fileId, cb = std::move(cb)](Error e) mutable {
+     if (e) { cb({"failed", {}, e}); return; }
+     if (fileId == QLatin1String("batch-1-obj")) { cb({"unknown", {}, {"s3_transport_unknown", "Synthetic worker died mid-remove", {}}}); return; }
+     { QMutexLocker lock(&mutex); objects.remove(fileId); }
+     cb({"removed", {{"schemaVersion", 1}, {"phase", "done"}}, {}});
+    });
+   }
+  };
+
+  QTemporaryDir d; ProviderRegistry registry; auto provider = std::make_shared<StubDeleteProvider>();
+  registry.add("s3", provider);
+  const QJsonObject place{{"endpoint", "https://s3.example.invalid"}, {"addressing", "path"}, {"bucket", "shots"}};
+  const QJsonObject creds{{"mode", "keychain"}, {"reference", "ref-main"}};
+  SettingsService settings(d.filePath("config.json"), [](const QString&, const QJsonObject&) { return Error{}; });
+  auto cfg = configuration(d.path(), true);
+  cfg["profiles"] = QJsonArray{QJsonObject{{"id", "s3-main"}, {"label", "Synthetic s3"}, {"provider", "s3"}, {"settings", place}, {"credentials", creds}}};
+  QVERIFY(settings.save(cfg, {}));
+
+  Source source; OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  HistoryService history(ops); HistoryStore store(ops.databasePath());
+  const QStringList ids{"batch-0", "batch-1", "batch-2"};
+  for (const auto& id : ids) {
+   StorageReceipt r; r.destination = {"s3", "s3-main", "rev-1", place, creds};
+   r.objectReference = {{"format", 1}, {"fileId", id + QStringLiteral("-obj")}};
+   r.publicationId = QStringLiteral("pub-") + id; r.concurrencyToken = QStringLiteral("tok-") + id;
+   r.directUrl = QStringLiteral("https://example.invalid/") + id;
+   Operation op; op.id = QStringLiteral("op-") + id; op.created = QStringLiteral("2026-12-01T00:00:00.000Z");
+   op.restore(OperationState::Completed); op.settings = settings.snapshot(); op.destination = r.destination;
+   OperationItem item; item.artifact.id = id; item.artifact.name = id + QStringLiteral(".txt");
+   item.artifact.mime = QStringLiteral("text/plain"); item.artifact.category = QStringLiteral("text");
+   item.uploadStatus = QStringLiteral("uploaded"); item.receipt = r; op.items = {item};
+   QVERIFY(!store.saveOperation(op));
+   QMutexLocker lock(&provider->mutex); provider->objects.insert(r.objectReference["fileId"].toString());
+  }
+
+  QJsonObject preview, finished; QString delId;
+  history.prepareDelete(ids, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); preview = r; });
+  PUTGD_TRY_VERIFY(!preview.isEmpty());
+  connect(&history, &HistoryService::deletionFinished, this, [&](const QJsonObject& doc) { finished = doc; });
+  history.deleteConfirmed(ids, preview["acknowledgement"].toString(), [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); delId = r["deleteOperationId"].toString(); });
+  PUTGD_TRY_VERIFY(!delId.isEmpty() && !finished.isEmpty());
+
+  QCOMPARE(finished["state"].toString(), QString("completed"));
+  QCOMPARE(provider->openCount.load(), 1); QCOMPARE(provider->activeCount.load(), 0);
+  QCOMPARE(provider->noSessionCalls.load(), 0); QCOMPARE(provider->removeCalls.load(), 3);
+  QCOMPARE(store.detail("batch-0")["remoteStatus"].toString(), QString("removed"));
+  const auto item1 = store.detail("batch-1");
+  QCOMPARE(item1["remoteStatus"].toString(), QString("unknown"));
+  QCOMPARE(item1["remoteError"].toObject()["code"].toString(), QString("s3_transport_unknown"));
+  QCOMPARE(item1["deleteProgress"].toObject()["phase"].toString(), QString("object_intent"));
+  QCOMPARE(store.detail("batch-2")["remoteStatus"].toString(), QString("removed"));
+  QCOMPARE(store.deletion(delId)["items"].toArray()[1].toObject()["status"].toString(), QString("unknown"));
+  QMutexLocker lock(&provider->mutex); QCOMPARE(provider->objects, QSet<QString>{QStringLiteral("batch-1-obj")});
+ }
 };
 QTEST_GUILESS_MAIN(OperationsTest)
 #include "test_operations.moc"
