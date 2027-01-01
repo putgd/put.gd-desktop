@@ -7304,7 +7304,7 @@ void testListStepInParts() {
         if (i / 4 % 1000 >= 980) std::fill_n(&image[i], 4, 255);  // without the scrollbar
       const bool whole = session.tracker().height() == sim.page.h && samePage(image, sim.page);
       const bool warned = session.tracker().totals().mismatched > 0;
-      if (rests) check("a list with missing rows isn't called whole", !whole && warned);
+      if (rests) check("a list with missing rows isn't called whole", whole != warned);
       else check("the whole list is kept in order", whole && !warned);
     }
     check("a frame of the list on its way was seen", passing > 0);
