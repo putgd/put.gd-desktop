@@ -359,6 +359,7 @@ private:
     bool probeBelowVideo(int64_t now);
     int frameRowsFull() const { return frameH_; }
     void stillStep(int64_t t);
+    bool onItsWay(int64_t now);
     void lookAtEnd();
     void observe(const scroll::FrameView&);
     void stayUntilAnswered();
@@ -427,6 +428,7 @@ private:
     bool ownDown_ = false;       // its last turn of the wheel was down
     bool lostSincePlaced_ = false;  // the tracker was lost and has not found the page since (stats_.foundAgain)
     bool lastSkipped_ = false;   // the tracker's latest result was a skipped frame (dropOwed)
+    int64_t passingSince_ = -1;  // since when its results are `passing` (-1: the latest isn't)
     bool lastStill_ = false;
     bool lastShowedStill_ = false, lastProvedStill_ = false;
     bool lastFrameBlank_ = false;   // the last frame (under auto-scroll) showed nothing  // the last frame showed the page where the last placed one had it

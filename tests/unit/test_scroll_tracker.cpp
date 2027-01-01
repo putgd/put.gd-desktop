@@ -7239,50 +7239,66 @@ void testListRowWithinStep() {
 }
 
 // #4592: a slow desktop shows the list two rows further on for longer than the
-// page takes to count as still. The step isn't over then.
+// page takes to count as still. The step isn't over then, also where the screen
+// sends only changes.
 void testListStepInParts() {
   using namespace putgd::record;
-  struct Sim : RunFrames, RunClock, RunInjector, SessionCanvas {
-    Buf page = fileList(80, 3, false), shown;
-    MemoryCanvas canvas{1000};
-    int64_t time = 0, sentAt = -1000;
-    int from = 0, target = 0;
-    std::atomic<bool> stop{false};
-    int offset() const {
-      const int64_t since = time - sentAt;
-      const int part = since < 40 ? 0 : since < 190 ? 60 : since < 400 ? 142 : 100000;
-      return std::min(target, from + part);
+  for (const bool changesOnly : {false, true}) {
+    int passing = 0;
+    for (const bool about : {false, true}) {
+      struct Sim : RunFrames, RunClock, RunInjector, SessionCanvas {
+        Buf page, shown;
+        MemoryCanvas canvas{1000};
+        bool changesOnly = false;
+        int64_t time = 0, sentAt = -1000;
+        int from = 0, target = 0, sent = -1;
+        std::atomic<bool> stop{false};
+        int offset() const {
+          const int64_t since = time - sentAt;
+          const int part = since < 40 ? 0 : since < 100 ? 60 : since < 330 ? 142 : 100000;
+          return std::min(target, from + part);
+        }
+        int64_t nowMs() override { return time; }
+        void sleepMs(int ms) override { time += ms; }
+        bool movePointer(int, int) override { return true; }
+        bool scroll(int notches) override {
+          from = offset();
+          target = std::clamp(target + notches * 120, 0, page.h - 720);
+          sentAt = time;
+          return true;
+        }
+        std::optional<RunFrame> nextFrame(int ms) override {
+          time += std::min(ms, 16);
+          if (changesOnly && sent == offset()) return std::nullopt;
+          return freshFrame(0);
+        }
+        std::optional<RunFrame> freshFrame(int) override {
+          sent = offset();
+          shown = cropFrame(page, sent, 720);
+          fillBox(shown, 990, 20 + sent * 400 / page.h, 996, 320 + sent * 400 / page.h, 0x606060);  // the browser's scrollbar
+          return RunFrame{shown.view(), time};
+        }
+        void clear() override { canvas = MemoryCanvas(1000); }
+        long long top() const override { return canvas.top(); }
+        long long bottom() const override { return canvas.bottom(); }
+        bool readRow(long long y, uint8_t* p) const override { return canvas.readRow(y, p); }
+        void writeSpan(long long y, int a, int b, const uint8_t* p) override { canvas.writeSpan(y, a, b, p); }
+      } sim;
+      sim.page = fileList(60, about ? 2 : 3, about);
+      sim.changesOnly = changesOnly;
+      SessionOptions opts;
+      opts.autoScroll = true;
+      opts.onFrame = [&](const TrackResult& r, const TrackerHint&, int64_t) { passing += r.passing; };
+      std::atomic<bool> discard{false};
+      ScrollSession session(sim, sim, sim, sim, opts);
+      session.run(sim.stop, discard);
+      std::vector<uint8_t> image = sim.canvas.image(sim.canvas.top(), sim.canvas.bottom());
+      for (size_t i = 0; i < image.size(); i += 4)
+        if (i / 4 % 1000 >= 980) std::fill_n(&image[i], 4, 255);  // without the scrollbar
+      check("the whole list is kept in order", session.tracker().height() == sim.page.h && samePage(image, sim.page));
     }
-    int64_t nowMs() override { return time; }
-    void sleepMs(int ms) override { time += ms; }
-    bool movePointer(int, int) override { return true; }
-    bool scroll(int notches) override {
-      from = offset();
-      target = std::clamp(target + notches * 120, 0, page.h - 720);
-      sentAt = time;
-      return true;
-    }
-    std::optional<RunFrame> nextFrame(int ms) override {
-      time += std::min(ms, 16);
-      return freshFrame(0);
-    }
-    std::optional<RunFrame> freshFrame(int) override {
-      shown = cropFrame(page, offset(), 720);
-      return RunFrame{shown.view(), time};
-    }
-    void clear() override { canvas = MemoryCanvas(1000); }
-    long long top() const override { return canvas.top(); }
-    long long bottom() const override { return canvas.bottom(); }
-    bool readRow(long long y, uint8_t* p) const override { return canvas.readRow(y, p); }
-    void writeSpan(long long y, int a, int b, const uint8_t* p) override { canvas.writeSpan(y, a, b, p); }
-  } sim;
-  SessionOptions opts;
-  opts.autoScroll = true;
-  std::atomic<bool> discard{false};
-  ScrollSession session(sim, sim, sim, sim, opts);
-  session.run(sim.stop, discard);
-  check("the whole list is kept in order", session.tracker().height() == sim.page.h &&
-                                               samePage(sim.canvas.image(sim.canvas.top(), sim.canvas.bottom()), sim.page));
+    check("a frame of the list on its way was seen", passing > 0);
+  }
 }
 
 // #4465: the hints of auto-scroll say how far its own wheel step can still take

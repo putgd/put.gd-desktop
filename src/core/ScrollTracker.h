@@ -292,6 +292,10 @@ enum class TrackState {
 };
 const char* toString(TrackState);
 
+// Milliseconds within which auto-scroll's wheel step has moved the page on from
+// where a frame of it looked like a box that scrolled (TrackResult::passing).
+inline constexpr int kStepPassesMs = 300;
+
 struct TrackResult {
   TrackStatus status = TrackStatus::Skipped;
   SkipReason reason = SkipReason::None;
@@ -971,7 +975,7 @@ class ScrollTracker {
   int skipRun_ = 0;
   // The time of this frame and of the last one placed or taken as still (-1: none).
   long long frameAt_ = -1, settledAt_ = -1;
-  long long passingAt_ = -1;  // the first frame since settledAt_ that may show the page on its way
+  long long passingAt_ = -1;  // the first of the last frames in a row that are `passing` (-1: none)
   // The skip run lasted long enough to be Lost (lostAfterSkips, lostAfterMs).
   bool skipRunLost() const;
   TrackResult place(const FrameView&, TrackerHint, long long atMs, bool mayWait);

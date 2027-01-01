@@ -692,6 +692,8 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
     }
     // One that may show the page on its way counts as skipped here: only the next frames say where the page is (#4592).
     lastSkipped_ = r.status == TrackStatus::Skipped || r.passing;
+    if (!r.passing) passingSince_ = -1;
+    else if (passingSince_ < 0) passingSince_ = clock_.nowMs();
     // Whether this frame showed the page where the last placed frame had it.
     lastShowedStill_ = (r.status == TrackStatus::NoMovement && !r.passing) || (r.status == TrackStatus::Placed && r.offset == 0);
     // And whether it proved it: not a frame the tracker let through as still
@@ -710,7 +712,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
         if (fellBack) upSinceStep_ = 0;
         else if (auto_ && phase_ != Phase::Off && phase_ != Phase::Recover) handBack(HandBack::Scrolled);
     };
-    if (r.status == TrackStatus::NoMovement || (r.status == TrackStatus::Placed && r.offset <= 0)) settleUp(false);
+    if ((r.status == TrackStatus::NoMovement && !r.passing) || (r.status == TrackStatus::Placed && r.offset <= 0)) settleUp(false);
     else if (r.status == TrackStatus::Placed) settleUp(true);
     switch (r.status) {
         case TrackStatus::Placed: {
@@ -1181,6 +1183,7 @@ void ScrollSession::autoTick() {
         upPending_ = false;
         lastStill_ = false;
         stillRun_ = 0;
+        passingSince_ = -1;
         afterProof_ = false;
         if (stats_.pxPerNotch > 0) {
             const double px = notches * stats_.pxPerNotch;
@@ -1194,6 +1197,7 @@ void ScrollSession::autoTick() {
     }
     if (phase_ == Phase::Prove) { proofTick(); return; }
     if (phase_ != Phase::Settle && phase_ != Phase::Recover) return;
+    if (phase_ == Phase::Settle && onItsWay(now)) return;
     if (stepFirstMoveAt_ >= 0) {
         const bool quiet = opts_.restQuietMs > 0 && lastMoveAt_ >= 0 && now - lastMoveAt_ >= opts_.restQuietMs && now - lastFrameAt_ >= opts_.restQuietMs;
         const bool rested = lastStill_ && stillRun_ >= opts_.restFrames && now - lastMoveAt_ >= opts_.settleMs;
@@ -1280,6 +1284,18 @@ void ScrollSession::autoTick() {
         return;
     }
     stillStep(now);
+}
+
+// Whether the last frame may have shown the page on its way through the step
+// (#4592). The step isn't over then, though no frame comes any more on a screen
+// that sends only changes: once the page would have gone on, a fresh frame tells.
+bool ScrollSession::onItsWay(int64_t now) {
+    if (passingSince_ < 0 || now - stepSentAt_ >= opts_.stepTimeoutMs) return false;
+    if (now - passingSince_ < scroll::kStepPassesMs) return true;
+    auto fresh = source_.freshFrame(500);
+    if (!fresh) passingSince_ = -1;
+    else feed(*fresh);
+    return bool(fresh);
 }
 
 void ScrollSession::startRecover() {

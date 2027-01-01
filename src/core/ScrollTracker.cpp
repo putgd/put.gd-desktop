@@ -207,9 +207,6 @@ constexpr double kLookAlikeRows = 0.80;
 // Auto-scroll's wheel step asks for at most this share of the frame
 // (SessionOptions::stepFraction).
 constexpr double kWheelStepShare = 0.40;
-// Milliseconds within which such a step has moved the page on from where one of
-// its frames looked like a box that scrolled.
-constexpr int kStepPassesMs = 300;
 // Milliseconds between two placed frames compared with the image.
 constexpr int kCompareEveryMs = 200;
 }  // namespace
@@ -3022,8 +3019,12 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         // such a frame became the reference (#4592). The next frames are matched against
         // the last proved one, until the page would have gone on. A box that did
         // scroll by itself is still then.
-        if (passingAt_ <= settledAt_) passingAt_ = frameAt_;
-        const bool onItsWay = !still && owedStep(c) && frameAt_ >= 0 && frameAt_ - passingAt_ < kStepPassesMs;
+        // Rows that are nearly all alike look still, too: not where the move
+        // agrees everywhere and standing still does not.
+        bool onItsWay = owedStep(c) && frameAt_ >= 0 &&
+                        (!still || (share < 1.0 && c.cells >= 1.0 && c.bands >= 1.0 && changedInMostRows()));
+        if (onItsWay && (passingAt_ < 0 || frameAt_ < passingAt_)) passingAt_ = frameAt_;
+        onItsWay = onItsWay && frameAt_ - passingAt_ < kStepPassesMs;
         return noMovement(!onItsWay, onItsWay);
       }
       // Placed only where the margins agree, too, and nothing else fits as well.
