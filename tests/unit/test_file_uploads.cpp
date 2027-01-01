@@ -58,6 +58,9 @@ class FileUploadsContract final:public QObject {
   return operation;
  }
 private slots:
+ void refusalNames() {
+  QCOMPARE(UploadClient::noticeName("sftp://alice:secret@host/?token=x"),QString("sftp://host/"));
+ }
  // #2405: an encrypted upload is checked by what it sends. An unknown size (a recording before its export) checks
  // only the page's type; a size that is only a bound (a folder before it is zipped) is refused only when every form
  // it could take is, so a destination that refuses .bin still takes a folder that may zip under the inline limit.

@@ -1,11 +1,37 @@
-// Imgur: the settings, link and file rules shared by the resident, Settings and the worker.
+// Imgur: the settings, link, browser and file rules shared by the resident, Settings and the worker.
+#include "storage/imgur/ImgurBrowser.h"
 #include "storage/imgur/ImgurCommon.h"
 #include "core/StorageProvider.h"
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 using namespace putgd;
 class ImgurRules final : public QObject {
     Q_OBJECT
 private slots:
+    void signOutProfilesAndAllowedHosts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Sign-out finds a Flatpak browser's sign-in in its own folder, and only a supported Flatpak's; a link there is never deleted.
+        QProcessEnvironment home;
+        home.insert("HOME", dir.filePath("home")); home.insert("XDG_DATA_HOME", dir.filePath("home/.local/share"));
+        QDir().mkpath(dir.filePath("home/.var/app/org.mozilla.firefox/putgd/imgur/dest-1"));
+        QDir().mkpath(dir.filePath("home/.var/app/org.chromium.Chromium/putgd/imgur/dest-1"));
+        QDir().mkpath(dir.filePath("home/.var/app/org.example.Other/putgd/imgur/dest-1"));
+        QCOMPARE(imgur::signInProfiles("dest-1", home), (QStringList{dir.filePath("home/.var/app/org.chromium.Chromium/putgd/imgur/dest-1"),
+                                                                    dir.filePath("home/.var/app/org.mozilla.firefox/putgd/imgur/dest-1")}));
+        QDir().mkpath(dir.filePath("elsewhere/dest-2"));
+        QDir().mkpath(dir.filePath("home/.var/app/org.mozilla.firefox/putgd/imgur"));
+        QVERIFY(QFile::link(dir.filePath("elsewhere/dest-2"), dir.filePath("home/.var/app/org.mozilla.firefox/putgd/imgur/dest-2")));
+        QStringList linked;
+        QVERIFY(imgur::signInProfiles("dest-2", home, &linked).isEmpty());
+        QCOMPARE(linked, QStringList{dir.filePath("home/.var/app/org.mozilla.firefox/putgd/imgur/dest-2")});
+        QVERIFY(imgur::allowedHost("api.imgur.com", false) && imgur::allowedHost("imgur.com", false) && imgur::allowedHost("i.imgur.com", false));
+        QVERIFY(!imgur::allowedHost("imgur.com.evil.net", false) && !imgur::allowedHost("ads.example.net", false));
+        // reCAPTCHA only while a person can see the window.
+        QVERIFY(!imgur::allowedHost("www.gstatic.com", false) && imgur::allowedHost("www.gstatic.com", true));
+    }
     void settings() {
         QVERIFY(!imgur::validateSettings(imgur::defaults()));
         auto s = imgur::defaults();

@@ -195,7 +195,39 @@ private slots:
    QTest::newRow("an Azure webhook with many parameters")<<azure<<QStringList{"key"}<<QStringList{"key: "+azure};}
   {const auto chat=QString("https://chat.googleapis.com/v1/spaces/AAA/messages?key=")+"AIzaSyDdI0hCZtE6vySjMm"+"&token="+QString(16,'X');
    QTest::newRow("a Google Chat webhook with one real credential")<<chat<<QStringList{"key"}<<QStringList{"key: "+chat};}
+  QTest::newRow("a secret-named value in a word")<<"DB_PASSWORD="+QString("Tr0ub4dor")+"&3xyz!Q"<<all<<QStringList{"key: DB_PASSWORD="+QString("Tr0ub4dor")+"&3xyz!Q"};
+  QTest::newRow("a secret-named value after its name")<<"password: "+QString("Hn4!vQ8z")+"R2#wLp"<<all<<QStringList{"key: "+QString("Hn4!vQ8z")+"R2#wLp"};
+  QTest::newRow("a quoted value in JSON")<<"\"client_secret\": \""+QString("q9Lm2Vx7")+"Tz4Rb8Nc\","<<all<<QStringList{"key: \""+QString("q9Lm2Vx7")+"Tz4Rb8Nc\","};
+  QTest::newRow("a name and value around a lone equals sign")<<"API_KEY = "+QString("q9Lm2Vx7")+"Tz4Rb8Nc"<<all<<QStringList{"key: "+QString("q9Lm2Vx7")+"Tz4Rb8Nc"};
+  QTest::newRow("basic credentials after Authorization")<<"Authorization: Basic "+QString("dXNlcjpw")+"YXNz"<<all<<QStringList{"key: "+QString("dXNlcjpw")+"YXNz"};
+  {const auto publishable=QString("pk")+"_live_"+"51VEWWvHWLlOupEdQRNvTZ07KS22Md1OXbXWv5bVFQII5SBGHsW3TbeJfMB5bHr2b";
+   const auto assignment="STRIPE_PUBLISHABLE_KEY="+publishable;
+   const auto webhook=QString("wh")+"sec_"+"b5MoP7zF3sHt9aRmK4jNvX8g6cWqT2Lk";
+   QTest::newRow("a webhook secret before a publishable key still gets covered")<<webhook+" "+assignment<<QStringList{"key"}<<QStringList{"key: "+webhook};}
+  {const auto grafana=QString("bt")+"Zq8Lm2Vx7Tz4Rb8Nc1Kp6Wd3Hs5Jg0Fy";
+   QTest::newRow("a Grafana token split after glc")<<"token gl"+QString("c ")+grafana<<QStringList{"key"}<<QStringList{"key: gl"+QString("c ")+grafana};}
+  {const auto bot=QString("123456:")+"ABC-DEF1234ghIkl-zyx57W2v1u123ew11";
+   QTest::newRow("a Telegram bot token")<<"bot "+bot<<QStringList{"key"}<<QStringList{"key: "+bot};}
+  {const auto dsn=QString("https://8f2c41d0")+"7b9e4a63@o41872.ingest.sentry.io/552";
+   QTest::newRow("a Sentry DSN")<<"dsn "+dsn<<QStringList{"key"}<<QStringList{"key: "+dsn};}
   {const auto pw=QString("Crane")+"7"+"Queue";const QStringList key{"key"};
+   const auto user=QString("alice")+":"+pw,fetch=QString("cu")+"rl";
+   QTest::newRow("curl's user and password")<<"$ "+fetch+" -u "+user+" https://api.example.com/v1/me"<<key<<QStringList{"key: "+user};
+   QTest::newRow("redis-cli -a")<<"$ redis-cli -h cache -a "+pw+" ping"<<key<<QStringList{"key: "+pw};
+   QTest::newRow("a registry login's -p")<<"$ docker login -u alice -p "+pw+" registry.example.com"<<key<<QStringList{"key: "+pw};
+   QTest::newRow("sshpass -p")<<"$ sshpass -p "+pw+" ssh deploy@nas"<<key<<QStringList{"key: "+pw};
+   QTest::newRow("a Java system property")<<"$ java -Dspring.datasource.password="+pw+" -jar app.jar"<<key<<QStringList{"key: -Dspring.datasource.password="+pw};
+   const auto discord=QString("MTEyMzQ1Njc4OTAxMjM0NTY3")+".GhIjKl."+"aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab";
+   QTest::newRow("a Discord bot token")<<"client.run('"+discord+"')"<<key<<QStringList{"key: client.run('"+discord+"')"};
+   const auto age=QString("AGE-SECRET")+"-KEY-1"+"QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9";
+   QTest::newRow("an age secret key")<<age<<key<<QStringList{"key: "+age};
+   const auto tailscale=QString("tskey")+"-auth-"+"kAbc123Def456GhiJ-AbcDef123456GhiJkl789MnoPqr012StuVwx";
+   QTest::newRow("a Tailscale key")<<"$ tailscale up --authkey "+tailscale<<key<<QStringList{"key: "+tailscale};
+   const auto bootstrap=QString("abcdef")+"."+"0123456789abcdef";
+   QTest::newRow("a kubeadm token")<<"kubeadm token create printed "+bootstrap<<key<<QStringList{"key: "+bootstrap};
+   const auto totp=QString("JBSW Y3DP")+" EHPK 3PXP";
+   QTest::newRow("a TOTP setup key under its label")<<"Can't scan it? Enter this key: | "+totp+" "+totp<<key<<QStringList{"key: "+totp+" "+totp};
+   QTest::newRow("smbclient's password quoted after the user")<<"$ smbclient //nas/share -U alice%'orchard"+QString(" lantern'")<<key<<QStringList{"key: alice%'orchard lantern'"};
    QTest::newRow("a MySQL password glued to -p")<<"$ mysql -u root -p"+pw+" -h db"<<key<<QStringList{"key: -p"+pw};
    QTest::newRow("a password flag with an equals sign")<<"$ mysqldump --user=app --password="+pw+" shop"<<key<<QStringList{"key: --password="+pw};
    QTest::newRow("a token flag and its value")<<"$ deploy --token "+pw+" --region eu"<<key<<QStringList{"key: "+pw};

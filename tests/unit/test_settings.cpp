@@ -34,6 +34,27 @@ class SettingsContract final : public QObject {
         return QDir(folder).entryList({"config.unreadable-*"}, QDir::Files | QDir::Hidden, QDir::Name);
     }
 private slots:
+    void rejectedAccessKeyIsNeitherSavedNorEchoed() {
+        QTemporaryDir dir;
+        putgd::SettingsService service(dir.filePath(QStringLiteral("config.json")));
+        auto doc = putgd::SettingsService::defaults();
+        doc[QStringLiteral("accessKey")] = QStringLiteral("synthetic-secret");
+        auto result = service.save(doc, QString{});
+        QCOMPARE(result.error.code, QStringLiteral("config_invalid"));
+        QVERIFY(!result.error.message.contains(QStringLiteral("synthetic-secret")));
+        QVERIFY(!QFile::exists(service.path()));
+    }
+    void invalidRedactionTermStaysPrivate() {
+        const QString secret = QStringLiteral("Synthetic-Hostname-Not-Real");
+        auto document = putgd::Settings::defaults();
+        auto preferences = document["preferences"].toObject();
+        preferences["quickRedactTerms"] = QJsonArray{"fine", secret + "\nsecond line"};
+        document["preferences"] = preferences;
+        const auto error = putgd::Settings::validate(document);
+        QCOMPARE(error.code, QStringLiteral("config_invalid"));
+        QVERIFY(!error.message.contains(secret));
+        QVERIFY(!QJsonDocument(error.details).toJson().contains(secret.toUtf8()));
+    }
     void shortenerCannotReceiveAccessLinksOrReuseAKeyOnAnotherServer() {
         using namespace putgd;
         const auto validator = [](auto, auto) { return Error{}; };
