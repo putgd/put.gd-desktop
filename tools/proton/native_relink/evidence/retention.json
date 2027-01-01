@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "host": "the maintainer's private lab cache",
   "environment": "export of one Kubernetes pod, which is deleted",
-  "policy": "Only the archive behind the current native relink receipt (SOURCES.json nativeRelinkProof) is kept on the builder (#1504). Superseded archives are retired and deleted from the builder; their committed receipts stay.",
+  "policy": "Only the files behind the current native relink receipt (SOURCES.json nativeRelinkProof) are kept on purpose (#1504). Older archives are not needed any more; their committed receipts stay. \"notRetained\" lists the ones deleted or scheduled for deletion, \"superseded\" the ones nobody has decided on yet.",
   "files": [
     {
       "file": "proof.tgz",
@@ -17,6 +17,7 @@
   ],
   "contents": "proof.tgz holds the results, logs, package list and build controls. executables.tgz holds the source-built Bun, the relinked helper and the crypto fixture.",
   "verifiedReadback": true,
+  "verifiedReadbackNote": "Both files' SHA-256 were compared with the pod's own before the pod was deleted. That comparison has no log of its own.",
   "executablesRetained": true,
   "sourcePacketsRetained": false,
   "sourcePackets": "the public source release holds the same bytes; see the sourceTransport checksums in the receipt",
@@ -24,7 +25,7 @@
   "receipt": "tools/proton/native_relink/evidence/native-proof-47e0c9c7.json",
   "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
   "nativeBunSha256": "e49627380a0c2c21eeb589ebedfe18d1254a00155bfe5889d8ec288242d688ba",
-  "recordedUtc": "2027-01-01T14:39:33.786472+00:00",
+  "recordedUtc": "2027-01-01T14:40:19Z",
   "notRetained": [
     {
       "directory": "/var/home/patrick/archives/proton-native-relink-1399",
@@ -139,5 +140,5 @@
     "proofDate": "2026-10-31",
     "statement": "The 2026-10-31 archive was deleted in the 2026-11-07 builder cleanup and was not recoverable. Historical committed receipts were not altered."
   },
-  "updatedUtc": "2027-01-01T14:39:33.786472+00:00"
+  "updatedUtc": "2027-01-01T14:48:22Z"
 }

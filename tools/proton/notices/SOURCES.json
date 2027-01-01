@@ -67,11 +67,11 @@
     }
   ],
   "rebuildToolchains": {
-    "nativeCpp": "LLVM 23.1.5",
+    "nativeCpp": "LLVM 23.1.8",
     "rustNightly": "2026-09-15",
     "rustSource": "574ff7d98bd6d037e5236a8453029173b32631fd",
     "cargoSource": "7941be6fb416b4cd9666aef7b858dfea25587a8c",
-    "profile": "release-local with local JSC and system ICU 78.3 (Aurora Fedora 45 putgd-build Toolbx)",
+    "profile": "release-local with local JSC and system ICU 74.2 (Ubuntu 24.04 container of native_relink/Dockerfile)",
     "emscriptenImage": "emscripten/emsdk@sha256:e92eed60a35c9b43588e3fa3dae56c4236b4e7462e6ee5276fae6e98f914b4e4",
     "nativeOrWasmByteIdentityClaimed": false
   },
@@ -188,7 +188,7 @@
       "argon2id": "6fc76bcf69fbe07b5ec532a7912772d28f1ea43a"
     },
     "receipt": "tools/proton/native_relink/evidence/native-proof-47e0c9c7.json",
-    "receiptSha256": "6ed50ee05cabc00c07d1d63f30b4026691503204785e7323f14c955299615161",
+    "receiptSha256": "a646d2eb1ac991581ee3e9ef85d38c2b4fd5f0052ba7aa51daf44492d77e2acf",
     "nativeBunSha256": "e49627380a0c2c21eeb589ebedfe18d1254a00155bfe5889d8ec288242d688ba",
     "proofHelperSha256": "0f7f66ae1ce0aa4e5962ba3a30f63ce3fbaddcd57b4bd1bf19efbd3abbbd08d9",
     "scope": "Fresh source build of Bun 1.4.5 in one Kubernetes pod with Bun Rust, JavaScriptCore and TinyCC markers from the published packet, and current-overlay relink of helper 47e0c9c7 (SDK 0.25.0 / ky 2.2.0, #3982). Native byte identity is not claimed."

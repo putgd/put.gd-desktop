@@ -54,6 +54,7 @@
     "SOURCES.json": "ef101c6f7388d13a2e6098939b879bcd080a8a8b14f21cc3f319f900bcd9aff1"
   },
   "issue": 3310,
+  "pr": 4664,
   "sourceTransport": {
     "fetchedFrom": "public release URLs in SOURCES.json delivery.parts",
     "release": "proton-sources-0.25.0-crypto2.2.0-bun1.4.5",
@@ -73,7 +74,7 @@
     "resume": {
       "script": "native_relink/resume_build.py, unchanged",
       "scriptSha256": "75d67ae197c3620df0d34f93e576a106edf9d15aac5d319a43aef6009b6f8823",
-      "reason": "`npm ci` for src/node-fallbacks hung from 13:37 to 14:23 UTC with 109 of its 111 packages unpacked, no error and no processor use. From 13:40 the build stood still at step 1429 of 1576, waiting for it. All 111 packages were in the offline source packet with the checksums of bun.lock. The cause is not known: the same step passed 28 times out of 28 in copies of the folder, in the same container and with no network, 16 of them beside other load.",
+      "reason": "`npm ci` for src/node-fallbacks hung from 13:37 to 14:23 UTC with 109 of its 111 packages unpacked, no error and no processor use. The other steps went on until 14:04; then the build stood still at step 1429 of 1576, waiting for it. All 111 packages were in the offline source packet with the checksums of bun.lock. The cause is not known: the same step passed 28 times out of 28 in copies of the folder, in the same container and with no network, 16 of them beside other load. Those repeats were a diagnosis on the side: their logs are not in the kept files.",
       "done": "That one process was ended, ninja ran the same step alone in under 3 seconds, and resume_build.py built the remaining steps in the same tree. No source was assembled or changed again."
     },
     "markerPatchSha256": "0b6cf36da33db74b4cb16d7c3f7025b88806c700b77facef3a1a776b4022596c",

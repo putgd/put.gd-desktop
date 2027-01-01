@@ -34,9 +34,9 @@ packets, the unchanged historical supplement's portable fixtures, and these
 current build/marker/proof scripts. The image installs version-pinned LLVM
 23.1.8 packages from apt.llvm.org and four checksum-pinned Rust nightly 2026-09-15
 components inside the disposable environment. No host compiler is installed.
-LLVM 23.1.8 satisfies upstream's 23.1.x toolchain range. apt.llvm.org keeps only
-its newest build of a series, so a later replay can find the pinned one gone
-(23.1.5 was, on 2027-01-01): pin the 23.1.x build it serves then, and say so in
+LLVM 23.1.8 satisfies upstream's 23.1.x toolchain range. apt.llvm.org drops older
+builds of a series, so a later replay can find the pinned one gone (23.1.5 was,
+on 2027-01-01): pin the 23.1.x build it serves then, and say so in
 the receipt. Supporting distro
 packages are recorded; this is not a hermetic distro snapshot.
 Upstream probes an optional `bun-ninja` download. In the network-disabled
@@ -144,8 +144,8 @@ helper relinked from the current overlay calls both native markers and compiles
 and runs TinyCC code. The run passed 104 helper tests (963 assertions), 12
 compiled stdio cases, 3 session cases, the 1,048,337-byte stdout drain and the
 modified Argon/OpenPGP fixture. See [the receipt](evidence/native-proof-51b50c9c.json).
-Its archive is kept on aurora, and the superseded 148d4c62 archive is retired
-(#1504); see [retention.json](evidence/retention.json).
+Its archive is superseded by the 47e0c9c7 run, and the 148d4c62 archive is
+retired (#1504); see [retention.json](evidence/retention.json).
 
 ## Bun 1.4.5 run for helper 148d4c62 (#592, #2378)
 
@@ -292,9 +292,10 @@ keeps helpers:
 ## Historical desktop/resource acceptance (helper 9fd4d72f)
 
 This section and its receipt describe an earlier helper, not the current helper
-`51b50c9c`. The current desktop/resource and package acceptance (P6) for `51b50c9c`
-is [desktop-resource-51b50c9c.json](evidence/desktop-resource-51b50c9c.json) (#2459),
-bound in `../notices/SOURCES.json`. The P6 receipts of helper `148d4c62`
+`47e0c9c7`, whose desktop/resource and package acceptance (P6) is still open. The
+latest completed P6, for helper `51b50c9c`, is
+[desktop-resource-51b50c9c.json](evidence/desktop-resource-51b50c9c.json) (#2459).
+The P6 receipts of helper `148d4c62`
 ([desktop-resource-148d4c62.json](evidence/desktop-resource-148d4c62.json), #592,
 #2378) and earlier helpers are history.
 
