@@ -223,7 +223,9 @@ installs on its own: not on the daily check, not from a notification.
    OLD to NEW with a zsync update that downloaded SIZE (or from a full download) on DATE". Without a restart, the
    next start of put.gd, at login for example, runs the new version too.
 
-It refuses, with the reason in Settings, while a recording or an upload runs, when the AppImage's
+It refuses, naming the active blocker and next step in Settings, `putgd-cli` and the MCP helper,
+while an image editor, recording or recording review/export, scrolling capture, sensitive text
+check, text recognition, capture or upload is active, when the AppImage's
 folder isn't writable or has no room for another copy, when the file isn't yours, or when an
 installed update still waits for its restart. It also refuses with `update_install_failed` when
 the staging folder of an earlier, interrupted update beside the AppImage can't be removed, unless
