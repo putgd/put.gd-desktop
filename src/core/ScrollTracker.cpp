@@ -207,6 +207,9 @@ constexpr double kLookAlikeRows = 0.80;
 // Auto-scroll's wheel step asks for at most this share of the frame
 // (SessionOptions::stepFraction).
 constexpr double kWheelStepShare = 0.40;
+// Milliseconds within which such a step has moved the page a little further, on
+// its way from the last frame that was placed or stood still.
+constexpr int kStepPassesMs = 400;
 // Milliseconds between two placed frames compared with the image.
 constexpr int kCompareEveryMs = 200;
 }  // namespace
@@ -2018,7 +2021,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!repeatsAtRest) repeatsAtRest = changedInMostRows() && overlapRepeats(cur, ref, 0);
     return *repeatsAtRest;
   };
-  const auto noMovement = [&](bool still) {
+  const auto noMovement = [&](bool still, bool passing = false) {
     // An unproved change in place must not reset a lost run (#1847).
     if (lostManual && (!still || share < opts_.stillShare || recoveryConflict(cur, lastPos_))) {
       prevViewMoved_ = false;
@@ -2062,7 +2065,8 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // proved where this frame is. Keeping it at lastPos_ as the previous
       // anchor lets a later sparse stripe alias place against that invented
       // position (#2708, consolidated #2720).
-      const bool insufficientHintOverlap = hinted && 2 * std::abs(expected) > height_;
+      // Nor is it proved where a frame shows the page on its way (PASSING).
+      const bool insufficientHintOverlap = passing || (hinted && 2 * std::abs(expected) > height_);
       newest_ = &cur;
       if (insufficientHintOverlap) {
         prevIsLast_ = false;
@@ -2084,7 +2088,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     r.confidence = share;
     ++totals_.noMovement;
     skipRun_ = 0;
-    settledAt_ = frameAt_;
+    if (!passing) settledAt_ = frameAt_;
     r.state = state_ = TrackState::Following;
     return r;
   };
@@ -3011,8 +3015,15 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // rows were missing in the image (#4465). The wheel step says how far the
       // page can have gone. The page around a pane that scrolls inside it disagrees.
       if (!owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() || !matches(0, c.d, height_ - c.d, true) ||
-          !(spansPage(c, true) || exactStep(c.d)))
-        return noMovement(true);
+          !(spansPage(c, true) || exactStep(c.d))) {
+        // A list narrower than the page, moved on by whole rows while auto-scroll's step
+        // is under way, looks like a box, too: GitHub's list of files lost a row each time
+        // such a frame became the reference (#4592). The next frames are matched against
+        // the last proved one, until the page would have come to rest. A box that did
+        // scroll by itself is still then.
+        const bool onItsWay = owedStep(c) && frameAt_ - settledAt_ < kStepPassesMs;
+        return noMovement(!onItsWay, onItsWay);
+      }
       // Placed only where the margins agree, too, and nothing else fits as well.
       // Else refused: the next frame is matched against the last placed one.
       // A table narrower than the frame can look like a pane as high as the

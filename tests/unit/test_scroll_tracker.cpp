@@ -7145,6 +7145,57 @@ void testTableRowAfterSamePicture() {
   }
 }
 
+// #4592: a list of files narrower than the page, as on GitHub, where most rows have
+// the same note. Moved on by whole rows in the middle of a wheel step it looks like a
+// box in a page that stands still.
+void testListRowWithinStep() {
+  constexpr int kWidth = 1000, kHeight = 720, kRow = 41, kRows = 40, kStep = 240;
+  const char* const names[] = {"assets", "build", "config", "docs", "examples", "include", "scripts", "source", "tests", "tools"};
+  const char* const notes[] = {"Update the build", "Fix a typo", "Add more tests", "First version", "Move the files", "Clean up"};
+  for (const int other : {2, 3})  // every second or third row has a note of its own
+    for (const bool about : {false, true}) {
+      Buf page{kWidth, kRow * kRows, std::vector<uint8_t>(size_t(kWidth) * kRow * kRows * 4, 255)};
+      for (int n = 0; n < kRows; ++n) {
+        const int y = n * kRow;
+        fillBox(page, 80, y + kRow - 1, 640, y + kRow, 0xD8DCE0);
+        fillBox(page, 92, y + 12, 108, y + 27, 0x54A0E0);
+        drawLetters(page, 120, y + 13, std::string(names[n * 7 % 10]) + std::to_string(n), 0x1C1F24, 9, 14);
+        drawLetters(page, 300, y + 13, n % other ? notes[3] : notes[n * 5 % 6], 0x606870, 9, 14);
+        drawLetters(page, 540, y + 13, "last week", 0x606870, 9, 14);
+      }
+      for (int n = 0; about && n < 12; ++n) drawLetters(page, 690, 20 + n * 31, notes[n * 5 % 6], 0x1C1F24, 11, 14);
+      for (const int jump : {kRow, 2 * kRow, 3 * kRow})
+        for (int start = 0; start < 400; start += 57) {
+          MemoryCanvas canvas(kWidth);
+          ScrollTracker tracker(canvas);
+          int at = start, left = kStep;
+          long long time = 1000;
+          const auto feed = [&](int by, int offset, int uncertainty) {
+            at += by;
+            time += 30;
+            TrackerHint hint{true, offset, uncertainty};
+            hint.driven = true;
+            hint.stepLeft = left;
+            Buf frame = cropFrame(page, at, kHeight);
+            fillBox(frame, 990, 20 + at * 680 / page.h, 996, 320 + at * 680 / page.h, 0x606060);  // the browser's scrollbar
+            const TrackResult r = tracker.addFrame(frame.view(), hint, time);
+            if (r.status == TrackStatus::Placed) left -= r.offset;
+          };
+          feed(0, 0, 4);
+          feed(100, 100, 30);
+          feed(140, 140, 30);
+          feed(0, 0, 4);
+          left = kStep;
+          feed(jump, 141, 53);
+          feed(kStep - jump - 14, 36, 16);
+          feed(14, 18, 10);
+          for (int i = 0; i < 3; ++i) feed(0, 0, 4);
+          const auto totals = tracker.finish();
+          check("no row of a list of files is missing", totals.bottom - totals.top == at - start + kHeight);
+        }
+    }
+}
+
 // #4465: the hints of auto-scroll say how far its own wheel step can still take
 // the page from where the last placed frame had it. By hand they say nothing.
 void testStepLeft() {
@@ -11614,6 +11665,7 @@ void testSnapping() {
   testStripedHalfView();
   testShortLastNotch();
   testTableRowAfterSamePicture();
+  testListRowWithinStep();
   testStepLeft();
   testPaneMargins();
   testPanelOverlap();
