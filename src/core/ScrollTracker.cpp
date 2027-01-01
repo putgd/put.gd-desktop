@@ -3668,7 +3668,21 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     return fit.rows >= opts_.minEvidenceRows && fit.rows >= opts_.recoverKeepShare * r.texturedRows &&
            agreement >= opts_.recoverCells;
   };
-  if (lostManual && !placeholderConfirmed && (!backInImage() || recoveryConflict(cur, pos))) {
+  // Auto-scroll's own first step is known to be short. A list that glides there
+  // draws its text between whole pixels on the way, which loses the place, and then
+  // rests: no second place ever comes (Omarchy's Folio, #4644). One is enough where
+  // everything agrees and nowhere else the step could have gone agrees nearly as well.
+  const auto sureFirstStep = [&] {
+    if (r.onHint || !owedStep(cands[size_t(pick)])) return false;
+    const Candidate& c = cands[size_t(pick)];
+    if (2 * c.d > height_ || c.cells != 1.0 || c.bands != 1.0 || wholeCells(cur, ref, c.d) < kWholeShare ||
+        cachedRepeats(c.d, true) || recoveryConflict(cur, pos))
+      return false;
+    for (int y = 0; y <= hint.stepLeft; ++y)
+      if (std::abs(y - c.d) > 1 && wholeCells(cur, ref, y) >= kWholeShare) return false;
+    return true;
+  };
+  if (lostManual && !placeholderConfirmed && (!backInImage() || recoveryConflict(cur, pos)) && !sureFirstStep()) {
     bool agrees = false;
     if (hadRecovery && pos != prevPos_ && std::abs(pos - prevPos_) < height_) {
       computeExcluded(cur, *prev_, prevPos_);

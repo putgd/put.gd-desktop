@@ -1455,6 +1455,38 @@ void testLostOverlap() {
   check("return inside the written image", feed(60).position == 60 && tracker.state() == TrackState::Following);
 }
 
+// #4644: Omarchy's Folio glides to where a wheel step takes it and draws its text
+// between whole pixels on the way. Those frames lose the place, and the list then
+// rests at one position, so a second place to confirm the first never comes.
+void testLostInFirstGlide() {
+  constexpr int w = 640, h = 400, step = 72;
+  const Buf page = makePage(w, 1200);
+  // What lies `step` down lies 90 rows further down, too, but for a few rows.
+  Buf twice = makePage(w, 1200);
+  for (int y = 0; y < 600; ++y)
+    if (y % 90 >= 6) std::memcpy(twice.px.data() + size_t(y) * w * 4, page.px.data() + size_t(y % 90) * w * 4, size_t(w) * 4);
+  struct Case { const char* name; const Buf& page; bool driven; int left; bool found; };
+  const Case cases[] = {{"auto-scroll's first step is found where the glide ends", page, true, h / 2, true},
+                        {"a person's scrolling still needs a second place", page, false, 0, false},
+                        {"nor is it a step longer than the wheel allows", page, true, step - 2, false},
+                        {"nor one of two places the step could have gone", twice, true, h / 2, false}};
+  for (const Case& c : cases) {
+    MemoryCanvas canvas(w);
+    ScrollTracker tracker(canvas);
+    TrackerHint hint;
+    hint.driven = c.driven;
+    hint.stepLeft = c.left;
+    tracker.addFrame(cropFrame(c.page, 0, h).view(), hint, 0);
+    long long at = 200;
+    for (double y : {20.5, 41.4, 55.6, 64.5}) tracker.addFrame(cropFrameFractional(c.page, y, h).view(), hint, at += 20);
+    check("the glide loses the place", tracker.state() == TrackState::Lost);
+    TrackResult r;
+    for (int i = 0; i < 3 && tracker.state() == TrackState::Lost; ++i) r = tracker.addFrame(cropFrame(c.page, step, h).view(), hint, at += 20);
+    check(c.name, c.found ? r.recovered && r.position == step && tracker.height() == h + step
+                          : tracker.state() == TrackState::Lost && tracker.height() == h);
+  }
+}
+
 // A picture repeats below the saved page. Only the label distinguishes
 // the two copies. Test both a place inside the canvas and a partial
 // overlap that relative motion alone would confirm (#1847).
@@ -11841,6 +11873,7 @@ void testLoss() {
   testSmallMark();
   testRepeatWithChrome();
   testLostOverlap();
+  testLostInFirstGlide();
   testLostRepeatedPicture(700);  // The last position can look stationary.
   testLostRepeatedPicture(440, Label::Added);
   testLostRepeatedPicture(440, Label::Removed);
