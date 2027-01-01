@@ -7263,7 +7263,8 @@ void testFurtherThanItsStep() {
     TrackResult far;
     for (int i = 0; i < (known ? 2 : 1); ++i) {  // the light runs on
       Buf mixed = cropFrame(page, 113 + on + i, 480);
-      std::copy_n(rest.px.begin(), (480 - on) / 7 * 640 * 4, mixed.px.begin());
+      const Buf other = cropFrame(page, 1500 + 60 * i, 480);  // nor do these rows agree with either place, or stand still as a header does
+      std::copy_n(other.px.begin(), (480 - on) / 7 * 640 * 4, mixed.px.begin());
       far = tracker.addFrame(mixed.view(), hint, 100 + 17 * i);
       if (known) check("further than its step: refused", far.status == TrackStatus::Skipped);
     }
