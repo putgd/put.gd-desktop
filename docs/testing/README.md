@@ -29,6 +29,7 @@ from the harness root. For ThreadSanitizer, copy the app’s
 ## Harness contracts
 
 Desktop driver, map and surface contracts run from a private checkout of
-[putgd/test-harness](https://github.com/putgd/test-harness) in a disposable
-Kubernetes job. This repository's `tools/ci/contracts.py` runs only the
-`release` and `proton` groups.
+[putgd/test-harness](https://github.com/putgd/test-harness) (see its
+[testing guide](https://github.com/putgd/test-harness/blob/trunk/docs/testing/testing.md))
+in a disposable Kubernetes job. This repository's `tools/ci/contracts.py` runs
+only the `release` and `proton` groups.

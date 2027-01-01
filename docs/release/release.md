@@ -188,8 +188,6 @@ steps:
 
 The stable release's own source tree therefore carries its section under
 "Unreleased". `CHANGELOG.md` is prose, so CI runs only the contracts jobs for it.
-`tests/releases/test_promote.py` covers the section, the file update, the pull
-request order and `--finalize`.
 
 ![A rendered CHANGELOG.md excerpt from a promote.py dry run on nightly: the Keep a Changelog header, the 0.1.1 section, Added, Fixed and Changed entries with PR and issue links, and the folded documentation, lab and test line](https://raw.githubusercontent.com/putgd/put.gd-evidence/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-20-changelog-md-217/217-changelog-excerpt.png)
 

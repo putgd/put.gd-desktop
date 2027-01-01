@@ -58,7 +58,7 @@ and the same six sanitizer jobs and coverage report as the nightly
 ([below](#every-test-under-the-sanitizers-nightly)).
 The nightly caller sets `reuse_source_ci: true`: `tools/ci/reuse_ci.py` looks for
 a successful `ci.yml` push run on `nightly` at the exact commit. It requires
-both contracts jobs, all ten Linux jobs, all seven sanitizer test jobs and `CI` to
+both contracts jobs, all ten Linux jobs, all three sanitizer test jobs and `CI` to
 have succeeded in that run's successful attempt. Only then are source builds
 and sanitizers skipped. Contracts, tagged packages, AppImage checks, source
 delivery and scans still run. Missing, cancelled, incomplete, unrelated or
@@ -84,7 +84,7 @@ verified public nightly. Otherwise `nightly-publish.yml` takes the
 and source tags in one atomic push and runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
 `nightly` and exactly this commit, whose successful attempt passed both contracts jobs,
-all ten Linux jobs, all seven sanitizer test jobs, the five native package builds, `source-build`, `arch`,
+all ten Linux jobs, all three sanitizer test jobs, the five native package builds, `source-build`, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
 artifact must exist once, unexpired, in that run, and `plan` records their IDs.
@@ -172,15 +172,15 @@ and non-Python files under `tests/unit/`, `tests/integration/`, `tests/fixtures/
 `CMakeLists.txt`, `CMakePresets.json` and `.github/workflows/ci.yml`, and for the
 session code in `src/record/` that the scroll tracker's test compiles.
 
-On a pull request into `nightly`, the five scroll jobs among them run only when the
+On a pull request into `nightly`, the scroll job (`scroll-1`) runs only when the
 change can affect `test_scroll_tracker`. `SCROLL_FILES` and `SCROLL_PREFIXES` in
 `tools/ci/changes.py` name what it is built from: its sources, everything they
 include, its recorded data and the string library. CMake files, CI helpers
 (except those that select only contracts), the sanitizer action, `tests/sanitizer/`,
-the CI images and unknown files select the scroll jobs too. A test works the list out
+the CI images and unknown files select the scroll job too. A test works the list out
 again from CMake and the sources. It fails when a file is missing
 from the list or no longer used, and when it can't follow a source or an include.
-Every push to `nightly` still runs all five.
+Every push to `nightly` still runs it.
 
 The **pipewire** check runs whenever packages are selected or a change touches
 `src/record/` or `tests/native/pipewire/`. Only this check reads the PipeWire test
@@ -262,21 +262,20 @@ runs all cases in one process. The contract in `tests/ci/test_release_channels.p
 compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
 
-A push to `nightly` runs seven sanitizer test jobs, and all must pass. A pull request
-that selects sanitizers runs the same seven, or, into `nightly`, only `core` and
+A push to `nightly` runs three sanitizer test jobs, and all must pass. A pull request
+that selects sanitizers runs the same three, or, into `nightly`, only `core` and
 `resident` when it [can't affect the scroll tracker](#job-selection). `resident` runs the contract
 labelled `asan-resident` (`storage_locations_integration`). `core` runs every contract
 outside the resident and scroll groups. Both jobs take their build targets from the selected CTest commands.
 Ninja builds their dependencies, including the app programs the tests start. A planned
-rehearsal uses the same seven jobs and still builds every target in `core`. Other manual
+rehearsal uses the same three jobs and still builds every target in `core`. Other manual
 and tagged contract runs build every target in `core` and include the resident test
 there.
 
-The five jobs named
-`sanitizers (clang ASan/UBSan, scroll-1)` through `scroll-5` each build
-`test_scroll_tracker` and its dependencies and run one column of the group
-list in `cmake/TestsScroll.cmake`. Each group gets exactly one label in
-rotation. A new unlabelled contract stays in the core job. Each job fails
+The job named
+`sanitizers (clang ASan/UBSan, scroll-1)` builds
+`test_scroll_tracker` and its dependencies and runs the scroll group
+list in `cmake/TestsScroll.cmake`. A new unlabelled contract stays in the core job. Each job fails
 if it selects no tests. A failure leaves the other jobs running so their
 reports are still available.
 
@@ -732,8 +731,8 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
 - **`side_by_side.py`** runs independent commands of one step together and stops the others
   when one fails. It passes on the step's own environment. Python would otherwise set
   `LC_CTYPE`, and ccache would then find nothing that was compiled without it.
-- **Three contracts jobs.** Python suites that previously ran in eight jobs run once, in two
-  jobs, so that neither runs long. The browsers and the secret scan have the third.
+- **Two contracts jobs.** Python suites run once in `contracts`, while the browsers
+  and the secret scan run beside them in `contracts (secrets, viewer)`.
 
 Cache hits are dependency reuse, never application acceptance evidence.
 Application binaries, build identities, test results, credentials and desktop runs
@@ -1158,8 +1157,8 @@ which the nightly and release callers grant. Only `arch-install` still runs in p
 | `appimage` | Ubuntu 24.04 | `packages / appimage` |
 | `pipewire` | Ubuntu 26.04 | `packages / appimage-pipewire`, `pipewire` |
 
-Every base is pinned by digest, and the native bases are the same digests as
-`package.yml`'s matrix (`tests/ci/test_ci_images.py`). `tools/ci/images/Dockerfile`
+Every base is pinned by digest, and the native bases match the digests in
+`package.yml`'s matrix. `tools/ci/images/Dockerfile`
 copies the profile's inputs in and runs `tools/ci/images/provision.sh PROFILE`,
 which ranks the Ubuntu mirrors, installs the profile's packages through
 `tools/ci/install-packages.sh`, restores the base's own apt sources and empties the
@@ -1317,7 +1316,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `linux` (2 releases, 5 jobs each) | 3–5, or 8–13 when a widely used header changed since `nightly` last saved its compiler cache | 60 |
 | `sanitizer-build.yml` `build` | 5–6 with a full compiler cache, 13–18 after a change to many source files; more when QtCore is rebuilt | 90 |
 | `sanitizers`, `core` and `resident` | 2–7, by how much must be compiled again | 90 |
-| `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
+| `sanitizers`, `scroll-1` | 3–5 | 90 |
 | nightly `sanitizers`, `all-build` and `all-1` through `all-5` | 14–16 for the full build and first group with 70–74% compiler cache hits in [the daily trial](https://github.com/putgd/put.gd-desktop/actions/runs/52452950171) | 60 |
 | `sanitizer-report`, `cache report` | under 1 | 20 |
 | `pipewire`, `packages / appimage-pipewire` | 1–2 | 30 |
