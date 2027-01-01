@@ -954,6 +954,11 @@ void ScrollSession::startAuto() {
     recoversWithoutGrowth_ = 0;
     ++stats_.autoRuns;
     unplacedNotches_ = 0;
+    // The person may have scrolled meanwhile: the way is compared from here on.
+    ownWay_.step = 0;
+    ownWay_.base = ownWay_.position;
+    ownWay_.baseTurned = ownWay_.most = ownWay_.least = ownWay_.turned;
+    ownWay_.lost = false;
     stillSteps_ = 0;
     patience_ = 1;
     recoverTries_ = 0;
