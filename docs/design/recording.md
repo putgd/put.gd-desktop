@@ -46,8 +46,13 @@ clipboard). Cancel is available in every non-terminal state and uploads nothing.
 - One recording session exists at a time, and it excludes the still-image
   editor (`recording_active` / `editor_active`). Its ID equals the operation
   ID that the journal holds in state `recording`. A restart turns that
-  operation into `interrupted` (`recording_interrupted`), discards the
-  private staging and never resumes or uploads it.
+  operation into `interrupted` (`recording_interrupted`) and never resumes
+  or uploads it.
+- put.gd never deletes a recording that nobody saved, uploaded or discarded
+  (#4568). Quitting asks nothing. After a quit, a logout or a crash the next
+  start moves the clip to [the recovered recordings](recording/session-contract.md#kept-recordings)
+  and a notice says where it is. When the recording helper stops, that happens
+  at once.
 - Upload exports the current edit revision, validates the file (nonempty,
   within `limits.maxFileBytes`), then admits exactly those bytes as a
   `recording` payload: streamed from private staging, declared MIME, named
