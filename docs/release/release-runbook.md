@@ -43,7 +43,8 @@ user the stable version isn't known yet: it will be the merge commit's date and
 count, a little higher than that nightly's `N`.
 
 Keep required CI enabled. Check the Kubernetes acceptance results separately.
-If a required acceptance job is unavailable, report the gap and stop before promotion.
+[Sort the rows](#sort-the-rows) of the acceptance before you promote. If a job for a row required
+before publishing is unavailable, report the gap and stop before promotion.
 
 Then check that the source is ready:
 
@@ -53,7 +54,7 @@ Then check that the source is ready:
 - List known blockers from [verification](https://github.com/putgd/test-harness/blob/trunk/docs/testing/verification.md) and the
   [results repository](https://github.com/putgd/put.gd-evidence). Confirm the
   [lab](https://github.com/putgd/lab/blob/main/docs/bug-checks.md) can stage and run
-  the required Kubernetes jobs. Report gaps before promotion.
+  the Kubernetes jobs for the rows required before publishing. Report gaps before promotion.
 - Require [independent review](../automation/sol-review-loop.md) and passing CI on
   the current head of every pull request, including promotion and hotfixes.
 
@@ -205,7 +206,8 @@ container. If even that can't be done, write one clear sentence on what covers i
    Keep raw attempts private. Follow [retention](https://github.com/putgd/test-harness/blob/trunk/docs/testing/evidence-retention.md)
    for a reviewed, dated record with a summary and machine-readable results in
    [put.gd-evidence](https://github.com/putgd/put.gd-evidence). Link the immutable
-   record from the receipt. Missing fixtures or unresolved cleanup block acceptance.
+   record from the receipt. A missing fixture for a row required before publishing blocks
+   acceptance, and so does any unresolved cleanup.
 3. Write the receipt that publication checks. Start it as `pending`. Replace the example evidence path with the actual record before approval.
 
 ```sh
@@ -225,10 +227,13 @@ Keep the raw receipts private. Give every required check a unique `id`, its matr
 `desktop`, exact package identity and `status` (`passed`, `failed` or
 `not run or not finished`). Include a failed row's full issue URL and give every
 unrun row a reason. Name each row's `list`. The rows of the second and third list stay in the
-receipt as `not run or not finished` with their reason. Reconcile `counts` against all rows. Record
-retired routes outside the pass count. Review the receipts against the frozen matrix and evidence.
+receipt as `not run or not finished` with their reason and any check made by hand. If that check
+failed, the row is `failed` and blocks publication like any other failure. Reconcile `counts`
+against all rows. Record retired routes outside the pass count. Review the receipts against the frozen matrix and evidence.
 The publisher checks the declared status, tag, commit and asset hashes. It does
-not verify row completeness, proof quality or user approval. Stop on any gap in the first list.
+not verify row completeness, proof quality or user approval. Stop if a row
+required before publishing has no result, if a matrix row is missing from the receipt, or if a row
+on the third list lacks its reason or what covers it.
 
 Set the receipt's own `status` to `passed` only when every row required before publishing passed on
 these exact bytes. If any of them or another gate failed or is blocked, leave it `pending`,
