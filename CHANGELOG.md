@@ -50,7 +50,7 @@ date is the day it was published.
 - Region captures on GNOME Wayland are ready sooner. So are captures with **Screenshot first** on Linux Mint. ([#3808](https://github.com/putgd/put.gd-desktop/pull/3808)) ([#3827](https://github.com/putgd/put.gd-desktop/pull/3827)) ([#4670](https://github.com/putgd/put.gd-desktop/pull/4670))
 - Uploading several files at once is faster with SFTP, WebDAV, Nextcloud and Google Drive when the connection has a delay. ([#4352](https://github.com/putgd/put.gd-desktop/pull/4352)) ([#4355](https://github.com/putgd/put.gd-desktop/pull/4355)) ([#4358](https://github.com/putgd/put.gd-desktop/pull/4358)) ([#4659](https://github.com/putgd/put.gd-desktop/pull/4659))
 - Deleting SFTP uploads from History is faster, and so is deleting several S3 uploads at once. ([#4668](https://github.com/putgd/put.gd-desktop/pull/4668)) ([#4683](https://github.com/putgd/put.gd-desktop/pull/4683))
-- Select a notification about a capture or upload to see that item in History. Notifications that offer a link still open the link. ([#4533](https://github.com/putgd/put.gd-desktop/pull/4533)) ([#4461](https://github.com/putgd/put.gd-desktop/pull/4461))
+- Select a notification about a capture or upload to see that item in History. Notifications that offer a link still open the link, except on X11 outside Linux Mint. ([#4533](https://github.com/putgd/put.gd-desktop/pull/4533)) ([#4461](https://github.com/putgd/put.gd-desktop/pull/4461))
 - **Soft shadow** has the same strength with every padding and with square corners, so some styled screenshots look darker around the edge. ([#3034](https://github.com/putgd/put.gd-desktop/pull/3034))
 
 ### Fixed
@@ -123,7 +123,7 @@ date is the day it was published.
 - History stays usable while the disk is busy. ([#3685](https://github.com/putgd/put.gd-desktop/pull/3685))
 - put.gd's windows fit small screens and half-screen tiles. ([#3046](https://github.com/putgd/put.gd-desktop/pull/3046)) ([#3819](https://github.com/putgd/put.gd-desktop/pull/3819)) ([#4111](https://github.com/putgd/put.gd-desktop/pull/4111)) ([#4581](https://github.com/putgd/put.gd-desktop/pull/4581))
 - On GNOME, put.gd follows dark mode. ([#3821](https://github.com/putgd/put.gd-desktop/pull/3821))
-- Links you open from put.gd bring the browser to the front on Wayland. ([#3126](https://github.com/putgd/put.gd-desktop/pull/3126)) ([#3146](https://github.com/putgd/put.gd-desktop/pull/3146))
+- Links you open from put.gd bring the browser to the front on most Wayland desktops. See **Known issues** for Debian 13 and Budgie. ([#3126](https://github.com/putgd/put.gd-desktop/pull/3126)) ([#3146](https://github.com/putgd/put.gd-desktop/pull/3146))
 - The tray icon is readable on light panels on Omarchy, Budgie and Hyprland with Waybar. On KDE Plasma and GNOME with X11, the icons in the tray menu are readable on light menus. ([#2938](https://github.com/putgd/put.gd-desktop/pull/2938)) ([#3450](https://github.com/putgd/put.gd-desktop/pull/3450)) ([#3900](https://github.com/putgd/put.gd-desktop/pull/3900)) ([#4453](https://github.com/putgd/put.gd-desktop/pull/4453))
 - put.gd tells you when your desktop has no tray icon. ([#3925](https://github.com/putgd/put.gd-desktop/pull/3925))
 - Warnings go away by themselves on Linux Mint, and notifications keep their buttons in KDE Plasma's list. ([#3388](https://github.com/putgd/put.gd-desktop/pull/3388)) ([#3963](https://github.com/putgd/put.gd-desktop/pull/3963)) ([#4518](https://github.com/putgd/put.gd-desktop/pull/4518))
@@ -144,10 +144,14 @@ date is the day it was published.
 - Auto-scroll in LibreOffice Calc at 125% is slow and usually ends with a warning, even when every row is there. Don't select the full width of the window, or the capture stops early. ([#4650](https://github.com/putgd/put.gd-desktop/issues/4650)) ([#4657](https://github.com/putgd/put.gd-desktop/pull/4657))
 - On Budgie, window captures of apps that draw their own title bar, such as Firefox, have black margins. ([#4527](https://github.com/putgd/put.gd-desktop/issues/4527))
 - **Copy text** can read the letter l as the digit 1 in a terminal. Check commands before you run them. ([#4094](https://github.com/putgd/put.gd-desktop/issues/4094))
+- **Copy text** can leave out a space between words in capitals, more often than in version 26.1221.9027, and sometimes after the word "I". Check the text before you use it. ([#4330](https://github.com/putgd/put.gd-desktop/issues/4330))
 - Quick redact can miss private text, most often in small type or under a red spelling line. Check the picture before you share it. ([#2921](https://github.com/putgd/put.gd-desktop/issues/2921)) ([#3220](https://github.com/putgd/put.gd-desktop/issues/3220))
+- With Tesseract as the text engine, Quick redact misses more private text than with PaddleOCR, and **Copy text** can leave out parts of a very large picture without a warning. Use **PaddleOCR (default)** in **Settings → Text & redaction**, and check the picture before you share it. ([#2825](https://github.com/putgd/put.gd-desktop/issues/2825)) ([#4708](https://github.com/putgd/put.gd-desktop/issues/4708))
 - Pins show up in later captures and close when put.gd quits. You can open up to 12. ([#4124](https://github.com/putgd/put.gd-desktop/pull/4124))
 - On KDE Plasma with Wayland, a region capture can in rare cases show put.gd's selection outline along its edges. Check the picture before you share it, and capture again if you see the outline. ([#4697](https://github.com/putgd/put.gd-desktop/issues/4697))
 - On Linux Mint, KDE Plasma and Hyprland, a put.gd warning or a notification with a button can still be in a screenshot you take right after it. On Linux Mint, so can a notification with an upload link. ([#4122](https://github.com/putgd/put.gd-desktop/pull/4122)) ([#3875](https://github.com/putgd/put.gd-desktop/pull/3875))
+- On Debian 13 with KDE Plasma and on Budgie, both with Wayland, selecting the "Upload complete" notification opens the page, but a browser that is minimized or hidden with **Show desktop** can stay hidden. Bring it back from the panel. ([#3692](https://github.com/putgd/put.gd-desktop/issues/3692)) ([#3627](https://github.com/putgd/put.gd-desktop/issues/3627))
+- On X11 outside Linux Mint, such as KDE Plasma, GNOME and Budgie, selecting the "Upload complete" notification doesn't open the link. Select **Open** in History instead. ([#4706](https://github.com/putgd/put.gd-desktop/issues/4706))
 
 ## [26.1221.9027] - 2026-12-21
 
