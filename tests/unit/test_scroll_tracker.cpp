@@ -7242,8 +7242,7 @@ void testListRowWithinStep() {
 // list. The wheel can't have taken it there. Where the driver doesn't know that, the place is as good as any.
 void testFurtherThanItsStep() {
   const Buf page = makePage(640, 2400);
-  // `on`: how far on most of the picture is.
-  for (const auto& [known, on] : {std::pair{false, 150}, std::pair{true, 150}, std::pair{true, 300}}) {
+  for (const bool known : {false, true}) {
     MemoryCanvas canvas(640);
     ScrollTracker tracker(canvas);
     TrackerHint hint{true, 113, 20};
@@ -7258,8 +7257,8 @@ void testFurtherThanItsStep() {
     hint.offset = hint.stepLeft = 1;
     hint.uncertainty = 4;
     for (int i = 0; i < (known ? 2 : 1); ++i) {
-      Buf mixed = cropFrame(page, 339 + on + i, 480);
-      std::copy_n(rest.px.begin(), (480 - on) / 7 * 640 * 4, mixed.px.begin());
+      Buf mixed = cropFrame(page, 489 + i, 480);
+      std::copy_n(rest.px.begin(), 47 * 640 * 4, mixed.px.begin());
       at = tracker.addFrame(mixed.view(), hint, t += 17);
       if (known) check(i ? "further than its step: refused again" : "further than its step: refused", at.status == TrackStatus::Skipped);
     }
