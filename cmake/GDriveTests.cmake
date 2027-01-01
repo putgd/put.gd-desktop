@@ -10,10 +10,4 @@ if(BUILD_TESTING)
   add_dependencies(test_gdrive_integration putgd-gdrive-worker)
   add_test(NAME gdrive_integration COMMAND test_gdrive_integration)
   set_tests_properties(gdrive_integration PROPERTIES TIMEOUT 180)
-
-  # Opt-in live Google Drive acceptance probe; reads OAuth client & refresh token paths from env in memory.
-  add_executable(gdrive_live_probe EXCLUDE_FROM_ALL tests/performance/gdrive_live_probe.cpp)
-  target_link_libraries(gdrive_live_probe PRIVATE putgd_gdrive putgd_app Qt6::Network)
-  add_dependencies(gdrive_live_probe putgd-gdrive-worker)
-
 endif()

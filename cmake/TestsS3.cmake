@@ -1,4 +1,4 @@
-# Keychain, S3, worker, SDK and build contract tests, and the opt-in upload probes.
+# Keychain, S3, worker, SDK and build contract tests.
 # Included inside if(BUILD_TESTING) in the top-level CMakeLists.txt.
   add_executable(test_keychain tests/integration/test_keychain.cpp)
   target_link_libraries(test_keychain PRIVATE putgd_s3 Qt6::Test)
@@ -29,13 +29,6 @@
   target_link_libraries(test_s3_multipart PRIVATE putgd_s3 putgd_app Qt6::Test)
   add_test(NAME s3_multipart_integration COMMAND test_s3_multipart)
   set_tests_properties(s3_multipart_integration PROPERTIES TIMEOUT 240)
-  # Opt-in local-server measurement driver; see tests/performance/s3_upload_probe.cpp.
-  add_executable(s3_upload_probe EXCLUDE_FROM_ALL tests/performance/s3_upload_probe.cpp)
-  target_link_libraries(s3_upload_probe PRIVATE putgd_s3 putgd_app)
-  add_executable(operations_upload_probe EXCLUDE_FROM_ALL tests/performance/operations_upload_probe.cpp)
-  target_link_libraries(operations_upload_probe PRIVATE putgd_s3 putgd_app)
-  add_executable(s3_live_probe EXCLUDE_FROM_ALL tests/performance/s3_live_probe.cpp)
-  target_link_libraries(s3_live_probe PRIVATE putgd_s3 putgd_app)
   add_executable(test_public_url tests/unit/test_public_url.cpp)
   target_link_libraries(test_public_url PRIVATE putgd_s3 Qt6::Test)
   add_test(NAME public_url COMMAND test_public_url)

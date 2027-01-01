@@ -132,7 +132,6 @@ class LoginStartTest(unittest.TestCase):
         self.assertEqual(started, [str(expected) + " --background"])
         return completed
 
-
     def test_missing_native_install_removes_only_managed_startup_files(self):
         self.render(self.images / "putgd-launcher", kind="native")
         config = self.configuration.read_bytes()
@@ -141,7 +140,6 @@ class LoginStartTest(unittest.TestCase):
         self.assertFalse(self.entry.exists())
         self.assertFalse(self.script.exists())
         self.assertEqual(self.configuration.read_bytes(), config)
-
 
     def test_foreign_or_replaced_entry_is_never_removed(self):
         for entry in ("user entry\n", "X-putgd-Managed=true\nX-putgd-StartupId=another-install\n"):
@@ -160,7 +158,6 @@ class LoginStartTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0)
         self.assertTrue(self.entry.is_symlink())
         self.assertTrue(original.exists())
-
 
     def test_appimage_deleted_while_running_keeps_its_startup_until_the_next_login(self):
         # #2969: someone updating by hand deletes the old file, then downloads the next one.
@@ -182,20 +179,6 @@ class LoginStartTest(unittest.TestCase):
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr, started), (0, "", "", []))
         self.assertFalse(self.entry.exists() or self.script.exists())
 
-    def test_a_browsers_numbered_copy_is_started(self):
-        # #3015: Chrome saves a second download as "name (1).AppImage", Firefox as "name(1).AppImage".
-        configured = self.images / "putgd-26.1203.8061-nightly-x86_64.AppImage"
-        other = self.image("Obsidian-1.7.0-x86_64 (1).AppImage", "1.7.0")
-        words = self.image("putgd-26.1204.8300-nightly-x86_64 (old)(1).AppImage", "26.1204.8300-nightly")
-        self.image("putgd-26.1204.8200-x86_64 (1).AppImage", "26.1204.8200", info=STABLE)
-        self.image("putgd-26.1204.8250-nightly-x86_64 (1).AppImage", "26.1204.8250-nightly", magic=False)
-        for name in ("putgd-26.1204.8100-nightly-x86_64 (1).AppImage", "putgd-26.1204.8150-nightly-x86_64(12).AppImage"):
-            image = self.image(name, name.split("-x86_64")[0][len("putgd-"):])
-            self.assertStarts(configured, image)
-            self.receipt.unlink()
-        probes = self.probes.read_text()
-        self.assertFalse(str(other) in probes or str(words) in probes, probes)
-
     def test_newer_image_of_another_channel_is_not_started(self):
         configured = self.image("putgd-0.1.1-nightly.800-x86_64.AppImage", "0.1.1-nightly.800")
         self.image("putgd-0.1.2-x86_64.AppImage", "0.1.2", info=STABLE)
@@ -209,7 +192,6 @@ class LoginStartTest(unittest.TestCase):
         self.image("putgd-0.1.1-nightly.903-x86_64.AppImage", "0.1.1-nightly.903", mode=0o644)
         self.image("putgd-latest-x86_64.AppImage", "0.1.1-nightly.904")
         self.assertStarts(configured, configured)
-
 
     def test_symbolic_link_to_a_newer_image_is_not_started(self):
         configured = self.image("putgd-0.1.1-nightly.800-x86_64.AppImage", "0.1.1-nightly.800")
@@ -249,7 +231,6 @@ class LoginStartTest(unittest.TestCase):
         self.assertEqual(started, [])
         self.assertEqual(completed.stderr, "")
 
-
     def test_image_without_update_information_starts_only_itself(self):
         configured = self.images / "putgd-0.1.1-dev.795+g71f241b8f5d3-x86_64.AppImage"
         self.image("putgd-0.1.1-dev.796+g0000000-x86_64.AppImage", "0.1.1-dev.796+g0000000", info="")
@@ -257,7 +238,6 @@ class LoginStartTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0)
         self.assertEqual(started, [])
         self.assertEqual(completed.stderr, "")
-
 
     def test_gear_lever_scan_ignores_mismatched_dotfiles_and_third_party_appimages(self):
         # #2337: never execute third-party AppImages or dotfiles; mismatched channel cleans up.

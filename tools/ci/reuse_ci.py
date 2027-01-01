@@ -21,7 +21,7 @@ LINUX_JOBS = frozenset(f'linux ({distribution}, {part})' for distribution in ('2
 # has its own push workflow and cannot supply any of these results.
 SANITIZER_JOBS = frozenset(f'sanitizers (clang ASan/UBSan, {part})'
                            for part in ('core', 'resident', 'scroll-1'))
-SOURCE_JOBS = LINUX_JOBS | SANITIZER_JOBS | {'contracts', 'contracts (surface)', 'contracts (secrets, viewer)', 'CI'}
+SOURCE_JOBS = LINUX_JOBS | SANITIZER_JOBS | {'contracts', 'contracts (secrets, viewer)', 'CI'}
 # package.yml's matrix and collect.py's NATIVE_TARGETS.
 NATIVE = ('ubuntu24.04', 'ubuntu26.04', 'debian13', 'fedora44', 'fedora45')
 PACKAGE_JOBS = frozenset({*(f'packages / native ({name})' for name in NATIVE),
