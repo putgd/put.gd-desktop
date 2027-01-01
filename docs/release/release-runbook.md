@@ -166,11 +166,31 @@ and does not waive it.
 Use the [harness matrix](https://github.com/putgd/test-harness/blob/trunk/docs/testing/acceptance-matrix.md) for proof requirements
 and [lab commands](https://github.com/putgd/lab/blob/main/docs/bug-checks.md)
 for Kubernetes jobs. Freeze the harness and matrix revision and list every required row,
-including each distro, compositor, session and package. The planner's stable tier
-samples recipes. A nightly, branch build, CI summary or map export cannot certify a draft.
+including each distro, compositor, session and package, as [Sort the rows](#sort-the-rows) says.
+The planner's stable tier samples recipes. A nightly, branch build, CI summary or map export
+cannot certify a draft.
 The branch guide covers private builds and published packages. If no job can
 install and verify a required draft asset, record the gap and stop. Never use
 a VM, physical desktop, node session or another package as a substitute.
+
+### Sort the rows
+
+Before the first check runs, put every row of the matrix on one of three lists:
+
+| List | What goes on it | What it needs |
+| --- | --- | --- |
+| Required before publishing | Every row a container can run on the draft's files | A pass on those exact files |
+| Only possible after publishing | Rows that read the published feeds or package repositories | A result for each on the day of publication |
+| No working route | Rows no container job can run today | The reason, and what covers the row instead |
+
+Save the three lists with the harness and matrix revision. They don't change during the run.
+A row never changes its list because it failed, or because it passed on one try and failed on another.
+
+Be strict with the third list. A missing script is a reason to write one. A row that
+protects files, secrets or the place uploads go to needs at least a partial check by hand in a
+container. If even that can't be done, write one clear sentence on what covers it.
+
+### Run the checks
 
 1. Match each [asset](release.md#formats-and-build-environments) to its release
    digest and installed binaries. Exercise native install, upgrade from a published
@@ -204,22 +224,23 @@ PY
 Keep the raw receipts private. Give every required check a unique `id`, its matrix `requirement`, `profile`,
 `desktop`, exact package identity and `status` (`passed`, `failed` or
 `not run or not finished`). Include a failed row's full issue URL and give every
-unrun row a reason. Reconcile `counts` against all rows. Record retired routes
-outside the pass count. Review the receipts against the frozen matrix and evidence.
+unrun row a reason. Name each row's `list`. The rows of the second and third list stay in the
+receipt as `not run or not finished` with their reason. Reconcile `counts` against all rows. Record
+retired routes outside the pass count. Review the receipts against the frozen matrix and evidence.
 The publisher checks the declared status, tag, commit and asset hashes. It does
-not verify row completeness, proof quality or user approval. Stop on any gap.
+not verify row completeness, proof quality or user approval. Stop on any gap in the first list.
 
-Set the receipt's own `status` to `passed` only when every required row passed on these
-exact bytes. If any gate failed or is blocked, leave it `pending`, report to the user and
-stop. A failure means leaving the draft unpublished, fixing on `nightly` and starting again
+Set the receipt's own `status` to `passed` only when every row required before publishing passed on
+these exact bytes. If any of them or another gate failed or is blocked, leave it `pending`,
+report to the user and stop. A failure means leaving the draft unpublished, fixing on `nightly` and starting again
 from step 2; the next promotion is a new version. The failed tag stays unreleased, and the
 release notes and CHANGELOG skip it.
 
 ## 5. Publish stable
 
 Show the user the tag, commit, exact file hashes, acceptance evidence and any
-limitations. Obtain Patrick's explicit approval for those files. If any byte changes, stop
-and repeat acceptance and approval. Publish from a clean checkout of the tag.
+limitations. Show them every row that didn't run and its reason before they decide. Obtain
+Patrick's explicit approval for those files. If any byte changes, stop and repeat acceptance and approval. Publish from a clean checkout of the tag.
 
 ```sh
 repo=$PWD
@@ -253,6 +274,9 @@ for apt, dnf and pacman. Never transfer stable keys into the cluster.
 The publisher verifies the returned signatures on its next poll. Check that
 `https://pkg.put.gd/update/v1/stable.json` names `vYY.MDD.N` and that the
 [publication receipt](package-repositories.md#stable-publication) says `published`.
+
+Then run every row of the [second list](#sort-the-rows) on the same day, and give each one a
+result. If one fails, tell the user at once.
 
 ## 7. Name the CHANGELOG section
 
