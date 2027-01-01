@@ -160,7 +160,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
   if(entry.tool==Tool::Redact){
    auto* insert=new QToolButton(toolbar);
    insert->setObjectName("editorInsertImage");
-   insert->setIcon(Ui::icon("image"));insert->setProperty("uiIconBase",QSize(20,20));insert->setIconSize(QSize(Ui::scaled(20),Ui::scaled(20)));
+   insert->setIcon(Ui::icon("image"));insert->setIconSize(QSize(Ui::scaled(20),Ui::scaled(20)));
    insert->setFixedSize(Ui::scaled(36),Ui::scaled(36));insert->setFocusPolicy(Qt::StrongFocus);
    insert->setAccessibleName(strings::editor::layer::insert());insert->setToolTip(strings::editor::layer::tip());
    Ui::role(insert,"quiet");tools->addWidget(insert);
@@ -521,8 +521,7 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
 
  selectTool(Tool::Redact);
  const QSize available=screen()?screen()->availableGeometry().size():QSize(1280,800);
- resize(initialSize(doc_.size(),available,std::max(900,toolbarSingleRowWidth())));Ui::fitToScreen(this);
- placeTools();
+ resize(initialSize(doc_.size(),available,toolbarSingleRowWidth()));Ui::fitToScreen(this);
 }
 
 QSize EditorWindow::initialSize(const QSize& image,const QSize& available,int minimumWidth){
