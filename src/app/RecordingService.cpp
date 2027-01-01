@@ -496,10 +496,11 @@ void RecordingService::repeatIfEnding(const QJsonObject& entry) {
     if (!entry["moved"].toBool()) return;
     const QString path = QDir(stagingRoot_).filePath(QLatin1String(unseenNoticePrefix) + entry["id"].toString() + QStringLiteral(".json"));
     QSaveFile note(path);
+    note.setDirectWriteFallback(false);
     if (!note.open(QIODevice::WriteOnly)) return;
     note.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
     note.write(QJsonDocument(entry).toJson(QJsonDocument::Compact));
-    if (note.commit()) QTimer::singleShot(noticeSeenMs_, this, [path] { QFile::remove(path); });
+    if (putgd::commitSaved(note)) QTimer::singleShot(noticeSeenMs_, this, [path] { QFile::remove(path); });
 }
 QJsonArray RecordingService::unseenNotices(const QString& stagingRoot) {
     QJsonArray unseen;
