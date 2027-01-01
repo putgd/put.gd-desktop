@@ -145,18 +145,26 @@ bool snapshotDeletionTables(const QString& path, const QString& ignoreDeletionId
   if (!db.open()) ok = false;
   else {
    QSqlQuery q(db);
-   q.prepare("SELECT id, data FROM deletions WHERE id <> ? ORDER BY id");
-   q.addBindValue(ignoreDeletionId);
-   if (!q.exec()) ok = false;
+   if (ignoreDeletionId.isEmpty()) {
+    if (!q.exec("SELECT id, data FROM deletions ORDER BY id")) ok = false;
+   } else {
+    q.prepare("SELECT id, data FROM deletions WHERE id <> ? ORDER BY id");
+    q.addBindValue(ignoreDeletionId);
+    if (!q.exec()) ok = false;
+   }
    while (ok && q.next())
     out.deletions.append(QJsonObject{
         {"id", q.value(0).toString()},
         {"data", QJsonDocument::fromJson(q.value(1).toByteArray()).object()}});
 
    if (ok) {
-    q.prepare("SELECT deletion_id, history_id, active FROM deletion_targets WHERE deletion_id <> ? ORDER BY deletion_id, history_id");
-    q.addBindValue(ignoreDeletionId);
-    if (!q.exec()) ok = false;
+    if (ignoreDeletionId.isEmpty()) {
+     if (!q.exec("SELECT deletion_id, history_id, active FROM deletion_targets ORDER BY deletion_id, history_id")) ok = false;
+    } else {
+     q.prepare("SELECT deletion_id, history_id, active FROM deletion_targets WHERE deletion_id <> ? ORDER BY deletion_id, history_id");
+     q.addBindValue(ignoreDeletionId);
+     if (!q.exec()) ok = false;
+    }
     while (ok && q.next())
      out.targets.append(QJsonObject{
          {"deletion_id", q.value(0).toString()},
@@ -3018,6 +3026,7 @@ private slots:
 
    DeletionTablesSnapshot snap;
    QVERIFY(snapshotDeletionTables(path, QString(), snap));
+   QCOMPARE(snap.deletions.size(), qsizetype(1));
    QCOMPARE(snap.targets.size(), ids.size());
    QCOMPARE(snap.itemState.size(), ids.size());
    QCOMPARE(snap.history.size(), ids.size());
@@ -3161,6 +3170,17 @@ private slots:
    DeletionTablesSnapshot incSnap, refSnap;
    QVERIFY(snapshotDeletionTables(incPath, sentinel, incSnap));
    QVERIFY(snapshotDeletionTables(refPath, sentinel, refSnap));
+   const qsizetype expectedDeletions = kind == 3 ? 2 : 1;
+   const qsizetype expectedTargets = kind == 3 ? 5 : 4;
+   const qsizetype expectedHistory = (kind == 1 || kind == 2) ? 3 : 4;
+   QCOMPARE(incSnap.deletions.size(), expectedDeletions);
+   QCOMPARE(refSnap.deletions.size(), expectedDeletions);
+   QCOMPARE(incSnap.targets.size(), expectedTargets);
+   QCOMPARE(refSnap.targets.size(), expectedTargets);
+   QCOMPARE(incSnap.itemState.size(), qsizetype(4));
+   QCOMPARE(refSnap.itemState.size(), qsizetype(4));
+   QCOMPARE(incSnap.history.size(), expectedHistory);
+   QCOMPARE(refSnap.history.size(), expectedHistory);
    QCOMPARE(incSnap.deletions, refSnap.deletions);
    QCOMPARE(incSnap.targets, refSnap.targets);
    QCOMPARE(incSnap.itemState, refSnap.itemState);
@@ -3208,6 +3228,14 @@ private slots:
    DeletionTablesSnapshot incSnap, refSnap;
    QVERIFY(snapshotDeletionTables(incPath, sentinel, incSnap));
    QVERIFY(snapshotDeletionTables(refPath, sentinel, refSnap));
+   QCOMPARE(incSnap.deletions.size(), qsizetype(2));
+   QCOMPARE(refSnap.deletions.size(), qsizetype(2));
+   QCOMPARE(incSnap.targets.size(), qsizetype(3));
+   QCOMPARE(refSnap.targets.size(), qsizetype(3));
+   QCOMPARE(incSnap.itemState.size(), qsizetype(2));
+   QCOMPARE(refSnap.itemState.size(), qsizetype(2));
+   QCOMPARE(incSnap.history.size(), qsizetype(2));
+   QCOMPARE(refSnap.history.size(), qsizetype(2));
    QCOMPARE(incSnap.deletions, refSnap.deletions);
    QCOMPARE(incSnap.targets, refSnap.targets);
    QCOMPARE(incSnap.itemState, refSnap.itemState);
@@ -3269,9 +3297,19 @@ private slots:
    const auto recovered = reopened.deletion("del-restart");
    QCOMPARE(recovered["state"].toString(), QString("interrupted"));
    QCOMPARE(recovered["items"].toArray()[1].toObject()["status"].toString(), QString("unknown"));
-   // Drift on unchanged r2 was repaired by the full rewrite during recover().
+   // Drift on unchanged r2 was repaired by the full rewrite during recover()
+   // (while interrupted with no phase checkpoint, releasable() allows forgetting r2 per #1759,
+   // so verify deletion_targets.active == 1 directly).
    QCOMPARE(reopened.detail("r2")["remoteStatus"].toString(), QString("pending"));
-   QCOMPARE(reopened.forgetBlocker("r2", {}), QString("deletion"));
+   DeletionTablesSnapshot recSnap;
+   QVERIFY(snapshotDeletionTables(path, QString(), recSnap));
+   QCOMPARE(recSnap.deletions.size(), qsizetype(1));
+   QCOMPARE(recSnap.targets.size(), qsizetype(4));
+   QCOMPARE(recSnap.itemState.size(), qsizetype(4));
+   QCOMPARE(recSnap.history.size(), qsizetype(4));
+   QCOMPARE(recSnap.targets[2].toObject()["deletion_id"].toString(), QString("del-restart"));
+   QCOMPARE(recSnap.targets[2].toObject()["history_id"].toString(), QString("r2"));
+   QCOMPARE(recSnap.targets[2].toObject()["active"].toInt(), 1);
   }
 
   // Inject drift again on unchanged r3 while interrupted, then verify startDeletion()
@@ -3400,7 +3438,10 @@ private slots:
 
   DeletionTablesSnapshot snap;
   QVERIFY(snapshotDeletionTables(path, QString(), snap));
+  QCOMPARE(snap.deletions.size(), qsizetype(1));
   QCOMPARE(snap.targets.size(), qsizetype(4));
+  QCOMPARE(snap.itemState.size(), qsizetype(4));
+  QCOMPARE(snap.history.size(), qsizetype(4));
   for (int i = 0; i < 4; ++i) {
    QCOMPARE(snap.targets[i].toObject()["active"].toInt(), 0);
    QCOMPARE(snap.itemState[i].toObject()["remote_status"].toString(), QString("removed"));
@@ -3525,6 +3566,14 @@ private slots:
   QCOMPARE(refStepUpdates, 100);
 
   // Exact mid-batch (item 50) parity across all 4 tables.
+  QCOMPARE(incMid.deletions.size(), qsizetype(1));
+  QCOMPARE(refMid.deletions.size(), qsizetype(1));
+  QCOMPARE(incMid.targets.size(), qsizetype(100));
+  QCOMPARE(refMid.targets.size(), qsizetype(100));
+  QCOMPARE(incMid.itemState.size(), qsizetype(100));
+  QCOMPARE(refMid.itemState.size(), qsizetype(100));
+  QCOMPARE(incMid.history.size(), qsizetype(100));
+  QCOMPARE(refMid.history.size(), qsizetype(100));
   QCOMPARE(incMid.deletions, refMid.deletions);
   QCOMPARE(incMid.targets, refMid.targets);
   QCOMPARE(incMid.itemState, refMid.itemState);
@@ -3535,9 +3584,13 @@ private slots:
   QVERIFY(snapshotDeletionTables(incPath, sentinel, incFinal));
   QVERIFY(snapshotDeletionTables(refPath, sentinel, refFinal));
   QCOMPARE(incFinal.deletions.size(), qsizetype(1));
+  QCOMPARE(refFinal.deletions.size(), qsizetype(1));
   QCOMPARE(incFinal.targets.size(), qsizetype(100));
+  QCOMPARE(refFinal.targets.size(), qsizetype(100));
   QCOMPARE(incFinal.itemState.size(), qsizetype(100));
+  QCOMPARE(refFinal.itemState.size(), qsizetype(100));
   QCOMPARE(incFinal.history.size(), qsizetype(100));
+  QCOMPARE(refFinal.history.size(), qsizetype(100));
   QCOMPARE(incFinal.deletions, refFinal.deletions);
   QCOMPARE(incFinal.targets, refFinal.targets);
   QCOMPARE(incFinal.itemState, refFinal.itemState);
