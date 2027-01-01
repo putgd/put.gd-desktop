@@ -670,7 +670,7 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
     TrackerHint hint{true, offset, int(std::lround(0.35 * std::abs(share))) + 4};
     if (stepSentAt_ >= 0) hint.stepLeft = std::max(0, int(std::ceil(pending_ + attributed_)));
     if (phase_ == Phase::Settle) hint.stepMoved = stepMoved_;
-    hint.stepKnown = phase_ == Phase::Settle && stepSentAt_ >= 0 && owedKnown_;
+    hint.stepKnown = (phase_ == Phase::Settle || phase_ == Phase::Step) && stepSentAt_ >= 0 && owedKnown_;
     if ((phase_ == Phase::Settle || phase_ == Phase::Step) && unplacedNotches_ > 0) {
         hint.notchPixels = notchPixels_;
         hint.sentNotches = unplacedNotches_;
@@ -869,6 +869,7 @@ void ScrollSession::applyRequests() {
     phase_ = Phase::Off;
     pausedBy_ = HandBack::None;
     pending_ = 0;
+    owedKnown_ = false;
     stepSentAt_ = -1;
     if (missedOff) {
         startAuto();
@@ -920,6 +921,7 @@ void ScrollSession::startAuto() {
     owed_ = asked_ = 0;
     stepSentAt_ = -1;
     pending_ = 0;
+    owedKnown_ = false;
     const int64_t now = clock_.nowMs();
     if (opts_.fromTop && !movedYet_ && !toTopDone_) {
         phase_ = Phase::ToTop;
@@ -973,6 +975,7 @@ void ScrollSession::handBack(HandBack why) {
     handBackAt_ = clock_.nowMs();
     ++stats_.handBacks;
     pending_ = 0;
+    owedKnown_ = false;
     stepSentAt_ = -1;
     progress(true);
 }
@@ -1187,8 +1190,6 @@ void ScrollSession::autoTick() {
         stillRun_ = 0;
         passingSince_ = -1;
         afterProof_ = false;
-        // Not after a step that counted as still, which may yet be answered, nor with a step back still in the sum.
-        owedKnown_ = notches > 0 && stats_.pxPerNotch > 0 && stillSteps_ == 0 && attributed_ >= 0 && (restedBefore_ || owedKnown_);
         if (stats_.pxPerNotch > 0) {
             const double px = notches * stats_.pxPerNotch;
             pending_ += px;
@@ -1196,7 +1197,7 @@ void ScrollSession::autoTick() {
             asked_ = restedBefore_ ? px : asked_ + px;
         }
         phase_ = Phase::Settle;
-        if (!visit(notches)) { stepSentAt_ = -1; pending_ = 0; if (auto_) phase_ = Phase::Step; return; }
+        if (!visit(notches)) { stepSentAt_ = -1; pending_ = 0; owedKnown_ = false; if (auto_) phase_ = Phase::Step; return; }
         return;
     }
     if (phase_ == Phase::Prove) { proofTick(); return; }
@@ -1337,7 +1338,7 @@ void ScrollSession::startRecover() {
 // went.
 void ScrollSession::dropOwed() {
     pending_ = 0;
-    owedKnown_ = false;  // the page may yet bring what was owed
+    owedKnown_ = false;
     if (tracker_->state() == TrackState::Lost) return;
     // The step's last frame was skipped (one frame: the tracker is not lost
     // yet), so the tracker's reference has not advanced and where the page
@@ -1364,6 +1365,8 @@ void ScrollSession::settled(int64_t now) {
     const bool measure = stepFromRest_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
     restedBefore_ = true;
     cutShort_ = phase_ == Phase::Settle && !lastSkipped_ && endedOnTheWay();
+    // Where the steps came whole, nothing but the next one can take the page on. One that came short may yet bring the rest.
+    const bool whole = !lastSkipped_ && tracker_->state() != TrackState::Lost && (stats_.pxPerNotch <= 0 || std::abs(owed_) <= scroll::kPastStep);
     owed_ = asked_ = 0;
     if (phase_ == Phase::Settle) topUndrawn_ = false;
     if (phase_ == Phase::Settle && measure && stepNotches_ > 0 && stepMoved_ > 0) {
@@ -1378,6 +1381,7 @@ void ScrollSession::settled(int64_t now) {
         if (lastMoveAt_ >= 0 && (answerLateMs_ == 0 || lastMoveAt_ > stepFirstMoveAt_))
             animationMs_ = std::clamp(std::max(int(0.7 * animationMs_), int(lastMoveAt_ - stepSentAt_ + answerLateMs_)), 120, 1500);
     }
+    owedKnown_ = whole && stats_.pxPerNotch > 0;
     stillSteps_ = 0;
     patience_ = 1;
     if (tracker_->state() == TrackState::Lost) {
@@ -1968,6 +1972,7 @@ void ScrollSession::resetTracker() {
     // Known to move the page under the wheel only where a step of the way did.
     movedDown_ = toTopMoved_ && !digest_.empty();
     pending_ = 0;
+    owedKnown_ = false;
     emitted_ = 0;
     attributed_ = 0;
     chainHinted_ = true;

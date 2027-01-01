@@ -7406,7 +7406,7 @@ void testStepLeft() {
       // The last one meets the page's end.
       else if (sim.sent > 1 && sim.target < sim.page.h - 480) {
         check("what the step still owes, never less", hint.stepLeft >= left && hint.stepLeft <= left + 1);
-        check("what the step owes is known while it is under way", hint.stepKnown || left == 0);
+        check("what the step owes is known while it is under way, and once it came whole", hint.stepKnown);
         moving += left > 0;
       }
       if (r.status == TrackStatus::Placed) at = r.position;
