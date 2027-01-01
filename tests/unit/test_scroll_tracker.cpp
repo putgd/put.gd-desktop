@@ -9229,6 +9229,41 @@ void testDarkAndColouredSidebarsKeepBackground() {
   }
 }
 
+// A terminal that lets the wallpaper through, with text in its left part only:
+// nothing moves beside the text, and no column there has one colour. A line at
+// the edge, one pixel wide, must not colour all of it (#4679).
+void testWallpaperBesideText() {
+  constexpr int W = 901, H = 640, kText = 480, kStep = 120, kFrames = 12;
+  constexpr uint32_t kGround = 0x1B1B26u, kLine = 0x333333u;
+  const int pageH = (kFrames - 1) * kStep + H;
+  // Four shades a step apart, none of them in more than a third of a column.
+  const auto wallpaper = [](int x, int y) { return kGround + 0x010101u * uint32_t((x / 40 + y / 37) % 4); };
+  Buf page{W, pageH, std::vector<uint8_t>(size_t(W) * size_t(pageH) * 4, 255)};
+  fillBox(page, 0, 0, W, pageH, kGround);
+  for (int y = 6, k = 1; y + 14 < pageH; y += 24, ++k) drawLetters(page, 12, y, std::to_string(uint32_t(k) * 2654435761u) + " made up line of text", 0xA9B1D6u, 12, 14);
+  MemoryCanvas canvas(W);
+  ScrollTracker tracker(canvas);
+  bool followed = true;
+  for (int k = 0; k < kFrames; ++k) {
+    Buf f = cropFrame(page, k * kStep, H);
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x)
+        if (x == W - 1) fillBox(f, x, y, x + 1, y + 1, kLine);
+        else if (!std::memcmp(&f.px[(size_t(y) * W + size_t(x)) * 4], &kGround, 3)) fillBox(f, x, y, x + 1, y + 1, wallpaper(x, y));
+    const TrackResult r = tracker.addFrame(f.view(), {}, static_cast<long long>(k) * 100);
+    followed &= r.status == TrackStatus::Placed && r.position == k * kStep;
+  }
+  const TrackTotals t = tracker.finish();
+  check("the text over the wallpaper is followed", followed && t.top == 0 && t.bottom == pageH);
+  if (t.bottom - t.top != pageH) return;
+  const auto image = canvas.image(t.top, t.bottom);
+  int grey = 0;
+  for (int y = 0; y < pageH; ++y)
+    for (int x = kText; x < W - 1; ++x) grey += !std::memcmp(&image[(size_t(y) * W + size_t(x)) * 4], &kLine, 3);
+  check("a line at the edge doesn't colour the wallpaper beside the text (#4679)", grey == 0);
+  if (grey) std::fprintf(stderr, "  %d pixels have the line's colour\n", grey);
+}
+
 // #3658 regression guard: lazy-loaded pictures in a side column that start
 // blank when entering the viewport and appear on subsequent frames are still
 // captured cleanly rather than left blank or smeared.
@@ -10465,6 +10500,7 @@ void testSidebars() {
   testStickyAdvertDoesNotSmearStripes();
   testInPageVideoNotBrokenBySideColumnGuard();
   testDarkAndColouredSidebarsKeepBackground();
+  testWallpaperBesideText();
   testLazyLoadedPicturesInSideColumn();
   testGreyCodeBlockAndSidebarKeepBackground();
   testEditorWindows();
