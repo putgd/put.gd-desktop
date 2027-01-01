@@ -2018,7 +2018,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!repeatsAtRest) repeatsAtRest = changedInMostRows() && overlapRepeats(cur, ref, 0);
     return *repeatsAtRest;
   };
-  const auto noMovement = [&](bool still) {
+  const auto noMovement = [&](bool still, bool passing = false) {
     // An unproved change in place must not reset a lost run (#1847).
     if (lostManual && (!still || share < opts_.stillShare || recoveryConflict(cur, lastPos_))) {
       prevViewMoved_ = false;
@@ -2034,9 +2034,10 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     // still is not made the reference, and what was expected since the last
     // placed frame stays: if the page did move after all, the next frame is
     // placed against the last placed one, never off by this frame's movement.
-    if (prevHasPos_ && prevPos_ == lastPos_ && prevSig())
+    // Nor does a frame on its way (PASSING) say what changes in place.
+    if (!passing && prevHasPos_ && prevPos_ == lastPos_ && prevSig())
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
-    if (!viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
+    if (!passing && !viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
     if (still) {
       std::swap(last_, work_);
       prevStood_ = false;
@@ -2062,7 +2063,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // proved where this frame is. Keeping it at lastPos_ as the previous
       // anchor lets a later sparse stripe alias place against that invented
       // position (#2708, consolidated #2720).
-      const bool insufficientHintOverlap = hinted && 2 * std::abs(expected) > height_;
+      const bool insufficientHintOverlap = passing || (hinted && 2 * std::abs(expected) > height_);
       newest_ = &cur;
       if (insufficientHintOverlap) {
         prevIsLast_ = false;
@@ -2078,13 +2079,14 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         prevViewMoved_ = false;
       }
       r.hintsKept = true;
+      r.passing = passing;
     }
     r.status = TrackStatus::NoMovement;
     r.position = lastPos_;
     r.confidence = share;
     ++totals_.noMovement;
     skipRun_ = 0;
-    settledAt_ = frameAt_;
+    if (!passing) settledAt_ = frameAt_;
     r.state = state_ = TrackState::Following;
     return r;
   };
@@ -3011,8 +3013,23 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // rows were missing in the image (#4465). The wheel step says how far the
       // page can have gone. The page around a pane that scrolls inside it disagrees.
       if (!owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() || !matches(0, c.d, height_ - c.d, true) ||
-          !(spansPage(c, true) || exactStep(c.d)))
-        return noMovement(true);
+          !(spansPage(c, true) || exactStep(c.d))) {
+        // A list narrower than the page, moved on by whole rows while auto-scroll's step
+        // is under way, looks like a box, too: GitHub's list of files lost a row each time
+        // such a frame became the reference (#4592). The next frames are matched against
+        // the last proved one, until the page would have gone on. A box that did
+        // scroll by itself is still then.
+        // Rows that are nearly all alike look still, too: not where the move
+        // agrees everywhere and standing still does not.
+        const bool mayPass = owedStep(c) && frameAt_ >= 0 &&
+                             (!still || (share < 1.0 && c.cells >= 1.0 && c.bands >= 1.0 && changedInMostRows()));
+        if (mayPass && (passingAt_ < 0 || frameAt_ < passingAt_)) passingAt_ = frameAt_;
+        const bool onItsWay = mayPass && frameAt_ - passingAt_ < kStepPassesMs;
+        // Where the step has moved the page before, the last part of it may have been
+        // whole rows of the list, which are missing then. Only the page would tell.
+        if (mayPass && !onItsWay && hint.stepMoved > 0) ++totals_.mismatched;
+        return noMovement(!onItsWay, onItsWay);
+      }
       // Placed only where the margins agree, too, and nothing else fits as well.
       // Else refused: the next frame is matched against the last placed one.
       // A table narrower than the frame can look like a pane as high as the

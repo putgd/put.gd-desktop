@@ -251,6 +251,8 @@ struct TrackerHint {
   // How far the driver's own wheel steps can still take the page from where the
   // last placed frame had it, whenever that is (0: not known) (#4465).
   int stepLeft = 0;
+  // How far the page has moved since the driver's last wheel step (#4592).
+  long long stepMoved = 0;
   // The page stood still twice and the driver now turns the wheel in the middle
   // of the area, where a box that scrolls by itself may take it (#4526).
   bool provesEnd = false;
@@ -292,6 +294,10 @@ enum class TrackState {
 };
 const char* toString(TrackState);
 
+// Milliseconds within which auto-scroll's wheel step has moved the page on from
+// where a frame of it looked like a box that scrolled (TrackResult::passing).
+inline constexpr int kStepPassesMs = 300;
+
 struct TrackResult {
   TrackStatus status = TrackStatus::Skipped;
   SkipReason reason = SkipReason::None;
@@ -307,6 +313,9 @@ struct TrackResult {
   // moved as the page): the sum of hints since the last placed frame is kept
   // for the next frame. A frame proved still starts the sum again.
   bool hintsKept = false;
+  // Of those, one that may show the page on its way through auto-scroll's wheel
+  // step: no sign that it stands still.
+  bool passing = false;
   // The offset the frame was expected at: the sum of the driver's hints
   // since the last placed frame (hinted), else the last pace.
   int expected = 0;
@@ -968,6 +977,7 @@ class ScrollTracker {
   int skipRun_ = 0;
   // The time of this frame and of the last one placed or taken as still (-1: none).
   long long frameAt_ = -1, settledAt_ = -1;
+  long long passingAt_ = -1;  // the first of the last frames in a row that are `passing` (-1: none)
   // The skip run lasted long enough to be Lost (lostAfterSkips, lostAfterMs).
   bool skipRunLost() const;
   TrackResult place(const FrameView&, TrackerHint, long long atMs, bool mayWait);
