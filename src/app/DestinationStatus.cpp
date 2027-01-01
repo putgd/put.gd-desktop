@@ -73,7 +73,12 @@ void DestinationStatus::load() {
   }
   if(persist)save();
  };
- if(!file.exists()){pendingCustomHttpBackfill_=!settings_.metadata()["validation"].toObject()["ok"].toBool();upgrade(true,false);return;}
+ if(!file.exists()){
+  // A new install has no settings file either, so no earlier release imported anything into the keychain.
+  const auto validation=settings_.metadata()["validation"].toObject();
+  pendingCustomHttpBackfill_=!validation["ok"].toBool()&&validation["error"]["code"]!=QLatin1String("config_missing");
+  upgrade(true,false);return;
+ }
  if(!file.open(QIODevice::ReadOnly)||file.size()>maximumFileBytes){logging::warning(logSettings(),"Destination check records unreadable; starting without them",{});upgrade(false,false);return;}
  QJsonParseError parse;const auto document=QJsonDocument::fromJson(file.readAll(),&parse);
  if(parse.error!=QJsonParseError::NoError||!document.isObject()||document.object()["schemaVersion"]!=1){logging::warning(logSettings(),"Destination check records invalid; starting without them",{});upgrade(false,false);return;}
