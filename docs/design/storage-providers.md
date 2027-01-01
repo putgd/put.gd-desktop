@@ -740,9 +740,11 @@ aren't resolved again, so a parent link changed meanwhile can redirect it). The 
 name is the path every name check, receipt, lock key and deletion uses. The path and the
 verified server are checkpointed before the open. The file opens under its final name with
 `WRITE|CREAT|EXCL` and no attributes, so the server's umask applies; once that request is sent
-its reply is awaited for up to 20 seconds whatever a cancel says, so a handle that comes back is
+its reply is awaited whatever a cancel says, for up to 20 seconds after the cancel, so a handle that comes back is
 never lost and the cleanup below can be attempted; a lost reply leaves the outcome unknown. Right after the open an `fstat`
-records the new file's owner; it waits at most 5 seconds, and without an answer nothing can be
+records the new file's owner; once cancelled, it waits at most 5 seconds. Without a cancel both get
+two minutes like other replies, because a big upload beside this one can hold each answer back for
+many seconds on a slow line (#4633). When that `fstat` gets no answer, nothing can be
 removed safely, so the outcome is unknown with the path. After a cancel or failure the CLOSE and REMOVE get 3 seconds on the
 upload's own connection, sending included (a packet ssh can't take in time ends that
 connection); on a slow link they wait behind the writes already in ssh's buffers
