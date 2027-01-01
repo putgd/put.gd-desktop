@@ -251,6 +251,8 @@ struct TrackerHint {
   // How far the driver's own wheel steps can still take the page from where the
   // last placed frame had it, whenever that is (0: not known) (#4465).
   int stepLeft = 0;
+  // How far the page has moved since the driver's last wheel step (#4592).
+  long long stepMoved = 0;
   // The page stood still twice and the driver now turns the wheel in the middle
   // of the area, where a box that scrolls by itself may take it (#4526).
   bool provesEnd = false;

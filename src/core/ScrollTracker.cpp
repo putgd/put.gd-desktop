@@ -3012,6 +3012,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // rows on, looked boxed. Taken as still, it became the reference and those
       // rows were missing in the image (#4465). The wheel step says how far the
       // page can have gone. The page around a pane that scrolls inside it disagrees.
+      bool atStepEnd = false;
       if (!owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() || !matches(0, c.d, height_ - c.d, true) ||
           !(spansPage(c, true) || exactStep(c.d))) {
         // A list narrower than the page, moved on by whole rows while auto-scroll's step
@@ -3024,14 +3025,18 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         bool onItsWay = owedStep(c) && frameAt_ >= 0 &&
                         (!still || (share < 1.0 && c.cells >= 1.0 && c.bands >= 1.0 && changedInMostRows()));
         if (onItsWay && (passingAt_ < 0 || frameAt_ < passingAt_)) passingAt_ = frameAt_;
+        // Nor is it a box where the list comes to rest exactly where the step ends
+        // that has moved the page already: a step's last part can be whole rows, too.
+        atStepEnd = onItsWay && hint.stepMoved > 0 && std::abs(c.d - hint.stepLeft) <= 2 && c.accepted &&
+                    c.cells >= 1.0 && c.bands >= 1.0;
         onItsWay = onItsWay && frameAt_ - passingAt_ < kStepPassesMs;
-        return noMovement(!onItsWay, onItsWay);
+        if (onItsWay || !atStepEnd) return noMovement(!onItsWay, onItsWay);
       }
       // Placed only where the margins agree, too, and nothing else fits as well.
       // Else refused: the next frame is matched against the last placed one.
       // A table narrower than the frame can look like a pane as high as the
       // frame between plain margins. Either way these rows are what comes next.
-      if (!onlyExactStep(c.d)) return skip(SkipReason::Ambiguous);
+      if (!atStepEnd && !onlyExactStep(c.d)) return skip(SkipReason::Ambiguous);
     }
   }
   // Nor where the page has not moved yet and part of it changed in place just
