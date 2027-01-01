@@ -12067,6 +12067,8 @@ struct LostWheelHarness {
     int slack = 0;                     // how far past its end it can be pulled (GTK 4 on Plasma)
     int held = 0;                      // the screen shows no place above this one until it is drawn again
     bool begun = false;                // the way to the top is over, and the image begins
+    bool single = false;               // several notches sent at once count as one
+    int several = 0;                   // how often several were sent at once
     bool here = true, header = false, up = false;
     std::function<int(int)> readAfter;  // when the page reads this step, in ms; never if less than 0
     std::function<void()> tick;
@@ -12090,6 +12092,8 @@ struct LostWheelHarness {
     }
     bool scroll(int n) override {
       ++steps;
+      several += std::abs(n) > 1;
+      if (single) n = n < 0 ? -1 : 1;
       if (n < 0 && ups++ == 0) firstUpAt = time;
       if (const int ms = readAfter ? readAfter(steps) : 0; ms >= 0 && over >= rail && over < box) due.push_back({time + ms, n});
       return true;
@@ -12144,7 +12148,7 @@ struct LostWheelHarness {
     bool reached = false, whole = false, top = false;
     int64_t topMs = 0;
     int64_t endMs = 0;
-    int ups = 0, steps = 0;
+    int ups = 0, steps = 0, several = 0;
     double perNotch = 0;
     bool gapless = false;              // every row from where the image begins to the page's end
   };
@@ -12175,6 +12179,7 @@ struct LostWheelHarness {
     out.endMs = page.time - page.grewAt;
     out.ups = page.ups;
     out.steps = page.steps;
+    out.several = page.several;
     if (std::getenv("PUTGD_TEST_VERBOSE"))
       std::printf("%-44s %s by '%s' reached %d whole %d, %lld ms after the last row, %d steps, %d up, %lld ms, top %d after %lld ms\n", name, toString(out.end), toString(out.by), out.reached, out.whole,
                   static_cast<long long>(out.endMs), out.steps, out.ups, static_cast<long long>(page.time), out.top, static_cast<long long>(out.topMs));
@@ -12203,6 +12208,14 @@ void testLostWheelStepsBusy() {
   check("a page at its end from the start is handed back as before", LostWheelHarness::handedBack(atEnd) && atEnd.ups == 0 && atEnd.steps == 8);
   const Outcome small = LostWheelHarness::run("a page that fits", [](Page& p, SessionOptions&) { p.page = makePage(320, 480); });
   check("so is one that fits the region", LostWheelHarness::handedBack(small) && small.ups == 0 && small.steps == 8);
+
+  // #4644: Omarchy's Folio moves its list by one notch, however many come at once. Asked for
+  // more, the page would be expected further on than it can be.
+  for (const bool single : {true, false}) {
+    const Outcome o = LostWheelHarness::run("several notches count as one", [&](Page& p, SessionOptions&) { p.page = makePage(320, 4000); p.single = single; });
+    check("a list that takes several notches for one is captured whole", LostWheelHarness::ended(o) && o.whole);
+    check(single ? "and gets one at a time once that shows twice" : "another page still gets several at once", single ? o.several == 2 : o.several > 4);
+  }
 
   // #4583: a box that scrolls by itself fills the page but for its margins. The wheel is turned in the margin,
   // as near to where the pointer rests as before.
