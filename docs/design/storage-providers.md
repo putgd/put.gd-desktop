@@ -656,7 +656,11 @@ requests and exits after 60 seconds with none. The provider keeps a worker that 
 the last 50 seconds for the next request to the same destination (profile, settings,
 credential reference and credential generation), so one connection serves an operation's name
 check and upload and a burst of uploads; a reaper thread retires idle workers every 10 seconds
-whether or not their destination is asked again. A destination gets up to four workers at once
+whether or not their destination is asked again. `ssh` can take over a minute to notice that a kept
+connection is dead, as after sleep or a change of network. So when the server's last reply is more
+than a second old, the worker first sends a `REALPATH`, which changes nothing. Without an answer in
+10 seconds it ends that `ssh` and signs in again before it sends the request itself, so no upload or
+deletion is ever sent twice (#4615). A destination gets up to four workers at once
 (#4358) when `classifyPoolAuth` finds that the first sign-in needs nobody: a stored password, or a
 software key file that signed without the agent, which `ssh -v` shows on its "Server accepts key"
 line (it ends in "agent" when the agent holds the key). Every other sign-in keeps one worker.
