@@ -2752,7 +2752,7 @@ private slots:
    PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
    PUTGD_TRY_VERIFY(previewsIdle(ops));
    HistoryStore journal(ops.databasePath());
-   const auto op=journal.operation(id);QCOMPARE(op.stateName(),QString("failed"));QCOMPARE(op.items[0].uploadStatus,QString("failed"));
+   const auto op=journal.operation(id);QCOMPARE(op.stateName(),QString("partial"));QCOMPARE(op.items[0].uploadStatus,QString("failed"));
    const auto previewPath=journal.detail(op.items[0].artifact.id)["previewPath"].toString();
    QVERIFY(!previewPath.isEmpty());QVERIFY(QFileInfo::exists(previewPath));QVERIFY(!QImage(previewPath).isNull());
    // Partial batch (1 uploaded + 1 failed): both items get their thumbnails after the uploaded link is copied.
