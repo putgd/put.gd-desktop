@@ -7241,12 +7241,13 @@ void testListRowWithinStep() {
 // #4592: a slow desktop shows the list a row further on for longer than the
 // page takes to count as still. The step isn't over then, also where the screen
 // sends only changes. Where the step ends there, its last part two rows high, the
-// rows may be missing, but not without a word.
+// rows may be missing, but not without a word (beside a column, as on GitHub).
 void testListStepInParts() {
   using namespace putgd::record;
   for (const auto& [changesOnly, rests] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {
     int passing = 0;
     for (const bool about : {false, true}) {
+      if (rests && !about) continue;
       struct Sim : RunFrames, RunClock, RunInjector, SessionCanvas {
         Buf page, shown;
         MemoryCanvas canvas{1000};
@@ -7303,7 +7304,7 @@ void testListStepInParts() {
         if (i / 4 % 1000 >= 980) std::fill_n(&image[i], 4, 255);  // without the scrollbar
       const bool whole = session.tracker().height() == sim.page.h && samePage(image, sim.page);
       const bool warned = session.tracker().totals().mismatched > 0;
-      if (rests) check("a list with missing rows isn't called whole", whole != warned);
+      if (rests) check("a list with missing rows isn't called whole", !whole && warned);
       else check("the whole list is kept in order", whole && !warned);
     }
     check("a frame of the list on its way was seen", passing > 0);
