@@ -396,6 +396,18 @@ bool SshProcess::start(const QString& program, const QStringList& arguments, con
     for (const int fd : {in_, out_, err_}) ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
     return true;
 }
+void SshProcess::adoptPipes(int in, int out, int err) {
+    kill();
+    pid_ = -1;
+    reaped_ = false;
+    exit_ = -1;
+    errText_.clear();
+    in_ = in;
+    out_ = out;
+    err_ = err;
+    for (const int fd : {in_, out_, err_})
+        if (fd >= 0) ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+}
 void SshProcess::drainErrors() {
     char buffer[4096];
     while (err_ >= 0) {
