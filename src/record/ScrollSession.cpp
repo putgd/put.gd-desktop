@@ -466,7 +466,7 @@ void ScrollSession::checkOwnWay() {
     if (sample * std::abs(step) < -slack) way.lost = true;  // against the wheel: found in a wrong place without a frame skipped
     if (sample <= 0 || std::abs(sample - way.notch) * std::abs(step) > 4) {
         // Twice the same in a row: the page's own distance, or a new one, with which the way so far can't be compared.
-        const bool agreed = sample > 0 && std::abs(sample - before) <= 1, first = way.notch <= 0;
+        const bool agreed = std::min(sample, before) > slack && std::abs(sample - before) <= 1, first = way.notch <= 0;
         if (agreed) way.notch = (sample + before) / 2;
         const double owed = agreed ? 0 : way.owed + step * way.notch - double(way.position - way.from);
         if (!first && (agreed || !way.lost)) compareFromHere(), way.owed = owed;
