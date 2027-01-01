@@ -43,20 +43,25 @@ desktops.
   browser before and after: first the page showed the file or asked for the password,
   then it said that the link was gone. The sign-out ended put.gd's session at Proton
   and deleted the login from the keychain.
-- **From the daily provider test** on Mint, with this same helper on seven nightlies:
-  the account folder, 64 KB, 1 MB and text uploads, and the revoke cases. It downloads
-  each file through its link and compares the bytes.
 - **With a stand-in for the helper**, without an account or a network: the 13 capture,
   batch and cancel cases and a private upload from the editor. They show put.gd's side
   only. For them the helper's checksum inside `/usr/bin/putgd` was replaced in the
   container.
+- **Not run as such**, 7 of the earlier 27 cases: put.gd's own folder test, a plain
+  64 KB upload, a 1 MB upload, a text upload, the two that revoke all links, and the
+  HTTP status of the links. For the 1 MB upload, which goes up in blocks, the nearest
+  evidence is the 217 KB picture and the 8 MB file above. For most of the others it is
+  the daily provider test on Mint, which passed with this helper on seven nightlies. It
+  uploads one 7 KB picture in a single request, downloads it through its link, compares
+  the bytes, revokes the link and sees that Proton reports it as gone.
 - **Idle**, on the same put.gd after the sign-out and a 180-second settle: two quiet
   windows of 301 seconds with 11.4 MiB RSS, 6.2 MiB PSS, no counted CPU time, no swap,
   one process and no helper.
 - **Installers:** `audit_assets.py --proton-ci` passed for the nightly's seven
   installers, each with helper `47e0c9c7…` and Bun 1.4.5.
 
-Not run: the resources under load, GNOME for these cases, KWallet, an account with
+Also not run: the end of the 90 seconds for which put.gd keeps a helper, the
+resources under load, GNOME for these cases, KWallet, an account with
 two-factor sign-in or a second password, and an upload that reaches one of the
 five-minute limits. The receipt is
 `native_relink/evidence/desktop-resource-47e0c9c7.json`, with

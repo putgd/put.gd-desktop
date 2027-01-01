@@ -268,13 +268,17 @@ The P6 drivers of record are not in this repository: #2025's
 `2026-11-25-proton-helper-7fc568ce`), whose method #2322 and #2378 reused;
 #2459's copies, with the changes below, are in the evidence record
 `2026-12-08-proton-helper-51b50c9c`. The smaller run for `47e0c9c7` used its own
-scripts, which are in the record `2027-01-01-proton-helper-47e0c9c7`. Two things it
-showed matter for any driver:
+scripts, which are in the record `2027-01-01-proton-helper-47e0c9c7`. What it
+showed for any driver:
 
 - Don't take HTTP 200 as proof that a link works. Proton's share page answers 200 even
   for a link that never existed. Open the link in a browser profile without an account
   and read the page, or download the file and compare it. After a revoke, the page must
-  say that the link is gone.
+  say that the link is gone. The scripts in that record leave gaps here: also check that
+  the file's name is absent after the revoke, and that the password page is the link's
+  own and not a sign-in page.
+- Check that the window exited normally (`code` 0) before the idle windows, and count
+  the helpers after the editor upload. The scripts in that record do neither.
 - On a desktop that logs in automatically the keychain can be locked. Unlock it before
   the sign-in, because put.gd can't reach the saved login otherwise.
 

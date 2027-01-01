@@ -14,10 +14,10 @@
     "argon2id": "6fc76bcf69fbe07b5ec532a7912772d28f1ea43a"
   },
   "historicalProofTransferred": false,
-  "scope": "A smaller P6 than the earlier ones, as the maintainer approved it: one Kubuntu desktop in a lab container with the published nightly and the real lab account, the daily provider test of the same helper for the other account cases, and a stand-in for the helper for the cases that need no account. No stable-release acceptance.",
+  "scope": "A smaller P6 than the earlier ones, as the maintainer approved it: one Kubuntu desktop in a lab container with the published nightly and the real lab account, and a stand-in for the helper for the cases that need no account. No stable-release acceptance.",
   "smallerThanEarlierRuns": [
     "One desktop (Plasma on Wayland) in a container with a virtual display, instead of three physical desktops. The daily test runs on Cinnamon. No GNOME run of this helper belongs to this receipt: the sign-out check on Ubuntu GNOME (#3310, check 1) tested the sign-out only.",
-    "Of the 27 cases, 5 ran here with the real account, 8 are taken from the daily test and 14 ran against the stand-in.",
+    "Of the 27 cases of the earlier runs, 6 ran here with the real account and 14 against the stand-in. 7 did not run as such; casesNotRun names them and the nearest evidence for each.",
     "The resources under load (the earlier \"active\" measurements) were not measured.",
     "Idle use was measured after the sign-out, so that the account stayed signed in only briefly. The earlier runs were signed in."
   ],
@@ -207,17 +207,38 @@
     ],
     "cpuNote": "No clock tick of 10 ms was counted in either window."
   },
+  "casesNotRun": [
+    {
+      "name": "account-folder",
+      "nearestEvidence": "Here the account was connected and a new folder was made. The daily test asks Proton for the account. put.gd's own folder test did not run."
+    },
+    {
+      "name": "file-64k",
+      "nearestEvidence": "64 KB were uploaded here, with a link password. The daily test uploads one 7 KB picture. Like every file under 128 KiB it goes up in a single request."
+    },
+    {
+      "name": "file-1m",
+      "nearestEvidence": "Files from 128 KiB go up in blocks. Here that was a picture of 217 KB in one block and the 8 MB file in several. No file of this size was uploaded."
+    },
+    {
+      "name": "text-small",
+      "nearestEvidence": "The daily test uploads one 7 KB picture. Like every file under 128 KiB it goes up in a single request. No text was uploaded."
+    },
+    {
+      "name": "revoke-all",
+      "nearestEvidence": "Each of the three links here was revoked by itself. The daily test revokes its one link and asks Proton whether it is gone."
+    },
+    {
+      "name": "revoke-additions",
+      "nearestEvidence": "As for revoke-all."
+    },
+    {
+      "name": "link-answers",
+      "nearestEvidence": "Replaced: the links were opened in a browser here, and the daily test downloads its file through the link and compares the bytes."
+    }
+  ],
   "dailyProviderTest": {
-    "cases": [
-      "account-folder",
-      "file-64k",
-      "file-1m",
-      "text-small",
-      "history.revokeLink",
-      "revoke-all",
-      "revoke-additions",
-      "link-answers"
-    ],
+    "what": "It checks the saved account, uploads one random 48 x 48 PNG (about 7 KB) with a link, downloads it through the link in a clean Firefox and compares the bytes, revokes the link, and sees that Proton reports it as gone. Nothing else of P6.",
     "desktop": "Linux Mint, Cinnamon on X11, in a lab container",
     "result": "passed on each nightly listed here",
     "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
@@ -230,12 +251,12 @@
       "26.1231.12823",
       "27.101.13239"
     ],
-    "links": "It downloads each file through its link in a browser and compares the bytes, so it does not depend on the HTTP status.",
+    "source": "putgd/lab nightly/providers/drives.py",
     "record": "https://github.com/putgd/put.gd-evidence/blob/908ca8d80fa6efaedf7da2e1b064926530d4c7ed/records/2027-01-01-nightly-27.101.13239/README.md"
   },
   "standIn": {
     "what": "A script that speaks the helper's protocol, with no network and no account. put.gd's own network was cut. In the container the helper's checksum inside /usr/bin/putgd was replaced by the script's; nothing else of put.gd changed.",
-    "shows": "put.gd's side only: starting a helper, keeping it for 90 seconds, using it again and cancelling. It says nothing about the real helper or about Proton.",
+    "shows": "put.gd's side only: starting a helper, keeping it between uploads, using it again and cancelling. It says nothing about the real helper or about Proton.",
     "cases": [
       {
         "name": "batch-3",
@@ -252,7 +273,7 @@
       {
         "name": "back-to-back",
         "passed": true,
-        "seconds": null,
+        "seconds": 3.44,
         "keptHelpers": 1,
         "helperProcessCountAfter": 1
       },
@@ -377,7 +398,14 @@
       "currentProductFailure": false
     }
   ],
+  "checkLimits": [
+    "Link pages: on the password page and on the page after the revoke, the script did not look for the file name. After the revoke it looked for the words that say the link is gone, and all three times there was no download button. On the password page it looked for a password field only, not for which page asked.",
+    "Helper counts: a step passed with no kept helper too. The recorded counts are 1 after each upload and 0 after each link, folder or sign-out step. For the editor upload no count was taken.",
+    "Idle: the script saw that the window process was gone before the settle, but did not check its exit code."
+  ],
   "notRun": [
+    "the seven cases in casesNotRun",
+    "the end of the 90 seconds for which put.gd keeps a helper",
     "resources under load",
     "GNOME and other desktops for these cases",
     "KWallet and other keychains",

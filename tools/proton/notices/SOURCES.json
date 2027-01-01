@@ -195,7 +195,7 @@
     "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
     "status": "passed",
     "receipt": "tools/proton/native_relink/evidence/desktop-resource-47e0c9c7.json",
-    "receiptSha256": "e73ce9da7475117bd790eea509f1574fe423edc32c94c1e76c8f0925becf8a79",
+    "receiptSha256": "06a53ce3fd0394deaabecd64876b3ed863f2f4ab96c47d80e2dc11bce6f1d1de",
     "historicalProofTransferred": false,
     "sourcePins": {
       "sdk": "792634361d6f8c5f0f7b7bd83b28bd7ddde459a0",
@@ -206,6 +206,6 @@
       "tinycc": "05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
       "argon2id": "6fc76bcf69fbe07b5ec532a7912772d28f1ea43a"
     },
-    "scope": "Published nightly 27.101.13251-nightly (641b1694f) on one Kubuntu Wayland desktop in a lab container: real account with an 8 MB upload slowed to 140 seconds, a link password, a delayed picture, three links opened before and after the revoke, and the sign-out; two quiet windows of 301 seconds afterwards, signed out. The daily provider test on Mint covers 8 more cases with this helper, and a stand-in for the helper covers 14. Seven installer Proton audits. Smaller than the earlier runs on three physical desktops; no measurement under load."
+    "scope": "Published nightly 27.101.13251-nightly (641b1694f) on one Kubuntu Wayland desktop in a lab container: real account with an 8 MB upload slowed to 140 seconds, a link password, a delayed picture, three links opened before and after the revoke, and the sign-out; two quiet windows of 301 seconds afterwards, signed out. A stand-in for the helper ran 14 cases that need no account. 7 of the earlier 27 cases did not run as such; the receipt names the nearest evidence, such as the daily provider test on Mint with this helper. Seven installer Proton audits. Smaller than the earlier runs on three physical desktops; no measurement under load."
   }
 }
