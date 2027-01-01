@@ -12024,6 +12024,7 @@ struct LostWheelHarness {
     int rail = 0, over = 0;            // the page's left part that takes no wheel, and where the pointer is
     int box = 1 << 20;                 // from here on a box that scrolls by itself takes the wheel
     bool plays = false;                // a video that stays in place
+    std::function<bool()> covered;     // nothing of the page can be made out
     bool glows = false;                // a part lights up under the pointer, and goes out 100 ms after it left
     int64_t litUntil = -1;
     bool onDamage = false;             // the stream sends a frame only when the picture changed
@@ -12086,6 +12087,7 @@ struct LostWheelHarness {
       if (header && up) fillRect(shot, 0, 0, shot.w, 40, 30, 60, 90);
       if (film && offset() >= end() - 100 && offset() <= end()) fillFilm(shot, 80, film + end() - offset(), 240, film + 80 + end() - offset(), int(time / 40));
       if (plays) fillFilm(shot, 80, 200, 240, 280, int(time / 40));
+      if (covered && covered()) fillFilm(shot, 0, 0, shot.w, shot.h, 1);
       if (glows && (here || time < litUntil)) fillRect(shot, 40, 200, 280, 240, 200, 220, 255);
       return {shot.view(), time};
     }
@@ -12113,6 +12115,7 @@ struct LostWheelHarness {
     int64_t endMs = 0;
     int ups = 0, steps = 0;
     double perNotch = 0;
+    double least = 0, most = 0;        // the distance per notch while the capture ran
     bool gapless = false;              // every row from where the image begins to the page's end
   };
 
@@ -12128,6 +12131,10 @@ struct LostWheelHarness {
     opts.onProgress = [&](const SessionProgress& p) {
       if (p.pausedBy != HandBack::None) out.by = p.pausedBy;
       if (p.pausedBy != HandBack::None || page.time > 120000) page.stop = true;
+      if (p.pixelsPerNotch > 0) {
+        out.least = out.least > 0 ? std::min(out.least, p.pixelsPerNotch) : p.pixelsPerNotch;
+        out.most = std::max(out.most, p.pixelsPerNotch);
+      }
     };
     opts.onFrame = [&](const TrackResult& r, const TrackerHint&, int64_t) { if (r.addedBottom > 0) page.grewAt = page.time; };
     ScrollSession session(page, page, page, page, opts);
@@ -12166,6 +12173,17 @@ void testLostWheelStepsBusy() {
   const Outcome plain = LostWheelHarness::run("a page that takes every step", [](Page&, SessionOptions&) {});
   check("a page's end is its end", LostWheelHarness::ended(plain) && plain.whole);
   check("without a step up, and in the same time", plain.ups == 0 && plain.endMs <= 4200);
+  // #4624, Dolphin's list: the last frames of a step have no place, so it went further than was seen, and the next one
+  // begins there. Neither is the distance per notch.
+  for (double share : {0.45, 0.7, 0.95}) {
+    const Outcome unseen = LostWheelHarness::run("a step's end is not seen", [&](Page& p, SessionOptions&) {
+      p.page = makePage(320, 4000);
+      p.covered = [&p, share] { return p.steps == 5 && double(p.time - p.wheeled) >= share * p.glide; };
+    });
+    if (std::getenv("PUTGD_TEST_VERBOSE")) std::printf("unseen from %.2f: %.1f to %.1f px per notch\n", share, unseen.least, unseen.most);
+    check("a step whose end has no place is not the distance per notch", unseen.least > 85 && unseen.most < 95);
+    check("and its page is captured whole", LostWheelHarness::ended(unseen) && unseen.whole);
+  }
   const Outcome atEnd = LostWheelHarness::run("already at its end", [](Page& p, SessionOptions&) { p.from = p.to = p.end(); });
   check("a page at its end from the start is handed back as before", LostWheelHarness::handedBack(atEnd) && atEnd.ups == 0 && atEnd.steps == 8);
   const Outcome small = LostWheelHarness::run("a page that fits", [](Page& p, SessionOptions&) { p.page = makePage(320, 480); });
