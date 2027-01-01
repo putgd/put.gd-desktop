@@ -365,6 +365,7 @@ private:
  static QString withLoginLeft(const QString& message,bool inKeychain,const QJsonObject& job);
  // For the other services (#3090): delete the login put.gd saved, then remove. It stays while something else uses it.
  bool loginToForget(const QString& profileId)const;
+ bool signsOutOfProton(const QString& profileId)const;
  bool loginShared(const QString& profileId)const;
  void forgetLoginBeforeRemoving(const QString& profileId);
  QString loginForgetting_,loginRemoving_;std::function<void()> removeShown_;

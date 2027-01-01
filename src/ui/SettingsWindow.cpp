@@ -2667,8 +2667,9 @@ void SettingsWindow::ensureDestinations(){
  // #1759: the confirmation says how many History items went to it (counted when it was selected); their files stay there.
  const auto all=candidate()["profiles"].toArray();const int at=profile_->currentIndex();if(at<0||at>=all.size())return;const auto label=profileLabel_->text();
  const int uploaded=uploadedCounts_.value(all[at].toObject()["id"].toString(),-1);
- const auto files=uploaded<0?putgd::strings::settings::settings_window::files_stay():uploaded==0?putgd::strings::settings::settings_window::no_history_items_uploaded():putgd::strings::settings::settings_window::history_items_uploaded(uploaded);
+ auto files=uploaded<0?putgd::strings::settings::settings_window::files_stay():uploaded==0?putgd::strings::settings::settings_window::no_history_items_uploaded():putgd::strings::settings::settings_window::history_items_uploaded(uploaded);
  const auto removing=all[at].toObject()["id"].toString();
+ if(signsOutOfProton(removing))files=putgd::strings::storage::common::two_sentences(files,putgd::strings::settings::settings_window::removal_signs_out_of_proton());
  if(!loginForgetting_.isEmpty())return;     // the keychain may be asking for its password
  if(loginRemoving_!=removing&&davRemoving_!=removing&&gdriveRemoving_!=removing&&dropboxRemoving_!=removing&&!Ui::confirm(this,putgd::strings::settings::settings_window::remove_destination_title(),putgd::strings::settings::settings_window::remove_destination_body(label,files),putgd::strings::settings::settings_window::remove_destination(),true))return;
  // #1872: a Nextcloud destination's app password is revoked on the server first (SettingsDav.cpp);
@@ -6247,6 +6248,10 @@ bool SettingsWindow::loginToForget(const QString& profileId)const{
  // The first three sign out instead; Imgur keeps its login another way.
  if(QStringList{dav::nextcloudId,gdrive::providerId,dropbox::providerId,imgur::providerId}.contains(profile["provider"].toString()))return false;
  return settings_.destinationStatus()[profileId].toObject()["savedLogin"].toBool()&&!loginShared(profileId);
+}
+// As forgetLoginBeforeRemoving does it: the saved destination counts, and nothing is signed out while the removal can't be saved.
+bool SettingsWindow::signsOutOfProton(const QString& profileId)const{
+ return !conflict_&&!autosaveBlocked_&&profileOf(acceptedDocument(),profileId)["provider"]=="proton-drive"&&loginToForget(profileId);
 }
 bool SettingsWindow::loginShared(const QString& profileId)const{
  const auto login=profileOf(acceptedDocument(),profileId)["credentials"].toObject();if(login["mode"]!="keychain")return false;

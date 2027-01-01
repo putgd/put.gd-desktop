@@ -3081,8 +3081,8 @@ text = "Log status isn't available yet."
 context = "Text shown to users in logging in Advanced settings."
 
 [settings.settings_window.couldnt_confirm_proton_signed_out]
-text = "Couldn't confirm that Proton signed put.gd out. If put.gd still appears in your Proton account under Security → Session management, end that session there."
-context = "Shown after a Proton Drive destination was removed and its login deleted, when Proton didn't confirm the sign-out."
+text = "Couldn't confirm that Proton signed put.gd out. In your Proton account under Security → Session management, end the \"Proton Drive Generic Client\" session that started when you connected put.gd, if it's still there."
+context = "Shown after a Proton Drive destination was removed and its login deleted, when Proton didn't confirm the sign-out. Proton Drive Generic Client is the name Proton's own list gives put.gd's session, beside the time it started."
 
 [settings.settings_window.signing_out_of_proton]
 text = "Signing out of Proton Drive…"
@@ -6130,10 +6130,14 @@ context = "Remove destination confirmation: what happens to the files already up
 text = "Remove destination"
 context = "Remove destination confirmation title. The window's topic: core.window.title puts it in the window title, and a dialog drawn without a title bar shows it as its heading."
 
+[settings.settings_window.removal_signs_out_of_proton]
+text = "put.gd will be signed out at Proton."
+context = "Remove destination confirmation, after the sentence about the files already uploaded, for a Proton Drive destination whose login no other destination uses."
+
 [settings.settings_window.remove_destination_body]
 text = "Remove \"%{name}\" from Destinations?\n%{files}"
 params = {name = "string", files = "string"}
-context = "Remove destination confirmation. name is the destination's name; files is a sentence about the files already uploaded there."
+context = "Remove destination confirmation. name is the destination's name; files is a sentence about the files already uploaded there, and for Proton Drive also says that put.gd will be signed out."
 
 [settings.settings_window.configuration_metadata]
 text = "Configuration: %{path}\nAccepted revision: %{accepted}\nObserved file revision: %{observed}"
