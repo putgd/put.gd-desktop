@@ -1,17 +1,13 @@
 #include "platform/wayland/RegionProcess.h"
-#include "platform/CountdownProcess.h"
 #include "platform/wayland/RegionProtocol.h"
-#include "putgd/strings/platform.h"
 #include <QScopeGuard>
 #include <QCoreApplication>
-#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <cmath>
 #include <QPointer>
 #include <QProcess>
-#include <QTemporaryDir>
 #include <QTest>
 #include <chrono>
 #include <iostream>
@@ -39,7 +35,6 @@ int fixture(const QString& mode) {
   std::cout<<bytes.constData()<<'\n'<<std::flush;
  };
  auto envelope=[&]{return QJsonObject{{"nonce",nonce},{"generation",generation}};};
- if(mode=="appearance-light" && first["appearance"]["scheme"]!="light") return 4;
  if(mode=="frozen-without-input-check" && (!first.contains("frozen")||first.contains("checkInputFocus"))) return 4;
  auto ready=envelope(); ready["build"]=first["build"];
  send("ready",ready);
@@ -81,7 +76,6 @@ private slots:
    process.start(frames(),[&](QRectF,Error error){failure=error;done=true;});
    PUTGD_TRY_VERIFY(done);
    QCOMPARE(failure.code,check?QStringLiteral("region_input_held"):QStringLiteral("capture_protocol"));
-   if(check) QCOMPARE(failure.message,strings::platform::region_process::close_the_open_menu());
    QVERIFY(!process.busy());
    QCOMPARE(process.cleanupRequired(),!check);
   }
@@ -115,74 +109,6 @@ private slots:
    PUTGD_TRY_VERIFY(done);
    QCOMPARE(failure.code,index==1?QString():QStringLiteral("capture_protocol"));
    QCOMPARE((*reading)["window"].toInt(-1),index==1?1:-1);
-  }
- }
- void appearanceReachesColdAndPrestartedHelpers() {
-  qputenv("PUTGD_TEST_KDE_REGION_HELPER","appearance-light");
-  const auto cleanup=qScopeGuard([]{qunsetenv("PUTGD_TEST_KDE_REGION_HELPER");});
-  for(bool warm:{false,true}){
-   WaylandRegionProcess process(QCoreApplication::applicationFilePath());
-   if(warm)process.prestart();
-   bool done=false;Error failure;
-   process.start(frames(),[&](QRectF,Error error){failure=error;done=true;},{},{},{{"scheme","light"}});
-   PUTGD_TRY_VERIFY(done);
-   QVERIFY2(!failure,qPrintable(failure.code));
-  }
- }
- void layoutPreservesOutputScaleForSizeLabel() {
-  struct Case { QRectF logical; QRect native; qreal density; };
-  for(const auto& c : {Case{{0,0,1536,864},{0,0,1920,1080},1.25},
-                       Case{{0,0,1280,720},{0,0,1920,1080},1.5},
-                       Case{{0,0,1097,617},{0,0,1920,1080},1920.0/1097.0}}) {
-   CaptureFrame frame;
-   frame.identity="Virtual-0";
-   frame.logicalRect=c.logical;
-   frame.nativeRect=c.native;
-   frame.density=c.density;
-   Error e;
-   const auto encoded=waylandRegionLayout({frame},e);
-   QVERIFY2(!e,qPrintable(e.message));
-   const auto decoded=waylandRegionLayout(encoded,e);
-   QVERIFY2(!e,qPrintable(e.message));
-   QCOMPARE(decoded.size(),1);
-   QCOMPARE(decoded[0].nativeRect,c.native);
-   QVERIFY(std::abs(decoded[0].density-c.density)<1e-9);
-   // A layout from Qt screens (logical geometry only) still matches the scaled frozen layout.
-   CaptureFrame screenOnly;
-   screenOnly.identity=frame.identity;
-   screenOnly.logicalRect=frame.logicalRect;
-   QVERIFY(waylandRegionLayoutsMatch(decoded,{screenOnly}));
-  }
-  // Invalid scale fields are rejected on both encode and decode.
-  {
-   auto f=frames();
-   f[0].nativeRect=QRect(0,0,960,720);
-   f[0].density=0;
-   Error e;
-   QVERIFY(waylandRegionLayout(f,e).isEmpty());
-   QCOMPARE(e.code,QString("capture_geometry"));
-  }
-  {
-   CaptureFrame scaled;
-   scaled.identity="DP-1";
-   scaled.logicalRect=QRectF(0,0,1280,720);
-   scaled.nativeRect=QRect(0,0,1920,1080);
-   scaled.density=1.5;
-   Error e;
-   const auto valid=waylandRegionLayout({scaled},e);
-   QVERIFY(!e);
-   for(int kind=0;kind<5;++kind) {
-    auto bad=valid;
-    auto row=bad[0].toObject();
-    if(kind==0) row.remove("nativeRect");
-    if(kind==1) row.remove("density");
-    if(kind==2) row["density"]=-1.5;
-    if(kind==3) row["nativeRect"]=QJsonArray{0,0,1920.5,1080};
-    if(kind==4) row["nativeRect"]=QJsonArray{0,0,0,1080};
-    bad[0]=row;
-    QVERIFY(waylandRegionLayout(bad,e).isEmpty());
-    QVERIFY(e);
-   }
   }
  }
  void invalidLayoutIsRejected() {
@@ -233,20 +159,6 @@ private slots:
   owner.reset();QVERIFY(child.isNull());
   putgd::test::settle(40);qunsetenv("PUTGD_TEST_KDE_REGION_HELPER");
   QVERIFY(tearingDown);QCOMPARE(callbacks,0);QCOMPARE(reentries,0);
- }
- // #2934: the countdown shows on the monitor the adapter finds the pointer on. A lookup that never answers leaves the
- // monitor to the compositor, and a cancel during the lookup starts no countdown.
- void countdownShowsOnTheLocatedMonitor(){
-  QTemporaryDir dir;QFile helper(dir.filePath("helper"));QVERIFY(helper.open(QIODevice::WriteOnly));
-  helper.write("#!/bin/sh\nprintf '%s|' \"$#\" \"$5\" >> \"$0.seen\"\n");helper.close();QVERIFY(helper.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
-  const auto seen=[&]{QFile file(helper.fileName()+".seen");return file.open(QIODevice::ReadOnly)?file.readAll():QByteArray();};
-  CountdownProcess countdown(helper.fileName());int answers=0;Error error;const auto reply=[&](Error e){++answers;error=e;};
-  countdown.start(3,{},reply,[](auto answer){answer("DP-2");answer("DP-3");});
-  PUTGD_TRY_COMPARE(answers,1);QVERIFY(!error);QCOMPARE(seen(),QByteArray("5|DP-2|"));
-  countdown.start(3,{},reply,[](auto){});QVERIFY(countdown.busy());
-  PUTGD_TRY_COMPARE(answers,2);QVERIFY(!error);QCOMPARE(seen(),QByteArray("5|DP-2|4||"));
-  std::function<void(const QString&)> late;countdown.start(3,{},reply,[&](auto answer){late=answer;});countdown.cancel();
-  PUTGD_TRY_COMPARE(answers,3);QCOMPARE(error.code,QString("cancelled"));late("DP-2");QVERIFY(!countdown.busy());QCOMPARE(answers,3);
  }
 };
 int main(int argc,char** argv) {

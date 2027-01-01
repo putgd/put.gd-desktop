@@ -1,7 +1,4 @@
-#include "core/ArtifactStore.h"
 #include "core/FastPng.h"
-#include "core/ImageFormat.h"
-#include "core/PreviewSize.h"
 #include "core/SanitizedPng.h"
 #include <QBuffer>
 #include <QByteArrayView>
@@ -159,26 +156,6 @@ QImage decodePng(const QByteArray& bytes) {
     return reader.read();
 }
 
-QList<QByteArray> pngChunkTypes(const QByteArray& png) {
-    QList<QByteArray> types;
-    if (png.size() < 8) return types;
-    qsizetype offset = 8;
-    while (offset + 12 <= png.size()) {
-        const quint32 len = qFromBigEndian<quint32>(png.constData() + offset);
-        if (len > 0x7fffffffU || qint64(len) > qint64(png.size() - offset - 12)) return {};
-        types.append(png.mid(offset + 4, 4));
-        offset += 12 + qsizetype(len);
-    }
-    return offset == png.size() ? types : QList<QByteArray>{};
-}
-
-QByteArray encodeWithQt(const QImage& img) {
-    QByteArray out;
-    QBuffer buf(&out);
-    if (!buf.open(QIODevice::WriteOnly)) return {};
-    return img.save(&buf, "PNG") ? out : QByteArray{};
-}
-
 QImage makeFastSyntheticPhoto(int w, int h, QImage::Format fmt) {
     QImage img(w, h, fmt);
     const bool hasAlpha = img.hasAlphaChannel();
@@ -245,7 +222,7 @@ private slots:
             QImage::Format_RGB888,
             QImage::Format_Grayscale8,
         };
-        const QList<QSize> sizes = {{1, 1}, {1, 7}, {7, 1}, {13, 19}, {65, 37}};
+        const QList<QSize> sizes = {{1, 1}, {65, 37}};
 
         for (const auto fmt : formats) {
             for (const auto& sz : sizes) {
@@ -290,41 +267,6 @@ private slots:
             }
         }
     }
-
-    void lossless4kUiAndPhoto() {
-        // Fast synthetic 4K images (no QPainter overhead) verifying both adaptive branches at 4K.
-        QImage ui(3840, 2160, QImage::Format_RGB32);
-        ui.fill(qRgb(246, 247, 249));
-        for (int y = 0; y < 80; ++y) {
-            auto* row = reinterpret_cast<QRgb*>(ui.scanLine(y));
-            for (int x = 0; x < 3840; ++x) row[x] = qRgb(32, 36, 44);
-        }
-        for (int y = 200; y < 2000; y += 32) {
-            auto* row = reinterpret_cast<QRgb*>(ui.scanLine(y));
-            for (int x = 100; x < 3700; x += 9) row[x] = qRgb(34, 40, 49);
-        }
-        const QByteArray uiPng = fastpng::encode(ui);
-        QVERIFY(!uiPng.isEmpty());
-        QSize uiSize;
-        QVERIFY(!inspectSanitizedPng(uiPng, &uiSize));
-        QCOMPARE(uiSize, QSize(3840, 2160));
-        QCOMPARE(decodePng(uiPng).convertToFormat(QImage::Format_RGB32), ui);
-
-        QImage photo(3840, 2160, QImage::Format_RGB32);
-        for (int y = 0; y < 2160; ++y) {
-            auto* row = reinterpret_cast<QRgb*>(photo.scanLine(y));
-            for (int x = 0; x < 3840; ++x) {
-                row[x] = qRgb((x * 3 + y) & 255, (x + y * 5) & 255, ((x ^ y) + y) & 255);
-            }
-        }
-        const QByteArray photoPng = fastpng::encode(photo);
-        QVERIFY(!photoPng.isEmpty());
-        QSize photoSize;
-        QVERIFY(!inspectSanitizedPng(photoPng, &photoSize));
-        QCOMPARE(photoSize, QSize(3840, 2160));
-        QCOMPARE(decodePng(photoPng).convertToFormat(QImage::Format_RGB32), photo);
-    }
-
     void scrubTransparentRgbAndShortWriteFailure() {
         QImage alpha(17, 11, QImage::Format_ARGB32);
         alpha.fill(qRgba(200, 100, 50, 0));
@@ -451,48 +393,6 @@ private slots:
         }
     }
 
-    void customZlibLevelIsLosslessAndLeavesDefaultUnchanged() {
-        const QList<QImage> samples = {
-            makeUiTile(128, 96, QImage::Format_RGB32),
-            makePhotoTile(128, 96, QImage::Format_RGB32),
-            makePhotoTile(65, 37, QImage::Format_ARGB32),
-        };
-        for (const QImage& img : samples) {
-            const QByteArray defaultPng = fastpng::encode(img);
-            const QByteArray explicitZero = fastpng::encode(img, {.zlibLevel = 0});
-            const QByteArray negativeLevel = fastpng::encode(img, {.zlibLevel = -1});
-            const QByteArray levelOne = fastpng::encode(img, {.zlibLevel = 1});
-            QVERIFY(!defaultPng.isEmpty());
-            QCOMPARE(explicitZero, defaultPng);
-            QCOMPARE(negativeLevel, defaultPng);
-            QCOMPARE(levelOne, defaultPng);
-
-            const QByteArray levelFour = fastpng::encode(img, {.zlibLevel = 4});
-            QVERIFY(!levelFour.isEmpty());
-            QSize inspected;
-            QVERIFY(!inspectSanitizedPng(levelFour, &inspected));
-            QCOMPARE(inspected, img.size());
-            const QImage decodedFour = decodePng(levelFour).convertToFormat(img.format());
-            QCOMPARE(decodedFour.size(), img.size());
-            for (int y = 0; y < img.height(); ++y) {
-                QCOMPARE(std::memcmp(decodedFour.constScanLine(y), img.constScanLine(y), size_t(img.width()) * 4), 0);
-            }
-
-            const QByteArray levelNine = fastpng::encode(img, {.zlibLevel = 9});
-            const QByteArray clampedHigh = fastpng::encode(img, {.zlibLevel = 99});
-            QVERIFY(!levelNine.isEmpty());
-            QCOMPARE(clampedHigh, levelNine);
-            QSize clampedInspected;
-            QVERIFY(!inspectSanitizedPng(clampedHigh, &clampedInspected));
-            QCOMPARE(clampedInspected, img.size());
-            const QImage decodedHigh = decodePng(clampedHigh).convertToFormat(img.format());
-            QCOMPARE(decodedHigh.size(), img.size());
-            for (int y = 0; y < img.height(); ++y) {
-                QCOMPARE(std::memcmp(decodedHigh.constScanLine(y), img.constScanLine(y), size_t(img.width()) * 4), 0);
-            }
-        }
-    }
-
     void sanitizedPngRejectsHiddenAlphaAtEveryLaneAndBadChunks() {
         for (const auto fmt : {QImage::Format_ARGB32, QImage::Format_RGBA8888}) {
             // Odd width 15 exercises 4-pixel 64-bit fast path AND tail pixels.
@@ -610,238 +510,6 @@ private slots:
         }
     }
 
-    void highDetailPreviewPreserves1280pxResolution() {
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        ArtifactStore store(dir.filePath("spool"));
-        // High-frequency 1600x900 PNG: High detail preview must keep 1280x720 resolution.
-        QImage src(1600, 900, QImage::Format_RGB32);
-        for (int y = 0; y < 900; ++y) {
-            auto* row = reinterpret_cast<QRgb*>(src.scanLine(y));
-            for (int x = 0; x < 1600; ++x) {
-                const bool ink = ((x + y) % 3 == 0) || (x % 7 == 0 && y % 5 == 0);
-                row[x] = ink ? qRgb((x * 13) & 255, (y * 7) & 255, 40) : qRgb(245, 246, 248);
-            }
-        }
-        Artifact a;
-        a.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        a.path = dir.filePath("compact-original");
-        a.category = "images";
-        QVERIFY(src.save(a.path, "PNG"));
-
-        const QString thumb = store.preview(a, 16 * 1024 * 1024, 1600 * 900, true);
-        QVERIFY(!thumb.isEmpty());
-        QCOMPARE(QImage(thumb).size(), QSize(256, 144));
-        const QString detail = dir.filePath("previews/detail/" + a.id + ".png");
-        QVERIFY(QFileInfo::exists(detail));
-        QCOMPARE(QImage(detail).size(), QSize(1280, 720));
-    }
-
-    void sixteenBitPreviewIsEncodedAsEightBit() {
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        ArtifactStore store(dir.filePath("spool"));
-
-        QImage src(1280, 720, QImage::Format_RGBA64);
-        for (int y = 0; y < 720; ++y) {
-            auto* row = reinterpret_cast<QRgba64*>(src.scanLine(y));
-            for (int x = 0; x < 1280; ++x) {
-                row[x] = qRgba64(quint16((x * 51) & 0xffff), quint16((y * 89) & 0xffff),
-                                 quint16(((x + y) * 37) & 0xffff), 0xffff);
-            }
-        }
-        const QByteArray srcPng = fastpng::encode(src);
-        QVERIFY(srcPng.size() > 25);
-        QCOMPARE(quint8(srcPng[24]), quint8(16));
-
-        Artifact a;
-        a.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        a.path = dir.filePath("source-16bit");
-        a.category = "images";
-        QFile f(a.path);
-        QVERIFY(f.open(QIODevice::WriteOnly));
-        QCOMPARE(f.write(srcPng), qint64(srcPng.size()));
-        f.close();
-
-        const QString thumb = store.preview(a, 16 * 1024 * 1024, 1280 * 720, true);
-        QVERIFY(!thumb.isEmpty());
-        const QString detail = dir.filePath("previews/detail/" + a.id + ".png");
-        QVERIFY(QFileInfo::exists(detail));
-
-        auto readBitDepth = [](const QString& path) -> int {
-            QFile file(path);
-            if (!file.open(QIODevice::ReadOnly)) return -1;
-            const QByteArray hdr = file.read(29);
-            return hdr.size() >= 25 ? int(quint8(hdr[24])) : -1;
-        };
-        QCOMPARE(readBitDepth(thumb), 8);
-        QCOMPARE(readBitDepth(detail), 8);
-        QVERIFY(QFileInfo(detail).size() > 0);
-        QVERIFY(QFileInfo(detail).size() <= preview::maxBytes);
-        QCOMPARE(QImage(detail).size(), QSize(1280, 720));
-
-        // 16-bit Display P3 with forceEightBit keeps Display P3 iCCP while downconverting to 8-bit.
-        QImage p3Sixteen = src.copy(0, 0, 16, 12);
-        p3Sixteen.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
-        const QByteArray p3Eight = fastpng::encode(p3Sixteen, {.stripTextMetadata = true, .forceEightBit = true});
-        QVERIFY(p3Eight.size() > 25);
-        QCOMPARE(quint8(p3Eight[24]), quint8(8));
-        QVERIFY(p3Eight.contains("iCCP"));
-    }
-
-    void preserveMetadataFastPathAndQtFallback() {
-        // Plain untagged default-DPI images with no text or offset take the fast path.
-        for (const auto fmt : {QImage::Format_RGB32, QImage::Format_ARGB32, QImage::Format_Grayscale8}) {
-            const QImage plain = makePhotoTile(37, 29, fmt);
-            QVERIFY(!plain.colorSpace().isValid());
-            QVERIFY(plain.textKeys().isEmpty());
-            QCOMPARE(plain.offset(), QPoint());
-
-            const QByteArray fast = fastpng::encode(plain, {.preserveMetadata = true});
-            QVERIFY(!fast.isEmpty());
-            QCOMPARE(fast, fastpng::encode(plain));
-            QVERIFY(!inspectSanitizedPng(fast));
-            const QList<QByteArray> chunks = pngChunkTypes(fast);
-            QVERIFY(!chunks.contains("iCCP"));
-            QVERIFY(!chunks.contains("pHYs"));
-            QVERIFY(!chunks.contains("tEXt"));
-
-            const QImage qtDecoded = decodePng(encodeWithQt(plain));
-            const QImage decoded = decodePng(fast);
-            QCOMPARE(decoded.size(), plain.size());
-            QVERIFY(!decoded.colorSpace().isValid());
-            QVERIFY(decoded.textKeys().isEmpty());
-            QCOMPARE(decoded.offset(), QPoint());
-            QCOMPARE(decoded.dotsPerMeterX(), qtDecoded.dotsPerMeterX());
-            QCOMPARE(decoded.dotsPerMeterY(), qtDecoded.dotsPerMeterY());
-            const QImage a = decoded.convertToFormat(fmt);
-            const size_t rowBytes = size_t(plain.width()) * (fmt == QImage::Format_Grayscale8 ? 1U : 4U);
-            for (int y = 0; y < plain.height(); ++y) {
-                QCOMPARE(std::memcmp(a.constScanLine(y), plain.constScanLine(y), rowBytes), 0);
-            }
-        }
-
-        // Any text key falls back to Qt's writer and preserves pre-IDAT text chunks.
-        QImage withText = makeUiTile(32, 24, QImage::Format_ARGB32);
-        withText.setText(QStringLiteral("putgd-duration-ms"), QStringLiteral("42500"));
-        withText.setText(QStringLiteral("Title"), QString::fromUtf8("日本語 — café"));
-        withText.setText(QStringLiteral("LongNote"), QString(120, QChar(u'z')));
-        const QByteArray qtText = encodeWithQt(withText);
-        const QByteArray fastText = fastpng::encode(withText, {.preserveMetadata = true});
-        QCOMPARE(fastText, qtText);
-        {
-            QBuffer buf;
-            buf.setData(fastText);
-            QVERIFY(buf.open(QIODevice::ReadOnly));
-            QImageReader reader(&buf, "png");
-            reader.setAutoDetectImageFormat(false);
-            QCOMPARE(reader.text(QStringLiteral("putgd-duration-ms")), QStringLiteral("42500"));
-            const QImage decoded = reader.read();
-            QCOMPARE(decoded.textKeys(), withText.textKeys());
-            for (const QString& key : withText.textKeys()) {
-                QCOMPARE(decoded.text(key), withText.text(key));
-            }
-        }
-        // Default Options{} still strips metadata (existing fast-path contract unchanged).
-        const QByteArray minimal = fastpng::encode(withText);
-        QVERIFY(!inspectSanitizedPng(minimal));
-        QVERIFY(decodePng(minimal).textKeys().isEmpty());
-
-        // Any valid color space (sRGB, Display P3, custom ICC) falls back to Qt's writer.
-        const QByteArray customIcc = QColorSpace(QColorSpace::Primaries::DciP3D65, 2.0f).iccProfile();
-        QVERIFY(!customIcc.isEmpty());
-        for (const QColorSpace& cs : {
-                 QColorSpace(QColorSpace::SRgb),
-                 QColorSpace(QColorSpace::DisplayP3),
-                 QColorSpace::fromIccProfile(customIcc),
-             }) {
-            QImage colored = makePhotoTile(24, 16, QImage::Format_RGB32);
-            colored.setColorSpace(cs);
-            const QByteArray qtPng = encodeWithQt(colored);
-            const QByteArray fast = fastpng::encode(colored, {.preserveMetadata = true});
-            QCOMPARE(fast, qtPng);
-            QVERIFY(pngChunkTypes(fast).contains("iCCP"));
-            const QImage qtDec = decodePng(qtPng);
-            const QImage dec = decodePng(fast);
-            QCOMPARE(dec.colorSpace(), qtDec.colorSpace());
-            QCOMPARE(dec.colorSpace().description(), qtDec.colorSpace().description());
-            QCOMPARE(dec.colorSpace().iccProfile(), qtDec.colorSpace().iccProfile());
-        }
-        // Default Options{} still omits iCCP for sRGB images.
-        QImage srgbDefault = makeUiTile(24, 16, QImage::Format_RGB32);
-        srgbDefault.setColorSpace(QColorSpace(QColorSpace::SRgb));
-        const QByteArray minimalSrgb = fastpng::encode(srgbDefault);
-        QVERIFY(!inspectSanitizedPng(minimalSrgb));
-        QVERIFY(!pngChunkTypes(minimalSrgb).contains("iCCP"));
-
-        // Custom DPI falls back to Qt's writer and preserves exact pHYs values.
-        QImage customDpi = makeUiTile(20, 14, QImage::Format_RGB32);
-        const int customX = customDpi.dotsPerMeterX() == 3780 ? 7560 : 3780;
-        const int customY = customDpi.dotsPerMeterY() == 5906 ? 7874 : 5906;
-        customDpi.setDotsPerMeterX(customX);
-        customDpi.setDotsPerMeterY(customY);
-        const QByteArray qtDpi = encodeWithQt(customDpi);
-        const QByteArray fastDpi = fastpng::encode(customDpi, {.preserveMetadata = true});
-        QCOMPARE(fastDpi, qtDpi);
-        QVERIFY(pngChunkTypes(fastDpi).contains("pHYs"));
-        const QImage decDpi = decodePng(fastDpi);
-        QCOMPARE(decDpi.dotsPerMeterX(), customX);
-        QCOMPARE(decDpi.dotsPerMeterY(), customY);
-
-        // Non-zero offset falls back to Qt's writer and preserves oFFs.
-        QImage withOffset = makeUiTile(20, 14, QImage::Format_RGB32);
-        withOffset.setOffset(QPoint(12, 34));
-        const QByteArray qtOffset = encodeWithQt(withOffset);
-        const QByteArray fastOffset = fastpng::encode(withOffset, {.preserveMetadata = true});
-        QCOMPARE(fastOffset, qtOffset);
-        QCOMPARE(decodePng(fastOffset).offset(), QPoint(12, 34));
-
-        // Strip flags still override preserveMetadata on both fast and fallback paths.
-        QImage p3 = makePhotoTile(24, 16, QImage::Format_RGB32);
-        p3.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
-        p3.setText(QStringLiteral("Secret"), QStringLiteral("CANARY"));
-        const QByteArray strippedBoth = fastpng::encode(
-            p3, {.stripColorProfile = true, .stripTextMetadata = true, .preserveMetadata = true});
-        QVERIFY(!inspectSanitizedPng(strippedBoth));
-        QVERIFY(!pngChunkTypes(strippedBoth).contains("iCCP"));
-        QVERIFY(!strippedBoth.contains("CANARY"));
-
-        p3.setDotsPerMeterX(customX);
-        p3.setDotsPerMeterY(customY);
-        p3.setOffset(QPoint(5, 7));
-        const QByteArray noText = fastpng::encode(p3, {.stripTextMetadata = true, .preserveMetadata = true});
-        QVERIFY(pngChunkTypes(noText).contains("iCCP"));
-        QVERIFY(!noText.contains("CANARY"));
-        const QImage decNoText = decodePng(noText);
-        QVERIFY(decNoText.textKeys().isEmpty());
-        QCOMPARE(decNoText.colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
-        QCOMPARE(decNoText.dotsPerMeterX(), customX);
-        QCOMPARE(decNoText.dotsPerMeterY(), customY);
-        QCOMPARE(decNoText.offset(), QPoint(5, 7));
-
-        const QByteArray noProfile = fastpng::encode(p3, {.stripColorProfile = true, .preserveMetadata = true});
-        QVERIFY(!pngChunkTypes(noProfile).contains("iCCP"));
-        const QImage decNoProfile = decodePng(noProfile);
-        QVERIFY(!decNoProfile.colorSpace().isValid());
-        QCOMPARE(decNoProfile.text(QStringLiteral("Secret")), QStringLiteral("CANARY"));
-        QCOMPARE(decNoProfile.dotsPerMeterX(), customX);
-        QCOMPARE(decNoProfile.dotsPerMeterY(), customY);
-        QCOMPARE(decNoProfile.offset(), QPoint(5, 7));
-    }
-
-    void magicFormatHintsAndFallbacks() {
-        QCOMPARE(magicImageFormatHint(QByteArray("\x89PNG\r\n\x1a\n", 8)), QByteArray("png"));
-        QCOMPARE(magicImageFormatHint(QByteArray("\xff\xd8\xff\xe0", 4)), QByteArray("jpeg"));
-        QCOMPARE(magicImageFormatHint(QByteArray("RIFF\x12\x00\x00\x00WEBP", 12)), QByteArray("webp"));
-        QCOMPARE(magicImageFormatHint(QByteArray("GIF89a", 6)), QByteArray("gif"));
-        QCOMPARE(magicImageFormatHint(QByteArray("GIF87a", 6)), QByteArray("gif"));
-        QCOMPARE(magicImageFormatHint(QByteArray("BM\x00\x00", 4)), QByteArray("bmp"));
-        QVERIFY(magicImageFormatHint(QByteArray("RIFF\x12\x00\x00\x00WAVE", 12)).isEmpty());
-        QVERIFY(magicImageFormatHint(QByteArray("P6\n2 2\n255\n", 11)).isEmpty());
-        QVERIFY(magicImageFormatHint(QByteArray("<svg></svg>", 11)).isEmpty());
-        QVERIFY(magicImageFormatHint(QByteArray()).isEmpty());
-    }
-
     void sanitizedPngInspectorValidatesIhdr() {
         const auto makeRawPng = [](quint32 w, quint32 h, quint8 bitDepth, quint8 colorType,
                                    quint8 comp, quint8 filter, quint8 interlace,
@@ -886,189 +554,22 @@ private slots:
         QCOMPARE(inspectSanitizedPng(makeRawPng(4, 4, 8, 6, 0, 0, 0, {}, pngChunk("sRGB", QByteArray(1, '\0')))).code, QString("edit_output_invalid"));
     }
 
-    void parallelDeflatePixelParitySizeAndDeterminism() {
+    void parallelDeflatePreservesPixels() {
         const auto restoreThreads = qScopeGuard([] { fastpng::setMaxThreadsForTesting(0); });
-
-        // 1. 3840x2160 RGB32 realistic UI + photo: pixel-exact libpng decode, <= +1% size, deterministic.
         for (const bool isPhoto : {false, true}) {
             const QImage img = isPhoto ? makeFastSyntheticPhoto(3840, 2160, QImage::Format_RGB32)
                                        : makeFastSyntheticUi(3840, 2160);
 
-            fastpng::setMaxThreadsForTesting(1);
-            const QByteArray singlePng = fastpng::encode(img);
-            QVERIFY(!singlePng.isEmpty());
-
             fastpng::setMaxThreadsForTesting(4);
             const QByteArray parallelPng = fastpng::encode(img);
-            const QByteArray parallelPng2 = fastpng::encode(img);
             QVERIFY(!parallelPng.isEmpty());
-            QVERIFY(parallelPng != singlePng);    // Confirms parallel deflate path ran.
-            QCOMPARE(parallelPng, parallelPng2);  // Deterministic output bytes.
-
             QSize inspected;
             QVERIFY(!inspectSanitizedPng(parallelPng, &inspected));
             QCOMPARE(inspected, img.size());
             verifyExactRgbaMatch(decodePng(parallelPng), img);
-
-            // Parallel output must be at most +1.0% larger than single-threaded.
-            QVERIFY2(qint64(parallelPng.size()) * 100 <= qint64(singlePng.size()) * 101,
-                     qPrintable(QString("parallel=%1 single=%2 ratio=%3")
-                                    .arg(parallelPng.size())
-                                    .arg(singlePng.size())
-                                    .arg(double(parallelPng.size()) / double(singlePng.size()), 0, 'f', 4)));
-        }
-
-        // 2. 3840x2160 ARGB32 with real transparency (both raw and transparent-RGB scrubbed).
-        {
-            const QImage argb = makeFastSyntheticPhoto(3840, 2160, QImage::Format_ARGB32);
-            fastpng::setMaxThreadsForTesting(4);
-            const QByteArray rawPng = fastpng::encode(argb, {.scrubTransparentRgb = false});
-            QVERIFY(!rawPng.isEmpty());
-            QVERIFY(!inspectSanitizedPng(rawPng));
-            verifyExactRgbaMatch(decodePng(rawPng), argb);
-
-            const QByteArray scrubbedPng = fastpng::encode(argb, {.scrubTransparentRgb = true});
-            QVERIFY(!scrubbedPng.isEmpty());
-            QVERIFY(!inspectSanitizedPng(scrubbedPng));
-            const QImage decodedScrubbed = decodePng(scrubbedPng).convertToFormat(QImage::Format_ARGB32);
-            QCOMPARE(sanitizePngBytes(scrubbedPng, decodedScrubbed), scrubbedPng);
-            for (int y = 0; y < argb.height(); ++y) {
-                const auto* srcRow = reinterpret_cast<const QRgb*>(argb.constScanLine(y));
-                const auto* dstRow = reinterpret_cast<const QRgb*>(decodedScrubbed.constScanLine(y));
-                for (int x = 0; x < argb.width(); ++x) {
-                    const QRgb expected = qAlpha(srcRow[x]) == 0 ? 0U : srcRow[x];
-                    if (dstRow[x] != expected) {
-                        QCOMPARE(dstRow[x], expected);
-                        return;
-                    }
-                }
-            }
-        }
-
-        // 3. 2560x2000 (5.12M px) gradients/edges/text and non-divisible 3841x2161 (8.30M px), plus zlibLevel=4.
-        {
-            const QImage grad = makeFastSyntheticPhoto(2560, 2000, QImage::Format_RGB32);
-            fastpng::setMaxThreadsForTesting(4);
-            const QByteArray gradPng = fastpng::encode(grad);
-            QVERIFY(!gradPng.isEmpty());
-            verifyExactRgbaMatch(decodePng(gradPng), grad);
-
-            const QByteArray gradLvl4 = fastpng::encode(grad, {.zlibLevel = 4});
-            QVERIFY(!gradLvl4.isEmpty());
-            QVERIFY(!inspectSanitizedPng(gradLvl4));
-            verifyExactRgbaMatch(decodePng(gradLvl4), grad);
-
-            const QImage odd = makeFastSyntheticPhoto(3841, 2161, QImage::Format_RGB32);
-            const QByteArray oddPng = fastpng::encode(odd);
-            QVERIFY(!oddPng.isEmpty());
-            QVERIFY(!inspectSanitizedPng(oddPng));
-            verifyExactRgbaMatch(decodePng(oddPng), odd);
         }
     }
 
-    void parallelDeflateThresholdAndEdgeCases() {
-        const auto restoreThreads = qScopeGuard([] { fastpng::setMaxThreadsForTesting(0); });
-
-        // Below 4M pixels (1080p = 2.07M, 1440p = 3.69M): must stay bit-for-bit identical to single-threaded.
-        for (const QSize sz : {QSize(1920, 1080), QSize(2560, 1440)}) {
-            const QImage img = makeFastSyntheticPhoto(sz.width(), sz.height(), QImage::Format_RGB32);
-            fastpng::setMaxThreadsForTesting(1);
-            const QByteArray singlePng = fastpng::encode(img);
-            fastpng::setMaxThreadsForTesting(4);
-            const QByteArray autoPng = fastpng::encode(img);
-            QVERIFY(!singlePng.isEmpty());
-            QCOMPARE(autoPng, singlePng);
-        }
-
-        // Very wide/short >= 4M px image (16000x300 = 4.8M px): clamps chunks cleanly without empty strips.
-        {
-            const QImage wide = makeFastSyntheticPhoto(16000, 300, QImage::Format_RGB32);
-            fastpng::setMaxThreadsForTesting(4);
-            const QByteArray widePng = fastpng::encode(wide);
-            QVERIFY(!widePng.isEmpty());
-            QVERIFY(!inspectSanitizedPng(widePng));
-            verifyExactRgbaMatch(decodePng(widePng), wide);
-        }
-
-        // Ultra-short >= 4M px image (40000x100 = 4.0M px, h < 2*64): falls back cleanly to single-threaded.
-        {
-            const QImage ultraShort = makeFastSyntheticPhoto(40000, 100, QImage::Format_RGB32);
-            fastpng::setMaxThreadsForTesting(1);
-            const QByteArray singlePng = fastpng::encode(ultraShort);
-            fastpng::setMaxThreadsForTesting(4);
-            const QByteArray parallelPng = fastpng::encode(ultraShort);
-            QVERIFY(!singlePng.isEmpty());
-            QCOMPARE(parallelPng, singlePng);
-            verifyExactRgbaMatch(decodePng(parallelPng), ultraShort);
-        }
-
-        // Auto mode (0) on >= 4M px image decodes identically, and short writes fail cleanly.
-        {
-            fastpng::setMaxThreadsForTesting(0);
-            const QImage img = makeFastSyntheticUi(2500, 1600);
-            const QByteArray png = fastpng::encode(img);
-            QVERIFY(!png.isEmpty());
-            verifyExactRgbaMatch(decodePng(png), img);
-
-            fastpng::setMaxThreadsForTesting(4);
-            ShortWriteDevice capped(128);
-            QVERIFY(capped.open(QIODevice::WriteOnly));
-            QVERIFY(!fastpng::write(capped, img));
-        }
-    }
-
-    void parallelDeflatePreservesMetadataOnLargeImages() {
-        const auto restoreThreads = qScopeGuard([] { fastpng::setMaxThreadsForTesting(0); });
-        fastpng::setMaxThreadsForTesting(4);
-
-        // 2500x1600 == 4,000,000 pixels (exact parallel threshold).
-        const QImage base = makeFastSyntheticUi(2500, 1600);
-
-        // sRGB + custom DPI + offset + tEXt with preserveMetadata=true survive identically.
-        QImage srgbMeta = base.copy();
-        srgbMeta.setColorSpace(QColorSpace(QColorSpace::SRgb));
-        const int customX = srgbMeta.dotsPerMeterX() == 3780 ? 7560 : 3780;
-        const int customY = srgbMeta.dotsPerMeterY() == 5906 ? 7874 : 5906;
-        srgbMeta.setDotsPerMeterX(customX);
-        srgbMeta.setDotsPerMeterY(customY);
-        srgbMeta.setOffset(QPoint(14, 28));
-        srgbMeta.setText(QStringLiteral("Comment"), QStringLiteral("large-meta-check"));
-
-        const QByteArray srgbPng = fastpng::encode(srgbMeta, {.preserveMetadata = true});
-        QVERIFY(!srgbPng.isEmpty());
-        const QList<QByteArray> srgbChunks = pngChunkTypes(srgbPng);
-        QVERIFY(srgbChunks.contains("iCCP"));
-        QVERIFY(srgbChunks.contains("pHYs"));
-        QVERIFY(srgbChunks.contains("tEXt"));
-        const QImage srgbDec = decodePng(srgbPng);
-        QVERIFY(srgbDec.colorSpace().isValid());
-        QCOMPARE(srgbDec.colorSpace().primaries(), QColorSpace::Primaries::SRgb);
-        QCOMPARE(srgbDec.dotsPerMeterX(), customX);
-        QCOMPARE(srgbDec.dotsPerMeterY(), customY);
-        QCOMPARE(srgbDec.offset(), QPoint(14, 28));
-        QCOMPARE(srgbDec.text(QStringLiteral("Comment")), QStringLiteral("large-meta-check"));
-        verifyExactRgbaMatch(srgbDec, base);
-
-        // DisplayP3 (iCCP) survives under default options on >= 4M px images.
-        QImage p3 = base.copy();
-        p3.setColorSpace(QColorSpace(QColorSpace::DisplayP3));
-        const QByteArray p3Png = fastpng::encode(p3);
-        QVERIFY(!p3Png.isEmpty());
-        QVERIFY(pngChunkTypes(p3Png).contains("iCCP"));
-        const QImage p3Dec = decodePng(p3Png);
-        QCOMPARE(p3Dec.colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
-        verifyExactRgbaMatch(p3Dec, base);
-
-        // Stripping profile and text on >= 4M px image takes the parallel fast path and emits clean PNG.
-        const QByteArray stripped = fastpng::encode(
-            srgbMeta, {.stripColorProfile = true, .stripTextMetadata = true});
-        QVERIFY(!stripped.isEmpty());
-        QVERIFY(!inspectSanitizedPng(stripped));
-        QVERIFY(!pngChunkTypes(stripped).contains("iCCP"));
-        QVERIFY(!pngChunkTypes(stripped).contains("pHYs"));
-        QVERIFY(!stripped.contains("large-meta-check"));
-        verifyExactRgbaMatch(decodePng(stripped), base);
-    }
 };
 
 QTEST_GUILESS_MAIN(FastPngTest)

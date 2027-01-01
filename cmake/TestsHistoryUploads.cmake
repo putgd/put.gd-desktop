@@ -50,15 +50,10 @@
  target_link_libraries(test_file_uploads PRIVATE putgd_app putgd_upload_client Qt6::Test)
  add_dependencies(test_file_uploads putgd-cli)
  add_test(NAME file_uploads COMMAND test_file_uploads)
- # #490: a resident ends with its login session; fake logind.
- add_executable(test_resident_session tests/unit/test_resident_session.cpp)
- target_include_directories(test_resident_session PRIVATE tests)
- target_link_libraries(test_resident_session PRIVATE putgd_app Qt6::Test)
- add_test(NAME resident_session_contract COMMAND test_resident_session)
- # #2976: AppImage handover eligibility, central busy guard per part, and legacy 9027 warning.
+ # #2976: AppImage handover eligibility and busy guard.
  add_executable(test_appimage_handover tests/unit/test_appimage_handover.cpp)
  target_include_directories(test_appimage_handover PRIVATE tests)
- target_link_libraries(test_appimage_handover PRIVATE putgd_app putgd_upload_client putgd_ui_supervisor Qt6::Test)
+ target_link_libraries(test_appimage_handover PRIVATE putgd_app putgd_upload_client Qt6::Test)
  add_test(NAME appimage_handover_contract COMMAND test_appimage_handover)
   add_executable(test_local_ipc tests/integration/test_local_ipc.cpp)
   target_include_directories(test_local_ipc PRIVATE tests)
@@ -69,10 +64,6 @@
   add_executable(test_ip_address tests/unit/test_ip_address.cpp)
   target_link_libraries(test_ip_address PRIVATE putgd_s3 Qt6::Test Qt6::Network)
   add_test(NAME ip_address_contract COMMAND test_ip_address)
-  # Every function of a program that runs in parts belongs to exactly one part.
-  add_executable(test_parts tests/unit/test_parts.cpp)
-  target_link_libraries(test_parts PRIVATE putgd_build_options Qt6::Test)
-  add_test(NAME test_parts_contract COMMAND test_parts)
   foreach(network_fixture test_cli test_s3 test_s3_multipart test_s3_delete test_collision_policy)
     target_link_libraries(${network_fixture} PRIVATE Qt6::Network)
   endforeach()

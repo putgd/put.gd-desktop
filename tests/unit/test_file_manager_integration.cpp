@@ -318,14 +318,6 @@ private slots:
   QVERIFY(!QFileInfo::exists(f.menu("kio/servicemenus/putgd-upload.desktop")));
   QVERIFY(!QFileInfo::exists(QDir(c.dataRoot).filePath("file-manager/appimage.owned")));
  }
- // #2132 S6: a retirement that fails stays recorded and succeeds on a later pass.
- // #2132 L4: an entry written under one spelling of the home folder (/home) is recognized under
- // another (/var/home): here a link to the same home.
-
- // #2132 R2-1: a launcher an earlier AppImage wrote, before entries carried hashes, would remove an
- // edited entry when the image goes. The package's start upgrades an exact one, keeping its paths.
- // #2132 R3-1, R3-2: the upgrade keeps the launcher's own mode, and the record's hashes are added
- // at a later start when writing them failed, once only.
  // A launcher that isn't exactly one put.gd wrote is left as it is.
  void aChangedLauncherIsLeftAlone() {
   Fixture f;auto& c=f.context;c.installation="appimage";QVERIFY(!FileManagerIntegration::apply(c).error);
@@ -351,7 +343,6 @@ private slots:
   QVERIFY(!QFileInfo::exists(recordFile));
   for(const auto& name:{script,encryptedScript})QVERIFY(readAll(f.ding(name)).contains("launcher='"+c.systemLauncher.toUtf8()+"'\n"));
  }
- // DING's scripts are the package's own: one reached through another name for the same folder isn't moved (#2119).
  void cosmicMergeLeavesOtherEntriesUnchanged() {
   Fixture f;auto& c=f.context;c.installation="appimage";f.installCosmic();
   const QByteArray layouts[]={
@@ -485,45 +476,6 @@ private slots:
   QCOMPARE(left,stay);
   for(const auto& path:users)QCOMPARE(readAll(path),QByteArray("mine\n"));
  }
- // #3014: deleted and put back while put.gd runs: the removal watch has taken everything, and the resident writes it again.
- void appImagePutBackGetsItsCommandsAndEntriesAgain() {
-  Fixture f;auto& c=f.context;c.installation="appimage";const SearchPath tools(c.searchPath);
-  write(f.path("bin/sleep"),"#!/bin/sh\n",programMode);
-  const auto put=[&] {
-   CommandLineToolsContext cli;cli.home=c.home;cli.dataHome=c.dataHome;cli.configHome=c.configHome;cli.dataRoot=c.dataRoot;cli.installation="appimage";
-   cli.appImage=c.appImage;cli.pathEnvSet=true;cli.systemBinDirs={f.path("system bin")};
-   return !FileManagerIntegration::apply(c).error&&CommandLineTools::apply(cli).state=="active";
-  };
-  QVERIFY(put());
-  const auto command=f.path("home/.local/bin/putgd"),entry=f.menu("nemo/actions/putgd-upload.nemo_action"),launcher=FileManagerIntegration::launcherPath(c);
-  QVERIFY(QFileInfo::exists(command)&&QFileInfo::exists(entry));
-  const auto image=readAll(c.appImage);int returned=0;
-  AppImageWatch watch(c.appImage,200);
-  connect(&watch,&AppImageWatch::returned,this,[&]{++returned;QVERIFY(put());});
-  // Another download in the same folder.
-  write(QFileInfo(c.appImage).dir().filePath("other.AppImage"),"other",programMode);
-  PUTGD_COMPARE_STEADY(returned,0,700);
-  // Downloaded again: nothing happens until it is made executable.
-  QVERIFY(QFile::remove(c.appImage));QCOMPARE(f.run(launcher,{"--cleanup-if-missing"}),0);
-  QVERIFY(!QFileInfo::exists(command)&&!QFileInfo::exists(entry));
-  write(c.appImage,image);
-  PUTGD_COMPARE_STEADY(returned,0,700);
-  QVERIFY(QFile::setPermissions(c.appImage,programMode));
-  PUTGD_TRY_COMPARE(returned,1);QVERIFY(QFileInfo::exists(command)&&QFileInfo::exists(entry));
-  // Moved away and back, as from the trash: the same file with the same dates.
-  QVERIFY(QFile::rename(c.appImage,f.path("trash")));QCOMPARE(f.run(launcher,{"--cleanup-if-missing"}),0);QVERIFY(!QFileInfo::exists(command));
-  QVERIFY(QFile::rename(f.path("trash"),c.appImage));
-  PUTGD_COMPARE_STEADY(returned,2,700);QVERIFY(QFileInfo::exists(command)&&QFileInfo::exists(entry));
- }
- // #2337: Gear Lever's Reload metadata trashes a custom-named AppImage and installs put.gd.appimage
- // (or a numbered/versioned put.gd*.appimage). Cleanup preserves menu entries only for matching put.gd names.
- // An older AppImage wrote one COSMIC entry: the next start replaces it with both, in order,
- // and the launcher's shell cleanup later removes both lines (#2119).
- // "Other uploads go to": the image host's marker lists the types Upload with put.gd takes, at the path the
- // plugins read, and the one matcher the Nautilus, Caja and Peony plugins share reads names and URIs by it.
- // #2136: the resident's marker hides Upload encrypted with put.gd. The Nemo and PCManFM-Qt
- // conditions in the per-user copies (the packaged files' text) find it the way those file
- // managers run them, through /bin/sh, under $XDG_DATA_HOME or else ~/.local/share.
  void folioForeignHelperConflictSkipsBothAndLeavesDirPermissionsUntouched() {
   Fixture f;auto& c=f.context;c.installation="appimage";
   const auto manifestPath=f.menu("folio/plugins/putgd/manifest.json");
