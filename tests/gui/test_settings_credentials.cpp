@@ -815,7 +815,6 @@ private slots:
   QVERIFY(service.save(doc,service.revision()));
 
   UiSessionFixture fixture(service,secrets);
-  fixture.setup.setNamedCredentials(http::namedCredentials);
   fixture.server.setDestinationStatus(&checks);
   fixture.setup.setDestinationStatus(&checks);
   S3Provider s3(secrets);
@@ -887,7 +886,6 @@ private slots:
   checks.keychainErased("putgd/catbox/catbox-new");
 
   UiSessionFixture fixture(service,secrets);
-  fixture.setup.setNamedCredentials(http::namedCredentials);
   fixture.server.setDestinationStatus(&checks);
   fixture.setup.setDestinationStatus(&checks);
   fixture.setup.setNamedCredentials([](const QJsonObject& profile,const QMap<QString,QString>& values,QStringList* names){
