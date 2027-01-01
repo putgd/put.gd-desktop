@@ -17,10 +17,6 @@
   # The crash recovery test also starts the production encryption helper.
   add_dependencies(test_operations putgd-ui putgd-cli)
   set_tests_properties(payload_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-  if(PUTGD_SANITIZER STREQUAL "thread")
-    # The 10,000-row contract instruments SQLite and Qt as well as the app.
-    set_tests_properties(history_contract PROPERTIES TIMEOUT 300)
-  endif()
   foreach(contract storage_contract cli config_reload storage_locations page_history local_delete)
     add_executable(test_${contract} tests/integration/test_${contract}.cpp)
     target_link_libraries(test_${contract} PRIVATE putgd_app Qt6::Test)
