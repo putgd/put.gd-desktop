@@ -1708,7 +1708,7 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
                              .arg(tr.reason == scroll::SkipReason::None ? QString() : QStringLiteral(" ") + QString::fromLatin1(scroll::toString(tr.reason)))
                              .arg(tr.offset).arg(tr.position).arg(tr.addedTop).arg(tr.addedBottom).arg(tr.confidence, 0, 'f', 2)
                              .arg(hint.known ? QStringLiteral("%1±%2").arg(hint.offset).arg(hint.uncertainty) : QStringLiteral("none"))
-                             .arg(QString::fromLatin1(scroll::toString(tr.state))).arg(tr.recovered ? QStringLiteral(" recovered") : QString()));
+                             .arg(QString::fromLatin1(scroll::toString(tr.state))).arg(tr.recovered ? QStringLiteral(" recovered") : tr.passing ? QStringLiteral(" passing") : QString()));
             };
             options.onStep = [](int notches, RunPoint at) { debugLog(QStringLiteral("scroll step: %1 notches at %2,%3").arg(notches).arg(at.x).arg(at.y)); };
             options.onMarginEnd = [](bool still, int changedRows, bool cutShort) { debugLog(QStringLiteral("scroll end: from the margin, still %1, %2 rows changed, the last step cut short %3").arg(still).arg(changedRows).arg(cutShort)); };
