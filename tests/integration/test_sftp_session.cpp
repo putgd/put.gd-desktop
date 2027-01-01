@@ -402,7 +402,7 @@ private slots:
             "        body = json.loads(self.rfile.read(n).decode()) if n else {}\n"
             "        close_socks = []\n"
             "        with lock:\n"
-            "            if body.get('reset'): state['pkts'].clear(); state['peak_writes'] = 0; state['peak_lstats'] = 0; state['conns'] = 0; state['refused_conns'] = 0\n"
+            "            if body.get('reset'): state['pkts'].clear(); state['write_together'] = 0; state['peak_writes'] = 0; state['peak_lstats'] = 0; state['conns'] = 0; state['refused_conns'] = 0\n"
             "            if body.get('clear_files'): state['files'].clear()\n"
             "            if 'folder_exists' in body: state['folder_exists'] = bool(body['folder_exists'])\n"
             "            if 'extra_dirs' in body: state['extra_dirs'] = set(str(d) for d in body['extra_dirs'])\n"
@@ -726,7 +726,6 @@ private slots:
                 threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
             }
             for (auto& t : threads) t.join();
-            serverCtrl({{"write_together", 0}});
             for (int i = 0; i < 4; ++i) {
                 QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
             }
@@ -1437,7 +1436,7 @@ private slots:
         for (const bool agentSigns : {true, false}) {
             setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{plainKey_}},
                            {"acceptedKey", plainKey_ + QStringLiteral(" ED25519 SHA256:c3ludGhldGlj explicit") + (agentSigns ? QStringLiteral(" agent") : QString())}});
-            serverCtrl({{"reset", true}, {"write_delay_s", 0.25}});
+            serverCtrl({{"reset", true}, {"write_delay_s", 0.25}, {"write_together", agentSigns ? 0 : 2}});
             clearShimLog();
             {
                 SftpProvider provider(store, knownHosts_);
@@ -1563,7 +1562,7 @@ private slots:
         clearShimLog();
         setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{}},
                        {"askPassword", true}, {"expectedPassword", QStringLiteral("synth-pass")}});
-        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.25}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.25}, {"write_together", 2}, {"limits_mode", "normal"}, {"max_conns", 0}});
         {
             SftpProvider provider(store, knownHosts_);
             const auto dest = destination();
@@ -1663,7 +1662,7 @@ private slots:
         clearShimLog();
         setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{encKey_}},
                        {"askPassphraseKey", encKey_}, {"expectedPassphrase", QStringLiteral("synth-pp")}});
-        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.25}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        serverCtrl({{"reset", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.25}, {"write_together", 2}, {"limits_mode", "normal"}, {"max_conns", 0}});
         {
             SftpProvider provider(store, knownHosts_);
             auto dest = destination();
@@ -1796,7 +1795,7 @@ private slots:
         setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")},
                        {"identityFiles", QJsonArray{plainKey_}}, {"gssapi", QStringLiteral("yes")},
                        {"authMethod", QStringLiteral("publickey")}});
-        serverCtrl({{"reset", true}, {"write_delay_s", 0.25}});
+        serverCtrl({{"reset", true}, {"write_delay_s", 0.25}, {"write_together", 2}});
         {
             SftpProvider provider(store, knownHosts_);
             const auto dest = destination();
