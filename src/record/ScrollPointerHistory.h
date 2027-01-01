@@ -42,11 +42,11 @@ inline bool paintedPointerClear(double x, double y, int width, int height) {
 
 // Where a painted pointer is for the place of put.gd's bar while the bar is cleared
 // (ScrollBar::setClear). On the bar none is painted then. Beside it even a large
-// one, with its tip in the middle, must not reach in. At the edge nobody can say
-// who has it.
+// one must not reach in: an arrow of size 96 is 80 pixels high. At the edge nobody
+// can say who has it.
 enum class PointerAtBar { Near, On, Away };
 inline PointerAtBar pointerAtBar(double x, double y, double left, double top, double width, double height) {
-    constexpr double edge = 2, reach = 64;
+    constexpr double edge = 2, reach = 128;
     const auto within = [&](double by) { return x >= left - by && y >= top - by && x < left + width + by && y < top + height + by; };
     if (!std::isfinite(x) || !std::isfinite(y)) return PointerAtBar::Near;
     return within(-edge) ? PointerAtBar::On : within(reach) ? PointerAtBar::Near : PointerAtBar::Away;

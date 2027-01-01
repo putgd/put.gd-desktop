@@ -3638,8 +3638,8 @@ void testWheelPointerCheck() {
   const auto at = [](double x, double y) { return pointerAtBar(x, y, 300, 400, 200, 50); };
   using enum PointerAtBar;
   check("a pointer on the cleared bar is not painted", at(302, 402) == On && at(400, 425) == On && at(497, 447) == On);
-  check("at the bar's edge and beside it a pointer may be painted over it", at(300, 425) == Near && at(499, 425) == Near && at(290, 425) == Near && at(400, 390) == Near && at(540, 480) == Near);
-  check("a pointer elsewhere on the page leaves the bar's place alone", at(200, 425) == Away && at(400, 300) == Away && at(565, 425) == Away && at(400, 515) == Away);
+  check("at the bar's edge and beside it a pointer may be painted over it", at(300, 425) == Near && at(499, 425) == Near && at(290, 425) == Near && at(400, 320) == Near && at(540, 480) == Near);
+  check("a pointer elsewhere on the page leaves the bar's place alone", at(170, 425) == Away && at(400, 270) == Away && at(630, 425) == Away && at(400, 580) == Away);
   check("a pointer nobody can name is no proof", at(std::nan(""), 425) == Near);
   enum class Trial { Clear, LastClear, LastNudge, Nudge, Disconnect, Timeout, Stop, Cancel, Takeover, Restart,
                      BeforeWheel, AfterWheel, LostAtReturn, StopAtReturn, StopOnPage, StopOnWayUp, Reenter, CancelAtReturn, RestartAtReturn };
@@ -13648,11 +13648,12 @@ void testPageUnderBar() {
     check("what passed under the bar's edge once is in the image too", end.size() == want.size() && wrong == 0);
   }
   BarPage painted, clear, capped;
-  check("a pointer that may reach into the bar's place: no look", !capture(painted, 25000, Pointer::OnPage).uncovered && painted.away < 0);
+  check("a pointer that stays where it may reach into the bar's place: no frame is taken", !capture(painted, 25000, Pointer::OnPage).uncovered && painted.back - painted.away <= 500);
   check("a pointer that leaves the bar's place alone is no bar to it", whole(clear, capture(clear, 25000, Pointer::Off)));
-  for (const int64_t stays : {10, 200}) {
+  // In the last frame before the page would be taken, or on its way already when the bar goes.
+  for (const auto& [leaves, stays] : {std::pair{145, 10}, std::pair{145, 200}, std::pair{0, 200}}) {
     BarPage leaving;
-    leaving.leaves = 145;  // in the last frame before the page would be taken
+    leaving.leaves = leaves;
     leaving.leavesFor = stays;
     const SessionStats s = capture(leaving);
     check("a pointer that leaves the bar after the click is not in the image, and the page under the bar is", s.uncovered && whole(leaving, s));
