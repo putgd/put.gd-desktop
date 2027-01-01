@@ -161,6 +161,8 @@ public:
  // destination takes a single request at a time (Proton locks its account), so an
  // operation holds it for all of its provider work; more lets uploads overlap.
  virtual int maximumConcurrentRequests(const Destination&) const { return 1; }
+ // How many share calls the provider runs at once for one destination; 1 keeps sharing serial.
+ virtual int maximumConcurrentShares(const Destination&) const { return 1; }
  // Lets the provider keep what it can reuse between one operation's requests to this
  // destination (Proton: one signed-in helper for the name check, upload and link) until
  // the handle is released. Requests made on the calling thread meanwhile use it. Release

@@ -22,6 +22,7 @@ public:
     bool reportsUploadProgress() const override { return true; }
     bool reconcilesDeleteProgress() const override { return true; }
     int maximumConcurrentRequests(const Destination&) const override { return 4; }
+    int maximumConcurrentShares(const Destination&) const override { return 3; }
     QString defaultPublicationMode(const Destination&) const override;
     QJsonObject diagnostics() const override;
     ProviderCapabilities capabilities(const Destination&) const override;

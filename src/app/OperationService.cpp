@@ -3796,19 +3796,21 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
  if(!persisted)return op;
  // Persist the uploaded receipt before the separate sharing mutation. Sharing
  // failure leaves an uploaded file and resumes only the link step on explicit retry.
- for(int index=0;index<op.items.size();++index) {
-  auto& item=op.items[index];
-  if(item.uploadStatus!="uploaded"||job.cancelled->load())continue;
-  if(!capabilities.sharing)continue;
+ int shareable=0;if(capabilities.sharing&&!job.cancelled->load()&&provider->maximumConcurrentShares(op.destination)>1)for(const auto& it:std::as_const(op.items))if(it.uploadStatus=="uploaded"&&it.receipt.directUrl.isEmpty()&&(publicationMode!="private"||it.shareStatus=="unknown"||it.shareIntent=="create"))++shareable;
+ const int shareWidth=std::min({shareable,op.settings.limits.concurrentUploads,provider->maximumConcurrentShares(op.destination)});
+ const bool parallelShare=shareWidth>1;std::atomic_bool shareStopped=false;QVector<quint8> sharedItems(op.items.size(),0);
+ auto shareOne=[&](int index,HistoryStore& localStore) {
+  OperationItem item;{std::lock_guard lk(itemsMutex);item=op.items[index];}
+  if(item.uploadStatus!="uploaded"||job.cancelled->load()||shareStopped.load()||!capabilities.sharing)return;
   auto lock=objectLock(item.receipt.destination,item.receipt.objectReference,{});std::unique_lock guard(*lock);
-  const auto current=store.detail(item.artifact.id);
+  const auto current=localStore.detail(item.artifact.id);
   if(current.contains("shareStatus")){item.shareStatus=current["shareStatus"].toString();item.shareIntent=current["shareIntent"].toString();item.shareIntentOptions=current["shareIntentOptions"].toObject();item.receipt=StorageReceipt::fromJson(current["receipt"].toObject());}
   // A file deleted, replaced or changed at the destination since its upload gets no link (#1496).
   // The durable item state stands in when the History row was cleared.
-  if(!OperationItem::shareableRemote(current.contains("remoteStatus")?current["remoteStatus"].toString():item.remoteStatus))continue;
-  if(!QStringList{"not_requested","unknown"}.contains(item.shareStatus)&&!(QStringList{"private","failed"}.contains(item.shareStatus)&&item.shareIntent=="create"))continue;
-  if(publicationMode=="private"&&item.shareStatus!="unknown"&&item.shareIntent!="create"){item.shareStatus="private";if(!saveItem(item))return op;continue;}
-  if(!item.receipt.directUrl.isEmpty())continue;
+  if(!OperationItem::shareableRemote(current.contains("remoteStatus")?current["remoteStatus"].toString():item.remoteStatus))return;
+  if(!QStringList{"not_requested","unknown"}.contains(item.shareStatus)&&!(QStringList{"private","failed"}.contains(item.shareStatus)&&item.shareIntent=="create"))return;
+  if(publicationMode=="private"&&item.shareStatus!="unknown"&&item.shareIntent!="create"){item.shareStatus="private";if(!parallelShare){{std::lock_guard lk(itemsMutex);place(item,index);}if(!saveItem(item))shareStopped=true;}else if(auto e=persist(item,index)){std::lock_guard lk(itemsMutex);op.error=e;op.advance(OperationState::Failed);shareStopped=true;}else{std::lock_guard lk(itemsMutex);observe(op.publicJson());}return;}
+  if(!item.receipt.directUrl.isEmpty())return;
   // An uncertain share is inspected first. On the user's Retry, an inspection that
   // finds the file unshared while the create intent is still kept goes on to make
   // that link in the same run, through the same ownership checks as any create
@@ -3817,14 +3819,14 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
   // new operation (`job.acquire`) never inspects.
   // Nextcloud (#1872): the share ID an earlier step recorded goes with each request, as the last step left it.
   auto carried=HistoryService::recordedShare(item.receipt,current.value("shareProgress").toObject(),QString());
-  for(QString action=item.shareStatus=="unknown"?"inspect":"create";!action.isEmpty();) {
+  for(QString action=item.shareStatus=="unknown"?"inspect":"create";!action.isEmpty()&&!job.cancelled->load()&&!shareStopped.load();) {
    // Pure progress phase; store.saveSharing() below durably records the running share intent before provider->share() (#3259).
-   op.phase="sharing";item.phase="sharing";observe(op.publicJson());
+   {std::lock_guard lk(itemsMutex);op.phase="sharing";op.items[index].phase="sharing";observe(op.publicJson());}item.phase="sharing";
    const auto shareId=uuid();
    // A diagnostics package's share link expires (#123).
    const auto options=op.action==diagnosticsAction&&item.shareIntentOptions.isEmpty()?QJsonObject{{"expirationDays",diagnosticsShareDays}}:item.shareIntentOptions;
    QJsonObject doc{{"id",shareId},{"historyId",item.artifact.id},{"action",action},{"state","running"},{"status","pending"},{"receipt",item.receipt.toJson()},{"progress",carried},{"options",options}};
-   if(auto e=refused(store.saveSharing(doc))){item.error=e;op.advance(OperationState::Partial);saveItem(item);return op;}
+   if(auto e=refused(localStore.saveSharing(doc))){item.error=e;{std::lock_guard lk(itemsMutex);op.advance(OperationState::Partial);shareStopped=true;}if(!parallelShare){{std::lock_guard lk(itemsMutex);place(item,index);}saveItem(item);}else persist(item,index);return;}
    const auto path=root_+"/history.sqlite";
    auto checkpoint=[path,&doc,refused](const QJsonObject& progress,std::function<void(Error)> ack){
     auto proposed=doc;proposed["progress"]=progress;HistoryStore durable(path);const auto e=refused(durable.saveSharing(proposed));if(!e)doc=std::move(proposed);ack(e);
@@ -3839,17 +3841,43 @@ Operation OperationService::run(Job job,bool* persistedFinal) {
    if(!result.expiresAt.isEmpty())doc["expiresAt"]=result.expiresAt;
    // What this step left is what the next one starts from: a share ID it found gone is gone.
    carried=HistoryService::recordedShare(item.receipt,result.progress,QString());
-   if(auto e=refused(store.saveSharing(doc))){
-    item.error=e;op.advance(OperationState::Partial);
+   if(auto e=refused(localStore.saveSharing(doc))){
+    item.error=e;{std::lock_guard lk(itemsMutex);place(item,index);op.advance(OperationState::Partial);shareStopped=true;}
     QPointer<OperationService> owner(this);QMetaObject::invokeMethod(this,[owner,doc,e]{if(owner)emit owner->sharingStopped(doc,e);},Qt::QueuedConnection);
-    return op;
+    return;
    }
-   const auto committed=store.sharing(shareId);if(result.status=="shared"||result.status=="revoked"||result.status=="changed"){item.shareIntent.clear();item.shareIntentOptions={};}else if(committed["action"]=="create"){item.shareIntent="create";item.shareIntentOptions=committed["options"].toObject();}
-   if(auto e=shorten(item,index)){op.error=e;op.advance(OperationState::Failed);return op;}
-   if(!saveItem(item))return op;
+   const auto committed=localStore.sharing(shareId);if(result.status=="shared"||result.status=="revoked"||result.status=="changed"){item.shareIntent.clear();item.shareIntentOptions={};}else if(committed["action"]=="create"){item.shareIntent="create";item.shareIntentOptions=committed["options"].toObject();}
+   if(!parallelShare) {
+    if(auto e=shorten(item,index)){op.error=e;op.advance(OperationState::Failed);shareStopped=true;return;}
+    {std::lock_guard lk(itemsMutex);place(item,index);}if(!saveItem(item)){shareStopped=true;return;}
+   } else {
+    if(auto e=persist(item,index)){std::lock_guard lk(itemsMutex);op.error=e;op.advance(OperationState::Failed);shareStopped=true;return;}
+    {std::lock_guard lk(itemsMutex);observe(op.publicJson());}if(item.linkAvailable())sharedItems[index]=1;
+   }
    action=action=="inspect"&&!job.acquire&&result.status=="private"&&item.shareIntent=="create"&&!job.cancelled->load()?"create":QString{};
   }
+ };
+ if(!parallelShare)for(int index=0;index<op.items.size()&&!shareStopped.load()&&!job.cancelled->load();++index)shareOne(index,store);
+ else {
+  std::atomic<int> nextShare{0};std::vector<std::thread> shareWorkers;shareWorkers.reserve(static_cast<size_t>(shareWidth));
+  for(int w=0;w<shareWidth;++w)try{shareWorkers.emplace_back([&]{
+   HistoryStore localStore(databasePath());
+   while(!job.cancelled->load()&&!shareStopped.load()&&nextShare.load()<op.items.size()) {
+    if(!uploadSlots_.acquire(op.id,[&]{return job.cancelled->load()||shareStopped.load();}))break;
+    struct Release{UploadSlots& pool;const QString& id;~Release(){pool.release(id);}} release{uploadSlots_,op.id};
+    const int index=nextShare.fetch_add(1);if(index>=op.items.size())break;shareOne(index,localStore);
+   }
+  });}catch(...){break;}
+  for(auto& worker:shareWorkers)worker.join();
+  for(int index=nextShare.fetch_add(1);index<op.items.size()&&!job.cancelled->load()&&!shareStopped.load();index=nextShare.fetch_add(1))shareOne(index,store);
+  for(int index=0;index<op.items.size()&&!shareStopped.load()&&!job.cancelled->load();++index) {
+   if(!sharedItems[index])continue;
+   auto& item=op.items[index];
+   if(!shortener.isEmpty()){if(auto e=shorten(item,index)){op.error=e;op.advance(OperationState::Failed);return op;}if(!saveItem(item))return op;}
+   else if(item.linkAvailable()){QPointer<OperationService> owner(this);QMetaObject::invokeMethod(this,[owner,id=op.id,itemId=item.artifact.id,index,url=item.link()]{if(owner&&!owner->stopping_)owner->uploadLinkReady(id,itemId,index,url);},Qt::QueuedConnection);}
+  }
  }
+ if(shareStopped.load())return op;
  // #2179: an SFTP page attempt that left a partial file the server didn't confirm removed is remembered on the page,
  // whatever a later attempt does (a renamed Retry uploads elsewhere): that path may still hold the start of the page.
  for(auto& item:op.items)if(item.isPage()&&item.error.details.value("cleanup").toString()==QLatin1String("unconfirmed")){
