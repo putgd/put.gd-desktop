@@ -29,6 +29,9 @@ DOCUMENTATION_FILES = frozenset({'README.md', 'AGENTS.md', 'CLAUDE.md', 'CHANGEL
 CONTRACT_PREFIXES = ('tools/lab/', 'tools/maintenance/', 'tools/mcp/', 'tools/git-hooks/',
                      'tests/ci/', 'tests/releases/', 'tests/maintenance/')
 CONTRACT_SUFFIXES = {'tests/desktop': ('.py', '.yaml'), 'tests/performance': ('.py',)}
+# The MCP helper needs no compiling, but its tests run against the built app in the linux job.
+# It stays in CONTRACT_PREFIXES too: the sanitizer, scroll, package and Nix jobs don't read it.
+MCP_PREFIX = 'tools/mcp/'
 # Dependency-bot settings and the contracts job's secret-scan allowlist.
 CONTRACT_FILES = frozenset({'.github/renovate.json', '.github/dependabot.yml', '.gitleaks.toml'})
 
@@ -206,7 +209,7 @@ def select(paths):
                 'pipewire': True, 'paths': None}
     paths = sorted(set(paths))
     packages = any(_packaging(path) for path in paths)
-    build = packages or any(not _documentation(path) and not _contract_only(path)
+    build = packages or any(path.startswith(MCP_PREFIX) or not _documentation(path) and not _contract_only(path)
                             and not path.startswith(PIPEWIRE_CHECK_PREFIXES) for path in paths)
     sanitizers = any(_sanitized(path) for path in paths)
     pipewire = packages or any(path.startswith(PIPEWIRE_PREFIXES) for path in paths)
