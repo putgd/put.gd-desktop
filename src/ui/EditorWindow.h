@@ -149,7 +149,9 @@ public:
  void selectTool(editor::Tool);
  // Agent commands change the document directly; refresh selection, tiles and controls.
  void documentEdited();
- static QSize initialSize(const QSize& image,const QSize& availableScreen);
+ static QSize initialSize(const QSize& image,const QSize& availableScreen,int minimumWidth=900);
+ // Width in logical pixels needed to keep the folded toolbar on one row in the current font/scale.
+ int toolbarSingleRowWidth();
  // Custom colors picked in the editor, most recent first (#rrggbb). The host
  // seeds them from settings and reports them back when the editor closes.
  void setAnnotationDefaults(const QJsonObject& defaults){annotationDefaults_=defaults;}
