@@ -1,4 +1,5 @@
 #include "core/AppImageInstall.h"
+#include "cli/UpdateCheck.h"
 #include "cli/UpdateInstall.h"
 #include "fixtures/ElfImage.h"
 #include "fixtures/MinisignFixture.h"
@@ -359,8 +360,10 @@ private slots:
   for(const QString method:{"zsync","download"}) {
    Error error;installUpdate(build(),options(method),{},error);
    QCOMPARE(error.code,method=="zsync"?QString("update_zsync_failed"):QString("update_download_failed"));
-   const auto details=QJsonDocument(error.details).toJson()+error.message.toUtf8();
+   const auto details=QJsonDocument(error.details).toJson();
    QVERIFY2(details.contains("ContentNotFoundError"),details.constData());QVERIFY2(!details.contains("SECRET")&&!details.contains("/signed/"),details.constData());
+   QVERIFY2(!error.message.contains("ContentNotFoundError")&&!error.message.contains("SECRET")&&!error.message.contains("/signed/"),qPrintable(error.message));
+   if(method=="download")QCOMPARE(error.message,QString("The server refused the update file (HTTP 404). Try again later."));
    QCOMPARE(read(image()),old_);
   }
  }
@@ -483,6 +486,36 @@ private slots:
   ReleaseServer server;server.files["/update/v1/stable.json"]=R"({"schema":1,"channel":"stable","release":null})";
   qputenv("PUTGD_UPDATE_FEED_URL",server.base()+"/update/v1");
   Error error;installUpdate(build(),switchTo("stable"),{},error);QCOMPARE(error.code,QString("update_no_release"));QCOMPARE(read(image()),old_);
+ }
+ // #4647: user-visible download errors use plain English, never raw Qt enum names,
+ // while diagnostics in error.details keep the technical network error name.
+ void downloadFailureUsesPlainEnglishAndKeepsTechnicalDetails(){
+  QCOMPARE(classifyNetworkError(QNetworkReply::ConnectionRefusedError),NetworkFailureKind::NoConnection);
+  QCOMPARE(classifyNetworkError(QNetworkReply::HostNotFoundError),NetworkFailureKind::NoConnection);
+  QCOMPARE(classifyNetworkError(QNetworkReply::TemporaryNetworkFailureError),NetworkFailureKind::NoConnection);
+  QCOMPARE(classifyNetworkError(QNetworkReply::TimeoutError),NetworkFailureKind::NoAnswer);
+  QCOMPARE(classifyNetworkError(QNetworkReply::RemoteHostClosedError),NetworkFailureKind::NoAnswer);
+  QCOMPARE(classifyNetworkError(QNetworkReply::ContentNotFoundError,404),NetworkFailureKind::Refused);
+  QCOMPARE(classifyNetworkError(QNetworkReply::ServiceUnavailableError,503),NetworkFailureKind::Refused);
+  QCOMPARE(classifyNetworkError(QNetworkReply::ProtocolFailure),NetworkFailureKind::Other);
+  QCOMPARE(classifyNetworkError(QNetworkReply::SslHandshakeFailedError),NetworkFailureKind::Other);
+
+  // Real connection-refused download against a closed localhost port:
+  // feed, SHA256SUMS and signature succeed on live server; asset mirror & release redirect to a closed port.
+  ReleaseServer server;publish(server,next_);
+  QTcpServer unused;QVERIFY(unused.listen(QHostAddress::LocalHost,0));
+  const quint16 closedPort=unused.serverPort();unused.close();
+  const QByteArray closedUrl=QStringLiteral("http://127.0.0.1:%1/asset").arg(closedPort).toUtf8();
+  server.redirects["/mirror/"+tag.toUtf8()+"/"+name.toUtf8()]=closedUrl;
+  server.redirects["/release/"+tag.toUtf8()+"/"+name.toUtf8()]=closedUrl;
+
+  Error error;installUpdate(build(),options("download"),{},error);
+  QCOMPARE(error.code,QString("update_download_failed"));
+  QCOMPARE(error.message,QString("Couldn't connect to download the new version. Check your internet connection and try again."));
+  QVERIFY2(!error.message.contains("ConnectionRefusedError"),qPrintable(error.message));
+  const auto detailsJson=QJsonDocument(error.details).toJson();
+  QVERIFY2(detailsJson.contains("ConnectionRefusedError"),detailsJson.constData());
+  QCOMPARE(read(image()),old_);
  }
 };
 QTEST_GUILESS_MAIN(UpdateInstallTest)

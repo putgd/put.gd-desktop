@@ -36,7 +36,7 @@ constexpr qint64 maximumControlBytes=8*1024*1024;
 void printLine(const QJsonObject& object) {
  const auto bytes=QJsonDocument(object).toJson(QJsonDocument::Compact)+'\n';std::fwrite(bytes.constData(),1,bytes.size(),stdout);std::fflush(stdout);
 }
-struct Transfer {int status=0;QString network;bool tooLarge=false,timedOut=false,ok=false;qint64 bytes=0;};
+struct Transfer {int status=0;QNetworkReply::NetworkError error=QNetworkReply::NoError;QString network;bool writeFailed=false,tooLarge=false,timedOut=false,ok=false;qint64 bytes=0;};
 // One GET. With a sink the body streams into it and into hash; without one it
 // is returned. limit bounds the body; past deadline the request is aborted.
 QByteArray fetch(QNetworkAccessManager& network,const QUrl& url,qint64 limit,QIODevice* sink,QCryptographicHash* hash,
@@ -60,7 +60,7 @@ QByteArray fetch(QNetworkAccessManager& network,const QUrl& url,qint64 limit,QIO
   transfer.bytes+=chunk.size();
   if(transfer.bytes>limit){transfer.tooLarge=true;reply->abort();return;}
   if(hash)hash->addData(chunk);
-  if(sink){if(sink->write(chunk)!=chunk.size()){transfer.network=putgd::strings::cli::update_install::cannot_write_the_download();reply->abort();}}
+  if(sink){if(sink->write(chunk)!=chunk.size()){transfer.writeFailed=true;transfer.network=QStringLiteral("write_failed");reply->abort();}}
   else body+=chunk;
  };
  QObject::connect(reply,&QNetworkReply::readyRead,reply,drain);
@@ -69,10 +69,23 @@ QByteArray fetch(QNetworkAccessManager& network,const QUrl& url,qint64 limit,QIO
  if(!reply->isFinished())loop.exec();
  if(reply->isOpen()&&!transfer.tooLarge)drain();
  transfer.status=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
- if(transfer.network.isEmpty()&&reply->error()!=QNetworkReply::NoError)transfer.network=networkErrorText(*reply);
- transfer.ok=!transfer.tooLarge&&!transfer.timedOut&&transfer.network.isEmpty()&&transfer.status==200;
+ if(!transfer.writeFailed&&reply->error()!=QNetworkReply::NoError){transfer.error=reply->error();transfer.network=networkErrorText(*reply);}
+ transfer.ok=!transfer.tooLarge&&!transfer.timedOut&&!transfer.writeFailed&&transfer.network.isEmpty()&&transfer.status==200;
  reply->deleteLater();
  return body;
+}
+QString downloadFailureMessage(const Transfer& transfer) {
+ namespace s=putgd::strings::cli::update_install;
+ if(transfer.writeFailed)return s::cannot_write_the_download_beside();
+ if(transfer.tooLarge)return s::download_too_large();
+ if(transfer.timedOut)return s::download_no_answer();
+ switch(classifyNetworkError(transfer.error,transfer.status)){
+ case NetworkFailureKind::NoConnection:return s::download_no_connection();
+ case NetworkFailureKind::NoAnswer:return s::download_no_answer();
+ case NetworkFailureKind::Refused:return transfer.status>=400?s::download_refused_http(transfer.status):s::download_refused();
+ case NetworkFailureKind::Other:return s::download_failed_generic();
+ }
+ return s::download_failed_generic();
 }
 QJsonObject transferDetails(const QUrl& url,const Transfer& transfer) {
  return {{"url",url.toString(QUrl::RemoveUserInfo|QUrl::RemoveQuery|QUrl::RemoveFragment)},{"httpStatus",transfer.status?QJsonValue(transfer.status):QJsonValue()},{"network",transfer.network.isEmpty()?QJsonValue():QJsonValue(transfer.network)},{"tooLarge",transfer.tooLarge}};
@@ -249,10 +262,10 @@ QJsonObject installUpdate(const update::Build& build,const InstallOptions& optio
    fetch(network,url,size,&file,&hash,[&](qint64 received,qint64){progress("download",source,received,size);},transfer);
    file.close();downloaded+=transfer.bytes;
    attempts.append(QJsonObject{{"source",source},{"transfer",transferDetails(url,transfer)}});
-   if(!transfer.ok||transfer.bytes!=size){lastFailure=transfer.tooLarge?putgd::strings::cli::update_install::larger_than_release():transfer.network.isEmpty()?putgd::strings::cli::update_install::http_status(transfer.status):transfer.network;continue;}
+   if(!transfer.ok||transfer.bytes!=size){lastFailure=downloadFailureMessage(transfer);continue;}
    // A mirror copy with the wrong bytes falls back to GitHub; wrong bytes from GitHub stop the install.
    if(QString::fromLatin1(hash.result().toHex())!=expected){
-    if(source=="mirror"){auto attempt=attempts.last().toObject();attempt["sha256"]="mismatch";attempts.replace(attempts.size()-1,attempt);lastFailure=putgd::strings::cli::update_install::the_pkg_put_gd_copy();continue;}
+    if(source=="mirror"){auto attempt=attempts.last().toObject();attempt["sha256"]="mismatch";attempts.replace(attempts.size()-1,attempt);lastFailure=putgd::strings::cli::update_install::download_mirror_mismatch();continue;}
     clearStaging();
     error={"update_verification_failed",putgd::strings::cli::update_install::the_download_doesnt_match_the(),{{"check","sha256"},{"expected",expected},{"actual",QString::fromLatin1(hash.result().toHex())},{"source",source}}};return {};
    }
@@ -263,7 +276,7 @@ QJsonObject installUpdate(const update::Build& build,const InstallOptions& optio
    break;
   }
   result["downloads"]=attempts;
-  if(candidate.isEmpty()){clearStaging();error={"update_download_failed",putgd::strings::cli::update_install::download_failed(lastFailure),{{"attempts",attempts}}};return {};}
+  if(candidate.isEmpty()){clearStaging();error={"update_download_failed",lastFailure.isEmpty()?putgd::strings::cli::update_install::download_failed_generic():lastFailure,{{"attempts",attempts}}};return {};}
  } else result["method"]="zsync";
 
  progress("installing",result["method"].toString(),size,size);

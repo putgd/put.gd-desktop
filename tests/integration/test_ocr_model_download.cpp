@@ -797,6 +797,49 @@ private slots:
    QVERIFY2(QFileInfo::exists(keepPath), qPrintable(caseName));
   }
  }
+
+ // #4647: OCR model download failures report plain English, never raw Qt enum names,
+ // while keeping the technical network error name in error.details.
+ void networkErrorsUsePlainEnglishAndKeepDetails() {
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const auto det = payload(64, 1);
+  const auto rec = payload(64, 2);
+  const QByteArray dict("a\n");
+  const QByteArray lic("Apache-2.0\n");
+
+  // 1) Closed port -> ConnectionRefusedError in details, plain English in message.
+  QTcpServer unused;
+  QVERIFY(unused.listen(QHostAddress::LocalHost, 0));
+  const quint16 closedPort = unused.serverPort();
+  unused.close();
+
+  OcrModelDownloadOptions opts;
+  opts.modelDirectory = root.filePath(QStringLiteral("models/net"));
+  opts.allowHttpForTesting = true;
+  opts.pack = makePack(QStringLiteral("http://127.0.0.1:%1").arg(closedPort), det, rec, dict, lic);
+
+  Error err;
+  (void)downloadOcrModel(opts, {}, err);
+  QCOMPARE(err.code, QStringLiteral("ocr_model_download_failed"));
+  QCOMPARE(err.message, QStringLiteral("Couldn't connect to download det.onnx. Check your internet connection and try again."));
+  QVERIFY2(!err.message.contains(QStringLiteral("ConnectionRefusedError")), qPrintable(err.message));
+  QCOMPARE(err.details.value(QStringLiteral("network")).toString(), QStringLiteral("ConnectionRefusedError"));
+
+  // 2) HTTP 404 -> ContentNotFoundError in details, plain English in message.
+  ModelServer emptyServer;
+  OcrModelDownloadOptions refusedOpts;
+  refusedOpts.modelDirectory = root.filePath(QStringLiteral("models/refused"));
+  refusedOpts.allowHttpForTesting = true;
+  refusedOpts.pack = makePack(emptyServer.baseUrl(), det, rec, dict, lic);
+
+  Error refusedErr;
+  (void)downloadOcrModel(refusedOpts, {}, refusedErr);
+  QCOMPARE(refusedErr.code, QStringLiteral("ocr_model_download_failed"));
+  QCOMPARE(refusedErr.message, QStringLiteral("The server refused det.onnx (HTTP 404). Try again later."));
+  QVERIFY2(!refusedErr.message.contains(QStringLiteral("ContentNotFoundError")), qPrintable(refusedErr.message));
+  QCOMPARE(refusedErr.details.value(QStringLiteral("network")).toString(), QStringLiteral("ContentNotFoundError"));
+ }
 };
 
 QTEST_GUILESS_MAIN(OcrModelDownloadTest)
