@@ -5388,7 +5388,7 @@ void ReviewWindow::askDiscard() {
         if (closing_) return;
         if (!discard) {
             // A logout closes the question too, but Qt drops its request to close the review behind it (#4640).
-            if (plasmaLogsOut()) QTimer::singleShot(0, this, [this] { if (isVisible()) close(); });
+            if (plasmaLogsOut()) QTimer::singleShot(0, this, [this] { if (isVisible() && !closing_ && plasmaLogsOut()) close(); });
             return;
         }
         closing_ = true;

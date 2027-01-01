@@ -97,7 +97,7 @@ private slots:
         QVERIFY(plasma.bus.registerService(logoutService));
         QVERIFY(question->close());
         QVERIFY(plasma.bus.unregisterService(logoutService));
-        PUTGD_VERIFY_STEADY(window.isVisible(), 1500);
+        PUTGD_VERIFY_STEADY(window.isVisible() && !asks(window), 1500);
         QCOMPARE(cancelled.size(), 0);
     }
     void discardPressedDuringALogoutStillDiscards() {
