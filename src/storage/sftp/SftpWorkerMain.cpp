@@ -147,6 +147,7 @@ struct Connection {
     QStringList knownLines;
     Error knownError;
     bool alive() { return ssh && client && ssh->running() && client->probeAlive(); }
+    bool reusable() { return ssh && client && ssh->running() && client->answers(); }
     void clearFolderCache() {
         cachedFolderInput.clear();
         cachedCanonicalFolder.clear();
@@ -260,14 +261,16 @@ private:
     bool connect(Error& error, bool probe, const QStringList& pinned = {}) {
         auto key = requestKey_;
         if (!pinned.isEmpty()) key += QCryptographicHash::hash(pinned.join('\n').toUtf8(), QCryptographicHash::Sha256);
-        if (connection_.key == key && connection_.alive()) {
+        if (connection_.key == key && connection_.reusable()) {
             connection_.client->setCancellation(cancel_);
             connectSucceeded_ = true;
             poolAuth_ = connection_.poolAuth;
             io.emitLine({{"id", double(id_)}, {"event", "connected"}, {"poolAuth", extraAuthName(poolAuth_)}, {"reused", true}});
             return true;
         }
-        connection_.close();
+        // An ssh whose server went silent wouldn't end by itself.
+        if (cancel_->load() || (connection_.client && connection_.client->broken())) connection_.kill();
+        else connection_.close();
         // A request cancelled while it waited starts nothing.
         if (cancel_->load()) { error = {"cancelled", putgd::strings::storage::sftp_worker_main::cancelled_before_the_upload_started(), {}}; return false; }
         auto env = sshEnvironment();
@@ -819,7 +822,7 @@ private:
         QStringList lines;
         for (const auto& value : recorded["knownHosts"].toArray()) lines.append(value.toString());
         if (lines.isEmpty()) { error = {"sftp_delete_unavailable", putgd::strings::storage::sftp_worker_main::uploads_record_doesnt_name_the(), {}}; return false; }
-        const bool current = connection_.alive() && connection_.knownLines == lines && !connection_.knownError;
+        const bool current = connection_.knownLines == lines && !connection_.knownError && connection_.reusable();
         if (!current && !connect(error, false, lines)) return false;
         const auto now = connection_.server();
         if (recorded["host"] != now["host"] || recorded["port"] != now["port"] || recorded["user"] != now["user"]) {
