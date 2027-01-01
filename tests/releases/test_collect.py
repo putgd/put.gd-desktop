@@ -257,6 +257,11 @@ class ReleaseCollection(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'successful production build'):
                     self.run_collection()
                 self.assertFalse(self.output.exists())
+        path.write_text(json.dumps({**self.source_result,
+                                    'rebuiltProton': {'sha256': '0' * 64, 'bundledSha256': '0' * 64}}))
+        with self.assertRaisesRegex(ValueError, 'rebuilt Proton helper'):
+            self.run_collection()
+        self.assertFalse(self.output.exists())
 
     def test_sbom_of_other_bytes_rejected_before_output(self):
         directory = self.inputs / 'release-sbom'
@@ -292,13 +297,19 @@ class ReleaseCollection(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_same_version_other_source_rejected_before_output(self):
-        path = self.inputs / 'release-appimage/appimage-build.json'
-        receipt = json.loads(path.read_text())
-        receipt['build']['gitCommit'] = '0' * 40
-        path.write_text(json.dumps(receipt))
-        with self.assertRaisesRegex(ValueError, 'identity'):
-            self.run_collection()
-        self.assertFalse(self.output.exists())
+        for rel, key in (('release-appimage/appimage-build.json', 'build'),
+                         ('release-native-fedora44/native-audit.json', 'manifest')):
+            path = self.inputs / rel
+            original = path.read_text()
+            receipt = json.loads(original)
+            receipt[key]['gitCommit'] = '0' * 40
+            path.write_text(json.dumps(receipt))
+            try:
+                with self.subTest(receipt=rel), self.assertRaisesRegex(ValueError, 'identity'):
+                    self.run_collection()
+                self.assertFalse(self.output.exists())
+            finally:
+                path.write_text(original)
 
     def test_appimage_update_information_and_zsync_bind_release_before_output(self):
         # A lab or development image, another channel, another repository or a

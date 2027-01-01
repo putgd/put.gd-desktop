@@ -1,5 +1,6 @@
 """The package signer only publishes verified releases, in a safe order, and the feed only afterwards (#293)."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -360,6 +361,18 @@ class Metadata(unittest.TestCase):
         with self.assertRaises(ValueError):
             update_feed.check_feed(broken)
         self.assertIsNone(update_feed.feed('stable', None, {}, '2026-10-21T06:00:00Z')['release'])
+
+    def test_github_download_refuses_urls_outside_repository(self):
+        payload = b'package'
+        with tempfile.TemporaryDirectory(prefix='pg-signer-url-') as directory:
+            github = pkgrepo.GitHub('putgd/put.gd-desktop', opener=lambda req, timeout: io.BytesIO(payload))
+            target = Path(directory) / 'ok.deb'
+            github.download('https://github.com/putgd/put.gd-desktop/releases/download/v26.1219.8940-nightly/p.deb',
+                            target, len(payload))
+            self.assertEqual(target.read_bytes(), payload)
+            with self.assertRaisesRegex(pkgrepo.SignerError, 'outside the repository'):
+                github.download('https://github.com/other/repo/releases/download/v26.1219.8940-nightly/p.deb',
+                                Path(directory) / 'other.deb', len(payload))
 
 
 TOOLS = all(shutil.which(tool) for tool in ('reprepro', 'createrepo_c', 'modifyrepo_c', 'gpg', 'gpgv', 'minisign', 'dpkg-deb',

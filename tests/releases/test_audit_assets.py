@@ -1,4 +1,5 @@
 """Exact download checks fail closed on missing, extra or changed release bytes."""
+import datetime
 import hashlib
 import io
 import json
@@ -130,6 +131,30 @@ class SourceChecks(unittest.TestCase):
                     tar.addfile(member, io.BytesIO(body))
             with self.assertRaisesRegex(ValueError, 'differs from committed Git source'):
                 audit_assets.source_export(artifact, receipt, root)
+
+
+class AdvisoryRanges(unittest.TestCase):
+    def test_upstream_acceptance_covers_only_its_exact_unexpired_advisory(self):
+        policy = {'severities': ['Critical', 'High'], 'requireFix': True, 'upstreamAdvisories': [
+            {'id': 'GHSA-test', 'component': 'bun', 'version': '1.4.4', 'helperSha256': 'a' * 64,
+             'reason': 'not reached', 'expires': '2027-01-15', 'issue': 1,
+             'evidence': 'packaging/sbom/dispositions/1.json'}]}
+        def finding(**changes):
+            return {'ghsa_id': 'GHSA-test', 'severity': 'high', 'component': 'bun', 'version': '1.4.4',
+                    'fixedIn': '1.4.5', **changes}
+        accepted, other_id, other_version, low = (finding(), finding(ghsa_id='GHSA-new'),
+                                                  finding(version='1.4.3'), finding(severity='low'))
+        blocking = audit_assets.upstream_blocking([accepted, other_id, other_version, low], policy, 'a' * 64,
+                                                  datetime.date(2027, 1, 15))
+        self.assertEqual(blocking, [other_id, other_version])
+        self.assertEqual(accepted['status'], 'accepted until 2027-01-15')
+        self.assertEqual(low['status'], 'reported')
+        rebuilt = finding()
+        self.assertEqual(audit_assets.upstream_blocking([rebuilt], policy, 'b' * 64, datetime.date(2026, 11, 24)), [rebuilt])
+        expired = finding()
+        self.assertEqual(audit_assets.upstream_blocking([expired], policy, 'a' * 64, datetime.date(2027, 1, 16)), [expired])
+        self.assertEqual(expired['status'], 'blocking (acceptance expired 2027-01-15)')
+        self.assertNotIn('acceptance', expired)
 
 
 if __name__ == '__main__':

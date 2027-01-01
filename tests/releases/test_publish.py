@@ -512,6 +512,65 @@ class NightlyPublicationTest(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 mutate.assert_not_called()
 
+    def test_stable_staging_records_run_without_publishing(self):
+        self.tag = 'v26.1022.42'
+        self.release.update(tag=self.tag, version=self.tag[1:], packageVersion=self.tag[1:],
+                            channel='stable', prerelease=False)
+        self.installer_fixture()
+        self.environment['GITHUB_WORKFLOW_REF'] = 'fixture/putgd/.github/workflows/release.yml@refs/heads/main'
+        argv = ['publish.py', '--tag', self.tag, '--directory', str(self.directory)]
+        with patch.object(sys, 'argv', argv), patch.dict(os.environ, self.environment, clear=True), \
+             patch.object(publish, 'verify', return_value=self.release), \
+             patch.object(publish.changelog, 'section', side_effect=self.changes), \
+             patch.object(subprocess, 'check_output', side_effect=self.output), \
+             patch.object(subprocess, 'run', side_effect=self.command), \
+             patch.object(publish.support_assets, 'verify_proton'), \
+             patch.object(publish.support_assets, 'publish') as linked:
+            publish.main()
+        linked.assert_called_once()
+        self.assertEqual([command[2] for command in self.commands], ['create', 'upload'])
+        self.assertNotIn('--prerelease', self.commands[0])
+        self.assertTrue(self.metadata['draft'])
+        staged = json.loads((self.directory / 'staging.json').read_text())
+        self.assertEqual((staged['tag'], staged['channel'], staged['draft']), (self.tag, 'stable', True))
+
+    def test_stable_installers_publish_requires_verified_public_sources(self):
+        self.tag = 'v26.1022.42'
+        self.release.update(tag=self.tag, version=self.tag[1:], packageVersion=self.tag[1:],
+                            channel='stable', prerelease=False)
+        self.installer_fixture()
+        self.metadata = self.metadata_for(True)
+        self.remote_files = dict(self.files)
+        acceptance = self.directory / 'acceptance.json'
+        acceptance.write_text(json.dumps({'tag': self.tag, 'gitCommit': self.commit,
+            'status': 'passed', 'assetSha256': self.listed}))
+        argv = ['publish.py', '--tag', self.tag, '--directory', str(self.directory),
+                '--publish', '--acceptance', str(acceptance)]
+        lookup = ['gh', 'repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner']
+        output = lambda command, **kwargs: 'fixture/putgd\n' if command == lookup else self.output(command, **kwargs)
+        with patch.object(sys, 'argv', argv), patch.dict(os.environ, {}, clear=True), \
+             patch.object(publish, 'verify', return_value=self.release), \
+             patch.object(subprocess, 'check_output', side_effect=output), \
+             patch.object(subprocess, 'run', side_effect=self.command), \
+             patch.object(publish.support_assets, 'verify_proton'), \
+             patch.object(publish.support_assets, 'verify_public', side_effect=ValueError('sources missing')), \
+             patch.object(publish, 'notify_site', return_value=True):
+            with self.assertRaisesRegex(ValueError, 'sources missing'):
+                publish.main()
+        self.assertEqual(self.commands, [])
+        self.assertTrue(self.metadata['draft'])
+        with patch.object(sys, 'argv', argv), patch.dict(os.environ, {}, clear=True), \
+             patch.object(publish, 'verify', return_value=self.release), \
+             patch.object(subprocess, 'check_output', side_effect=output), \
+             patch.object(subprocess, 'run', side_effect=self.command), \
+             patch.object(publish.support_assets, 'verify_proton'), \
+             patch.object(publish.support_assets, 'verify_public') as linked, \
+             patch.object(publish, 'notify_site', return_value=True):
+            publish.main()
+        linked.assert_called_once()
+        self.assertEqual(self.commands, [['gh', 'release', 'edit', self.tag, '--draft=false']])
+        self.assertFalse(self.metadata['draft'])
+
     def test_nightly_cannot_use_acceptance_mode_to_bypass_producer_verification(self):
         argv = ['publish.py', '--tag', self.tag, '--directory', str(self.directory),
                 '--publish', '--acceptance', str(self.directory / 'acceptance.json')]

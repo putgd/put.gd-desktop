@@ -238,6 +238,10 @@ class Retention(unittest.TestCase):
                 prune.run(self.api, dry_run=False, get=lambda _: json.dumps(self.site).encode())
         self.assertFalse(self.api.mutations)
 
+    def test_site_naming_another_repository_aborts(self):
+        with self.assertRaisesRegex(ValueError, 'another repository'):
+            prune.plan(self.api, self.releases, {}, {**self.site, 'repo': 'other/repo'})
+
 
 class Delete(unittest.TestCase):
     def test_only_a_release_id_is_accepted(self):
