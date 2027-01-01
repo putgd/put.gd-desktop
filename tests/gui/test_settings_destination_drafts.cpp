@@ -198,6 +198,7 @@ private slots:
   QTest::newRow("locked")<<QString("s3")<<QString("credential_access_denied")<<false;
   QTest::newRow("no keychain")<<QString("s3")<<QString("credential_store_unavailable")<<false;
   QTest::newRow("Proton")<<QString("proton-drive")<<QString()<<false;
+  QTest::newRow("shared Proton login")<<QString("proton-drive")<<QString()<<true;
   QTest::newRow("shared Nextcloud login")<<QString("nextcloud")<<QString()<<true;
  }
  void removalDeletesTheSavedLogin(){
@@ -221,7 +222,8 @@ private slots:
    if(kind=="forgetCredentials"){secrets.deleted.append(d.credentialReference["reference"].toString());result={{"deleted",true},{"revoked",false}};}
    reply({},result);});
   MainWindow window(fixture.session);window.navigate("destinations");window.show();window.findChild<QListWidget*>("destinationList")->setCurrentRow(1);
-  QTimer::singleShot(0,[]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<QMessageBox*>(widget))message->button(QMessageBox::Yes)->click();});window.findChild<QPushButton*>("removeDestination")->click();
+  QString asked;QTimer::singleShot(0,[&]{for(auto* widget:QApplication::topLevelWidgets())if(auto* message=qobject_cast<QMessageBox*>(widget)){asked=message->text()+message->informativeText();message->button(QMessageBox::Yes)->click();}});window.findChild<QPushButton*>("removeDestination")->click();
+  QVERIFY(!asked.isEmpty());QCOMPARE(asked.contains("signed out at Proton"),provider=="proton-drive"&&!shared);
   auto* status=window.findChild<QLabel*>("destinationStatus");
   if(locked){
    PUTGD_TRY_VERIFY(status->text().contains("wasn't removed"));
@@ -232,7 +234,7 @@ private slots:
   QCOMPARE(secrets.deleted,refusal.isEmpty()&&!shared?QStringList{"putgd/synthetic-alternate"}:QStringList());QCOMPARE(signOuts,0);
   if(!refusal.isEmpty())PUTGD_TRY_VERIFY(status->isVisible()&&status->text().contains("may still be in the system keychain"));
   // #3151: Proton didn't confirm the sign-out, but the login is gone.
-  if(provider=="proton-drive")PUTGD_TRY_VERIFY(status->isVisible()&&status->text().contains("Couldn't confirm that Proton signed put.gd out"));
+  if(provider=="proton-drive"&&!shared)PUTGD_TRY_VERIFY(status->isVisible()&&status->text().contains("Couldn't confirm that Proton signed put.gd out")&&status->text().contains("Proton Drive Generic Client"));
  }
  // #3090: a login two destinations share is deleted with the second one, also when the first removal isn't saved
  // yet. A destination that can't be saved yet doesn't hold it up, and closing the window waits for the keychain.
