@@ -128,7 +128,9 @@ with a `· continued` day), `history-filter-chips` and `history-filter-chips-mor
 (one line, and two lines with `+N more` in the 1060 × 680 window) and
 `history-gallery-days` (gallery captions and day sections). `history-in-progress`
 shows the `In progress` section; `47-history-filtering` the blank count while a
-query loads and `43-history-no-matches` the `0 of N items` note.
+query loads and `43-history-no-matches` the `0 of N items` note. **Delete…** asks in `confirm-delete-local` (one saved picture),
+`-original` (with its original), `-stays` (files that stay and why), `-online` (the online copy stays),
+`-permanent` (no other copy is left) and `-several`.
 
 ## Album states
 
