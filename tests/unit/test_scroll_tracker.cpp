@@ -12174,15 +12174,18 @@ void testLostWheelStepsBusy() {
   check("a page's end is its end", LostWheelHarness::ended(plain) && plain.whole);
   check("without a step up, and in the same time", plain.ups == 0 && plain.endMs <= 4200);
   // #4624, Dolphin's list: the last frames of a step have no place, so it went further than was seen, and the next one
-  // begins there. Neither is the distance per notch.
-  for (double share : {0.45, 0.7, 0.95}) {
+  // begins there. Neither is the distance per notch. Where the screen sends only changes, one frame has no place and the
+  // page isn't lost: the next step goes on downwards. Otherwise it is lost, and found on the way back.
+  for (bool onDamage : {false, true}) for (double share : {0.45, 0.7, 0.95}) {
     const Outcome unseen = LostWheelHarness::run("a step's end is not seen", [&](Page& p, SessionOptions&) {
       p.page = makePage(320, 4000);
+      p.onDamage = onDamage;
       p.covered = [&p, share] { return p.steps == 5 && double(p.time - p.wheeled) >= share * p.glide; };
     });
-    if (std::getenv("PUTGD_TEST_VERBOSE")) std::printf("unseen from %.2f: %.1f to %.1f px per notch\n", share, unseen.least, unseen.most);
+    if (std::getenv("PUTGD_TEST_VERBOSE")) std::printf("unseen from %.2f, only changes %d: %.1f to %.1f px per notch, %d up\n", share, onDamage, unseen.least, unseen.most, unseen.ups);
     check("a step whose end has no place is not the distance per notch", unseen.least > 85 && unseen.most < 95);
     check("and its page is captured whole", LostWheelHarness::ended(unseen) && unseen.whole);
+    check("it is lost only where the screen sends every picture", (unseen.ups > 0) != onDamage);
   }
   const Outcome atEnd = LostWheelHarness::run("already at its end", [](Page& p, SessionOptions&) { p.from = p.to = p.end(); });
   check("a page at its end from the start is handed back as before", LostWheelHarness::handedBack(atEnd) && atEnd.ups == 0 && atEnd.steps == 8);

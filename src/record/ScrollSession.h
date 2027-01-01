@@ -419,6 +419,7 @@ private:
     int recoversWithoutGrowth_ = 0;  // ways back begun since the image last grew
     int animationMs_ = 0;        // the longest recent step animation seen
     bool restedBefore_ = true, stepFromRest_ = true;
+    bool placedBefore_ = true;   // the last step ended on a frame with a place (#4624)
     bool topUndrawn_ = false;    // the top is proved, and no step since has shown that the screen kept up with the page (#4473)
     long long stepMoved_ = 0;
     long long lastStepMove_ = 0;  // how far the last placed frame of this step moved

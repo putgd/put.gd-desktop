@@ -1242,7 +1242,7 @@ void ScrollSession::autoTick() {
         // way: 29 px seen, then 171 after the next 100 px notch (#1535).
         // Nor does the first one after the way to the top: the screen may show the page further down than it is, with
         // no jump up to tell. 114 px less 87 passed for 26, the next steps went past a screen and lost rows (#4473).
-        stepFromRest_ = restedBefore_ && !topUndrawn_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
+        stepFromRest_ = restedBefore_ && placedBefore_ && !topUndrawn_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
         seenDigest_.clear();
         stepNotches_ = notches;
         stepMoved_ = 0;
@@ -1426,12 +1426,12 @@ void ScrollSession::settled(int64_t now) {
     // The first distance per notch only from a step that ends on a frame
     // that proves the page still: not one whose time ran out while the page
     // moved on, nor one the tracker let through as still unproved (#1535).
-    // Nor a step that ends on a frame with no place: it may have gone further than the last one placed shows, and the
-    // next one begins there. 173 px of 234 passed for the distance, no later step fitted it, and in Dolphin's list
-    // auto-scroll gave up (#4624).
-    const bool placed = !lastSkipped_ && tracker_->state() != TrackState::Lost;
-    const bool measure = stepFromRest_ && placed && (stats_.pxPerNotch > 0 || lastProvedStill_);
-    restedBefore_ = placed;
+    // And no distance at all from a step that ends on a frame with no place, nor from the one after it: the first may
+    // have gone further than the last placed frame shows, and the next begins there. 173 px of 234 passed for the
+    // distance, no later step fitted it, and in Dolphin's list auto-scroll gave up (#4624).
+    placedBefore_ = !lastSkipped_ && tracker_->state() != TrackState::Lost;
+    const bool measure = stepFromRest_ && placedBefore_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
+    restedBefore_ = true;
     cutShort_ = phase_ == Phase::Settle && !lastSkipped_ && endedOnTheWay();
     owed_ = asked_ = 0;
     if (phase_ == Phase::Settle) topUndrawn_ = false;
