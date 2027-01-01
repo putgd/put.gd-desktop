@@ -13612,6 +13612,27 @@ void testPageUnderBar() {
   check("the height cap is as before", cut.capReached && cut.bottom - cut.top == 1000 && capped.away < 0 && cut.mismatched == 0);
 }
 
+// #4650: Calc at 125%. A notch of the wheel moves the sheet by three rows of 21.25 pixels, and
+// a row is drawn in the shades of its place on the screen: it looks the same again after four.
+void testSheetThatFitsEveryFourthNotch() {
+  Page page;
+  page.page = makePage(320, 44 * 100 + height);
+  const Buf rows = makePage(320, 9000);
+  page.drawOver = [&] {
+    for (int y = 0; y < height; ++y) {
+      const int line = int(y / 21.25), within = y - int(std::ceil(line * 21.25)), part = line % 4;
+      const uint8_t *now = &rows.px[size_t((page.at / 100 * 3 + line) * 21 + within) * 320 * 4], *next = now + 320 * 4;
+      for (int x = 0; x < 320; ++x) {
+        const bool grid = !within || x % 24 == 0, letters = within > 3 && within < 18 && x > 24 && x < 88;
+        for (int k = 0; k < 3; ++k)
+          page.shot.px[(size_t(y) * 320 + size_t(x)) * 4 + size_t(k)] = grid ? 200 : letters ? uint8_t((now[4 * x + k] * (8 - part) + next[4 * x + k] * part) / 8) : 255;
+      }
+    }
+  };
+  const Result r = run(page, true);
+  check("a sheet that fits only after every fourth notch is followed to its end", page.at == 4400 && r.rows == 44 * 255 / 4 + height);
+}
+
 // #4526: a box with its own scroll bar lies in the middle of the area when the
 // page ends, and the wheel that proves the end there turns the box. It reaches
 // to the right edge, so the page's other margin does not prove the end first, and
@@ -14184,7 +14205,7 @@ constexpr Group groups[] = {
     {"endbox", [] { session_end::testBoxAtPageEnd(); session_end::testCutBoxAtPageEnd(); session_end::testEndOfCutStep(); session_end::testTwoBoxesAtStart(); }},
     {"endpointer", session_end::testPointerAtEnd},
     {"endbar", session_end::testPageUnderBar},
-    {"endback", session_end::testWayBackAtEnd},
+    {"endback", [] { session_end::testWayBackAtEnd(); session_end::testSheetThatFitsEveryFourthNotch(); }},
 };
 }  // namespace
 

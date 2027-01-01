@@ -975,6 +975,7 @@ void ScrollSession::startAuto() {
     unplacedNotches_ = 0;
     // The person may have scrolled meanwhile: the way is compared from here on.
     compareFromHere();
+    unfitSteps_ = 0;
     stillSteps_ = 0;
     patience_ = 1;
     recoverTries_ = 0;
@@ -1381,6 +1382,7 @@ void ScrollSession::startRecover() {
     // that picture in the image.
     if (phase_ != Phase::Recover) backNotches_ = std::max(1, std::abs(stepNotches_));
     phase_ = Phase::Recover;
+    unfitSteps_ = 0;
     ++stats_.stepsBack;
     const int notches = -backNotches_;
     framesSinceStep_ = 0;
@@ -1443,6 +1445,8 @@ void ScrollSession::settled(int64_t now) {
         if (lastMoveAt_ >= 0 && (answerLateMs_ == 0 || lastMoveAt_ > stepFirstMoveAt_))
             animationMs_ = std::clamp(std::max(int(0.7 * animationMs_), int(lastMoveAt_ - stepSentAt_ + answerLateMs_)), 120, 1500);
     }
+    fitsAfter_ = std::clamp(unfitSteps_, fitsAfter_, 6);
+    unfitSteps_ = 0;
     stillSteps_ = 0;
     patience_ = 1;
     if (tracker_->state() == TrackState::Lost) {
@@ -1500,6 +1504,7 @@ void ScrollSession::stillStep(int64_t now) {
         nextStepAt_ = now + opts_.stepGapMs;
         return;
     }
+    unfitSteps_ = lastProvedStill_ ? 0 : unfitSteps_ + 1;
     if (!movedDown_) {
         // Nothing has scrolled under the wheel yet: two single notches at each of its points.
         if (++triesHere_ >= 2) {
@@ -1603,6 +1608,14 @@ void ScrollSession::lookAtEnd() {
     // Nor is it the end where the way to the top moved the page and no step
     // down does: the page has stopped answering (#2725).
     if ((!lastProvedStill_ || !movedYet_) && !lastFrameBlank_) {
+        // Calc at 125% draws every row at its place on the screen in that place's
+        // own shades: only after four notches does the sheet fit again, and how far one
+        // moves it is never known. As many as it took before are still sent, one at a time (#4650).
+        if (movedYet_ && stats_.pxPerNotch <= 0 && unfitSteps_ > 0 && unfitSteps_ <= fitsAfter_) {
+            phase_ = Phase::Step;
+            nextStepAt_ = clock_.nowMs();
+            return;
+        }
         handBack(HandBack::NoMovement);
         return;
     }
