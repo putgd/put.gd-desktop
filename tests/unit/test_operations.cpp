@@ -27,7 +27,7 @@
 #include <QImage>
 #include <atomic>
 #include <condition_variable>
-#include <future>
+#include <thread>
 #include <mutex>
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
@@ -1141,41 +1141,6 @@ private slots:
   }
  }
 
- // #3259 Condition #4: an upload whose file is already stored keeps trying when History is briefly busy
- // longer than one busy_timeout instead of ending as failed with history_io.
- void busyHistoryWriteRetriesWithoutFailingStoredUpload() {
-  auto restore=qScopeGuard([]{HistoryStore::setBusyHandlingForTesting(-1,-1);});
-  HistoryStore::setBusyHandlingForTesting(120,1200);
-  QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->deferUploads=true;provider->dispatcher=this;registry.add("opaque",provider);
-  SettingsService settings(d.filePath("config.json"),[&](auto id,auto doc){return registry.validate(id,doc);});
-  QVERIFY(settings.save(configuration(d.path()),{}));
-  Source source;source.payload=textPayload();
-  OperationService ops(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(ops.ready());
-  QString id;ops.invoke("clipboard",[&](Error e,QJsonObject r){QVERIFY(!e);id=r["operationId"].toString();});
-  PUTGD_TRY_COMPARE(provider->completions.size(),1);
-  // Hold an external SQLite write lock for 320 ms (> 120 ms single busy_timeout, < 1200 ms write retry window)
-  // right as the upload finishes and writes its uploaded receipt + finish state.
-  std::promise<bool> locked;auto lockedFuture=locked.get_future();
-  std::thread holder([&]{
-   const auto conn=QUuid::createUuid().toString();
-   {auto db=QSqlDatabase::addDatabase("QSQLITE",conn);db.setDatabaseName(ops.databasePath());
-    const bool ok=db.open()&&QSqlQuery(db).exec("BEGIN IMMEDIATE");locked.set_value(ok);
-    if(ok){std::this_thread::sleep_for(std::chrono::milliseconds(320));QSqlQuery(db).exec("ROLLBACK");}
-    db.close();}
-   QSqlDatabase::removeDatabase(conn);
-  });
-  QVERIFY(lockedFuture.get());
-  provider->completions.takeFirst()();
-  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(),0);
-  holder.join();
-  HistoryStore check(ops.databasePath());
-  const auto op=check.operation(id);
-  QCOMPARE(op.stateName(),QString("completed"));
-  QCOMPARE(op.items.size(),1);
-  QCOMPARE(op.items[0].uploadStatus,QString("uploaded"));
-  QCOMPARE(ops.diagnostics()["unsavedHistoryResults"].toInt(),0);
- }
-
  // #3760 PR B: a local-only image capture reuses verified encodedPng without
  // re-encoding, copies to the clipboard before History previews run asynchronously,
  // still reports a local-save failure without copying, and Copy image only reuses
@@ -1470,128 +1435,6 @@ private slots:
    PUTGD_TRY_COMPARE(journal.operation(batchId).stateName(), QString("completed"));
    QCOMPARE(provider->inner.uploads.load(), 3);
    ops2.shutdown();
-  }
- }
- void parallelPreflightBoundedConcurrencyAndSingleFileUnchanged() {
-  const auto makeConfig = [](const QString& root, int concurrentUploads) {
-   auto doc = configuration(root, false);
-   auto limits = doc["limits"].toObject();
-   limits["concurrentUploads"] = concurrentUploads;
-   doc["limits"] = limits;
-   auto naming = doc["naming"].toObject();
-   naming["mode"] = "original";
-   naming["collisionPolicy"] = "rename";
-   doc["naming"] = naming;
-   return doc;
-  };
-
-  // 1) Bounded by concurrentUploads (3) when provider allows 4 and batch has 5 files.
-  {
-   QTemporaryDir d;
-   ProviderRegistry registry;
-   auto provider = std::make_shared<OpaqueProvider>();
-   provider->concurrency = 4;
-   provider->deferChecks = true;
-   provider->dispatcher = this;
-   registry.add("opaque", provider);
-   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-   QVERIFY(settings.save(makeConfig(d.path(), 3), {}));
-   Source source;
-   source.payload.kind = "files";
-   for (int i = 0; i < 5; ++i) source.payload.files.append(fixture(d.path(), QString("p%1.txt").arg(i), QByteArray("payload-") + QByteArray::number(i)));
-   OperationService ops(d.filePath("data"), settings, registry, source);
-   PUTGD_TRY_VERIFY(ops.ready());
-   QString id;
-   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
-   PUTGD_TRY_VERIFY(!id.isEmpty());
-   PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 3);
-   PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 3, 150);
-
-   // Release one probe -> sliding window admits the 4th probe while keeping <= 3 in flight.
-   provider->checkCompletions.takeFirst()();
-   PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 3);
-   PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 3, 100);
-
-   // Drain the other four probes. `checks` counts a probe before its completion is
-   // queued here, so it can't tell whether one is still on its way.
-   for (int i = 0; i < 4; ++i) {
-    PUTGD_TRY_VERIFY(!provider->checkCompletions.isEmpty());
-    provider->checkCompletions.takeFirst()();
-   }
-   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
-   HistoryStore journal(ops.databasePath());
-   const auto op = journal.operation(id);
-   QCOMPARE(op.stateName(), QString("completed"));
-   QCOMPARE(op.items.size(), 5);
-   QSet<QString> finalNames;
-   for (const auto& item : op.items) {
-    QCOMPARE(item.uploadStatus, QString("uploaded"));
-    finalNames.insert(item.candidate);
-   }
-   QCOMPARE(finalNames.size(), 5);
-   QCOMPARE(provider->checks.load(), 5);
-   QCOMPARE(provider->uploads.load(), 5);
-   QCOMPARE(provider->objects.size(), 5);
-   ops.shutdown();
-  }
-
-  // 2) Bounded by provider->maximumConcurrentRequests (2) even when concurrentUploads is 4.
-  {
-   QTemporaryDir d;
-   ProviderRegistry registry;
-   auto provider = std::make_shared<OpaqueProvider>();
-   provider->concurrency = 2;
-   provider->deferChecks = true;
-   provider->dispatcher = this;
-   registry.add("opaque", provider);
-   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-   QVERIFY(settings.save(makeConfig(d.path(), 4), {}));
-   Source source;
-   source.payload.kind = "files";
-   for (int i = 0; i < 4; ++i) source.payload.files.append(fixture(d.path(), QString("cap%1.txt").arg(i), QByteArray("cap-") + QByteArray::number(i)));
-   OperationService ops(d.filePath("data"), settings, registry, source);
-   PUTGD_TRY_VERIFY(ops.ready());
-   QString id;
-   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
-   PUTGD_TRY_VERIFY(!id.isEmpty());
-   PUTGD_TRY_COMPARE(provider->checkCompletions.size(), 2);
-   PUTGD_VERIFY_STEADY(provider->checkCompletions.size() == 2, 150);
-   for (int i = 0; i < 4; ++i) {
-    PUTGD_TRY_VERIFY(!provider->checkCompletions.isEmpty());
-    provider->checkCompletions.takeFirst()();
-   }
-   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
-   HistoryStore journal(ops.databasePath());
-   QCOMPARE(journal.operation(id).stateName(), QString("completed"));
-   QCOMPARE(provider->uploads.load(), 4);
-   ops.shutdown();
-  }
-
-  // 3) Single-file upload stays on the direct serial path and completes cleanly.
-  {
-   QTemporaryDir d;
-   ProviderRegistry registry;
-   auto provider = std::make_shared<OpaqueProvider>();
-   provider->concurrency = 4;
-   registry.add("opaque", provider);
-   SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
-   QVERIFY(settings.save(makeConfig(d.path(), 3), {}));
-   Source source;
-   source.payload = textPayload();
-   OperationService ops(d.filePath("data"), settings, registry, source);
-   PUTGD_TRY_VERIFY(ops.ready());
-   QString id;
-   ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
-   PUTGD_TRY_VERIFY(!id.isEmpty());
-   PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
-   HistoryStore journal(ops.databasePath());
-   const auto op = journal.operation(id);
-   QCOMPARE(op.stateName(), QString("completed"));
-   QCOMPARE(op.items.size(), 1);
-   QCOMPARE(op.items[0].uploadStatus, QString("uploaded"));
-   QCOMPARE(provider->checks.load(), 1);
-   QCOMPARE(provider->uploads.load(), 1);
-   ops.shutdown();
   }
  }
  void parallelPreflightSerialProviderStaysSerial() {

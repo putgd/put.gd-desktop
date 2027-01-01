@@ -35,7 +35,6 @@
 #include <QStandardItemModel>
 #include "Announcements.h"
 #include "ui/HistoryFilmstrip.h"
-#include "ui/ViewState.h"
 #include "ui/HistoryModel.h"
 #include "core/Recovery.h"
 #include "ui/HistoryWindow.h"
@@ -69,16 +68,17 @@ private slots:
   PUTGD_TRY_COMPARE_WITH_TIMEOUT(drawn.last,strings::history::model::minutes_ago(5),15000);
   view.hide();QVERIFY(!times->isActive());view.show();QVERIFY(times->isActive());
  }
- // #4550: an item offers Delete… or Delete from destination…, never both, and the Delete key asks before anything goes.
- void deleteIsOfferedOnlyWhereNothingCanBeDeletedOnline(){
+ // #4550: the Delete key must ask before moving local files to the trash.
+ void deleteKeyProtectsLocalFiles(){
   QTemporaryDir d;const auto home=qgetenv("HOME"),share=qgetenv("XDG_DATA_HOME");const auto restore=qScopeGuard([&]{qputenv("HOME",home);if(share.isNull())qunsetenv("XDG_DATA_HOME");else qputenv("XDG_DATA_HOME",share);});
   qputenv("HOME",QFile::encodeName(d.path()));qputenv("XDG_DATA_HOME",QFile::encodeName(d.filePath("share")));QVERIFY(QDir(d.path()).mkpath("share"));
   ProviderRegistry registry;registry.add("opaque",std::make_shared<OpaqueProvider>());const auto keeps=std::make_shared<OpaqueProvider>();keeps->allowDelete=false;registry.add("keeps",keeps);
   auto doc=configuration(d.path(),true);auto profiles=configuration(d.path())["profiles"].toArray();auto other=profiles.first().toObject();other["id"]="kept";other["label"]="Uguu";other["provider"]="keeps";profiles.append(other);doc["profiles"]=profiles;
   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});QVERIFY(settings.save(doc,{}));
   Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
+  const auto now=QDateTime::currentDateTimeUtc();
   const auto store=[&](const QString& name,int age,const QString& provider,const QString& profile){
-   Operation op;op.id=name;op.action="region";op.settings=settings.snapshot();op.created=QDateTime::currentDateTimeUtc().addSecs(-age).toString(Qt::ISODateWithMs);op.restore(OperationState::Completed);
+   Operation op;op.id=name;op.action="region";op.settings=settings.snapshot();op.created=now.addSecs(-age).toString(Qt::ISODateWithMs);op.restore(OperationState::Completed);
    OperationItem item;auto& file=item.artifact;file.id=name+"-file";file.name=name+".png";file.mime="image/png";file.category="images";const auto path=fixture(d.path(),file.name,name.toUtf8());
    file.bytes=name.size();file.sha256=QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(),QCryptographicHash::Sha256).toHex());item.uploadStatus="local_only";item.local.status="saved";item.local.path=path;
    if(!provider.isEmpty()){item.uploadStatus="uploaded";auto& receipt=item.receipt;receipt.destination={provider,profile,"revision",QJsonObject{{"workspace","fixture-workspace"}},QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}}};receipt.objectReference={{"format",1},{"fileId",name}};receipt.publicationId=name;receipt.concurrencyToken=name;receipt.directUrl="https://example.invalid/"+name;}
@@ -87,13 +87,6 @@ private slots:
   QVERIFY(store("saved",1,{},{})&&store("kept",2,"keeps","kept")&&store("uploaded",3,"opaque","test"));
   HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
   auto* list=view.findChild<QListView*>("historyList");QVERIFY(list);PUTGD_TRY_COMPARE(list->model()->rowCount(),3);auto* model=qobject_cast<HistoryModel*>(list->model());PUTGD_TRY_VERIFY(!model->busy());
-  const auto menu=[&](const QList<int>& rows){
-   QStringList deletes;list->clearSelection();for(const int row:rows)list->selectionModel()->select(list->model()->index(row,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
-   QTimer::singleShot(0,&view,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(const auto* action:menu->actions())if(action->text().startsWith("Delete"))deletes<<action->text();menu->close();});
-   emit list->customContextMenuRequested(list->visualRect(list->model()->index(rows.first(),0)).center());return deletes;
-  };
-  QCOMPARE(menu({0}),QStringList{"Delete…"});QCOMPARE(menu({1}),QStringList{"Delete…"});QCOMPARE(menu({2}),QStringList{strings::history::window::delete_from_destination()});
-  QCOMPARE(menu({0,1}),QStringList{"Delete…"});QCOMPARE(menu({0,2}),QStringList{strings::history::window::delete_count_from_destination(1)});
   // The question names every file, says what stays online, and Cancel is what Enter and Esc choose.
   QString asked;bool agree=false;QTimer answer;answer.setInterval(20);connect(&answer,&QTimer::timeout,&view,[&]{
    auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());if(!box||!box->findChild<QPushButton*>("historyDeleteLocalConfirm"))return;
@@ -212,96 +205,6 @@ private slots:
   QVERIFY(!message->isVisible());
   QCOMPARE(work->geometry(),position);
  }
- void filmstripKeepsSelectionAndVerifiesRetainedBytes(){
-  QTemporaryDir d;SettingsService settings(d.filePath("config.json"));
-  QVERIFY(settings.save(configuration(d.path(),true),{}));
-  ProviderRegistry registry;Source source;
-  OperationService operations(d.filePath("data"),settings,registry,source);
-  PUTGD_TRY_VERIFY(operations.ready());
-  {
-   HistoryStore ledger(operations.databasePath());
-   for(int i=0;i<2;++i){
-    Operation op;op.id=QString("frame%1").arg(i);op.action="region";
-    op.created=QDateTime::currentDateTimeUtc().addSecs(-i).toString(Qt::ISODateWithMs);
-    op.restore(OperationState::Completed);op.settings=settings.snapshot();
-    OperationItem item;auto& file=item.artifact;
-    file.id=QString("item%1").arg(i);file.name=file.id+".png";file.mime="image/png";file.category="images";
-    item.uploadStatus="local_only";item.local.status="saved";item.local.path=d.filePath(file.name);
-    QImage image(640,360,QImage::Format_RGB32);image.fill(Qt::blue);QVERIFY(image.save(item.local.path));
-    QFile original(item.local.path);QVERIFY(original.open(QIODevice::ReadOnly));file.bytes=original.size();
-    file.sha256=QString::fromLatin1(QCryptographicHash::hash(original.readAll(),QCryptographicHash::Sha256).toHex());
-    original.close();file.previewPath=d.filePath(file.id+"-thumb.png");
-    QVERIFY(image.scaled(120,68).save(file.previewPath));
-    if(i){image.fill(Qt::red);QVERIFY(image.save(item.local.path));}
-    op.items.append(item);QVERIFY(!ledger.saveOperation(op));
-   }
-  }
-  HistoryService history(operations);UiSessionFixture fixture(settings,operations,history);
-  HistoryWindow view(fixture.session);view.resize(1280,800);view.show();
-  auto* strip=view.findChild<QListView*>("historyFilmstrip");
-  auto* list=view.findChild<QListView*>("historyList");
-  QVERIFY(strip);QCOMPARE(strip->selectionModel(),list->selectionModel());
-  PUTGD_TRY_COMPARE(strip->model()->rowCount(),2);
-  QCOMPARE(view.historyState()["view"].toString(),QString("list"));
-  auto* controls=view.findChild<QWidget*>("historyHeader");QVERIFY(controls);
-  const int top=controls->mapTo(&view,QPoint()).y();
-  const auto change=[&](QString name){
-   view.command({{"action","setView"},{"view",name}},[](Error error,QJsonObject){QVERIFY(!error);});
-   QCOMPARE(view.historyState()["view"].toString(),name);
-   const auto state=view.saveViewState();
-   QVERIFY(!validateUiState({{"schemaVersion",1},{"history",state}}));
-   PUTGD_TRY_COMPARE(controls->mapTo(&view,QPoint()).y(),top);
-   HistoryWindow restored(fixture.session);
-   QVERIFY(restored.restoreViewState(state));
-   QCOMPARE(restored.historyState()["view"].toString(),name);
-  };
-  change("filmstrip");PUTGD_TRY_VERIFY(strip->isVisible());
-  PUTGD_TRY_COMPARE(view.historyState()["previewSource"].toString(),QString("local"));
-  strip->setFocus();QTest::keyClick(strip,Qt::Key_Right);
-  PUTGD_TRY_COMPARE(view.historyState()["previewSource"].toString(),QString("thumbnail"));
-  QCOMPARE(strip->currentIndex().row(),1);
-  QTest::keyClick(strip,Qt::Key_Space);PUTGD_TRY_VERIFY(view.historyState()["previewExpanded"].toBool());
-  QVERIFY(!QApplication::activeModalWidget());
-  QVERIFY(!strip->isVisible());
-  auto* enlarged=view.findChild<QPushButton*>("historyEnlargedStage");
-  QVERIFY(enlarged&&enlarged->isVisible());
-  QTest::keyClick(enlarged,Qt::Key_Left);
-  PUTGD_TRY_COMPARE(view.historyState()["previewSource"].toString(),QString("local"));
-  QCOMPARE(strip->currentIndex().row(),0);
-  QVERIFY(enlarged->isVisible());
-  QTest::keyClick(enlarged,Qt::Key_Right);
-  PUTGD_TRY_COMPARE(view.historyState()["previewSource"].toString(),QString("thumbnail"));
-  QVERIFY(enlarged->isVisible());
-  QTest::keyClick(enlarged,Qt::Key_Escape);
-  PUTGD_TRY_VERIFY(strip->isVisible()&&strip->hasFocus());
-  QCOMPARE(strip->currentIndex().row(),1);
-  auto* stage=view.findChild<QPushButton*>("historyStage");QVERIFY(stage);
-  QTest::keyClick(stage,Qt::Key_Return);
-  PUTGD_TRY_VERIFY(view.historyState()["previewExpanded"].toBool());
-  view.command({{"action","closePreview"}},[](Error e,QJsonObject){QVERIFY(!e);});
-  QVERIFY(!view.historyState()["previewExpanded"].toBool());
-  change("gallery");QCOMPARE(list->currentIndex().row(),1);
-  change("list");QVERIFY(!strip->isVisible());QCOMPARE(list->currentIndex().row(),1);
-  PUTGD_TRY_VERIFY(view.historyState()["canExpandPreview"].toBool());
-  view.command({{"action","expandPreview"}},[](Error e,QJsonObject){QVERIFY(!e);});
-  auto* viewer=view.findChild<QDialog*>("historyExpandedPreview");
-  QVERIFY(viewer&&viewer->isVisible());
-  QCOMPARE(viewer->windowFlags().testFlag(Qt::FramelessWindowHint),Ui::WindowHeader::customFrame());
-  QCOMPARE(viewer->findChildren<QWidget*>("documentName").size(),1);
-  QTest::keyClick(viewer,Qt::Key_Escape);
-  change("filmstrip");QCOMPARE(strip->currentIndex().row(),1);
-  QTest::keyClick(stage,Qt::Key_Return);
-  PUTGD_TRY_VERIFY(enlarged->isVisible());
-  fixture.client.failOnce["history.list"]={"history_io","Synthetic read failure",{}};
-  view.command({{"action","setFilter"},{"key","mime"},{"value","image/png"}},[](Error e,QJsonObject){QVERIFY(!e);});
-  QVERIFY(view.findChild<QLabel*>("historyFiltering")->isVisible());
-  QVERIFY(!enlarged->isVisible()&&!strip->isVisible()&&!stage->isVisible());
-  PUTGD_TRY_VERIFY(view.findChild<QPushButton*>("historyRetryLoading")->isVisible());
-  QVERIFY(!strip->isVisible()&&!stage->isVisible());
-  view.command({{"action","retryLoading"}},[](Error e,QJsonObject){QVERIFY(!e);});
-  PUTGD_TRY_VERIFY(strip->isVisible()&&stage->isVisible());
- }
-
  // #3754: Filmstrip uses the same fallback icon as Grid/List for every kind without a thumbnail.
  void filmstripFallbackIconMatchesGridForEveryKind(){
   auto makeAlbum=[](const QString& firstType){

@@ -280,7 +280,7 @@ private slots:
   Fixture f;auto doc=f.settings->document();auto preferences=doc["preferences"].toObject();preferences["uploadClipboardBehavior"]="list";doc["preferences"]=preferences;QVERIFY(f.settings->save(doc,f.settings->revision()));
   PUTGD_TRY_VERIFY(f.operations->ready());HistoryStore journal(f.operations->databasePath());
   const auto id=call([&](JsonReply r){f.operations->invoke("edit",r);}).result["operationId"].toString();QVERIFY(!id.isEmpty());
-  QVERIFY(!command(*f.operations,id,"inspect").error);
+  PUTGD_TRY_COMPARE(journal.operation(id).stateName(),QString("editing"));
   QString other;f.operations->invoke("region",[&](Error,QJsonObject result){other=result["operationId"].toString();});
   PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.provider->uploads.load(),1,20000);PUTGD_TRY_VERIFY(!other.isEmpty());PUTGD_TRY_COMPARE_WITH_TIMEOUT(journal.operation(other).stateName(),QString("completed"),20000);
   if(external)++f.source.revision;
