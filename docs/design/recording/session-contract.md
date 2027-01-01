@@ -163,6 +163,10 @@ to the same folder.
 | The recording helper stopped, crashed or was ended because it didn't answer | at once |
 | An upload that ended before put.gd had stored its own copy | at once |
 
+If put.gd itself ends within 10 seconds of a notice that came at once, the next
+start gives it again. At a logout the helper can go a moment before put.gd, and
+nobody sees a notice on a desktop that is closing.
+
 - The file is the clip as it was captured. Blurs, covers, cuts and every other
   edit from the review are missing, and the notice says so.
 - A clip that was still being written plays up to about a second before the
