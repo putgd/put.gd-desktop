@@ -18,6 +18,8 @@ class Client {
 public:
     Client(SshProcess& ssh, const std::atomic_bool* cancelled) : ssh_(ssh), cancelled_(cancelled) {}
     struct Status { quint32 code = 0; QString message; };
+    // A reply that must be read even after a cancel: once `cancelled` is set, it is awaited this much longer.
+    struct AfterCancel { const std::atomic_bool& cancelled; int milliseconds; };
     // INIT and VERSION (exactly 3), then limits@openssh.com when offered (pipelined with
     // REALPATH(".") when `home` and `homeStatus` are supplied). `noise` is set when the
     // stream began with something that is not SFTP: text a shell printed at startup.
@@ -28,9 +30,9 @@ public:
     // An SFTP request that got a status other than OK: the code in `status`, no Error.
     Error realpath(const QByteArray& path, QByteArray& absolute, Status& status);
     Error lstat(const QByteArray& path, wire::Attributes& attributes, Status& status, bool follow = false);
-    Error fstat(const QByteArray& handle, wire::Attributes& attributes, Status& status, int deadlineMs = 120000);
-    // `deadlineMs` bounds the wait for the reply; a reply that doesn't come leaves the outcome unknown.
-    Error openExclusive(const QByteArray& path, QByteArray& handle, Status& status, int deadlineMs = 120000);
+    Error fstat(const QByteArray& handle, wire::Attributes& attributes, Status& status, const AfterCancel* after = nullptr);
+    // A reply that doesn't come leaves the outcome unknown.
+    Error openExclusive(const QByteArray& path, QByteArray& handle, Status& status, const AfterCancel* after = nullptr);
     Error openRead(const QByteArray& path, QByteArray& handle, Status& status);
     // Sends `total` bytes from `source`, hashing what it sends; `sent` is called with the
     // bytes the server has acknowledged. No acknowledgement for two minutes ends it.
@@ -59,7 +61,7 @@ private:
     // Reads what has arrived (at most a fixed budget), waiting up to `milliseconds`; replies to
     // outstanding requests go into replies_.
     Error pump(int milliseconds);
-    Error await(quint32 id, wire::Reply& reply, int deadlineMs = 120000);
+    Error await(quint32 id, wire::Reply& reply, int deadlineMs = 120000, const AfterCancel* after = nullptr);
     Error simple(const QByteArray& packet, quint32 id, Status& status, int deadlineMs = 120000);
     Error statusOnly(const wire::Reply&, Status&);
     Error lost();

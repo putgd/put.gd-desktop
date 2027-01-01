@@ -661,7 +661,9 @@ private:
         }
         QFile source(artifact.path);
         if (!source.open(QIODevice::ReadOnly) || source.size() != artifact.bytes) { error = {"artifact_invalid", putgd::strings::storage::sftp_worker_main::the_temporary_upload_file_is(), {}}; return {}; }
-        io.emitLine({{"id", double(id_)}, {"event", "progress"}, {"phase", "preparing"}, {"bytesTransferred", 0}, {"bytesTotal", double(artifact.bytes)}});
+        // Also after each slow answer below: the resident stops a helper that is silent for 200 seconds.
+        const auto preparing = [&] { io.emitLine({{"id", double(id_)}, {"event", "progress"}, {"phase", "preparing"}, {"bytesTransferred", 0}, {"bytesTotal", double(artifact.bytes)}}); };
+        preparing();
         QString folder;
         bool folderWasCached = false;
         if (!connect(error, false) || !folderReady(error, folder, true, &folderWasCached)) return {};
@@ -677,20 +679,24 @@ private:
             if (auto e = io.checkpoint(id_, {{"schemaVersion", 1}, {"phase", "opening"}, {"path", path}, {"server", connection_.server()}})) { error = e; return {}; }
             // The final name, created only if nothing has it: never a temporary name renamed over it,
             // which several servers would let replace another file. Once OPEN is sent its reply is
-            // awaited whatever a cancel says, so a handle is never lost: for up to 20 seconds, then the
-            // cleanup (discard), inside the 45 the resident gives a cancelled request.
+            // awaited whatever a cancel says, so a handle is never lost: for up to 20 seconds after the
+            // cancel, then the cleanup (discard), inside the 45 the resident gives a cancelled request.
             if (io.cancelled) { error = {"cancelled", putgd::strings::storage::sftp_worker_main::cancelled_before_the_upload_started(), {}}; return {}; }
             const std::atomic_bool never{false};
             client().setCancellation(&never);
-            const auto failed = client().openExclusive(bytesOf(path), handle, status, 20000);
+            const Client::AfterCancel forHandle{io.cancelled, 20000}, forOwner{io.cancelled, 5000};
+            const auto failed = client().openExclusive(bytesOf(path), handle, status, &forHandle);
             // The new file's owner, which a cleanup over a new connection checks (#1888).
-            // Awaited for at most 5 seconds, so a cancel's cleanup still starts inside the resident's
-            // grace. No answer: the connection is unusable and the owner unknown, so nothing can
-            // be removed safely and the outcome is unknown, with the path.
+            // Awaited as long as any reply: a big upload beside this one can hold each back for many
+            // seconds on a slow line (#4633). After a cancel for 5 seconds more, so its cleanup still
+            // starts inside the resident's grace. No answer: the connection is unusable and the owner
+            // unknown, so nothing can be removed safely and the outcome is unknown, with the path.
             Error unanswered;
             if (!failed && status.code == wire::Ok) {
                 Client::Status seen;
-                unanswered = client().fstat(handle, opened, seen, 5000);
+                preparing();
+                unanswered = client().fstat(handle, opened, seen, &forOwner);
+                if (!unanswered) preparing();
                 openedKnown = !unanswered && seen.code == wire::Ok && complete(opened) && opened.regularFile();
             }
             client().setCancellation(&io.cancelled);

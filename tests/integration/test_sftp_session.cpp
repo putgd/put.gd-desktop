@@ -130,11 +130,11 @@ private slots:
         origPath_ = qEnvironmentVariable("PATH");
         const QString serverScript = dir_.filePath(QStringLiteral("sftp_server.py"));
         const QByteArray py =
-            "import collections, http.server, json, socket, socketserver, stat, struct, threading, time\n"
+            "import collections, http.server, json, select, socket, socketserver, stat, struct, threading, time\n"
             "lock = threading.Lock()\n"
             "live_socks = set()\n"
             "silent_socks = set()\n"  // open, but nothing they ask is answered any more
-            "state = {'folder_exists': True, 'extra_dirs': set(), 'symlinks': {}, 'drop_after_writes': 0, 'write_delay_s': 0.0, 'write_together': 0, 'lstat_delay_s': 0.0, 'drop_lstats': 0, 'limits_mode': 'normal', 'max_conns': 0, 'active_conns': 0, 'refused_conns': 0, 'files': {}, 'pkts': collections.Counter(), 'conns': 0, 'active_writes': 0, 'peak_writes': 0, 'active_lstats': 0, 'peak_lstats': 0}\n"
+            "state = {'folder_exists': True, 'extra_dirs': set(), 'symlinks': {}, 'drop_after_writes': 0, 'write_delay_s': 0.0, 'write_together': 0, 'owner_delay_s': 0.0, 'lstat_delay_s': 0.0, 'drop_lstats': 0, 'limits_mode': 'normal', 'max_conns': 0, 'active_conns': 0, 'refused_conns': 0, 'files': {}, 'pkts': collections.Counter(), 'conns': 0, 'active_writes': 0, 'peak_writes': 0, 'active_lstats': 0, 'peak_lstats': 0}\n"
             "PKTS = {1:'INIT',3:'OPEN',4:'CLOSE',5:'READ',6:'WRITE',7:'LSTAT',8:'FSTAT',13:'REMOVE',14:'MKDIR',16:'REALPATH',17:'STAT',200:'EXTENDED'}\n"
             "def resolve_path(ps, symlinks, extra_dirs, folder_exists):\n"
             "    if ps == '.': return '/home/synth'\n"
@@ -300,7 +300,8 @@ private slots:
             "                else: sock.sendall(spkt(103, struct.pack('>I', rid) + sstr(chunk)))\n"
             "            elif pt == 8:\n"
             "                h, _ = rstr(body, off)\n"
-            "                with lock: state['pkts']['FSTAT'] += 1\n"
+            "                with lock: state['pkts']['FSTAT'] += 1; owner_delay, state['owner_delay_s'] = state['owner_delay_s'], 0.0\n"
+            "                if owner_delay > 0: select.select([sock], [], [], owner_delay)\n"
             "                info = handles.get(h)\n"
             "                if not info: sock.sendall(sstat(rid, 4))\n"
             "                else:\n"
@@ -409,6 +410,7 @@ private slots:
             "            if 'drop_after_writes' in body: state['drop_after_writes'] = int(body['drop_after_writes'])\n"
             "            if 'write_delay_s' in body: state['write_delay_s'] = float(body['write_delay_s'])\n"
             "            if 'write_together' in body: state['write_together'] = int(body['write_together'])\n"
+            "            if 'owner_delay_s' in body: state['owner_delay_s'] = float(body['owner_delay_s'])\n"
             "            if body.get('silence_all'): silent_socks.update(live_socks)\n"
             "            if 'lstat_delay_s' in body: state['lstat_delay_s'] = float(body['lstat_delay_s'])\n"
             "            if 'drop_lstats' in body: state['drop_lstats'] = int(body['drop_lstats'])\n"
@@ -1129,6 +1131,42 @@ private slots:
             QCOMPARE(removed.status, QString("removed"));
             QCOMPARE(serverState()["conns"].toInt(), 4);
             QCOMPARE(serverState()["pkts"].toObject()["REMOVE"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+    }
+
+    // #4633: beside a big upload on a slow line every answer takes many seconds. The one about the new
+    // file's owner is awaited like the others, unless the upload is cancelled.
+    void slowAnswerAboutTheNewFileDoesntFailTheUpload() {
+        CredentialStore store;
+        Credentials creds;
+        creds.values = {{sftp::passwordKey(), QString()}, {sftp::passphraseKey(), QString()}};
+        store.setSession(QStringLiteral("sftp-sess"), creds);
+        const auto dest = destination();
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", QStringLiteral("none")}, {"identityFiles", QJsonArray{plainKey_}}});
+        const auto restore = qScopeGuard([this] { setShimMode(QStringLiteral("normal")); serverCtrl({{"owner_delay_s", 0.0}}); });
+        serverCtrl({{"reset", true}, {"clear_files", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.0}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            serverCtrl({{"owner_delay_s", 7.0}});
+            const auto slow = upload(provider, dest, artifact(QStringLiteral("slow-owner.txt"), "arrives late"));
+            QVERIFY2(slow.status == QLatin1String("uploaded"), qPrintable(slow.error.code + ": " + slow.error.message));
+            QCOMPARE(serverState()["conns"].toInt(), 1);
+
+            serverCtrl({{"owner_delay_s", 30.0}});
+            const auto cancel = std::make_shared<std::atomic_bool>(false);
+            const int asked = serverState()["pkts"].toObject()["FSTAT"].toInt();
+            UploadResult stopped;
+            std::thread sending([&] { stopped = upload(provider, dest, artifact(QStringLiteral("slow-owner-cancel.txt"), "never sent"), cancel); });
+            const auto ended = qScopeGuard([&] { *cancel = true; if (sending.joinable()) sending.join(); });
+            PUTGD_TRY_VERIFY_WITH_TIMEOUT(serverState()["pkts"].toObject()["FSTAT"].toInt() > asked, 10000);
+            QElapsedTimer took;
+            took.start();
+            *cancel = true;
+            sending.join();
+            const auto elapsed = took.elapsed();
+            QCOMPARE(stopped.error.code, QString("sftp_timeout"));
+            QVERIFY2(elapsed < 20000, qPrintable(QString::number(elapsed)));
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
     }

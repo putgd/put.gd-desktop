@@ -112,8 +112,8 @@ Error Client::request(quint32 id, const QByteArray& packet, int deadlineMs) {
     }
     return {};
 }
-Error Client::await(quint32 id, wire::Reply& reply, int deadlineMs) {
-    QElapsedTimer waited;
+Error Client::await(quint32 id, wire::Reply& reply, int deadlineMs, const AfterCancel* after) {
+    QElapsedTimer waited, cancelled;
     waited.start();
     while (true) {
         if (const auto found = replies_.find(id); found != replies_.end()) {
@@ -126,7 +126,8 @@ Error Client::await(quint32 id, wire::Reply& reply, int deadlineMs) {
             abandoned_.insert(id);
             return cancelledError();
         }
-        if (waited.elapsed() > deadlineMs) { broken_ = true; return {"sftp_timeout", putgd::strings::storage::sftp_client::the_server_stopped_responding(), {}}; }
+        if (after && !cancelled.isValid() && after->cancelled.load()) cancelled.start();
+        if (waited.elapsed() > deadlineMs || (cancelled.isValid() && cancelled.elapsed() > after->milliseconds)) { broken_ = true; return {"sftp_timeout", putgd::strings::storage::sftp_client::the_server_stopped_responding(), {}}; }
         if (auto e = pump(100)) return e;
     }
 }
@@ -251,24 +252,22 @@ Error Client::lstat(const QByteArray& path, wire::Attributes& attributes, Status
     status = {};
     return {};
 }
-Error Client::fstat(const QByteArray& handle, wire::Attributes& attributes, Status& status, int deadlineMs) {
+Error Client::fstat(const QByteArray& handle, wire::Attributes& attributes, Status& status, const AfterCancel* after) {
     const auto id = nextId();
-    QElapsedTimer budget;
-    budget.start();
-    if (auto e = request(id, wire::path(wire::Fstat, id, handle), deadlineMs)) return e;
+    if (auto e = request(id, wire::path(wire::Fstat, id, handle))) return e;
     wire::Reply reply;
-    if (auto e = await(id, reply, int(qMax<qint64>(0, deadlineMs - budget.elapsed())))) return e;
+    if (auto e = await(id, reply, replyDeadlineMs, after)) return e;
     if (reply.type == wire::Status) { status = {reply.code == wire::Ok ? quint32(wire::Failure) : reply.code, reply.message}; return {}; }
     if (reply.type != wire::Attrs) { protocolError_ = putgd::strings::storage::sftp_client::unexpected_stat_reply(); return lost(); }
     attributes = reply.attributes;
     status = {};
     return {};
 }
-Error Client::openExclusive(const QByteArray& path, QByteArray& handle, Status& status, int deadlineMs) {
+Error Client::openExclusive(const QByteArray& path, QByteArray& handle, Status& status, const AfterCancel* after) {
     const auto id = nextId();
     if (auto e = request(id, wire::open(id, path, wire::OpenWrite | wire::OpenCreate | wire::OpenExclusive))) return e;
     wire::Reply reply;
-    if (auto e = await(id, reply, deadlineMs)) return e;
+    if (auto e = await(id, reply, replyDeadlineMs, after)) return e;
     if (reply.type == wire::Status) { status = {reply.code == wire::Ok ? quint32(wire::Failure) : reply.code, reply.message}; return {}; }
     if (reply.type != wire::Handle) { protocolError_ = putgd::strings::storage::sftp_client::unexpected_open_reply(); return lost(); }
     handle = reply.handle;
