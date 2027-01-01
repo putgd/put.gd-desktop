@@ -16,7 +16,7 @@ date is the day it was published.
 ### Before you update
 
 - **Finish your recordings first.** Save, upload or discard every recording that is open for review. Version 26.1221.9027 deletes unsaved recordings when it quits. ([#3518](https://github.com/putgd/put.gd-desktop/issues/3518)) ([#4553](https://github.com/putgd/put.gd-desktop/issues/4553))
-- **If a recording can't be saved as MP4** on a scaled display, try another format before you close the review. On GNOME, WebM, GIF and MP4 with H.265 work. For a whole screen on KDE Plasma, GIF and WebP work at 125% on a 1920×1080 display, but no format works at 150% or more. In that case, leave the review open and copy `working.mkv` from the newest folder in `~/.local/share/putgd/recording/`. It's the original, without your covers and cuts. ([#3518](https://github.com/putgd/put.gd-desktop/issues/3518)) ([#4553](https://github.com/putgd/put.gd-desktop/issues/4553))
+- **If a recording of a scaled display can't be saved,** try another format before you close the review. The new version fixes this problem. On GNOME, WebM, GIF and MP4 with H.265 work. For a whole screen on KDE Plasma, GIF and WebP work at 125% on a 1920×1080 display, but no format works at 150% or more. In that case, leave the review open and copy `working.mkv` from the newest folder in `~/.local/share/putgd/recording/`. It's the original, without your covers and cuts. ([#3518](https://github.com/putgd/put.gd-desktop/issues/3518)) ([#4553](https://github.com/putgd/put.gd-desktop/issues/4553))
 - **Restart put.gd after the update.** After a package update the old version keeps running, and its screenshots and recordings can fail. Select **Restart put.gd** in the notice. If you don't see one, quit put.gd and open it again. ([#4572](https://github.com/putgd/put.gd-desktop/pull/4572)) ([#4267](https://github.com/putgd/put.gd-desktop/pull/4267))
 - **On GNOME Wayland, log out and back in once** to load the new put.gd extension. Pins, the color picker and the pixel ruler need it. ([#4124](https://github.com/putgd/put.gd-desktop/pull/4124)) ([#4125](https://github.com/putgd/put.gd-desktop/pull/4125))
 
@@ -24,7 +24,7 @@ date is the day it was published.
 
 - Pin a picture above your other windows. Choose **Pin to screen** and select an area, or pin an image from History or the image editor. Drag to move it, scroll to zoom and hold Ctrl while you scroll to change its opacity. ([#4124](https://github.com/putgd/put.gd-desktop/pull/4124))
 - Pick a color from the screen as hex, RGB or HSL, or measure a distance with the pixel ruler. ([#4125](https://github.com/putgd/put.gd-desktop/pull/4125))
-- In the image editor, paste or insert a picture as a layer you can move and resize. Blur, Pixelate, Highlight, Redact and text recognition work on it too. ([#4227](https://github.com/putgd/put.gd-desktop/pull/4227)) ([#4245](https://github.com/putgd/put.gd-desktop/pull/4245))
+- In the image editor, paste or insert a picture as a layer you can move and resize. Blur, Pixelate, Highlight, Redact and text recognition work on it too. Pasted pictures aren't checked for private text before an upload, so check them with **Quick redact**. ([#4227](https://github.com/putgd/put.gd-desktop/pull/4227)) ([#4245](https://github.com/putgd/put.gd-desktop/pull/4245))
 - Point a speech bubble at a detail, or enlarge the detail with a round or rectangular magnifier. ([#4259](https://github.com/putgd/put.gd-desktop/pull/4259)) ([#4263](https://github.com/putgd/put.gd-desktop/pull/4263))
 - Delete a capture that is only on this computer from **History**. put.gd names the files and asks first, then moves the saved picture and its original to the trash. ([#4605](https://github.com/putgd/put.gd-desktop/pull/4605))
 - On Hyprland, **Capture window** in the tray menu lets you click the window you want. ([#4345](https://github.com/putgd/put.gd-desktop/pull/4345))
@@ -36,7 +36,7 @@ date is the day it was published.
 
 ### Changed
 
-- put.gd keeps a recording you haven't saved, uploaded or discarded when it quits or crashes, or when you log out. A notification says where the file is. Find it later in **History → Manage → Open recovered recordings**. These files use disk space until you delete them. In our tests, 45 minutes at 1920×1080 took 0.4 to 2.1 GB. ([#4603](https://github.com/putgd/put.gd-desktop/pull/4603))
+- put.gd keeps a recording you haven't saved, uploaded or discarded when it quits or crashes, or when you log out. A notification says where the file is. Find it later in **History → Manage → Open recovered recordings**. It's the original, without your covers, blurs or other edits. These files use disk space until you delete them. In our tests, 45 minutes at 1920×1080 took 0.4 to 2.1 GB. ([#4603](https://github.com/putgd/put.gd-desktop/pull/4603))
 - On KDE Plasma, logging out closes an open recording review without a question and keeps the recording. ([#4634](https://github.com/putgd/put.gd-desktop/pull/4634)) ([#4641](https://github.com/putgd/put.gd-desktop/pull/4641))
 - Removing a destination also deletes its saved login from the system keychain. For Proton Drive, put.gd signs out at Proton too. A login that another destination uses stays. ([#3142](https://github.com/putgd/put.gd-desktop/pull/3142)) ([#3273](https://github.com/putgd/put.gd-desktop/pull/3273)) ([#4655](https://github.com/putgd/put.gd-desktop/pull/4655))
 - A scrolling capture you finish yourself ends where you stopped, even if you had scrolled further down before. ([#4081](https://github.com/putgd/put.gd-desktop/pull/4081))
@@ -58,11 +58,10 @@ date is the day it was published.
 
 **Recording**
 
-- Recordings of scaled displays can be saved. On GNOME, MP4 failed for regions and whole screens. On KDE Plasma, whole screens failed. ([#4563](https://github.com/putgd/put.gd-desktop/pull/4563)) ([#3533](https://github.com/putgd/put.gd-desktop/pull/3533))
+- A recording of a scaled display can be saved. This is the problem described under **Before you update**. On GNOME, MP4 failed for regions and whole screens. On KDE Plasma, whole screens failed. ([#4563](https://github.com/putgd/put.gd-desktop/pull/4563)) ([#3533](https://github.com/putgd/put.gd-desktop/pull/3533))
 - Window recordings on a scaled GNOME display no longer lose their right and bottom parts. On KDE Plasma they have the right size. ([#4570](https://github.com/putgd/put.gd-desktop/pull/4570)) ([#3625](https://github.com/putgd/put.gd-desktop/pull/3625))
 - If a recording fails midway or the desktop stops sharing the screen, put.gd keeps what it has so far and says why it ended. ([#4591](https://github.com/putgd/put.gd-desktop/pull/4591)) ([#4104](https://github.com/putgd/put.gd-desktop/pull/4104)) ([#4612](https://github.com/putgd/put.gd-desktop/pull/4612))
-- Window recordings on Hyprland with Intel graphics no longer come out as slanted lines. ([#4574](https://github.com/putgd/put.gd-desktop/pull/4574))
-- On AMD graphics cards, very small recordings can be saved as MP4, and saving a recording twice no longer hangs the card. ([#4577](https://github.com/putgd/put.gd-desktop/pull/4577)) ([#4599](https://github.com/putgd/put.gd-desktop/pull/4599))
+- On AMD graphics cards, very small recordings can be saved as MP4. ([#4577](https://github.com/putgd/put.gd-desktop/pull/4577))
 - Recordings on Hyprland and Budgie no longer start with a still picture. On a busy KDE Plasma desktop the picture no longer freezes while the sound goes on. ([#3107](https://github.com/putgd/put.gd-desktop/pull/3107)) ([#3852](https://github.com/putgd/put.gd-desktop/pull/3852))
 - 4K recordings drop fewer frames. ([#3912](https://github.com/putgd/put.gd-desktop/pull/3912)) ([#4055](https://github.com/putgd/put.gd-desktop/pull/4055))
 - Saved MP4 and WebM files show the right colors in Firefox and Chrome. ([#4291](https://github.com/putgd/put.gd-desktop/pull/4291))
@@ -78,10 +77,11 @@ date is the day it was published.
 - Auto-scroll leaves out fewer rows of tables and file lists, and it no longer stops or pauses by itself as often. ([#3060](https://github.com/putgd/put.gd-desktop/pull/3060)) ([#3074](https://github.com/putgd/put.gd-desktop/pull/3074)) ([#3092](https://github.com/putgd/put.gd-desktop/pull/3092)) ([#4476](https://github.com/putgd/put.gd-desktop/pull/4476)) ([#4610](https://github.com/putgd/put.gd-desktop/pull/4610)) ([#3314](https://github.com/putgd/put.gd-desktop/pull/3314)) ([#3558](https://github.com/putgd/put.gd-desktop/pull/3558))
 - Scrolling captures keep more of the page beside videos, live chats, adverts, side menus and fixed headers. ([#3226](https://github.com/putgd/put.gd-desktop/pull/3226)) ([#4086](https://github.com/putgd/put.gd-desktop/pull/4086)) ([#3726](https://github.com/putgd/put.gd-desktop/pull/3726)) ([#4375](https://github.com/putgd/put.gd-desktop/pull/4375)) ([#4037](https://github.com/putgd/put.gd-desktop/pull/4037)) ([#4038](https://github.com/putgd/put.gd-desktop/pull/4038)) ([#3989](https://github.com/putgd/put.gd-desktop/pull/3989))
 - Pages that change their background color, or load pictures as you scroll, no longer get blocks of the wrong color as often. ([#3793](https://github.com/putgd/put.gd-desktop/pull/3793)) ([#3939](https://github.com/putgd/put.gd-desktop/pull/3939)) ([#4083](https://github.com/putgd/put.gd-desktop/pull/4083)) ([#4148](https://github.com/putgd/put.gd-desktop/pull/4148))
-- Auto-scroll gets past a video that fills the first screen in more cases. ([#4085](https://github.com/putgd/put.gd-desktop/pull/4085)) ([#4103](https://github.com/putgd/put.gd-desktop/pull/4103)) ([#4131](https://github.com/putgd/put.gd-desktop/pull/4131))
+- Scrolling captures get past a video that fills the first screen in more cases, by hand and with Auto-scroll. ([#4085](https://github.com/putgd/put.gd-desktop/pull/4085)) ([#4103](https://github.com/putgd/put.gd-desktop/pull/4103)) ([#4131](https://github.com/putgd/put.gd-desktop/pull/4131))
 - At 125%, 150% and 175%, scrolling captures follow Kate, Konsole, Dolphin and Okular better. ([#3248](https://github.com/putgd/put.gd-desktop/pull/3248)) ([#4044](https://github.com/putgd/put.gd-desktop/pull/4044)) ([#4653](https://github.com/putgd/put.gd-desktop/pull/4653)) ([#4458](https://github.com/putgd/put.gd-desktop/pull/4458)) ([#4107](https://github.com/putgd/put.gd-desktop/pull/4107))
 - In Konsole, lines keep their first character, also at 200%. ([#3743](https://github.com/putgd/put.gd-desktop/pull/3743)) ([#4653](https://github.com/putgd/put.gd-desktop/pull/4653)) ([#4669](https://github.com/putgd/put.gd-desktop/pull/4669))
 - On Omarchy, selecting **Done** no longer cuts off the last corner of the page under put.gd's bar. Other desktops with the bar inside the area keep their last rows too. ([#4671](https://github.com/putgd/put.gd-desktop/pull/4671)) ([#4431](https://github.com/putgd/put.gd-desktop/pull/4431))
+- On Omarchy at 150%, scrolling captures of a see-through terminal no longer get a grey block beside the text. ([#4684](https://github.com/putgd/put.gd-desktop/pull/4684))
 - Auto-scroll is less likely to scroll a box inside the page instead of the page, or to add the box's hidden rows. ([#4532](https://github.com/putgd/put.gd-desktop/pull/4532)) ([#4566](https://github.com/putgd/put.gd-desktop/pull/4566)) ([#4595](https://github.com/putgd/put.gd-desktop/pull/4595))
 
 **Screenshots**
@@ -91,7 +91,7 @@ date is the day it was published.
 - Hotkeys work while GNOME's Activities overview is open. ([#3885](https://github.com/putgd/put.gd-desktop/pull/3885))
 - On Linux Mint, the region selection stays when another window opens. ([#4559](https://github.com/putgd/put.gd-desktop/pull/4559))
 - With two monitors, the region selector and the countdown start on the monitor with the pointer. **Screenshot first** takes all monitors at the same moment. ([#2900](https://github.com/putgd/put.gd-desktop/pull/2900)) ([#2936](https://github.com/putgd/put.gd-desktop/pull/2936)) ([#3537](https://github.com/putgd/put.gd-desktop/pull/3537))
-- **Capture monitor** works on Budgie while an app hides the pointer, and **Capture window** works on Hyprland while a window changes its size. ([#3614](https://github.com/putgd/put.gd-desktop/pull/3614)) ([#3553](https://github.com/putgd/put.gd-desktop/pull/3553))
+- **Capture monitor** works on Budgie with one monitor while an app hides the pointer, and **Capture window** works on Hyprland while a window changes its size. ([#3614](https://github.com/putgd/put.gd-desktop/pull/3614)) ([#3553](https://github.com/putgd/put.gd-desktop/pull/3553))
 - On X11, a region can start on GNOME's top bar or dock. If an open menu blocks the selection, put.gd tells you. ([#4468](https://github.com/putgd/put.gd-desktop/pull/4468)) ([#4446](https://github.com/putgd/put.gd-desktop/pull/4446))
 - Hotkeys stay set when you swap them on KDE Plasma, change one on Budgie or switch themes on Omarchy. ([#3325](https://github.com/putgd/put.gd-desktop/pull/3325)) ([#3397](https://github.com/putgd/put.gd-desktop/pull/3397)) ([#3703](https://github.com/putgd/put.gd-desktop/pull/3703))
 
@@ -115,16 +115,17 @@ date is the day it was published.
 - **Save to keychain** keeps what you typed until the login is stored. ([#4338](https://github.com/putgd/put.gd-desktop/pull/4338)) ([#4367](https://github.com/putgd/put.gd-desktop/pull/4367)) ([#4371](https://github.com/putgd/put.gd-desktop/pull/4371))
 - Selecting **Test upload and link** while its tooltip shows no longer crashes the window. ([#4334](https://github.com/putgd/put.gd-desktop/pull/4334))
 - Uploads and albums you start right after put.gd opens wait for your saved logins instead of failing. ([#4442](https://github.com/putgd/put.gd-desktop/pull/4442)) ([#4450](https://github.com/putgd/put.gd-desktop/pull/4450))
-<!-- SLOT #4681 (unfinished destination). When merged, add: - An unfinished destination no longer blocks captures and uploads that don't use it. If something does block them, put.gd names it and opens the right page. ([#4681](https://github.com/putgd/put.gd-desktop/pull/4681)) -->
+<!-- SLOT #4681 (unfinished destination). When merged, add: - An unfinished destination no longer blocks captures and uploads that don't use it, unless you typed a login there and haven't saved it. If something does block them, put.gd names it and has a button that opens the right page. ([#4681](https://github.com/putgd/put.gd-desktop/pull/4681)) -->
 
-**History and windows**
+**Files, History and windows**
 
+- On Ubuntu 24.04 and Linux Mint 22, a full disk no longer leaves a cut-off file that put.gd reports as saved. ([#2818](https://github.com/putgd/put.gd-desktop/pull/2818))
 - Uploads that stopped because put.gd quit show in History with **Retry upload**. ([#4123](https://github.com/putgd/put.gd-desktop/pull/4123))
 - History stays usable while the disk is busy. ([#3685](https://github.com/putgd/put.gd-desktop/pull/3685))
 - put.gd's windows fit small screens and half-screen tiles. ([#3046](https://github.com/putgd/put.gd-desktop/pull/3046)) ([#3819](https://github.com/putgd/put.gd-desktop/pull/3819)) ([#4111](https://github.com/putgd/put.gd-desktop/pull/4111)) ([#4581](https://github.com/putgd/put.gd-desktop/pull/4581))
 - On GNOME, put.gd follows dark mode. ([#3821](https://github.com/putgd/put.gd-desktop/pull/3821))
 - Links you open from put.gd bring the browser to the front on Wayland. ([#3126](https://github.com/putgd/put.gd-desktop/pull/3126)) ([#3146](https://github.com/putgd/put.gd-desktop/pull/3146))
-- The tray icon and menu are readable on light panels on Omarchy, Budgie, and KDE Plasma and GNOME with X11. ([#2938](https://github.com/putgd/put.gd-desktop/pull/2938)) ([#3450](https://github.com/putgd/put.gd-desktop/pull/3450)) ([#3900](https://github.com/putgd/put.gd-desktop/pull/3900)) ([#4453](https://github.com/putgd/put.gd-desktop/pull/4453))
+- The tray icon is readable on light panels on Omarchy, Budgie and Hyprland with Waybar. On KDE Plasma and GNOME with X11, the icons in the tray menu are readable on light menus. ([#2938](https://github.com/putgd/put.gd-desktop/pull/2938)) ([#3450](https://github.com/putgd/put.gd-desktop/pull/3450)) ([#3900](https://github.com/putgd/put.gd-desktop/pull/3900)) ([#4453](https://github.com/putgd/put.gd-desktop/pull/4453))
 - put.gd tells you when your desktop has no tray icon. ([#3925](https://github.com/putgd/put.gd-desktop/pull/3925))
 - Warnings go away by themselves on Linux Mint, and notifications keep their buttons in KDE Plasma's list. ([#3388](https://github.com/putgd/put.gd-desktop/pull/3388)) ([#3963](https://github.com/putgd/put.gd-desktop/pull/3963)) ([#4518](https://github.com/putgd/put.gd-desktop/pull/4518))
 - Screen readers announce errors, status lines and more controls by name. ([#2933](https://github.com/putgd/put.gd-desktop/pull/2933)) ([#2971](https://github.com/putgd/put.gd-desktop/pull/2971)) ([#3277](https://github.com/putgd/put.gd-desktop/pull/3277)) ([#3365](https://github.com/putgd/put.gd-desktop/pull/3365)) ([#3932](https://github.com/putgd/put.gd-desktop/pull/3932))
@@ -136,20 +137,17 @@ date is the day it was published.
 - If something blocks an AppImage update, put.gd names it. ([#4648](https://github.com/putgd/put.gd-desktop/pull/4648))
 - put.gd still starts at login after you replace the AppImage by hand. ([#2973](https://github.com/putgd/put.gd-desktop/pull/2973)) ([#3018](https://github.com/putgd/put.gd-desktop/pull/3018))
 - Deleting the AppImage also removes its commands from `~/.local/bin`. ([#2960](https://github.com/putgd/put.gd-desktop/pull/2960))
-- A full disk no longer leaves a cut-off file that put.gd reports as saved on Ubuntu 24.04 and Linux Mint 22. ([#2818](https://github.com/putgd/put.gd-desktop/pull/2818))
 
 ### Known issues
 
 - Auto-scroll can leave out or repeat rows in Dolphin when the file names differ only by a number, sometimes without a warning. Check long lists against the folder. ([#4624](https://github.com/putgd/put.gd-desktop/issues/4624))
 - Scrolling captures of GNOME Terminal stop at the first screen at 125% and 150%. put.gd warns you. ([#4666](https://github.com/putgd/put.gd-desktop/issues/4666))
 - Auto-scroll in LibreOffice Calc at 125% is slow and usually ends with a warning, even when every row is there. Don't select the full width of the window, or the capture stops early. ([#4650](https://github.com/putgd/put.gd-desktop/issues/4650)) ([#4657](https://github.com/putgd/put.gd-desktop/pull/4657))
-- On Omarchy at 150%, a scrolling capture of a see-through terminal can have a grey block beside the text. ([#4679](https://github.com/putgd/put.gd-desktop/issues/4679))
-<!-- SLOT #4684 (fixes #4679). When merged, delete the line above and add under Scrolling capture: - On Omarchy at 150%, scrolling captures of a see-through terminal no longer get a grey block beside the text. ([#4684](https://github.com/putgd/put.gd-desktop/pull/4684)) -->
 - On Budgie, window captures of apps that draw their own title bar, such as Firefox, have black margins. ([#4527](https://github.com/putgd/put.gd-desktop/issues/4527))
 - **Copy text** can read the letter l as the digit 1 in a terminal. Check commands before you run them. ([#4094](https://github.com/putgd/put.gd-desktop/issues/4094))
 - Quick redact can miss private text, most often in small type or under a red spelling line. Check the picture before you share it. ([#2921](https://github.com/putgd/put.gd-desktop/issues/2921)) ([#3220](https://github.com/putgd/put.gd-desktop/issues/3220))
 - Pins show up in later captures and close when put.gd quits. You can open up to 12. ([#4124](https://github.com/putgd/put.gd-desktop/pull/4124))
-- On Linux Mint, KDE Plasma and Hyprland, a put.gd warning or a notification with a button can still be in a screenshot you take right after it. ([#4122](https://github.com/putgd/put.gd-desktop/pull/4122)) ([#3875](https://github.com/putgd/put.gd-desktop/pull/3875))
+- On Linux Mint, KDE Plasma and Hyprland, a put.gd warning or a notification with a button can still be in a screenshot you take right after it. On Linux Mint, so can a notification with an upload link. ([#4122](https://github.com/putgd/put.gd-desktop/pull/4122)) ([#3875](https://github.com/putgd/put.gd-desktop/pull/3875))
 
 ## [26.1221.9027] - 2026-12-21
 
