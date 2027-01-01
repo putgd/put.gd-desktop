@@ -30,6 +30,9 @@ dropped on 2026-10-31; CI no longer compiles or provisions Windows.
 | `release.yml` | pushes to `main` and manual | tag the stable merge commit, test, package and stage a draft |
 | `renovate.yml` | 04:17 UTC Mondays and manual; pull requests that change it | open dependency-update pull requests against `nightly`; on pull requests, a read-only lookup ([dependency updates](#dependency-updates)) |
 
+The job `linux (26.04, build)` also runs the AI helper's tests, `tests/integration/test_mcp.py`, against the app it
+has just built. CTest doesn't know these tests. The step takes about 20 seconds.
+
 The single required status check is the `CI` job. It requires successful
 path selection, contracts, and the Linux, sanitizer, package, PipeWire and
 **map-catalog** jobs that the change selects. It rejects an unexpected skip or cancellation.
@@ -123,7 +126,8 @@ rehearsal record.
 | Changed paths | contracts | linux | packages |
 | --- | --- | --- | --- |
 | `docs/` (except below), `README.md`, `AGENTS.md`, `CLAUDE.md` | yes | no | no |
-| Lab, MCP and maintenance Python; `tests/ci`, `tests/releases`, `tests/maintenance`; Python and YAML directly under `tests/desktop`, Python directly under `tests/performance`; `.github/renovate.json`, `.github/dependabot.yml` | yes | no | no |
+| Lab and maintenance Python; `tests/ci`, `tests/releases`, `tests/maintenance`; Python and YAML directly under `tests/desktop`, Python directly under `tests/performance`; `.github/renovate.json`, `.github/dependabot.yml` | yes | no | no |
+| `tools/mcp/`, whose tests run against the built app | yes | yes | no |
 | Anything else, including `src/`, C++ tests, schemas and new directories | yes | yes | no |
 | `packaging/`, `tools/releases/`, `tools/proton/`, `tools/ci/`, `cmake/`, `integrations/`, `.github/workflows/`, root CMake files, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `.gitignore`, `docs/release/build.md`, `docs/user/proton-drive.md` | yes | yes | yes |
 

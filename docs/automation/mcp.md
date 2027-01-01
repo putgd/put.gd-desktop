@@ -340,6 +340,8 @@ PUTGD_CLI="$PWD/build/dev/putgd-cli" PUTGD_APP="$PWD/build/dev/putgd" \
   python -m unittest discover -s tests/integration -p test_mcp.py -v
 ```
 
+CI runs the same command on every pull request that builds the app.
+
 This separate suite uses an official SDK stdio client, the production CLI, synthetic
 Unix-session responses. It checks that invalid input never starts the CLI or sends a
 request, that schemas refuse coerced values and unnamed parameters, that parameters
