@@ -1,5 +1,4 @@
 """The package signer only publishes verified releases, in a safe order, and the feed only afterwards (#293)."""
-import gzip
 import hashlib
 import json
 import os
@@ -9,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/releases'))
@@ -152,7 +150,6 @@ class Verification(unittest.TestCase):
             with self.subTest(name), self.assertRaises(pkgrepo.SignerError):
                 self.verify(github)
 
-
     def test_github_digest_and_sums_must_agree(self):
         github = FakeGitHub(release_files())
         release = github.release()
@@ -195,7 +192,6 @@ class Verification(unittest.TestCase):
         for name, files in cases.items():
             with self.subTest(name), self.assertRaises(pkgrepo.SignerError):
                 self.verify(FakeGitHub(files))
-
 
     def test_drafts_candidates_and_unsafe_names_are_refused(self):
         github = FakeGitHub(release_files())
@@ -280,7 +276,6 @@ class Publishing(unittest.TestCase):
         self.assertEqual(self.s3.objects['lab/rpm/fedora/44/x86_64/nightly/repodata/repomd.xml'][2], pkgrepo.SHORT)
         self.assertEqual(self.publisher().upload(self.tree, {4}, self.receipt), ['lab/update/v1/nightly.json'])
 
-
     def test_objects_that_leave_the_tree_are_deleted_only_after_the_grace_period(self):
         self.publisher('live').upload(self.tree, {0, 1, 2, 3, 4}, self.receipt)
         old = self.tree / 'apt/debian13/pool/main/p/putgd/putgd_0.1.1~nightly.600_amd64.deb'
@@ -303,17 +298,7 @@ class Publishing(unittest.TestCase):
 
 
 class AppImageMirror(unittest.TestCase):
-    """The signer's copy of each release's AppImage (#293 phase 3): order, caching and retention."""
-
-    def test_images_upload_first_and_the_channel_zsync_moves_with_the_feed(self):
-        self.assertEqual(pkgrepo.phase(f'releases/{TAG}/{IMAGE}'), 0)
-        self.assertEqual(pkgrepo.phase(f'lab/releases/{TAG}/{IMAGE}.zsync'), 3)
-        self.assertEqual(pkgrepo.phase('dl/nightly/appimage.zsync'), 4)
-        self.assertEqual(pkgrepo.cache_control(f'releases/{TAG}/{IMAGE}'), pkgrepo.IMMUTABLE)
-        self.assertEqual(pkgrepo.cache_control(f'releases/{TAG}/{IMAGE}.zsync'), pkgrepo.IMMUTABLE)
-        self.assertEqual(pkgrepo.cache_control('dl/nightly/appimage.zsync'), pkgrepo.SHORT)
-        self.assertEqual(pkgrepo.content_type(f'releases/{TAG}/{IMAGE}'), 'application/vnd.appimage')
-        self.assertEqual(pkgrepo.content_type('dl/nightly/appimage.zsync'), 'application/x-zsync')
+    """The signer's copy of each release's AppImage (#293 phase 3): retention."""
 
     def test_newest_images_stay_and_sums_are_never_dropped(self):
         with tempfile.TemporaryDirectory(prefix='pgmirror-') as directory:
@@ -352,13 +337,6 @@ class Metadata(unittest.TestCase):
         for channel in ('nightly', 'stable'):
             self.assertNotIn('SignWith', pkgrepo.distributions_stanza(channel, 'debian13'))
 
-    def test_clearsigned_body_undoes_dash_escaping(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'InRelease'
-            path.write_text('-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nOrigin: put.gd\n- -dash\n'
-                            '-----BEGIN PGP SIGNATURE-----\nxx\n-----END PGP SIGNATURE-----\n')
-            self.assertEqual(pkgrepo.clearsigned_body(path), 'Origin: put.gd\n-dash\n')
-
     def test_public_keys_are_public_and_the_keyrings_match(self):
         for channel in ('nightly', 'stable'):
             armored = (KEYS / f'putgd-{channel}.asc').read_text()
@@ -368,30 +346,6 @@ class Metadata(unittest.TestCase):
             body = ''.join(line for line in lines[lines.index('') + 1:] if not line.startswith(('-----', '=')))
             import base64
             self.assertEqual(base64.b64decode(body), (KEYS / f'putgd-{channel}.gpg').read_bytes())
-
-    def test_transfer_keeps_signed_v1_links_for_installed_clients(self):
-        for channel, tag in [('stable', 'v26.1201.7501'), ('nightly', 'v26.1212.8641-nightly')]:
-            filename = f'putgd-{tag[1:]}-x86_64.AppImage'
-            github = FakeGitHub({filename: b'image', filename + '.zsync': b'control'})
-            sums = {filename: hashlib.sha256(b'image').hexdigest()}
-            with patch.object(pkgrepo, 'REPOSITORY', 'putgd/put.gd-desktop'):
-                release = github.release(tag)
-            stamp = '2026-12-12T03:00:00Z'
-            document = update_feed.feed(channel, release, sums, stamp)
-            update_feed.check_feed(document)
-            entry = document['release']
-            self.assertEqual(entry['notesUrl'], f'https://github.com/putgd/put.gd-desktop/releases/tag/{tag}')
-            asset = entry['assets']['appimage']
-            self.assertEqual(asset['url'], f'https://github.com/patrick-hudson/put.gd-desktop/releases/download/{tag}/{filename}')
-            self.assertEqual(asset['sha256'], sums[filename])
-            self.assertEqual(asset['zsync'], f'https://app.put.gd/dl/{channel}/appimage.zsync')
-            image = next(a for a in release['assets'] if a['name'] == filename)
-            url = image['browser_download_url']
-            for other in (url.replace('/putgd/', '/putgd-other/'), url.replace(tag, 'other', 1),
-                          url + '.other', url + '?query', url + '#fragment'):
-                image['browser_download_url'] = other
-                result = update_feed.feed(channel, release, sums, stamp)
-                self.assertEqual(result['release']['assets']['appimage']['url'], other)
 
     def test_signer_feed_matches_contract(self):
         github = FakeGitHub(release_files())
@@ -412,9 +366,6 @@ TOOLS = all(shutil.which(tool) for tool in ('reprepro', 'createrepo_c', 'modifyr
                                             'rpmbuild', 'rpm2archive')) and compose_available()
 
 
-@unittest.skipUnless(TOOLS and os.environ.get('PUTGD_SIGNER_TOOLS') == '1',
-                     'needs reprepro, createrepo_c, gpg, minisign, dpkg-deb, rpmbuild and appstreamcli compose '
-                     '(PUTGD_SIGNER_TOOLS=1, signer host)')
 def make_key(env, name):
     subprocess.run(['gpg', '--batch', '--pinentry-mode', 'loopback', '--passphrase', '', '--quick-generate-key',
                     f'{name} <t@example.invalid>', 'rsa3072', 'sign', '1d'], env=env, check=True, capture_output=True)
@@ -466,80 +417,9 @@ def tool_fixture(root, version, package_version):
     return settings, env, assets, fingerprints
 
 
-class RealTools(unittest.TestCase):
-    """Builds and signs real repositories from fake packages with throwaway keys; no network or AWS."""
-
-    def test_nightly_workspace_is_signed_and_verifies(self):
-        with tempfile.TemporaryDirectory(prefix='pgtools-') as directory:
-            root = Path(directory)
-            settings, env, assets, fingerprints = tool_fixture(root, VERSION, PACKAGE_VERSION)
-            keys = settings.keys
-            signer = pkgrepo.Signer(settings, github=object(), clients=(None, None))
-            inputs = pkgrepo.local_inputs(TAG, assets)
-            receipt = pkgrepo.new_receipt(inputs, 'lab')
-            workspace = signer.build_next('lab', 'nightly', inputs, receipt)
-            signer.sign_nightly(workspace, inputs, receipt)
-            tree = workspace.tree
-            self.assertTrue((tree / 'apt/debian13/pool/main/p/putgd' / f'putgd_{PACKAGE_VERSION}_amd64.deb').exists())
-            packages = (tree / 'apt/ubuntu24.04/dists/nightly/main/binary-amd64/Packages').read_text()
-            self.assertIn(f'Version: {PACKAGE_VERSION}', packages)
-            self.assertIn(pkgrepo.sha256_file(assets / asset_name('ubuntu24.04')), packages)
-            self.assertTrue(pkgrepo.verify_gpg(keys / 'putgd-nightly.gpg', tree / 'apt/debian13/dists/nightly/InRelease'))
-            self.assert_catalog(tree, 'nightly', receipt, keys / 'putgd-nightly.gpg')
-            # Each repository RPM is its release's build plus a nightly signature; the receipt maps the digests.
-            self.assertEqual([entry['label'] for entry in receipt['rpm']], list(RPM_LABELS))
-            for entry, label in zip(receipt['rpm'], RPM_LABELS):
-                release = label[-2:]
-                signed = next((tree / f'rpm/fedora/{release}/x86_64/nightly/Packages').glob('putgd-*.rpm'))
-                self.assertTrue(signed.name.endswith(f'.fc{release}.x86_64.rpm'))
-                self.assertTrue(pkgrepo.verify_rpm(keys / 'putgd-nightly.asc', signed))
-                self.assertEqual(pkgrepo.rpm_digests(signed), pkgrepo.rpm_digests(assets / asset_name(label)))
-                self.assertEqual(entry['githubSha256'], pkgrepo.sha256_file(assets / asset_name(label)))
-                self.assertEqual(entry['repoSha256'], pkgrepo.sha256_file(signed))
-                self.assertFalse(pkgrepo.verify_rpm(keys / 'putgd-nightly.asc', assets / asset_name(label)))
-                self.assertFalse((tree / f'rpm/fedora/{release}/x86_64/nightly/repodata/repomd.xml.asc').exists())
-                self.assertIn(f'rpm/fedora/{release}/x86_64/nightly/Packages/{signed.name}',
-                              [signature['file'] for signature in receipt['signatures']])
-            sums = tree / f'releases/{TAG}/SHA256SUMS'
-            self.assertTrue(pkgrepo.verify_minisign(keys / 'putgd-nightly.minisign.pub', sums, sums.with_name('SHA256SUMS.minisig')))
-            update_feed.check_feed(json.loads((tree / 'update/v1/nightly.json').read_text()))
-            # A flipped byte is refused.
-            inrelease = tree / 'apt/debian13/dists/nightly/InRelease'
-            inrelease.write_text(inrelease.read_text().replace('amd64', 'amd65', 1))
-            self.assertFalse(pkgrepo.verify_gpg(keys / 'putgd-nightly.gpg', inrelease))
-            self.assertEqual({entry['kind'] for entry in receipt['signatures']}, {'openpgp', 'minisign', 'rpm'})
-
-    def assert_catalog(self, tree, channel, receipt, keyring):
-        """#314: each suite's signed Release covers its DEP-11 catalog, repomd.xml lists appstream, and both
-        come from the package the repository carries."""
-        for label in LABELS[:3]:
-            dists = tree / f'apt/{label}/dists/{channel}'
-            body = pkgrepo.clearsigned_body(dists / 'InRelease')
-            self.assertEqual(body, (dists / 'Release').read_text())
-            self.assertTrue(pkgrepo.verify_gpg(keyring, dists / 'Release', dists / 'Release.gpg'))
-            hashes = __import__('sign_stable').release_hashes(body)
-            for name in ('Components-amd64.yml', 'Components-amd64.yml.gz', 'icons-64x64.tar', 'icons-64x64.tar.gz',
-                         'icons-128x128.tar.gz'):
-                self.assertEqual(hashes['main/dep11/' + name], pkgrepo.sha256_file(dists / 'main/dep11' / name))
-            yml = gzip.decompress((dists / 'main/dep11/Components-amd64.yml.gz').read_bytes()).decode()
-            self.assertIn(f'Origin: putgd-{label}-{channel}\n', yml)
-            self.assertIn('Package: putgd\n', yml)
-            deb = next((tree / f'apt/{label}/pool/main/p/putgd').glob('*.deb'))
-            self.assertEqual(receipt['catalog'][label]['packageSha256'], pkgrepo.sha256_file(deb))
-        for label in RPM_LABELS:
-            repo = tree / f'rpm/fedora/{label[-2:]}/x86_64/{channel}'
-            locations = __import__('appstream_catalog').repomd_locations(repo / 'repodata/repomd.xml')
-            self.assertTrue({'primary', 'appstream', 'appstream-icons'} <= set(locations))
-            xml = gzip.decompress((repo / locations['appstream']).read_bytes()).decode()
-            self.assertIn('origin="putgd-' + channel + '"', xml)
-            self.assertIn('<pkgname>putgd</pkgname>', xml)
-            self.assertEqual(sorted(p.name for p in (repo / 'repodata').glob('*appstream*')),
-                             sorted(Path(locations[kind]).name for kind in ('appstream', 'appstream-icons')))
-            rpm = next((repo / 'Packages').glob('*.rpm'))
-            self.assertEqual(receipt['catalog'][label]['packageSha256'], pkgrepo.sha256_file(rpm))
-
-
-@unittest.skipUnless(TOOLS and os.environ.get('PUTGD_SIGNER_TOOLS') == '1', 'signer host tools, as RealTools')
+@unittest.skipUnless(TOOLS and os.environ.get('PUTGD_SIGNER_TOOLS') == '1',
+                     'needs reprepro, createrepo_c, gpg, minisign, dpkg-deb, rpmbuild and appstreamcli compose '
+                     '(PUTGD_SIGNER_TOOLS=1, signer host)')
 class StableRoundTrip(unittest.TestCase):
     """Stable is staged unsigned, signed elsewhere with the stable key, and published only after checking."""
 

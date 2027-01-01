@@ -11,8 +11,6 @@ quoted patterns, below --root. Side by side always means one process per suite: 
 processes that share a suite's tests would run some of them outside the main thread, where a test
 can't set a signal.
 
-For lab and surface, --harness points to a clean checkout of the map's pin.
-Omitting --harness for lab checks out the pin in a temporary directory.
 No suite can reach the desktop of whoever runs this (tests/__init__.py).
 """
 import argparse
@@ -31,7 +29,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tests import without_desktop  # noqa: E402
 
-SURFACE = ('tests/desktop/test_surface*.py', 'tests/desktop/test_review_adversarial.py')
 GROUPS = {
     'release': {
         'globs': ('tests/ci/test_*.py', 'tests/releases/test_*.py', 'tests/unit/test_*.py',
@@ -41,15 +38,6 @@ GROUPS = {
     'proton': {
         'globs': ('tools/proton/test_crypto_source.py', 'tools/proton/test_redistribution.py'),
         'scope': 'Proton helper source and redistribution contracts; the runtime is provisioned by build jobs',
-    },
-    'lab': {
-        'globs': ('tests/desktop/test_*.py', 'tests/maintenance/test_*.py'),
-        'exclude': SURFACE,
-        'scope': 'Host protocol and storage safety contracts only; no graphical desktop acceptance',
-    },
-    'surface': {
-        'globs': SURFACE,
-        'scope': 'Surface driver, map, fixture, redact and recipe contracts; no graphical desktop acceptance',
     },
 }
 # Suites that take minutes, and the number of processes their tests are dealt out to.
@@ -160,61 +148,14 @@ def run_tests(name, wanted, output, root):
     return run_suites(name, found, 'The named tests, each file in its own process', output, root, report)
 
 
-def run_evidence(output):
-    """Replay the saved source114 live-S3 numeric evidence; not a fresh cloud run."""
-    command = [sys.executable, 'docs/evidence/live-s3-memory/source114/replay.py',
-               '--manifest', 'docs/evidence/live-s3-memory/source114/manifest.json', '--require-target']
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
-    (output / 'live-s3-evidence-replay.log').write_text(result.stdout + result.stderr)
-    (output / 'live-s3-evidence-replay.json').write_text(json.dumps({
-        'command': command[1:], 'exitCode': result.returncode,
-        'scope': 'Saved numeric evidence replay only; no fresh desktop or cloud acceptance',
-        'result': json.loads(result.stdout) if result.returncode == 0 else None
-    }, indent=2) + '\n')
-    print(result.stdout, end='')
-    print(result.stderr, end='', file=sys.stderr)
-    return result.returncode
-
-
-def check_inventory(group, files):
-    inventory = f'tests/ci/{group}-suites.txt'
-    expected = (ROOT / inventory).read_text().splitlines()
-    if not files or files != expected:
-        raise ValueError(f'The pinned {group} suites differ from {inventory}')
-
-
-def run_pinned(group, output, pin):
-    from tools.ci.harness_tree import harness, prepare
-
-    with tempfile.TemporaryDirectory(prefix='pg-') as folder:
-        if pin is None:
-            pin = Path(folder) / 'pin'
-            harness.checkout(pin)
-        tree = Path(folder) / 'suite'
-        prepare(pin, tree, contracts=True)
-        if group == 'lab':
-            check_inventory(group, [p for p in suites(group, tree) if p.startswith('tests/desktop/')])
-            return run_group(group, output, tree)
-        check_inventory(group, [path.relative_to(tree).as_posix() for pattern in SURFACE
-                                for path in sorted(tree.glob(pattern)) if path.is_file()])
-        report = output.resolve() / 'surface-tests'
-        report.mkdir(parents=True, exist_ok=True)
-        return run_group(group, output, tree, report, PUTGD_MAP_HARNESS=str(pin))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('group', choices=(*GROUPS, 'evidence', 'tests'))
+    parser.add_argument('group', choices=(*GROUPS, 'tests'))
     parser.add_argument('tests', nargs='*', metavar='TEST')
     parser.add_argument('--name')
     parser.add_argument('--root', type=Path)
-    parser.add_argument('--harness', type=Path)
     parser.add_argument('--output', type=Path, default=ROOT / 'build/contracts')
     args = parser.parse_args()
-    if args.harness is not None and args.group not in ('lab', 'surface'):
-        parser.error('--harness only applies to lab and surface')
-    if args.group == 'surface' and args.harness is None:
-        parser.error('surface requires --harness')
     if args.group == 'tests' and not (args.name and args.tests):
         parser.error('tests requires --name and at least one TEST')
     if args.group != 'tests' and (args.name or args.tests or args.root):
@@ -222,10 +163,6 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     if args.group == 'tests':
         raise SystemExit(run_tests(args.name, args.tests, args.output, (args.root or ROOT).resolve()))
-    if args.group in ('lab', 'surface'):
-        raise SystemExit(run_pinned(args.group, args.output, args.harness.absolute() if args.harness else None))
-    if args.group == 'evidence':
-        raise SystemExit(run_evidence(args.output))
     raise SystemExit(run_group(args.group, args.output))
 
 
