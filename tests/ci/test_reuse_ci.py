@@ -22,7 +22,7 @@ class Reuse(unittest.TestCase):
                     'html_url': 'https://github.com/owner/repo/actions/runs/123'}
         names = ['contracts', 'contracts (surface)', 'contracts (secrets, viewer)', 'CI', 'sanitizers (clang ASan/UBSan, core)',
                  'sanitizers (clang ASan/UBSan, resident)',
-                 *(f'sanitizers (clang ASan/UBSan, scroll-{n})' for n in range(1, 6)),
+                 'sanitizers (clang ASan/UBSan, scroll-1)',
                  *(f'linux ({release}, {part})' for release in ('24.04', '26.04')
                    for part in ('build', '1', '2', '3', '4'))]
         self.jobs = {'total_count': len(names), 'jobs': [
@@ -126,7 +126,7 @@ class Packages(unittest.TestCase):
     def test_tests_and_every_package_job_must_have_succeeded(self):
         self.assertIn('linux (24.04, build)', reuse_ci.SOURCE_JOBS)
         self.assertIn('sanitizers (clang ASan/UBSan, resident)', reuse_ci.SOURCE_JOBS)
-        self.assertEqual(len(reuse_ci.SANITIZER_JOBS), 7)
+        self.assertEqual(len(reuse_ci.SANITIZER_JOBS), 3)
         self.assertIn('packages / sbom', reuse_ci.PACKAGE_JOBS)
         original = copy.deepcopy(self.jobs)
         for index, job in enumerate(original['jobs']):

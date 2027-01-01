@@ -2,8 +2,8 @@
 """Select CI jobs from a pull request's changed paths.
 
 The contracts job always runs. `build` selects the Linux test matrix; `packages` selects the native/AppImage package builds;
-`sanitizers` selects the clang ASan/UBSan contract jobs, and `scroll` keeps the five of them that
-only test the scroll tracker; `pipewire` selects
+`sanitizers` selects the clang ASan/UBSan contract jobs, and `scroll` keeps the job that
+only tests the scroll tracker; `pipewire` selects
 the AppImage pipewiresrc check against a PipeWire 1.6 daemon; `catalog` renders the UI catalog and
 checks the map against it, as each nightly does.
 Any path not explicitly known to be build-neutral selects `build`, so a new
@@ -80,14 +80,14 @@ SANITIZER_PREFIXES = ('src/core/', 'src/app/', 'src/ipc/', 'tests/unit/', 'tests
 SANITIZER_FILES = frozenset({'CMakeLists.txt', 'CMakePresets.json', '.github/workflows/ci.yml'})
 
 # What test_scroll_tracker is built from: its sources, everything they include, its recorded data and
-# the string library it links. Its five sanitizer jobs, scroll-1 to scroll-5, run nothing else.
+# the string library it links. Its sanitizer job, scroll-1, runs nothing else.
 # test_changes.py works this out again from CMake and the sources, and fails when a file is missing.
 SCROLL_PREFIXES = ('src/core/Scroll',)
 SCROLL_FILES = frozenset({
     'src/core/MovingScreen.cpp', 'src/core/MovingScreen.h', 'src/core/SideStep.cpp', 'src/core/SideStep.h',
     'src/core/UnevenLines.cpp', 'src/core/UnevenLines.h', 'src/record/ScrollPointerHistory.h',
     'src/record/ScrollSession.cpp', 'src/record/ScrollSession.h', 'tests/unit/test_scroll_tracker.cpp',
-    'tests/fixtures/RepeatPageRows.h', 'tests/fixtures/scroll-chat-first-step.qz', 'tests/fixtures/scroll-video-step.qz',
+    'tests/fixtures/scroll-chat-first-step.qz', 'tests/fixtures/scroll-video-step.qz',
     # The string library and the log it writes to.
     'src/core/ByteSize.cpp', 'src/core/ByteSize.h', 'src/core/CrashRecord.cpp', 'src/core/CrashRecord.h',
     'src/core/Error.h', 'src/core/ImageTypes.cpp', 'src/core/ImageTypes.h', 'src/core/Log.cpp', 'src/core/Log.h',
@@ -227,7 +227,7 @@ def select_pr(paths, target):
     if any(p in PR_TEST_FILES | PR_TEST_CMAKE for p in paths):
         result.update(build=True, sanitizers=True)
     result['catalog'] = any(p in CATALOG_FILES for p in paths)
-    # Every push runs all seven sanitizer jobs, whatever changed.
+    # Every push runs all three sanitizer jobs, whatever changed.
     result['scroll'] = any(map(_scroll, paths))
     result['defer'] = deferred(paths) if result['packages'] else []
     return result

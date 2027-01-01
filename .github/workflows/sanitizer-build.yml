@@ -1,5 +1,5 @@
 name: Full sanitizer build
-# The seven sanitizer test jobs in ci.yml are required for CI and publication.
+# The three sanitizer test jobs in ci.yml are required for CI and publication.
 # A compile failure in another target must be visible without holding up reuse.
 on:
   push:

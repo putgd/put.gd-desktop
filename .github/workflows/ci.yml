@@ -575,16 +575,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PRs, nightly pushes and rehearsals need the same seven test jobs. On pushes,
+        # PRs, nightly pushes and rehearsals need the same three test jobs. On pushes,
         # sanitizer-build.yml also compiles all targets and saves the compiler cache.
         # Manual and release builds keep their full compile in core. A pull request that changes
-        # nothing the scroll tracker's test is built from leaves the scroll jobs to the push.
+        # nothing the scroll tracker's test is built from leaves the scroll job to the push.
         part: >-
           ${{ fromJSON(inputs.full_sanitizers && '["all-build","all-1","all-2","all-3","all-4","all-5"]' ||
               (inputs.planned_nightly || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/nightly')) &&
               (github.event_name == 'pull_request' && needs.changes.outputs.scroll == 'false' && '["core","resident"]' ||
-              '["core","resident","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') ||
-              '["core","scroll-1","scroll-2","scroll-3","scroll-4","scroll-5"]') }}
+              '["core","resident","scroll-1"]') ||
+              '["core","scroll-1"]') }}
     permissions:
       contents: read
       packages: read  # the CI image

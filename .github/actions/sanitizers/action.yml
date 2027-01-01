@@ -8,7 +8,7 @@ inputs:
     description: "`contracts`: the clang-asan test preset's core contracts. `all`: every test (clang-asan-all)."
     required: true
   part:
-    description: "core, resident on PRs, nightly pushes and rehearsals, and scroll-N split the contracts. all-build checks every build target and all-N runs a shard of the full preset."
+    description: "core, resident on PRs, nightly pushes and rehearsals, and scroll-1 split the contracts. all-build checks every build target and all-N runs a shard of the full preset."
     required: true
   job:
     description: The job name the flake ledger and the tracker comments show
@@ -50,7 +50,7 @@ runs:
               echo "PUTGD_SPLIT_CONTRACTS=false" >> "$GITHUB_ENV"
             fi
             ;;
-          contracts/scroll-[1-5]|all/all-build|all/all-[1-5]) ;;
+          contracts/scroll-1|all/all-build|all/all-[1-5]) ;;
           *) echo "::error::Unknown sanitizer selection '$SCOPE/$PART'"; exit 1 ;;
         esac
     - name: Trust container checkout for build identity
@@ -148,13 +148,13 @@ runs:
         # tests' dependencies, including putgd, putgd-cli and putgd-ui.
         if [[ "${PUTGD_SPLIT_CONTRACTS:-false}" == true ]]; then
           case "$PART" in
-            core) filter=(-LE '^asan-(resident|scroll-[1-5])$') ;;
+            core) filter=(-LE '^asan-(resident|scroll-1)$') ;;
             resident) filter=(-L '^asan-resident$') ;;
           esac
           python3 tools/ci/ctest_shard.py --build build/clang-asan --shard 1/1 --only-test-programs \
             --seconds tools/ci/test-seconds.json --output build/clang-asan/shard \
             -- --preset "$PUTGD_SANITIZER_PRESET" "${filter[@]}"
-          # A planned rehearsal needs the seven test results for --rehearse-run.
+          # A planned rehearsal needs the three test results for --rehearse-run.
           # It has no separate push build, so still compile every target in core.
           if [[ "$PART" != core || "${PUTGD_PLANNED_NIGHTLY:-false}" != true ]]; then
             mapfile -t programs < build/clang-asan/shard/targets.txt
@@ -162,7 +162,7 @@ runs:
           fi
         fi
         case "$PART" in
-          scroll-*) targets=(--target test_scroll_tracker) ;;
+          scroll-1) targets=(--target test_scroll_tracker) ;;
           all-[1-5])
             python3 tools/ci/ctest_shard.py --build build/clang-asan --shard "${PART#all-}/5" \
               --seconds tools/ci/asan-seconds.json --output build/clang-asan/shard -- --preset "$PUTGD_SANITIZER_PRESET"
@@ -209,12 +209,12 @@ runs:
         tests=()
         case "$PART" in
           core|resident)
-            selection=(-LE '^asan-scroll-[1-5]$')
+            selection=(-LE '^asan-scroll-1$')
             if [[ "$PUTGD_SPLIT_CONTRACTS" == true ]]; then
               tests=(--tests build/clang-asan/shard/tests.txt)
             fi
             ;;
-          scroll-*) selection=(-L "^asan-$PART$") ;;
+          scroll-1) selection=(-L "^asan-$PART$") ;;
           all-*)
             tests=(--tests build/clang-asan/shard/tests.txt)
             selection=(--resource-spec-file "$PWD/tools/ci/ctest-resources.json")
