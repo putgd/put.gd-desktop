@@ -345,8 +345,8 @@ private slots:
   error={};updates->install({{"confirm",false}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("update_confirm_required"));
   error={};updates->install({{"confirm",true},{"method","torrent"}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("invalid_request"));
   error={};updates->install({{"confirm",true},{"image","/tmp/other"}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("invalid_request"));
-  updates->setBusy([]{return QString("A recording is running. Install the update after it finishes");});
-  error={};updates->install({{"confirm",true}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("update_install_busy"));
+  updates->setBusy([](UpdateService::BusyAction action){return action==UpdateService::BusyAction::Restart?QString("Restart busy"):QString("Install busy");});
+  error={};updates->install({{"confirm",true}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("update_install_busy"));QCOMPARE(error.message,QString("Install busy"));
   QVERIFY(calls().isEmpty());
   updates->setBusy({});
   answerLines({{{"event","progress"},{"phase","download"},{"method","release"},{"bytes",40},{"total",100}},
@@ -367,6 +367,9 @@ private slots:
   error={};updates->install({{"confirm",true}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("update_restart_required"));
   qint64 pid=0;QString started;bool quit=false;
   updates->setRestarter([&](qint64 p,const QString& i){pid=p;started=i;return true;});updates->setQuit([&]{quit=true;});
+  updates->setBusy([](UpdateService::BusyAction action){return action==UpdateService::BusyAction::Restart?QString("Restart busy"):QString("Install busy");});
+  error={};updates->restart({{"confirm",true}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("update_install_busy"));QCOMPARE(error.message,QString("Restart busy"));QVERIFY(!quit);
+  updates->setBusy({});
   error={};updates->restart({},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("update_confirm_required"));QVERIFY(!quit);
   QJsonObject restarting;updates->restart({{"confirm",true}},[&](Error e,QJsonObject r){QVERIFY(!e);restarting=r;});
   QCOMPARE(restarting["version"].toString(),QString("0.1.1"));QCOMPARE(pid,QCoreApplication::applicationPid());QCOMPARE(started,image);

@@ -1402,12 +1402,9 @@ int main(int argc,char* argv[]) {
  if(coreNative)QObject::connect(coreNative,&putgd::X11CoreSourceAdapter::displayLost,&app,displayLost);
  if(native)QObject::connect(native,&putgd::X11SourceAdapter::displayLost,&app,displayLost);
 #endif
- // An AppImage update install or restart waits for recordings and uploads (#293 phase 3).
- updates.setBusy([&]()->QString{
-  if(operations.scroll().active())return putgd::strings::resident::main::a_scrolling_capture_is_running();
-  if(operations.recording().active())return putgd::strings::resident::main::a_recording_is_running_install();
-  if(!operations.activeObservations().isEmpty()||operations.storageActive())return putgd::strings::resident::main::an_upload_is_running_install();
-  return {};
+ // An AppImage update install or restart waits for active work (#293 phase 3, #4646).
+ updates.setBusy([&](putgd::UpdateService::BusyAction action)->QString{
+  return operations.updateBusyReason(action==putgd::UpdateService::BusyAction::Restart);
  });
  updates.setQuit(quitApplication);
  QObject::connect(&ui,&putgd::UiProcessController::failure,&tray,[&tray](const putgd::Error& error){tray.notifyFailure(error);});

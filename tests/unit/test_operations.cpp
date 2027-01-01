@@ -2596,6 +2596,63 @@ private slots:
   QCOMPARE(explicitPin["width"].toInt(), 180);
   QCOMPARE(explicitPin["height"].toInt(), 90);
  }
+
+ // #4646: AppImage update install/restart names the real blocker (editor,
+ // recording in review, scrolling capture, upload, etc.) instead of blaming an upload.
+ void updateBusyReasonNamesEachRealBlocker() {
+  QVERIFY(OperationService::formatUpdateBusyReason({}, false).isEmpty());
+  QVERIFY(OperationService::formatUpdateBusyReason({}, true).isEmpty());
+
+  const auto check = [](OperationService::UpdateBusyState state, const QString& mustContain, const QString& mustNotContain) {
+   const QString inst = OperationService::formatUpdateBusyReason(state, false);
+   const QString rest = OperationService::formatUpdateBusyReason(state, true);
+   QVERIFY2(inst.contains(mustContain), qPrintable(inst));
+   QVERIFY2(rest.contains(mustContain), qPrintable(rest));
+   QVERIFY2(inst.contains("installing the update"), qPrintable(inst));
+   QVERIFY2(rest.contains("restarting put.gd"), qPrintable(rest));
+   QVERIFY(inst != rest);
+   if (!mustNotContain.isEmpty()) {
+    QVERIFY2(!inst.contains(mustNotContain), qPrintable(inst));
+    QVERIFY2(!rest.contains(mustNotContain), qPrintable(rest));
+   }
+  };
+
+  { OperationService::UpdateBusyState s; s.editor = true; s.uploading = true; check(s, "image editor is open", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.scrolling = true; check(s, "scrolling capture is running", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.recording = true; s.recordingReview = true; check(s, "recording is open for review", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.recording = true; s.recordingExport = true; check(s, "recording is being exported", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.recording = true; check(s, "recording is running", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.sensitiveCheck = true; check(s, "sensitive text check is open", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.textRecognition = true; check(s, "Text recognition is running", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.captureOrSelection = true; check(s, "capture is in progress", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.uploading = true; check(s, "An upload is running", {}); }
+  { OperationService::UpdateBusyState s; s.savingCapture = true; check(s, "capture is still being saved", "An upload is running"); }
+
+  // Live OperationService: idle -> empty; live upload in flight -> upload reason (install & restart).
+  QTemporaryDir d;
+  ProviderRegistry registry;
+  auto provider = std::make_shared<OpaqueProvider>();
+  provider->deferUploads = true;
+  provider->dispatcher = this;
+  registry.add("opaque", provider);
+  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+  QVERIFY(settings.save(configuration(d.path()), {}));
+  Source source;
+  source.payload = textPayload();
+  OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  QVERIFY(ops.updateBusyReason(false).isEmpty());
+  QVERIFY(ops.updateBusyReason(true).isEmpty());
+  ops.invoke("clipboard", [&](Error e, QJsonObject) { QVERIFY(!e); });
+  PUTGD_TRY_COMPARE(provider->completions.size(), 1);
+  QVERIFY(ops.updateBusyReason(false).contains("An upload is running"));
+  QVERIFY(ops.updateBusyReason(false).contains("installing the update"));
+  QVERIFY(ops.updateBusyReason(true).contains("An upload is running"));
+  QVERIFY(ops.updateBusyReason(true).contains("restarting put.gd"));
+  provider->completions.takeFirst()();
+  PUTGD_TRY_VERIFY(ops.updateBusyReason(false).isEmpty());
+  ops.shutdown();
+ }
 };
 QTEST_GUILESS_MAIN(OperationsTest)
 #include "test_operations.moc"

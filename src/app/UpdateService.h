@@ -69,9 +69,10 @@ public:
  // update.restart {confirm: true}: once an installed update waits for a
  // restart, starts the image again from the host and quits this resident.
  void restart(const QJsonObject& params,JsonReply);
- // Why nothing may be installed or restarted now (a recording or an upload is
- // running), or empty.
- void setBusy(std::function<QString()> busy) {busy_=std::move(busy);}
+ // Why nothing may be installed or restarted now (an open editor, recording,
+ // upload, etc.), or empty.
+ enum class BusyAction { Install, Restart };
+ void setBusy(std::function<QString(BusyAction)> busy) {busy_=std::move(busy);}
  void setQuit(std::function<void()> quit) {quit_=std::move(quit);}
  // status()["versionCount"]: the anonymous version count's state, for Settings and update.status.
  void setVersionCountStatus(std::function<QJsonObject()> status) {versionCountStatus_=std::move(status);}
@@ -136,7 +137,7 @@ private:
  QPointer<QProcess> installer_;
  QTimer installDeadline_;
  QJsonObject install_,installState_;
- std::function<QString()> busy_;
+ std::function<QString(BusyAction)> busy_;
  std::function<void()> quit_;
  std::function<bool(qint64,const QString&)> restarter_;
  std::function<QJsonObject()> versionCountStatus_;

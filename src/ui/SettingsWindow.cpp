@@ -1651,7 +1651,8 @@ void SettingsWindow::buildGeneralPage(){
   restartUpdate_->setEnabled(false);
   settings_.request("update.restart",{{"confirm",true}},this,[g=QPointer<SettingsWindow>(this)](Error error,QJsonObject){
    if(!g)return;g->restartUpdate_->setEnabled(true);
-   if(error)Ui::feedback(g->installStatus_,error.message,true);else Ui::feedback(g->installStatus_,putgd::strings::settings::settings_window::restarting());
+   if(error){g->updatesForm_->setRowVisible(g->installRow_,true);Ui::feedback(g->installStatus_,error.message,true);}
+   else Ui::feedback(g->installStatus_,putgd::strings::settings::settings_window::restarting());
   });
  });
  auto* commandRow=new QWidget;auto* commandLayout=new QHBoxLayout(commandRow);commandLayout->setContentsMargins(0,0,0,0);commandLayout->setSpacing(space(Space::s));

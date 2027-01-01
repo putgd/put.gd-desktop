@@ -910,17 +910,85 @@ context = "User feedback and command results for starting put.gd at login."
 text = "Login startup script is not managed by put.gd"
 context = "User feedback and command results for starting put.gd at login."
 
-[resident.main.a_recording_is_running_install]
-text = "A recording is running. Install the update after it finishes"
-context = "User feedback and command results for app startup and destination tests."
+[resident.operation_service.update_busy_scroll_install]
+text = "A scrolling capture is running. Finish or cancel it before installing the update."
+context = "Refusal for update.install when a scrolling capture is active. Shown in Settings, putgd-cli and MCP."
 
-[resident.main.a_scrolling_capture_is_running]
-text = "A scrolling capture is running. Install the update after it finishes"
-context = "User feedback and command results for app startup and destination tests."
+[resident.operation_service.update_busy_scroll_restart]
+text = "A scrolling capture is running. Finish or cancel it before restarting put.gd."
+context = "Refusal for update.restart when a scrolling capture is active. Shown in Settings, putgd-cli and MCP."
 
-[resident.main.an_upload_is_running_install]
-text = "An upload is running. Install the update after it finishes"
-context = "User feedback and command results for app startup and destination tests."
+[resident.operation_service.update_busy_recording_review_install]
+text = "A recording is open for review. Save, upload or discard it before installing the update."
+context = "Refusal for update.install when a finished recording is open in the review window. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_recording_review_restart]
+text = "A recording is open for review. Save, upload or discard it before restarting put.gd."
+context = "Refusal for update.restart when a finished recording is open in the review window. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_recording_export_install]
+text = "A recording is being exported. Wait for it to finish before installing the update."
+context = "Refusal for update.install while a recording is being exported. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_recording_export_restart]
+text = "A recording is being exported. Wait for it to finish before restarting put.gd."
+context = "Refusal for update.restart while a recording is being exported. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_recording_install]
+text = "A recording is running. Stop it before installing the update."
+context = "Refusal for update.install while a screen recording is active or paused. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_recording_restart]
+text = "A recording is running. Stop it before restarting put.gd."
+context = "Refusal for update.restart while a screen recording is active or paused. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_editor_install]
+text = "An image editor is open. Save, upload or close it before installing the update."
+context = "Refusal for update.install when an image editor window is open. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_editor_restart]
+text = "An image editor is open. Save, upload or close it before restarting put.gd."
+context = "Refusal for update.restart when an image editor window is open. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_sensitive_check_install]
+text = "A sensitive text check is open. Finish or cancel it before installing the update."
+context = "Refusal for update.install while a sensitive text check or prompt is active. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_sensitive_check_restart]
+text = "A sensitive text check is open. Finish or cancel it before restarting put.gd."
+context = "Refusal for update.restart while a sensitive text check or prompt is active. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_text_install]
+text = "Text recognition is running. Wait for it to finish before installing the update."
+context = "Refusal for update.install while Copy text / OCR is running. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_text_restart]
+text = "Text recognition is running. Wait for it to finish before restarting put.gd."
+context = "Refusal for update.restart while Copy text / OCR is running. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_capture_install]
+text = "A capture is in progress. Finish or cancel it before installing the update."
+context = "Refusal for update.install while a region selection or capture is active. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_capture_restart]
+text = "A capture is in progress. Finish or cancel it before restarting put.gd."
+context = "Refusal for update.restart while a region selection or capture is active. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_upload_install]
+text = "An upload is running. Wait for it to finish before installing the update."
+context = "Refusal for update.install while an upload or remote storage operation is running. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_upload_restart]
+text = "An upload is running. Wait for it to finish before restarting put.gd."
+context = "Refusal for update.restart while an upload or remote storage operation is running. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_save_install]
+text = "A capture is still being saved. Wait for it to finish before installing the update."
+context = "Refusal for update.install while a local-only capture is still being saved. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_save_restart]
+text = "A capture is still being saved. Wait for it to finish before restarting put.gd."
+context = "Refusal for update.restart while a local-only capture is still being saved. Shown in Settings, putgd-cli and MCP."
 
 [resident.main.couldnt_create_the_destination_test]
 text = "Couldn't create the destination test folder."

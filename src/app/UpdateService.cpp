@@ -199,7 +199,7 @@ void UpdateService::install(const QJsonObject& params,JsonReply reply) {
  if(offer["older"].toBool()&&params["allowOlder"]!=true){
   reply({"update_switch_older",putgd::strings::resident::update_service::switch_older(channel(),offer["version"].toString(),build_.version),{{"switch",offer}}},{});return;
  }
- if(busy_)if(const auto reason=busy_();!reason.isEmpty()){reply({"update_install_busy",reason,{}},{});return;}
+ if(busy_)if(const auto reason=busy_(BusyAction::Install);!reason.isEmpty()){reply({"update_install_busy",reason,{}},{});return;}
  // An older version may refuse these settings and then save its defaults over them (#2803).
  if(offer["older"].toBool())if(const auto error=settings_.copyForOlderVersion()){reply(error,{});return;}
  auto* process=new OneShotProcess(this,maximumOutput,[this](const QByteArray& line){installLine(line);});installer_=process;
@@ -264,7 +264,7 @@ void UpdateService::restart(const QJsonObject& params,JsonReply reply) {
  if(params.size()!=1||params["confirm"]!=true){reply({"update_confirm_required",putgd::strings::resident::update_service::restarting_needs_confirm(),{}},{});return;}
  if(!restartRequired()){reply({"update_restart_unavailable",putgd::strings::resident::update_service::no_installed_update_is_waiting(),{}},{});return;}
  if(installer_){reply({"update_install_busy",putgd::strings::resident::update_service::an_update_is_being_installed(),{}},{});return;}
- if(busy_)if(const auto reason=busy_();!reason.isEmpty()){reply({"update_install_busy",reason,{}},{});return;}
+ if(busy_)if(const auto reason=busy_(BusyAction::Restart);!reason.isEmpty()){reply({"update_install_busy",reason,{}},{});return;}
  if(!quit_||!restarter_||!restarter_(QCoreApplication::applicationPid(),image_)){reply({"update_restart_failed",putgd::strings::resident::update_service::couldnt_restart_put_gd_start(),{}},{});return;}
  const auto version=installState_["installed"].toObject()["version"].toString();
  logging::info(logApp(),"Restarting into the installed update",{{"version",version}});
