@@ -7238,7 +7238,7 @@ void testListRowWithinStep() {
   check("and the page is still in the end", !last.passing && !last.hintsKept);
 }
 
-// #4592: a slow desktop shows the list two rows further on for longer than the
+// #4592: a slow desktop shows the list a row further on for longer than the
 // page takes to count as still. The step isn't over then, also where the screen
 // sends only changes.
 void testListStepInParts() {
@@ -7254,9 +7254,10 @@ void testListStepInParts() {
         int from = 0, target = 0, sent = -1;
         std::atomic<bool> stop{false};
         int offset() const {
+          // A row at once, another one, and the rest late. Were the next step sent
+          // before that, its rows would be counted on from there.
           const int64_t since = time - sentAt;
-          const int part = since < 40 ? 0 : since < 100 ? 60 : since < 330 ? 142 : 100000;
-          return std::min(target, from + part);
+          return std::min(target, from + (since < 40 ? 0 : since < 100 ? 41 : since < 330 ? 82 : 100000));
         }
         int64_t nowMs() override { return time; }
         void sleepMs(int ms) override { time += ms; }
