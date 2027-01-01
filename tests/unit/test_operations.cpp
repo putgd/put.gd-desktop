@@ -2654,6 +2654,81 @@ private slots:
   PUTGD_TRY_VERIFY(ops.updateBusyReason(false).isEmpty());
   ops.shutdown();
  }
+
+ void defaultShareConcurrencyRemainsStrictlySerial() {
+  struct SerialShareProvider final : public StorageProvider {
+   OpaqueProvider inner;
+   std::atomic_int activeShares{0};
+   std::atomic_int maxActiveShares{0};
+   std::atomic_int totalShares{0};
+   ProviderCapabilities capabilities(const Destination& d) const override {
+    auto c = inner.capabilities(d);
+    c.sharing = true;
+    return c;
+   }
+   int maximumConcurrentRequests(const Destination&) const override { return 4; }
+   QString serializationKey(const Destination& d, const QJsonObject& o, const QString& n) const override { return inner.serializationKey(d, o, n); }
+   Error validateSettings(const QJsonObject& s) const override { return inner.validateSettings(s); }
+   void checkName(const Destination& d, const QString& n, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> c = {}) override { inner.checkName(d, n, std::move(cb), std::move(c)); }
+   void upload(const UploadRequest& r, std::function<void(UploadResult)> cb) override {
+    inner.upload(r, [cb = std::move(cb)](UploadResult res) mutable {
+     res.receipt.directUrl.clear();
+     cb(std::move(res));
+    });
+   }
+   void stat(const StorageReceipt& r, std::function<void(StatResult)> cb) override { inner.stat(r, std::move(cb)); }
+   void reconcile(const UploadRequest& r, std::function<void(StatResult)> cb) override { inner.reconcile(r, std::move(cb)); }
+   void remove(const DeleteRequest& r, DurableCheckpoint d, std::function<void(DeleteResult)> cb) override { inner.remove(r, std::move(d), std::move(cb)); }
+   void share(const ShareRequest& req, DurableCheckpoint cp, std::function<void(ShareResult)> cb) override {
+    const int cur = ++activeShares;
+    int prev = maxActiveShares.load();
+    while (cur > prev && !maxActiveShares.compare_exchange_weak(prev, cur)) {}
+    ++totalShares;
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    --activeShares;
+    cp({{"shareId", req.id}}, [&](Error e) {
+     if (e) { cb({"failed", req.receipt, {}, e}); return; }
+     auto receipt = req.receipt;
+     receipt.directUrl = QStringLiteral("https://example.invalid/shared/") + receipt.publicationId;
+     cb({"shared", receipt, {{"shareId", req.id}}, {}});
+    });
+   }
+  };
+
+  QTemporaryDir d;
+  ProviderRegistry registry;
+  auto provider = std::make_shared<SerialShareProvider>();
+  provider->inner.concurrency = 4;
+  registry.add("opaque", provider);
+  SettingsService settings(d.filePath("config.json"), [&](auto id, auto doc) { return registry.validate(id, doc); });
+  auto doc = configuration(d.path(), false);
+  auto limits = doc["limits"].toObject();
+  limits["concurrentUploads"] = 4;
+  doc["limits"] = limits;
+  QVERIFY(settings.save(doc, {}));
+
+  Destination dest;
+  QCOMPARE(provider->maximumConcurrentShares(dest), 1);
+
+  Source source;
+  source.payload.kind = "files";
+  for (int i = 0; i < 4; ++i)
+   source.payload.files.append(fixture(d.path(), QString("ser-share-%1.txt").arg(i), QByteArray("s-") + QByteArray::number(i)));
+
+  OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  QString id;
+  ops.invoke("clipboard", [&](Error e, QJsonObject r) { QVERIFY(!e); id = r["operationId"].toString(); });
+  PUTGD_TRY_VERIFY(!id.isEmpty());
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+
+  HistoryStore journal(ops.databasePath());
+  const auto op = journal.operation(id);
+  QCOMPARE(op.stateName(), QString("completed"));
+  QCOMPARE(provider->totalShares.load(), 4);
+  QCOMPARE(provider->maxActiveShares.load(), 1);
+  ops.shutdown();
+ }
 };
 QTEST_GUILESS_MAIN(OperationsTest)
 #include "test_operations.moc"

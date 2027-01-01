@@ -14,6 +14,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHostAddress>
 #include <QJsonArray>
@@ -192,7 +193,8 @@ Error mapApiError(const Response& r, const QString& fallbackCode, const QString&
             return {QStringLiteral("gdrive_quota_exceeded"),
                     putgd::strings::storage::gdrive_worker_main::google_drive_storage_quota_is(),
                     details};
-        if (reason == QLatin1String("rateLimitExceeded") || reason == QLatin1String("userRateLimitExceeded"))
+        if (reason == QLatin1String("rateLimitExceeded") || reason == QLatin1String("userRateLimitExceeded") ||
+            reason == QLatin1String("sharingRateLimitExceeded"))
             return {QStringLiteral("gdrive_rate_limited"),
                     putgd::strings::storage::gdrive_worker_main::google_drive_rate_limit_reached(),
                     details};
@@ -1414,6 +1416,38 @@ bool hasAnyPublicPermission(const QJsonArray& perms) {
     return false;
 }
 
+bool isShareRateLimited(const Response& r) {
+    const QString reason = r.reason();
+    return r.status == 429 || (r.status == 403 && (reason == QLatin1String("rateLimitExceeded") ||
+           reason == QLatin1String("userRateLimitExceeded") || reason == QLatin1String("sharingRateLimitExceeded")));
+}
+
+Response requestShareWithRetry(DriveClient& dc, const QByteArray& verb, const QUrl& url,
+                               QList<QPair<QByteArray, QByteArray>> headers = {},
+                               const QByteArray* smallBody = nullptr, int timeoutOverrideMs = 0,
+                               bool* cancelledWhileWaiting = nullptr) {
+    constexpr int maxRetries = 2, maxWaitMs = 10000;
+    if (cancelledWhileWaiting) *cancelledWhileWaiting = false;
+    for (int attempt = 0;; ++attempt) {
+        Response r = dc.request(verb, url, headers, smallBody, timeoutOverrideMs);
+        if (attempt >= maxRetries || r.aborted || r.transport || !isShareRateLimited(r)) return r;
+        bool ok = false;
+        int waitMs = qMin(500 * (1 << attempt), maxWaitMs);
+        if (const qint64 secs = r.retryAfter.toLongLong(&ok); ok && secs >= 0)
+            waitMs = secs >= maxWaitMs / 1000 ? maxWaitMs : int(secs * 1000);
+        else if (const auto dt = QDateTime::fromString(r.retryAfter, Qt::RFC2822Date); dt.isValid())
+            waitMs = int(qBound(qint64(0), QDateTime::currentDateTimeUtc().msecsTo(dt.toUTC()), qint64(maxWaitMs)));
+        QElapsedTimer clock;
+        for (clock.start();; QThread::msleep(static_cast<unsigned long>(qBound(qint64(1), waitMs - clock.elapsed(), qint64(25))))) {
+            if (isCancelled()) {
+                if (cancelledWhileWaiting) *cancelledWhileWaiting = true;
+                Response stopped; stopped.aborted = true; return stopped;
+            }
+            if (clock.elapsed() >= waitMs) break;
+        }
+    }
+}
+
 QJsonObject handleShare(DriveClient& dc, const QJsonObject& request, Error& error, bool& uncertain) {
     auto receipt = StorageReceipt::fromJson(request["receipt"].toObject());
     const auto options = request["options"].toObject();
@@ -1431,7 +1465,7 @@ QJsonObject handleShare(DriveClient& dc, const QJsonObject& request, Error& erro
     fq.addQueryItem(QStringLiteral("fields"), fileMetaFields);
     fileUrl.setQuery(fq);
 
-    const Response live = dc.request("GET", fileUrl, {}, nullptr, qMax(15000, dc.connectTimeoutMs));
+    const Response live = requestShareWithRetry(dc, "GET", fileUrl, {}, nullptr, qMax(15000, dc.connectTimeoutMs));
     if (live.status == 404 || (live.ok() && live.json["trashed"].toBool())) {
         error = {QStringLiteral("gdrive_not_found"), putgd::strings::storage::gdrive_worker_main::the_uploaded_file_is_no(), {}};
         return attachUpdatedSession(dc, {{"status", QStringLiteral("failed")}, {"receipt", receipt.toJson()}, {"progress", progress}});
@@ -1484,7 +1518,13 @@ QJsonObject handleShare(DriveClient& dc, const QJsonObject& request, Error& erro
         permUrl.setQuery(pq);
         const QByteArray payload = QJsonDocument(QJsonObject{{"role", QStringLiteral("reader")}, {"type", QStringLiteral("anyone")}}).toJson(QJsonDocument::Compact);
 
-        const Response created = dc.request("POST", permUrl, {{"Content-Type", "application/json; charset=UTF-8"}}, &payload);
+        bool cancelledWhileWaiting = false;
+        const Response created = requestShareWithRetry(
+            dc, "POST", permUrl, {{"Content-Type", "application/json; charset=UTF-8"}}, &payload, 0, &cancelledWhileWaiting);
+        if (cancelledWhileWaiting) {
+            error = stoppedError();
+            return attachUpdatedSession(dc, {{"status", QStringLiteral("private")}, {"receipt", receipt.toJson()}, {"progress", progress}});
+        }
         if (created.transport || created.aborted) {
             uncertain = true;
             error = mapApiError(created, QStringLiteral("gdrive_share_failed"),
@@ -1520,7 +1560,7 @@ QJsonObject handleShare(DriveClient& dc, const QJsonObject& request, Error& erro
         }
 
         // Refresh webViewLink once after sharing so any resourceKey issued upon sharing is preserved.
-        const Response afterShare = dc.request("GET", fileUrl, {}, nullptr, qMax(15000, dc.connectTimeoutMs));
+        const Response afterShare = requestShareWithRetry(dc, "GET", fileUrl, {}, nullptr, qMax(15000, dc.connectTimeoutMs));
         receipt.directUrl = afterShare.ok() ? fileWebViewLink(afterShare.json) : link;
         return attachUpdatedSession(dc, {{"status", QStringLiteral("shared")}, {"receipt", receipt.toJson()}, {"progress", progress}});
     }

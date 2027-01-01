@@ -74,6 +74,7 @@ struct JsonReply {
     QJsonObject json;
     QString location;
     QString range;
+    QString retryAfter;
     QUrl finalUrl;
     bool transport = false;
     bool aborted = false;

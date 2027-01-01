@@ -8,6 +8,7 @@ import re
 import socketserver
 import sys
 import threading
+import time
 import urllib.parse
 import uuid
 
@@ -47,6 +48,15 @@ class State:
         self.refresh_release = threading.Event()
         self.last_rotated_refresh_token = ""
         self.files_list_count = 0
+        self.file_get_count = 0
+        self.perm_create_count = 0
+        self.perm_create_active = 0
+        self.perm_create_max_concurrent = 0
+        self.perm_create_failures = []
+        self.perm_create_fail_names = {}
+        self.perm_create_delay_by_name = {}
+        self.perm_create_hold = False
+        self.perm_create_release = threading.Event()
         self.refresh_count = 0
         self.upload_count = 0
         self.multipart_attempts = 0
@@ -200,6 +210,15 @@ def make_handler(state: State):
                             "refreshWaiting": state.refresh_waiting,
                             "lastRotatedRefreshToken": state.last_rotated_refresh_token,
                             "filesListCount": state.files_list_count,
+                            "fileGetCount": state.file_get_count,
+                            "permCreateCount": state.perm_create_count,
+                            "permCreateActive": state.perm_create_active,
+                            "permCreateMaxConcurrent": state.perm_create_max_concurrent,
+                            "sharedFileNames": sorted(
+                                f["name"]
+                                for f in state.files.values()
+                                if any(p["type"] == "anyone" and p["role"] == "reader" for p in f["permissions"].values())
+                            ),
                             "uploadCount": state.upload_count,
                             "multipartAttempts": state.multipart_attempts,
                             "fileIds": list(state.files.keys()),
@@ -291,6 +310,7 @@ def make_handler(state: State):
             if m_file:
                 fid = urllib.parse.unquote(m_file.group(1))
                 with state.lock:
+                    state.file_get_count += 1
                     if fid == "root":
                         # Real Drive v3 returns 404 for GET /drive/v3/files/root under drive.file scope!
                         self.send_json(404, {"error": {"code": 404, "message": "File not found: root"}})
@@ -313,6 +333,13 @@ def make_handler(state: State):
             if path == "/__admin/releaseRefresh":
                 with state.lock:
                     state.refresh_release.set()
+                self.send_json(200, {"ok": True})
+                return
+
+            if path == "/__admin/releasePermCreate":
+                with state.lock:
+                    state.perm_create_hold = False
+                    state.perm_create_release.set()
                 self.send_json(200, {"ok": True})
                 return
 
@@ -349,6 +376,25 @@ def make_handler(state: State):
                         state.fail_next_perm_delete_404_keep = bool(cfg["failNextPermDelete404Keep"])
                     if "forceListPageSize" in cfg:
                         state.force_list_page_size = int(cfg["forceListPageSize"])
+                    if "permCreateFailures" in cfg:
+                        state.perm_create_failures = list(cfg["permCreateFailures"])
+                    if "permCreateFailNames" in cfg:
+                        state.perm_create_fail_names = dict(cfg["permCreateFailNames"])
+                    if "permCreateDelayByName" in cfg:
+                        state.perm_create_delay_by_name = {
+                            str(k): float(v) for k, v in dict(cfg["permCreateDelayByName"]).items()
+                        }
+                    if "permCreateHold" in cfg:
+                        state.perm_create_hold = bool(cfg["permCreateHold"])
+                        if state.perm_create_hold:
+                            state.perm_create_release.clear()
+                        else:
+                            state.perm_create_release.set()
+                    if cfg.get("resetPermStats"):
+                        state.perm_create_count = 0
+                        state.perm_create_active = 0
+                        state.perm_create_max_concurrent = 0
+                        state.file_get_count = 0
                     if "addPermission" in cfg:
                         ap = cfg["addPermission"]
                         fid = ap["fileId"]
@@ -513,17 +559,49 @@ def make_handler(state: State):
                 fid = urllib.parse.unquote(m_perms.group(1))
                 body = json.loads(raw.decode("utf-8"))
                 with state.lock:
-                    f = state.files.get(fid)
-                    if not f or f["trashed"]:
-                        self.send_json(404, {"error": {"code": 404, "message": "Not found"}})
+                    state.perm_create_count += 1
+                    state.perm_create_active += 1
+                    if state.perm_create_active > state.perm_create_max_concurrent:
+                        state.perm_create_max_concurrent = state.perm_create_active
+                    f_ref = state.files.get(fid)
+                    fname = f_ref["name"] if f_ref else ""
+                    hold = state.perm_create_hold
+                    delay = state.perm_create_delay_by_name.get(fname, 0.0)
+                    queued_fail = state.perm_create_failures.pop(0) if state.perm_create_failures else None
+                    name_fail = state.perm_create_fail_names.get(fname)
+                try:
+                    if hold:
+                        state.perm_create_release.wait(timeout=15.0)
+                    if delay > 0.0:
+                        time.sleep(delay)
+                    fail_spec = queued_fail or name_fail
+                    if fail_spec:
+                        status = int(fail_spec.get("status", 429))
+                        reason = str(fail_spec.get("reason", "rateLimitExceeded"))
+                        extra = []
+                        if "retryAfter" in fail_spec and fail_spec["retryAfter"] is not None:
+                            extra.append(("Retry-After", str(fail_spec["retryAfter"])))
+                        self.send_json(
+                            status,
+                            {"error": {"code": status, "message": reason, "errors": [{"reason": reason}]}},
+                            extra_headers=extra,
+                        )
                         return
-                    pid = "perm-" + uuid.uuid4().hex[:10]
-                    perm = {"id": pid, "type": body.get("type", ""), "role": body.get("role", "")}
-                    f["permissions"][pid] = perm
-                    # Real Google Drive API v3 increments file.version on permission mutations.
-                    f["version"] += 1
-                self.send_json(200, perm)
-                return
+                    with state.lock:
+                        f = state.files.get(fid)
+                        if not f or f["trashed"]:
+                            self.send_json(404, {"error": {"code": 404, "message": "Not found"}})
+                            return
+                        pid = "perm-" + uuid.uuid4().hex[:10]
+                        perm = {"id": pid, "type": body.get("type", ""), "role": body.get("role", "")}
+                        f["permissions"][pid] = perm
+                        # Real Google Drive API v3 increments file.version on permission mutations.
+                        f["version"] += 1
+                    self.send_json(200, perm)
+                    return
+                finally:
+                    with state.lock:
+                        state.perm_create_active -= 1
 
             # Upload multipart or resumable initiate
             if path == "/upload/drive/v3/files":

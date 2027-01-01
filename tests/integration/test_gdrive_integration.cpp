@@ -13,12 +13,14 @@
 #include "secrets/CredentialStore.h"
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QProcess>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QCoreApplication>
@@ -410,11 +412,13 @@ private slots:
             shareCheckpoints.append(j);
             ack({});
         };
+        const int fileGetsBeforeShare = server.adminGet(QStringLiteral("/__admin/state"))["fileGetCount"].toInt();
         ShareResult created;
         provider.share({QStringLiteral("sh-1"), QStringLiteral("create"), upRes.receipt, {}, {}, {}}, shareCp,
                        [&](ShareResult r) { created = r; });
         QVERIFY2(!created.error, qPrintable(created.error.message));
         QCOMPARE(created.status, QStringLiteral("shared"));
+        QCOMPARE(server.adminGet(QStringLiteral("/__admin/state"))["fileGetCount"].toInt() - fileGetsBeforeShare, 2);
         QVERIFY(created.receipt.directUrl.contains(upRes.receipt.objectReference["fileId"].toString()));
         const QString permId = created.progress["permissionId"].toString();
         QVERIFY(!permId.isEmpty());
@@ -2154,6 +2158,233 @@ private slots:
         QVERIFY(!oneShot.error);
         QVERIFY(workers().isEmpty());
         QCOMPARE(provider.diagnostics()["retainedHelpers"].toInt(), 0);
+    }
+
+    void shareRateLimitRetryAndCancelMidBackoff() {
+        MockGDriveServer server;
+        QVERIFY(server.start());
+        CredentialStore store;
+        GDriveProvider provider(store);
+        const auto dest = makeDest(server.url(), rootFolderId, QStringLiteral("acct-perm-001"));
+        seedCredentials(store, server, dest);
+
+        QTemporaryDir tmp;
+        const Artifact art = writeTempArtifact(tmp, QStringLiteral("throttle.txt"), "throttle test");
+        UploadRequest upReq;
+        upReq.destination = dest;
+        upReq.artifact = art;
+        upReq.candidate = QStringLiteral("throttle.txt");
+        upReq.publicationId = QStringLiteral("pub-throttle");
+        upReq.condition = QStringLiteral("absent");
+        UploadResult upRes;
+        provider.upload(upReq, [&](UploadResult r) { upRes = r; });
+        QCOMPARE(upRes.status, QStringLiteral("uploaded"));
+
+        const DurableCheckpoint noopCp = [](const QJsonObject&, std::function<void(Error)> ack) { ack({}); };
+
+        // 1) 403 sharingRateLimitExceeded classifies as gdrive_rate_limited (not gdrive_permission_denied) after retries exhaust.
+        QVERIFY(server.adminPost(QStringLiteral("/__admin/config"), {
+            {"resetPermStats", true},
+            {"permCreateFailures", QJsonArray{
+                QJsonObject{{"status", 403}, {"reason", QStringLiteral("sharingRateLimitExceeded")}, {"retryAfter", QStringLiteral("0")}},
+                QJsonObject{{"status", 403}, {"reason", QStringLiteral("sharingRateLimitExceeded")}, {"retryAfter", QStringLiteral("0")}},
+                QJsonObject{{"status", 403}, {"reason", QStringLiteral("sharingRateLimitExceeded")}, {"retryAfter", QStringLiteral("0")}}}}}));
+        ShareResult exhausted;
+        provider.share({QStringLiteral("sh-rl-1"), QStringLiteral("create"), upRes.receipt, {}, {},
+                        std::make_shared<std::atomic_bool>(false)}, noopCp, [&](ShareResult r) { exhausted = r; });
+        QCOMPARE(exhausted.status, QStringLiteral("private"));
+        QCOMPARE(exhausted.error.code, QStringLiteral("gdrive_rate_limited"));
+        QCOMPARE(exhausted.error.details["reason"].toString(), QStringLiteral("sharingRateLimitExceeded"));
+        QCOMPARE(server.adminGet(QStringLiteral("/__admin/state"))["permCreateCount"].toInt(), 3);
+
+        // 2) Cancel mid Retry-After backoff aborts promptly without sending another POST or sharing the file.
+        QVERIFY(server.adminPost(QStringLiteral("/__admin/config"), {
+            {"resetPermStats", true},
+            {"permCreateFailures", QJsonArray{
+                QJsonObject{{"status", 429}, {"reason", QStringLiteral("rateLimitExceeded")}, {"retryAfter", QStringLiteral("8")}}}}}));
+        auto cancelled = std::make_shared<std::atomic_bool>(false);
+        ShareResult midCancel;
+        std::atomic_bool done{false};
+        QElapsedTimer elapsed;
+        elapsed.start();
+        std::thread worker([&] {
+            provider.share({QStringLiteral("sh-rl-2"), QStringLiteral("create"), upRes.receipt, {}, {}, cancelled},
+                           noopCp, [&](ShareResult r) { midCancel = r; });
+            done.store(true);
+        });
+        PUTGD_TRY_COMPARE(server.adminGet(QStringLiteral("/__admin/state"))["permCreateCount"].toInt(), 1);
+        cancelled->store(true);
+        PUTGD_TRY_VERIFY(done.load());
+        worker.join();
+        QVERIFY2(elapsed.elapsed() < 3000, qPrintable(QStringLiteral("Cancel waited %1 ms").arg(elapsed.elapsed())));
+        QCOMPARE(midCancel.status, QStringLiteral("private"));
+        QCOMPARE(midCancel.error.code, QStringLiteral("cancelled"));
+        QCOMPARE(server.adminGet(QStringLiteral("/__admin/state"))["permCreateCount"].toInt(), 1);
+        QVERIFY(server.adminGet(QStringLiteral("/__admin/state"))["sharedFileNames"].toArray().isEmpty());
+
+        // 3) Transient 429 + 403 sharingRateLimitExceeded with Retry-After recovers on retry.
+        QVERIFY(server.adminPost(QStringLiteral("/__admin/config"), {
+            {"resetPermStats", true},
+            {"permCreateFailures", QJsonArray{
+                QJsonObject{{"status", 429}, {"reason", QStringLiteral("rateLimitExceeded")}, {"retryAfter", QStringLiteral("0")}},
+                QJsonObject{{"status", 403}, {"reason", QStringLiteral("sharingRateLimitExceeded")}, {"retryAfter", QStringLiteral("0")}}}}}));
+        ShareResult recovered;
+        provider.share({QStringLiteral("sh-rl-3"), QStringLiteral("create"), upRes.receipt, {}, {},
+                        std::make_shared<std::atomic_bool>(false)}, noopCp, [&](ShareResult r) { recovered = r; });
+        QVERIFY2(!recovered.error, qPrintable(recovered.error.code + ": " + recovered.error.message));
+        QCOMPARE(recovered.status, QStringLiteral("shared"));
+        QVERIFY(recovered.receipt.directUrl.contains(upRes.receipt.objectReference["fileId"].toString()));
+        QCOMPARE(server.adminGet(QStringLiteral("/__admin/state"))["permCreateCount"].toInt(), 3);
+        QCOMPARE(server.adminGet(QStringLiteral("/__admin/state"))["fileGetCount"].toInt(), 2);
+    }
+
+    void parallelBatchSharePreservesOrderIsolationAndCancel() {
+        MockGDriveServer server;
+        QVERIFY(server.start());
+        QTemporaryDir tmp;
+        CredentialStore store;
+        auto gdrive = std::make_shared<GDriveProvider>(store);
+        const auto dest = makeDest(server.url(), rootFolderId, QStringLiteral("acct-perm-001"));
+        QCOMPARE(gdrive->maximumConcurrentShares(dest), 3);
+        QCOMPARE(test::OpaqueProvider().maximumConcurrentShares(dest), 1);
+
+        ProviderRegistry providers;
+        providers.add(providerId, gdrive);
+        SettingsService settings(tmp.filePath(QStringLiteral("par-config.json")),
+                                 [&](const QString& p, const QJsonObject& sObj) { return providers.validate(p, sObj); });
+
+        auto gdSettings = defaults();
+        gdSettings["apiUrl"] = server.url();
+        gdSettings["accountId"] = QStringLiteral("acct-perm-001");
+        gdSettings["accountName"] = QStringLiteral("Alex Synthetic");
+        gdSettings["folderId"] = rootFolderId;
+        gdSettings["folderName"] = QStringLiteral("My Drive (root)");
+        gdSettings["shareByDefault"] = true;
+
+        auto doc = Settings::defaults();
+        doc["profiles"] = QJsonArray{QJsonObject{
+            {"id", QStringLiteral("gdrive-1")}, {"label", QStringLiteral("Drive Parallel")},
+            {"provider", providerId}, {"settings", gdSettings},
+            {"credentials", QJsonObject{{"mode", QStringLiteral("session")}, {"reference", QJsonValue::Null}}}}};
+        auto actions = doc["actions"].toObject();
+        for (const auto& action : Settings::actionNames()) {
+            auto a = actions[action].toObject();
+            a["destination"] = QStringLiteral("upload");
+            a["profileId"] = QStringLiteral("gdrive-1");
+            actions[action] = a;
+        }
+        doc["actions"] = actions;
+        auto limits = doc["limits"].toObject();
+        limits["concurrentUploads"] = 4;
+        doc["limits"] = limits;
+        auto prefs = doc["preferences"].toObject();
+        prefs["uploadClipboardBehavior"] = QStringLiteral("list");
+        doc["preferences"] = prefs;
+        auto archive = doc["archive"].toObject();
+        archive["root"] = tmp.filePath(QStringLiteral("archive"));
+        archive["keepUploads"] = false;
+        doc["archive"] = archive;
+        QVERIFY(!settings.save(doc, QString()).error);
+        seedCredentials(store, server, dest);
+
+        // 1) Parallel sharing (>1 and <=3 concurrent), out-of-order completion preserving 0..N-1
+        //    History & "list" clipboard order, single-file failure isolation, and post-share link refresh.
+        QVERIFY(server.adminPost(QStringLiteral("/__admin/config"), {
+            {"resetPermStats", true},
+            {"permCreateDelayByName", QJsonObject{
+                {"f0.txt", 0.35}, {"f1.txt", 0.25}, {"f2.txt", 0.15}, {"f3.txt", 0.05}, {"f5.txt", 0.05}}},
+            {"permCreateFailNames", QJsonObject{
+                {"f4.txt", QJsonObject{{"status", 403}, {"reason", QStringLiteral("forbidden")}}}}}}));
+
+        test::Source source;
+        source.payload.kind = QStringLiteral("files");
+        for (int i = 0; i < 6; ++i)
+            source.payload.files.append(test::fixture(tmp.path(), QStringLiteral("f%1.txt").arg(i),
+                                                      QByteArray("payload-") + QByteArray::number(i)));
+
+        OperationService ops(tmp.filePath(QStringLiteral("par-data")), settings, providers, source);
+        PUTGD_TRY_VERIFY(ops.ready());
+        QString opId;
+        ops.invoke(QStringLiteral("clipboard"), [&](Error e, QJsonObject r) {
+            QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
+            opId = r["operationId"].toString();
+        });
+        PUTGD_TRY_VERIFY(!opId.isEmpty());
+        PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+
+        const auto st = server.adminGet(QStringLiteral("/__admin/state"));
+        const int maxConcurrent = st["permCreateMaxConcurrent"].toInt();
+        QVERIFY2(maxConcurrent >= 2 && maxConcurrent <= 3,
+                 qPrintable(QStringLiteral("Expected 2..3 concurrent shares, observed %1").arg(maxConcurrent)));
+        // 5 shared files do pre-share + post-share GET (10); 1 failed file does pre-share GET only (1).
+        QCOMPARE(st["fileGetCount"].toInt(), 11);
+
+        HistoryStore journal(ops.databasePath());
+        const auto op = journal.operation(opId);
+        QCOMPARE(op.stateName(), QStringLiteral("partial"));
+        QCOMPARE(op.items.size(), 6);
+        QStringList expectedLinks;
+        QSet<QString> uniqueLinks;
+        for (int i = 0; i < 6; ++i) {
+            QCOMPARE(op.items[i].candidate, QStringLiteral("f%1.txt").arg(i));
+            QCOMPARE(op.items[i].uploadStatus, QStringLiteral("uploaded"));
+            if (i == 4) {
+                QCOMPARE(op.items[i].shareStatus, QStringLiteral("private"));
+                QCOMPARE(op.items[i].error.code, QStringLiteral("gdrive_permission_denied"));
+                QVERIFY(op.items[i].receipt.directUrl.isEmpty());
+            } else {
+                QCOMPARE(op.items[i].shareStatus, QStringLiteral("shared"));
+                QVERIFY2(!op.items[i].error, qPrintable(op.items[i].error.code));
+                const QString link = op.items[i].link();
+                QVERIFY(link.contains(op.items[i].receipt.objectReference["fileId"].toString()));
+                expectedLinks.append(link);
+                uniqueLinks.insert(link);
+            }
+        }
+        QCOMPARE(uniqueLinks.size(), 5);
+        PUTGD_TRY_COMPARE(source.copies, 1);
+        QCOMPARE(source.copied.text.split(QLatin1Char('\n')), expectedLinks);
+
+        // 2) Mid-batch cancel stops dispatching further shares so unrequested files stay unshared.
+        QVERIFY(server.adminPost(QStringLiteral("/__admin/config"), {
+            {"resetPermStats", true},
+            {"permCreateDelayByName", QJsonObject{}},
+            {"permCreateFailNames", QJsonObject{}},
+            {"permCreateHold", true}}));
+
+        source.payload.files.clear();
+        for (int i = 0; i < 6; ++i)
+            source.payload.files.append(test::fixture(tmp.path(), QStringLiteral("c%1.txt").arg(i),
+                                                      QByteArray("cancel-") + QByteArray::number(i)));
+
+        QString cancelOpId;
+        ops.invoke(QStringLiteral("clipboard"), [&](Error e, QJsonObject r) {
+            QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
+            cancelOpId = r["operationId"].toString();
+        });
+        PUTGD_TRY_VERIFY(!cancelOpId.isEmpty());
+        PUTGD_TRY_VERIFY(server.adminGet(QStringLiteral("/__admin/state"))["permCreateActive"].toInt() >= 2);
+        QVERIFY(server.adminGet(QStringLiteral("/__admin/state"))["permCreateActive"].toInt() <= 3);
+
+        Error cancelErr;
+        bool cancelAck = false;
+        ops.cancel(cancelOpId, [&](Error e, QJsonObject) { cancelErr = e; cancelAck = true; });
+        PUTGD_TRY_VERIFY(cancelAck);
+        QVERIFY2(!cancelErr, qPrintable(cancelErr.code + ": " + cancelErr.message));
+        QVERIFY(server.adminPost(QStringLiteral("/__admin/releasePermCreate"), {}));
+        PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+
+        const auto cancelState = server.adminGet(QStringLiteral("/__admin/state"));
+        QVERIFY2(cancelState["permCreateCount"].toInt() <= 3,
+                 qPrintable(QStringLiteral("Expected <=3 share dispatches after cancel, saw %1")
+                                .arg(cancelState["permCreateCount"].toInt())));
+        const auto cancelledOp = journal.operation(cancelOpId);
+        QCOMPARE(cancelledOp.stateName(), QStringLiteral("cancelled"));
+        int unsharedCount = 0;
+        for (const auto& item : cancelledOp.items)
+            if (item.shareStatus == QLatin1String("not_requested")) ++unsharedCount;
+        QVERIFY2(unsharedCount >= 3, qPrintable(QStringLiteral("Expected >=3 unshared items, got %1").arg(unsharedCount)));
+        ops.shutdown();
     }
 
 };

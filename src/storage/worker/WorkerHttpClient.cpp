@@ -185,6 +185,7 @@ JsonReply sendJsonRequest(QNetworkAccessManager& nam, const QByteArray& verb, co
     out.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     out.location = QString::fromUtf8(reply->rawHeader("Location"));
     out.range = QString::fromUtf8(reply->rawHeader("Range"));
+    out.retryAfter = QString::fromUtf8(reply->rawHeader("Retry-After")).trimmed();
     out.finalUrl = reply->url();
     out.body = responseBody;
 
