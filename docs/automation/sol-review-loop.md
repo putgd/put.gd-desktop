@@ -80,7 +80,7 @@ documentation PRs, including every recheck.
 | Author | Reviewer | T3 `target` |
 | --- | --- | --- |
 | No Gemini 4 Neon author | Gemini 4 Neon | `{"providerInstanceId":"antigravity","model":"gemini-4-neon","options":{"thought_level":"high"}}` |
-| Gemini 4 Neon contributed, Claude Opus 5.5 did not | Claude Opus 5.5 | `{"providerInstanceId":"claudeAgent","model":"claude-opus-5-5","options":{"effort":"high"}}` |
+| Gemini 4 Neon contributed, Claude Opus 5.6 did not | Claude Opus 5.6 | `{"providerInstanceId":"claudeAgent","model":"claude-opus-5-6","options":{"effort":"high"}}` |
 
 Never let a model review its own work. Before every round, check the whole pull request for
 contributions by the lead, subagents and coordinator, review fixes included. A previous
@@ -88,7 +88,8 @@ round's model choice does not override this rule. A review alone does not count 
 authorship, and another thread, provider, account or effort level does not make the same
 model independent.
 
-If both Neon and Opus 5.5 contributed, ask Patrick to pick a third model. An explicit
+If both Neon and Opus 5.6 contributed, use GPT 6.1 Sol on high effort. If Sol also
+contributed, the coordinator picks another independent model. An explicit
 reviewer override from Patrick follows the same independence rule. If authorship is still
 unclear after checking the task history, or the selected model is unavailable, stop and
 report the blocker instead of silently switching models.
@@ -112,6 +113,8 @@ the review needs, never secrets or users' payloads.
    When a round has several reviewers, wait for all of them before merging their findings,
    editing the scoped files or declaring approval. A timeout, error or empty reply is not approval: cancel
    it, check it stopped, and restart with the ledger.
+
+A reviewer may [ask for a test](../../AGENTS.md#code) only to prevent lost files, leaked secrets or a wrong upload or deletion.
 
 Round 1 brief (a delegated child has no history):
 
@@ -143,8 +146,7 @@ a small cost with minor impact is a nit whatever label it came with. A rare case
 credential, loses data or corrupts state keeps its severity.
 
 - **Agree:** make the smallest fix. Prefer deleting or narrowing code over a new lock, cache,
-  helper or option. Fix the case that happened. Add one focused test that fails without the
-  fix when the bug would be silent and costly ([testing](https://github.com/putgd/test-harness/blob/trunk/docs/testing/README.md)).
+  helper or option. Fix the case that happened.
 - **Disagree:** say why, with evidence (file:line, a test, output).
 - **Out of scope or nit:** decline in one line. A real bug outside the change becomes a
   GitHub issue, and whoever files it fixes it.
