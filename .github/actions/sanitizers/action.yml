@@ -10,15 +10,6 @@ inputs:
   part:
     description: "core, resident on PRs, nightly pushes and rehearsals, and scroll-1 split the contracts. all-build checks every build target and all-N runs a shard of the full preset."
     required: true
-  job:
-    description: The job name the flake ledger and the tracker comments show
-    required: true
-  head-sha:
-    description: The commit under test, for the flake ledger
-    required: true
-  token:
-    description: Token for the flaky-test tracker
-    required: true
 runs:
   using: composite
   steps:
@@ -198,8 +189,6 @@ runs:
       shell: bash
       env:
         PUTGD_TEST_TIME_SCALE: '5'
-        PUTGD_CI_JOB: ${{ inputs.job }}
-        PUTGD_CI_HEAD_SHA: ${{ inputs.head-sha }}
         PART: ${{ inputs.part }}
       run: |
         test_tmp="$(mktemp -d /tmp/pgci.XXXXXX)"
@@ -221,18 +210,9 @@ runs:
             ;;
         esac
         runuser -u putgd-ci -- env TMPDIR="$test_tmp" LD_LIBRARY_PATH="$PWD/build/qt-asan/lib" \
-          ASAN_SYMBOLIZER_PATH="$(command -v llvm-symbolizer)" python3 tools/ci/ctest_retry.py \
-          --ledger build/clang-asan/flake-ledger.json --junit "$PWD/build/clang-asan/ctest-results.xml" \
+          ASAN_SYMBOLIZER_PATH="$(command -v llvm-symbolizer)" python3 tools/ci/ctest_run.py \
+          --junit "$PWD/build/clang-asan/ctest-results.xml" \
           "${tests[@]}" -- --preset "$PUTGD_SANITIZER_PRESET" --parallel 4 --no-tests=error "${selection[@]}"
-    - name: Report flaky tests
-      if: always() && hashFiles('build/clang-asan/flake-ledger.json') != ''
-      shell: bash
-      env:
-        GITHUB_TOKEN: ${{ inputs.token }}
-        JOB: ${{ inputs.job }}
-      run: |
-        python3 tools/ci/flake_ledger.py summary build/clang-asan/flake-ledger.json --title "$JOB: flaky and failed tests" --output "$GITHUB_STEP_SUMMARY"
-        python3 tools/ci/flake_ledger.py issues build/clang-asan/flake-ledger.json
     - name: Preserve structured test reports
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -242,8 +222,6 @@ runs:
           build/clang-asan/preset.json
           build/clang-asan/shard/shard.json
           build/clang-asan/ctest-results.xml
-          build/clang-asan/ctest-results-retry.xml
-          build/clang-asan/flake-ledger.json
           build/clang-asan/registered-tests.json
           build/clang-asan/Testing/Temporary/LastTest.log
           build/clang-asan/Testing/Temporary/LastTestsFailed.log

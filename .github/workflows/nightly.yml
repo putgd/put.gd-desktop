@@ -75,7 +75,7 @@ jobs:
       contents: write
       actions: write
       packages: write
-      issues: write
+      issues: read
       checks: read
       pull-requests: read
     uses: ./.github/workflows/nightly-publish.yml
@@ -233,9 +233,7 @@ jobs:
 
   sanitizers:
     # Every test under clang ASan/UBSan, once a day (#2065); the per-pull-request
-    # job runs only the core contracts. A failure fails this run and comments on, or
-    # opens, its tracking issue (tools/ci/flake_ledger.py failures). It never gates
-    # publication: `publish` does not wait for it.
+    # job runs only the core contracts. A failure fails this run without gating publication.
     name: sanitizers (every test, clang ASan/UBSan, ${{ matrix.part }})
     needs: [plan, images]
     if: needs.plan.outputs.skip == 'false'
@@ -248,7 +246,6 @@ jobs:
     permissions:
       contents: read
       packages: read  # the CI image
-      issues: write  # the flaky-test tracker
     container:
       image: ${{ fromJSON(needs.images.outputs.images).sanitizers }}
       credentials:
@@ -270,9 +267,6 @@ jobs:
         with:
           scope: all
           part: ${{ matrix.part }}
-          job: sanitizers (every test, clang ASan/UBSan, ${{ matrix.part }})
-          head-sha: ${{ github.sha }}  # the same commit as the publication plan
-          token: ${{ github.token }}
 
   sanitizer-report:
     # Only a verified unchanged source can skip the suite quietly. If the
@@ -283,7 +277,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
@@ -297,7 +290,6 @@ jobs:
       - uses: ./.github/actions/sanitizers/report
         with:
           suite-result: ${{ needs.sanitizers.result }}
-          token: ${{ github.token }}
 
   stable-scan:
     # A stable AppImage freezes its bundled components, so every day the latest

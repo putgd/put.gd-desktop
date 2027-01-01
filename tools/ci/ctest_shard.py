@@ -4,12 +4,12 @@
   ctest_shard.py --build build/dev --shard 2/4 --seconds tools/ci/test-seconds.json --output DIR [-- --preset dev]
 
 CTEST_ARGS after `--` choose the tests to split, such as a test preset; give
-ctest_retry.py the same ones. Without them it splits every registered test.
+ctest_run.py the same ones. Without them it splits every registered test.
 
 Every shard runs this on the same configured tree and makes the same split, so
 together they run each registered test exactly once. It writes to DIR:
 
-- tests.txt: this shard's tests, for `ctest_retry.py --tests`;
+- tests.txt: this shard's tests, for `ctest_run.py --tests`;
 - targets.txt: the ninja targets their commands name and all of the app's own programs, for
   `xargs cmake --build ... --target`. Ninja builds what those depend on. The app looks for its
   helpers beside the running program, so a test finds the same ones as in a full build without
@@ -21,7 +21,7 @@ commands. Use it for contracts whose runtime helpers are CMake dependencies.
 The planner also seeds CTest's cost data, so the longest tests start first.
 
 SECONDS holds the measured seconds per test (`ctest_shard.py --record` writes it
-from the flake ledgers of finished jobs). A test it doesn't name counts as the
+from the JUnit reports of finished jobs). A test it doesn't name counts as the
 median. A stale entry only makes the shards uneven: it never drops a test.
 """
 import argparse
@@ -31,6 +31,7 @@ import re
 import statistics
 import subprocess
 import sys
+from xml.etree import ElementTree
 
 # What linking one more test program costs a shard, in the same seconds: tests
 # that share a program stay together unless that would unbalance the shards.
@@ -103,20 +104,20 @@ def split(programs, seconds, count):
     return shards
 
 
-def record(ledgers):
-    """The seconds of each passed test, averaged over these flake ledgers."""
+def record(reports):
+    """The seconds of each passed test, averaged over CTest JUnit reports."""
     runs = {}
-    for path in ledgers:
-        for name, test in json.loads(path.read_text())['tests'].items():
-            if test['outcome'] == 'passed':
-                runs.setdefault(name, []).append(test['attempts'][0]['seconds'])
+    for path in reports:
+        for case in ElementTree.parse(path).findall(".//testcase"):
+            if case.get("status") == "run" and case.find("failure") is None and case.find("skipped") is None:
+                runs.setdefault(case.attrib["name"], []).append(float(case.attrib["time"]))
     return {name: round(statistics.mean(values), 1) for name, values in sorted(runs.items())}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--seconds', required=True, type=Path)
-    parser.add_argument('--record', nargs='+', type=Path, metavar='LEDGER', help='rewrite SECONDS from these flake-ledger.json files')
+    parser.add_argument('--record', nargs='+', type=Path, metavar="JUNIT", help='rewrite SECONDS from these ctest-results.xml files')
     parser.add_argument('--build', type=Path)
     parser.add_argument('--shard', type=shard_number, metavar='I/N')
     parser.add_argument('--output', type=Path)

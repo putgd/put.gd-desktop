@@ -257,7 +257,6 @@ jobs:
     permissions:
       contents: read
       packages: read  # the CI image
-      issues: write  # the flaky-test tracker (tools/ci/flake_ledger.py)
     container:
       # tools/ci/images/provision.sh installed its packages and the putgd-ci test user.
       image: ${{ fromJSON(needs.images.outputs.images)[format('linux-{0}', matrix.distribution)] }}
@@ -422,26 +421,14 @@ jobs:
       - name: Test
         if: matrix.part != 'build'
         # Wait budgets scale with PUTGD_TEST_TIME_SCALE (tests/fixtures/Waits.h).
-        # A failed integration test is retried once and reported; unit tests never are.
         env:
           PUTGD_TEST_TIME_SCALE: '3'
-          PUTGD_CI_JOB: linux (${{ matrix.distribution }}, ${{ matrix.part }})
-          PUTGD_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PUTGD_REQUIRE_ORT: ${{ matrix.distribution == '26.04' && '1' || '' }}
         run: |
           test_tmp="$(mktemp -d /tmp/pgci.XXXXXX)"
           python3 tools/ci/ctest_preflight.py --build build/dev --tmp "$test_tmp" --user putgd-ci
           chown -R putgd-ci:putgd-ci build/dev "$test_tmp"
-          runuser -u putgd-ci -- sh -ec 'id -u > build/dev/ctest-observed-uid; exec env TMPDIR="$1" python3 tools/ci/ctest_retry.py --ledger build/dev/flake-ledger.json --junit "$2" --tests build/dev/shard/tests.txt -- --preset dev --parallel 12 --resource-spec-file "$3"' _ "$test_tmp" "$PWD/build/dev/ctest-results.xml" "$PWD/tools/ci/ctest-resources.json"
-      - name: Report flaky tests
-        # Every test that passed only on its retry is listed in the job summary
-        # and recorded in its `flaky-test` tracker issue.
-        if: always() && hashFiles('build/dev/flake-ledger.json') != ''
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          python3 tools/ci/flake_ledger.py summary build/dev/flake-ledger.json --title 'linux (${{ matrix.distribution }}, ${{ matrix.part }}): flaky and failed tests' --output "$GITHUB_STEP_SUMMARY"
-          python3 tools/ci/flake_ledger.py issues build/dev/flake-ledger.json
+          runuser -u putgd-ci -- sh -ec 'id -u > build/dev/ctest-observed-uid; exec env TMPDIR="$1" python3 tools/ci/ctest_run.py --junit "$2" --tests build/dev/shard/tests.txt -- --preset dev --parallel 12 --no-tests=error --resource-spec-file "$3"' _ "$test_tmp" "$PWD/build/dev/ctest-results.xml" "$PWD/tools/ci/ctest-resources.json"
       - name: Render and check the UI catalog
         # Staged stable releases (release.yml) render and retain an exact-build
         # catalog for desktop acceptance (tools/lab/surface_driver/gate.py).
@@ -472,8 +459,6 @@ jobs:
           path: |
             build/dev/shard/shard.json
             build/dev/ctest-results.xml
-            build/dev/ctest-results-retry.xml
-            build/dev/flake-ledger.json
             build/dev/registered-tests.json
             build/dev/socket-preflight.json
             build/dev/ci-test-context.json
@@ -509,7 +494,6 @@ jobs:
     permissions:
       contents: read
       packages: read  # the CI image
-      issues: write  # the flaky-test tracker (tools/ci/flake_ledger.py)
     runs-on: ubuntu-24.04
     # Leave time for a cold build, including instrumented QtCore (#467).
     timeout-minutes: 90
@@ -535,13 +519,9 @@ jobs:
         env:
           PUTGD_PLANNED_NIGHTLY: ${{ inputs.planned_nightly == true }}
         with:
-          # The core contracts; a manual run with full_sanitizers runs every test
-          # and files its failures, as nightly.yml's daily run does (#2065).
+          # Manual full_sanitizers runs use the same full preset as the daily run.
           scope: ${{ inputs.full_sanitizers && 'all' || 'contracts' }}
           part: ${{ matrix.part }}
-          job: sanitizers (clang ASan/UBSan, ${{ matrix.part }})
-          head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
-          token: ${{ github.token }}
 
   sanitizer-report:
     needs: sanitizers
@@ -550,7 +530,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
@@ -563,7 +542,6 @@ jobs:
       - uses: ./.github/actions/sanitizers/report
         with:
           suite-result: ${{ needs.sanitizers.result }}
-          token: ${{ github.token }}
 
   stale-caches:
     # A push that a newer one cancelled leaves its superseded caches behind. The newer push

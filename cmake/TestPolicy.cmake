@@ -1,4 +1,4 @@
-# Test labels, the shared test include directory and CTest scheduling, applied
+# The shared test include directory and CTest scheduling, applied
 # once every test is registered (the end of the top-level CMakeLists.txt).
 
 if(NOT BUILD_TESTING)
@@ -15,33 +15,7 @@ foreach(target IN LISTS putgd_targets)
   endif()
 endforeach()
 
-# Labels. A `unit` test runs synchronously in its own process: no event-loop
-# waits, threads, child processes, sockets, buses or displays, so a failure is
-# deterministic. CI never retries one. Every other test is `integration`: CI
-# retries a failed one once and reports a pass on the retry in the job summary
-# and the flaky-test tracker issue (tools/ci/ctest_retry.py). A new test is
-# `integration` unless it is added here.
-# Two exceptions stay `unit`: export_av_sync_contract and poster_contract run
-# codec threads, but they wait for them and their results don't depend on timing.
-set(PUTGD_UNIT_TESTS
-  archive_contract catbox_rules command_line_tools_contract dav_rules dropbox_rules export_av_sync_contract
-  fast_png_contract gcs_rules gdrive_rules geometry_contract gnome_bridge_contract gnome_ui_ownership_contract http_uploader_rules
-  imgur_rules ip_address_contract json_ref_lifetime_contract kde_region_plan_contract
-  paddle_model_contract poster_contract public_url qr_code_contract
-  quick_redact_contract r2_settings s3_worker_protocol sftp_rules
-  spelling_line_contract text_protocol_contract uguu_rules update_appimage_install_files
-  update_feed_contract update_minisign_verify upload_naming_contract
-  version_count_body
-  ${PUTGD_SCROLL_TRACKER_TESTS})
-
 get_property(putgd_tests DIRECTORY PROPERTY TESTS)
-foreach(test IN LISTS putgd_tests)
-  if(test IN_LIST PUTGD_UNIT_TESTS)
-    set_property(TEST ${test} APPEND PROPERTY LABELS unit)
-  else()
-    set_property(TEST ${test} APPEND PROPERTY LABELS integration)
-  endif()
-endforeach()
 
 # A test's TIMEOUT is a hang guard, a budget like its waits: CI scales both
 # (PUTGD_TEST_TIME_SCALE at run time, this at configure time) so a test whose

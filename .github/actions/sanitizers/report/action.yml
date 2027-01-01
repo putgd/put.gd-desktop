@@ -1,11 +1,8 @@
 name: Check every sanitizer test report
-description: Verify coverage and update the sanitizer tracking issue once per failed run
+description: Verify the sanitizer shards reported the full preset exactly once
 inputs:
   suite-result:
     description: Result of the sanitizer matrix, including skipped when a prerequisite fails
-    required: true
-  token:
-    description: Token for the sanitizer tracking issue
     required: true
 runs:
   using: composite
@@ -16,14 +13,20 @@ runs:
       with:
         pattern: ctest-clang-asan-all-*
         path: build/reports
-    - name: Check coverage and report failures, including any sanitizer report hidden by a retry
+    - name: Check that every sanitizer test was reported once
       if: ${{ !cancelled() }}
       shell: bash
       env:
-        GITHUB_TOKEN: ${{ inputs.token }}
         SUITE_RESULT: ${{ inputs.suite-result }}
       run: |
-        python3 tools/ci/flake_ledger.py failures build/reports --shards 5 \
-          --suite-result "$SUITE_RESULT" \
-          --job 'sanitizers (every test, clang ASan/UBSan)' --output "$GITHUB_STEP_SUMMARY" \
-          --title 'Tests fail under ASan/UBSan in the nightly run of every test'
+        test "$SUITE_RESULT" = success
+        python3 - <<'PY'
+        import json
+        from pathlib import Path
+        from tools.ci.ctest_run import check_coverage
+
+        root = Path('build/reports')
+        preset = json.loads((root / 'ctest-clang-asan-all-build/clang-asan/preset.json').read_text())
+        check_coverage([test['name'] for test in preset['tests']],
+                       [root / f'ctest-clang-asan-all-{i}/clang-asan/ctest-results.xml' for i in range(1, 6)])
+        PY

@@ -1,5 +1,4 @@
 """The Linux shards together run every registered test once, whatever the seconds file says."""
-import json
 from pathlib import Path
 import re
 import sys
@@ -9,7 +8,6 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/ci'))
-import ctest_retry  # noqa: E402
 import ctest_shard  # noqa: E402
 import reuse_ci  # noqa: E402
 
@@ -76,30 +74,6 @@ class Shards(unittest.TestCase):
         self.assertEqual(parts, ['build', *(str(i) for i in range(1, len(parts)))])
         self.assertIn(f"--shard '${{{{ matrix.part }}}}/{len(parts) - 1}'", linux)
         self.assertEqual(reuse_ci.LINUX_JOBS, {f'linux ({release}, {part})' for release in releases for part in parts})
-
-    def test_a_selected_test_ctest_does_not_report_fails(self):
-        with tempfile.TemporaryDirectory(prefix='pg-shard-') as tmp:
-            tmp = Path(tmp)
-            (tmp / 'tests.txt').write_text('one\ntwo\n')
-
-            # `two` never appears in the first report. Test `one` may fail there and pass its retry.
-            for label, status in (('unit', 'run'), ('integration', 'run'), ('integration', 'fail')):
-                calls = []
-
-                def run(args, junit, selection=None):
-                    calls.append(selection)
-                    junit.write_text(f'<testsuite><testcase name="one" status="{"run" if len(calls) > 1 else status}"/></testsuite>')
-                    return int(status == 'fail' and len(calls) == 1), 1, ['ctest']
-
-                with self.subTest(label=label, status=status), \
-                        patch.object(ctest_retry, 'registered', return_value={'one': [label], 'two': [label]}), \
-                        patch.object(ctest_retry, 'run_ctest', run):
-                    self.assertEqual(ctest_retry.main(['--ledger', str(tmp / 'ledger.json'), '--junit', str(tmp / 'first.xml'),
-                                                       '--tests', str(tmp / 'tests.txt')]), 1)
-                    self.assertEqual(calls, [['one', 'two']] + [['one']] * (status == 'fail'))
-                    ledger = json.loads((tmp / 'ledger.json').read_text())
-                    self.assertEqual(ledger['summary']['failed'], ['two'])
-
 
 if __name__ == '__main__':
     unittest.main()
