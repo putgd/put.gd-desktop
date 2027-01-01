@@ -3323,6 +3323,41 @@ text = "The server replied (HTTP %{status}), but the link still works. The serve
 params = {status = "int"}
 context = "Deletion feedback for users and agents from Custom uploader server replies and file transfers. status is the HTTP status code."
 
+[storage.http_worker_main.test_delete_redirect_refused]
+text = "The test upload worked, but the server answered the test-file deletion request and %{reason}. Check or delete the test file on the server."
+params = {reason = "string"}
+context = "Connection test cleanup feedback for users and agents from Custom uploader server replies. reason is the explanation of the failure."
+
+[storage.http_worker_main.test_delete_queued_link_answers]
+text = "The test upload worked, and the server queued deleting the test file (HTTP 202), but the link still responds (HTTP %{status}). Check or delete the test file on the server."
+params = {status = "int"}
+context = "Connection test cleanup feedback for users and agents from Custom uploader server replies. status is the HTTP status code."
+
+[storage.http_worker_main.test_delete_queued_unchecked]
+text = "The test upload worked, and the server queued deleting the test file (HTTP 202), and %{check}. Check or delete the test file on the server."
+params = {check = "string"}
+context = "Connection test cleanup feedback for users and agents from Custom uploader server replies."
+
+[storage.http_worker_main.test_deletion_reply_error]
+text = "The server replied (HTTP %{status}), but the test link still works. The server may need confirmation or a cache may still hold the file. Check or delete the test file on the server."
+params = {status = "int"}
+context = "Connection test cleanup feedback for users and agents from Custom uploader server replies. status is the HTTP status code."
+
+[storage.http_worker_main.test_delete_unconfirmed_status]
+text = "The server answered the test-file deletion request (HTTP %{status}), and the link returned HTTP %{check}, so put.gd can't confirm whether the test file was deleted. Check or delete the test file on the server."
+params = {status = "int", check = "int"}
+context = "Connection test cleanup feedback for users and agents from Custom uploader server replies. status is the HTTP status code."
+
+[storage.http_worker_main.test_delete_unconfirmed_check]
+text = "The server answered the test-file deletion request (HTTP %{status}), and %{check}, so put.gd can't confirm whether the test file was deleted. Check or delete the test file on the server."
+params = {status = "int", check = "string"}
+context = "Connection test cleanup feedback for users and agents from Custom uploader server replies. status is the HTTP status code."
+
+[storage.http_worker_main.test_delete_no_reply]
+text = "The test-file deletion request was sent, but no reply arrived (%{reason}). Check or delete the test file on the server."
+params = {reason = "string"}
+context = "Connection test cleanup feedback for users and agents from Custom uploader server replies. reason is the explanation of the failure."
+
 [storage.http_worker_main.the_server_answered_the_test]
 text = "The server answered the test upload with a redirect (HTTP %{status}). Test upload and link sends the file once without following redirects, so put.gd can't tell whether the server stored it."
 params = {status = "int"}

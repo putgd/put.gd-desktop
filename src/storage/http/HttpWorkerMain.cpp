@@ -836,7 +836,7 @@ private:
         return {recorded, {}};
     }
     // One GET of the deletion URL the upload returned, after its intent is journaled.
-    QJsonObject remove(Error& error, bool& uncertain) {
+    QJsonObject remove(Error& error, bool& uncertain, bool forTest = false) {
         const auto expected = StorageReceipt::fromJson(request_["receipt"].toObject());
         auto progress = request_["progress"].toObject();
         const auto target = expected.toJson();
@@ -905,7 +905,9 @@ private:
             // The server received the request and answered with a redirect that is not
             // followed: whether it deleted the file is not known. Retry asks again.
             uncertain = true;
-            error = {"http_outcome_unknown", putgd::strings::storage::http_worker_main::delete_redirect_refused(refused), details};
+            error = {"http_outcome_unknown", forTest
+                ? putgd::strings::storage::http_worker_main::test_delete_redirect_refused(refused)
+                : putgd::strings::storage::http_worker_main::delete_redirect_refused(refused), details};
             return {{"status", "unknown"}, {"progress", progress}};
         }
         bool confirmed = false;
@@ -955,28 +957,35 @@ private:
             if (r.status == 202) {
                 uncertain = true;
                 error = {"http_delete_pending", after.status
-                    ? putgd::strings::storage::http_worker_main::delete_queued_link_answers(after.status)
-                    : putgd::strings::storage::http_worker_main::delete_queued_unchecked(unanswered), details};
+                    ? (forTest ? putgd::strings::storage::http_worker_main::test_delete_queued_link_answers(after.status)
+                               : putgd::strings::storage::http_worker_main::delete_queued_link_answers(after.status))
+                    : (forTest ? putgd::strings::storage::http_worker_main::test_delete_queued_unchecked(unanswered)
+                               : putgd::strings::storage::http_worker_main::delete_queued_unchecked(unanswered)), details};
                 return {{"status", "unknown"}, {"progress", progress}};
             }
             if (gone(after) && alreadyGone) return finish(phase == "delete_intent" ? "removed" : "missing");
             if (before.status == 200 && after.status == 200 && whole(before) && whole(after) && !before.body.isEmpty() && after.body == before.body) {
                 // The whole file, byte for byte, is still there: the deletion did not work.
-                error = {"http_delete_unconfirmed", putgd::strings::storage::http_worker_main::deletion_reply_error(r.status), details};
+                error = {"http_delete_unconfirmed", forTest
+                    ? putgd::strings::storage::http_worker_main::test_deletion_reply_error(r.status)
+                    : putgd::strings::storage::http_worker_main::deletion_reply_error(r.status), details};
                 return {{"status", "failed"}, {"progress", progress}};
             }
             uncertain = true;
             if (after.status == 0) details["checkTransport"] = after.detail;
             error = {"http_outcome_unknown", after.status
-                     ? putgd::strings::storage::http_worker_main::delete_unconfirmed_status(r.status, after.status)
-                     : putgd::strings::storage::http_worker_main::delete_unconfirmed_check(r.status, unanswered), details};
+                     ? (forTest ? putgd::strings::storage::http_worker_main::test_delete_unconfirmed_status(r.status, after.status)
+                                : putgd::strings::storage::http_worker_main::delete_unconfirmed_status(r.status, after.status))
+                     : (forTest ? putgd::strings::storage::http_worker_main::test_delete_unconfirmed_check(r.status, unanswered)
+                                : putgd::strings::storage::http_worker_main::delete_unconfirmed_check(r.status, unanswered)), details};
             return {{"status", "unknown"}, {"progress", progress}};
         }
         if (r.status == 0) {
             details["transport"] = r.detail;
             uncertain = r.reached;
             error = {r.reached ? "http_outcome_unknown" : "http_connect_failed",
-                     r.reached ? putgd::strings::storage::http_worker_main::delete_no_reply(r.detail)
+                     r.reached ? (forTest ? putgd::strings::storage::http_worker_main::test_delete_no_reply(r.detail)
+                                          : putgd::strings::storage::http_worker_main::delete_no_reply(r.detail))
                                : putgd::strings::storage::http_worker_main::delete_unreachable(r.detail), details};
             return {{"status", r.reached ? "unknown" : "failed"}, {"progress", progress}};
         }
@@ -1037,7 +1046,7 @@ private:
             request_["receipt"] = receipt.toJson();
             request_["progress"] = QJsonObject{};
             bool cleanupUncertain = false;
-            const auto removed = remove(cleanup, cleanupUncertain);
+            const auto removed = remove(cleanup, cleanupUncertain, true);
             out["cleanupStatus"] = removed["status"];
         } else out["cleanupStatus"] = "unsupported";
         if (cleanup) error = cleanup;
