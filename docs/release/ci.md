@@ -30,9 +30,6 @@ dropped on 2026-10-31; CI no longer compiles or provisions Windows.
 | `release.yml` | pushes to `main` and manual | tag the stable merge commit, test, package and stage a draft |
 | `renovate.yml` | 04:17 UTC Mondays and manual; pull requests that change it | open dependency-update pull requests against `nightly`; on pull requests, a read-only lookup ([dependency updates](#dependency-updates)) |
 
-The job `linux (26.04, build)` also runs the AI helper's tests, `tests/integration/test_mcp.py`, against the app it
-has just built. CTest doesn't know these tests. The step takes about 20 seconds.
-
 The single required status check is the `CI` job. It requires successful
 path selection, contracts, and the Linux, sanitizer, package, PipeWire and
 **map-catalog** jobs that the change selects. It rejects an unexpected skip or cancellation.
@@ -240,7 +237,9 @@ by side on each release:
 
 - `linux (24.04, build)` compiles every target and saves that release's caches. A program
   no test uses still fails here when it doesn't compile. `linux (26.04, build)` also runs
-  the Proton helper's install test and saves the finished helper for every Linux job.
+  the Proton helper's install test and saves the finished helper for every Linux job. It
+  also runs the AI helper's tests, `tests/integration/test_mcp.py`, against the app it has
+  just built. CTest doesn't know these tests. They take about 20 seconds.
 - `linux (24.04, 1)` to `linux (24.04, 4)` share the registered CTest suite. Each test
   runs in exactly one of them. Each job builds the app's own programs and the test
   programs its tests use ([sharing out the tests](#sharing-out-the-tests)).
@@ -559,7 +558,7 @@ personal access token or app. That has three costs:
   workflows" on the pull request) and CI then runs as usual.
 - The token cannot change `.github/workflows`, so Renovate leaves the workflows
   alone (`enabledManagers` leaves out `github-actions`). Dependabot keeps their
-  action SHAs current instead (below). The container digests, actionlint and
+  action SHAs current instead (below). The container digests, actionlint, uv and
   the Renovate image inside the workflows are not actions, so neither bot
   updates them; they stay manual
   ([#507](https://github.com/putgd/put.gd-desktop/issues/507)).
@@ -1347,8 +1346,9 @@ have run for a while.
 
 Steps that clone or download outside the helper have step limits:
 the package jobs' SDK source and Proton helper step 20 minutes, "Provision pinned Proton
-helper" in the `linux` jobs 15, "Provision pinned AWS SDK" 30. The actionlint and gitleaks downloads
-use `tools/releases/http_retry.py`, which gives up after seven minutes, and `portable_appimage.py` downloads the
+helper" in the `linux` jobs 15, "Provision pinned AWS SDK" 30, "Test the MCP helper against the built app" 5.
+The actionlint, gitleaks and uv downloads use `tools/releases/http_retry.py`, which gives
+up after seven minutes, and `portable_appimage.py` downloads the
 AppImage tools with a 120 s socket timeout. Each `actions/checkout` step in the
 pull request, package, image, UI catalog, nightly, full sanitizer build and Nix workflows may take 12
 minutes (`cache report`'s checkout, one minute). In these checkout steps only, git gives
