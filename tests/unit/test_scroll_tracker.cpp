@@ -3635,11 +3635,12 @@ void testWheelPointerCheck() {
   check("painted arrow needs room below and right", !clear(643, 20) && !clear(20, 483) &&
         clear(644, 20) && clear(20, 484));
   // #4667: the cleared bar hides the pointer that is on it, and one far from it does not reach in.
-  const auto off = [](double x, double y) { return paintedPointerOffBar(x, y, 300, 400, 200, 50); };
-  check("a pointer on the cleared bar is not painted", off(302, 402) && off(400, 425) && off(497, 447));
-  check("at the bar's edge and beside it a pointer may be painted over it", !off(300, 425) && !off(499, 425) && !off(290, 425) && !off(400, 390) && !off(540, 480));
-  check("a pointer elsewhere on the page leaves the bar's place alone", off(200, 425) && off(400, 300) && off(565, 425) && off(400, 515));
-  check("a pointer nobody can name is no proof", !off(std::nan(""), 425));
+  const auto at = [](double x, double y) { return pointerAtBar(x, y, 300, 400, 200, 50); };
+  using enum PointerAtBar;
+  check("a pointer on the cleared bar is not painted", at(302, 402) == On && at(400, 425) == On && at(497, 447) == On);
+  check("at the bar's edge and beside it a pointer may be painted over it", at(300, 425) == Near && at(499, 425) == Near && at(290, 425) == Near && at(400, 390) == Near && at(540, 480) == Near);
+  check("a pointer elsewhere on the page leaves the bar's place alone", at(200, 425) == Away && at(400, 300) == Away && at(565, 425) == Away && at(400, 515) == Away);
+  check("a pointer nobody can name is no proof", at(std::nan(""), 425) == Near);
   enum class Trial { Clear, LastClear, LastNudge, Nudge, Disconnect, Timeout, Stop, Cancel, Takeover, Restart,
                      BeforeWheel, AfterWheel, LostAtReturn, StopAtReturn, StopOnPage, StopOnWayUp, Reenter, CancelAtReturn, RestartAtReturn };
   for (auto trial : {Trial::Clear, Trial::LastClear, Trial::LastNudge, Trial::Nudge, Trial::Disconnect, Trial::Timeout,
@@ -13514,6 +13515,11 @@ struct BarPage : Page {
   Goes goes = Goes::AtOnce;
   int64_t away = -1, back = -1;
   bool leftOut = false;  // the desktop keeps the bar out of the frames
+  int64_t leaves = -1, leavesFor = 10;  // when after the click the pointer crosses the bar's edge, painted into the frames meanwhile
+  PointerAtBar pointer() const {
+    const int64_t t = time - away;
+    return away < 0 || t < leaves ? PointerAtBar::On : t < leaves + leavesFor ? PointerAtBar::Near : PointerAtBar::Away;
+  }
   std::atomic<bool> discard{false};
   // How much of the bar and its shadow is on the screen.
   double shown() const {
@@ -13556,8 +13562,17 @@ struct BarPage : Page {
     return frame;
   }
   std::optional<RunFrame> freshFrame(int) override {
-    time += 20;
-    return barred();
+    if (leaves < 0) {
+      time += 20;
+      return barred();
+    }
+    time += 10;  // the picture is taken in the middle of the wait for it
+    barred();
+    if (pointer() == PointerAtBar::Near)
+      for (int y = around.y + 1; y < around.y + 13; ++y) std::memset(&shot.px[(size_t(y) * 320 + size_t(around.x) + 1) * 4], 0, 12 * 4);
+    const RunFrame frame{shot.view(), time};
+    time += 10;
+    return frame;
   }
 };
 
@@ -13578,7 +13593,8 @@ void testPageUnderBar() {
     opts.bar = page.bar;
     opts.uncover = [&](bool away) { (away ? page.away : page.back) = page.time; };
     opts.barLeftOut = [&] { return page.leftOut; };
-    if (pointer != Pointer::NotPainted) opts.pointerOffBar = [=] { return pointer == Pointer::Off; };
+    if (page.leaves >= 0) opts.pointerAtBar = [&] { return page.pointer(); };
+    else if (pointer != Pointer::NotPainted) opts.pointerAtBar = [=] { return pointer == Pointer::Off ? PointerAtBar::Away : PointerAtBar::Near; };
     ScrollSession session(page, page, page, page, opts);
     session.run(page.stop, page.discard);
     return session.stats();
@@ -13634,6 +13650,13 @@ void testPageUnderBar() {
   BarPage painted, clear, capped;
   check("a pointer that may reach into the bar's place: no look", !capture(painted, 25000, Pointer::OnPage).uncovered && painted.away < 0);
   check("a pointer that leaves the bar's place alone is no bar to it", whole(clear, capture(clear, 25000, Pointer::Off)));
+  for (const int64_t stays : {10, 200}) {
+    BarPage leaving;
+    leaving.leaves = 145;  // in the last frame before the page would be taken
+    leaving.leavesFor = stays;
+    const SessionStats s = capture(leaving);
+    check("a pointer that leaves the bar after the click is not in the image, and the page under the bar is", s.uncovered && whole(leaving, s));
+  }
   const SessionStats cut = capture(capped, 1000);
   check("the height cap is as before", cut.capReached && cut.bottom - cut.top == 1000 && capped.away < 0 && cut.mismatched == 0);
 }

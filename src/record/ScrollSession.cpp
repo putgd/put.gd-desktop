@@ -523,7 +523,8 @@ static double barLeft(const FrameView& with, const FrameView& now, const scroll:
 void ScrollSession::takeBehindBar() {
     if (!opts_.uncover || !screen_ || source_.lost() || discard_->load() || tracker_->state() == TrackState::Lost || !tracker_->behindExcluded()) return;
     // A painted pointer would stand in the picture where the bar was.
-    if (opts_.pointerOffBar && !opts_.pointerOffBar()) return;
+    const auto pointer = [this] { return opts_.pointerAtBar ? opts_.pointerAtBar() : PointerAtBar::Away; };
+    if (pointer() == PointerAtBar::Near) return;
     const int64_t began = clock_.nowMs();
     if (opts_.barLeftOut && opts_.barLeftOut()) {
         stats_.uncovered = tracker_->showBehindExcluded(*screen_);
@@ -546,14 +547,19 @@ void ScrollSession::takeBehindBar() {
         if (left <= 0) break;
         const FrameView kept{pixels.data(), with.width, with.height, std::ptrdiff_t(with.width) * 4};
         if (!pixels.empty() && now - changedAt >= opts_.uncoverStillMs) {
-            if (barLeft(with, kept, opts_.bar) < 0.1 && (!opts_.pointerOffBar || opts_.pointerOffBar()))
+            if (barLeft(with, kept, opts_.bar) < 0.1)
                 stats_.uncovered = tracker_->showBehindExcluded(kept);
             if (stats_.uncovered) break;
             changedAt = now;  // the bar still stands there, or the page is not back yet
         }
         // Each look is at the screen itself: a stream can be behind it (takeScreenAtDone()).
+        // People move the mouse right after a click on Done. A frame counts only if the
+        // pointer was on the bar before and after it, or away from it both times.
+        const auto before = pointer();
+        if (before == PointerAtBar::Near) { pixels.clear(); clock_.sleepMs(10); continue; }
         const auto frame = source_.freshFrame(int(left));
         if (!frame) continue;
+        if (pointer() != before) { pixels.clear(); continue; }
         const FrameView& view = frame->view;
         if (!view.data || view.width != with.width || view.height != with.height) break;
         bool changed = pixels.empty();

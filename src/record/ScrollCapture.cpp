@@ -1613,10 +1613,10 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
                 const auto& rect = job->rect;
                 return at && paintedPointerClear(at->x() - rect.x(), at->y() - rect.y(), rect.width(), rect.height());
             };
-            options.pointerOffBar = [job, pointerAt] {
+            options.pointerAtBar = [job, pointerAt] {
                 const auto at = pointerAt();
                 const auto& bar = job->insideBar;
-                return at && paintedPointerOffBar(at->x(), at->y(), bar.x(), bar.y(), bar.width(), bar.height());
+                return at ? pointerAtBar(at->x(), at->y(), bar.x(), bar.y(), bar.width(), bar.height()) : PointerAtBar::Near;
             };
             options.checkPointer = [owner, job](std::shared_ptr<std::atomic<PointerCheck>> reply) {
                 // No send lock across IPC. This request can only answer its own

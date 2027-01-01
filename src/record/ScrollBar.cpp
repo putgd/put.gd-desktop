@@ -15,6 +15,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QTimer>
+#include <QToolTip>
 #include <QWindow>
 #include <utility>
 #include "putgd/strings/record.h"
@@ -264,6 +265,7 @@ void ScrollBar::setClear(bool clear) {
     // The pointer goes before the bar does, so no frame without the bar has it.
     if (auto* window = windowHandle()) clear ? window->setCursor(Qt::BlankCursor) : window->unsetCursor();
     if (clear) {
+        QToolTip::hideText();  // a window of its own
         cleared_ = new Cleared(this);
         cleared_->show();
         cleared_->raise();
