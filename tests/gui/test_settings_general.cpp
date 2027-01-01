@@ -16,7 +16,10 @@
 #include "ui/ShortcutEditor.h"
 #include "ui/Ui.h"
 #include "ui/ViewState.h"
+#include <algorithm>
+#include <cmath>
 #include <limits>
+#include <QScopeGuard>
 #include "putgd/strings/settings.h"
 #include <QAccessible>
 #include <QClipboard>
@@ -1262,6 +1265,69 @@ private slots:
   QCOMPARE(service.document()["archive"].toObject()["root"].toString(),dir.filePath("external-cli-archive"));
   QCOMPARE(service.document()["preferences"].toObject()["captureDelaySeconds"].toInt(),5);
   QCOMPARE(service.document()["retention"].toObject()["logDays"].toInt(),45);
+ }
+ // #4622: lazily opening Hotkeys on a wide window must balance its two columns (Screen capture on
+ // the left; Copy to clipboard, Upload and Albums on the right) at 100% and enlarged text, stack
+ // into one column when narrow, and keep every other CardColumns Settings page unchanged.
+ void hotkeysLazyVisitBalancesColumnsAndPreservesOtherPages(){
+  QTemporaryDir dir;SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  QVERIFY(service.save(threeDestinations(),{}));
+  CredentialStore secrets;UiSessionFixture fixture(service,secrets);
+  const auto columnLayout=[](QScrollArea* scroll,const QString& page){
+   for(auto* w:scroll->widget()->findChildren<QWidget*>())
+    if(page==QStringLiteral("Shortcuts")?w->objectName()==QStringLiteral("shortcutGroups"):w->objectName().endsWith(QStringLiteral("PreferenceSections")))
+     if(auto* flow=dynamic_cast<Ui::CardColumns*>(w->layout()))return flow;
+   return static_cast<Ui::CardColumns*>(nullptr);
+  };
+  const auto shownCols=[](Ui::CardColumns* flow,QScrollArea* scroll){
+   QList<int> cols;
+   for(int i=0;i<flow->count();++i)
+    if(auto* it=flow->itemAt(i);it->widget()&&it->widget()->isVisibleTo(scroll))cols<<flow->columnOf(it);
+   return cols;
+  };
+  const auto verifyAt=[&](const QSize& size,bool expectTwoOtherPages,bool expectTwoHotkeys){
+   MainWindow window(fixture.session);window.resize(size);window.navigate("settings");window.show();
+   QVERIFY(!window.findChild<QWidget*>("shortcutGroups"));
+   const QList<QPair<QString,QList<int>>> expected{
+    {"General",{0,0,1,1}},
+    {"Capture",{0,0,0,0,1,1,1}},
+    {"Output",{0,1,1}},
+    {"Shorteners",{0,1}},
+    {"Text",{0,1,1}},
+    {"Shortcuts",{0,1,1,1}},
+    {"Advanced",{0,0,1,1,1}},
+   };
+   for(const auto& [page,twoColSplit]:expected){
+    QVERIFY(window.settings()->showPage(page));
+    auto* scroll=qobject_cast<QScrollArea*>(window.settings()->findChild<QTabWidget*>("settingsTabs")->currentWidget());
+    QVERIFY(scroll);
+    auto* flow=columnLayout(scroll,page);
+    QVERIFY2(flow,qPrintable(page));
+    const bool expectTwo=(page==QStringLiteral("Shortcuts"))?expectTwoHotkeys:expectTwoOtherPages;
+    PUTGD_TRY_COMPARE(flow->columns(),expectTwo?2:1);
+    const auto cols=shownCols(flow,scroll);
+    if(expectTwo){
+     if(page==QStringLiteral("Shortcuts")||size==QSize(1920,1080))QCOMPARE(cols,twoColSplit);
+     else{QVERIFY(std::is_sorted(cols.cbegin(),cols.cend()));QVERIFY(cols.contains(0)&&cols.contains(1));}
+    }else{
+     QVERIFY2(!cols.isEmpty()&&std::all_of(cols.cbegin(),cols.cend(),[](int c){return c==0;}),qPrintable(page));
+    }
+   }
+  };
+  // 100% text: 1920x1080 splits all 7 pages; 1440x880 splits Hotkeys (keyRows rule); 900x680 stacks all.
+  verifyAt(QSize(1920,1080),true,true);
+  verifyAt(QSize(1440,880),false,true);
+  verifyAt(QSize(900,680),false,false);
+  // 1.25x enlarged text: Hotkeys still balances as {0,1,1,1} on wide windows and stacks when narrow.
+  const QFont savedFont=QApplication::font();
+  auto enlarged=savedFont;
+  if(enlarged.pixelSize()>0)enlarged.setPixelSize(int(std::lround(enlarged.pixelSize()*1.25)));
+  else enlarged.setPointSizeF(enlarged.pointSizeF()*1.25);
+  QApplication::setFont(enlarged);
+  const auto restoreFont=qScopeGuard([&]{QApplication::setFont(savedFont);});
+  verifyAt(QSize(2200,1080),true,true);
+  verifyAt(QSize(1440,880),false,true);
+  verifyAt(QSize(900,680),false,false);
  }
 };
 PUTGD_TEST_MAIN_IN_PARTS(SettingsGui)
