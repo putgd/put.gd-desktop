@@ -34,6 +34,10 @@ struct ExportRequest {
     RecordingConfig config;
     qint64 durationUs = 0;
     QSize canvas;
+    bool softwareOnly = false;  // leave the graphics card out
+    // Test-only: the first encoder stands in for a graphics card that refuses
+    // the picture with this number, counted from 0.
+    int simulatedCardRefusesAt = -1;
 };
 struct ExportResult {
     qint64 bytes = 0, durationUs = 0;  // durationUs: the output's (kept) length
@@ -41,7 +45,9 @@ struct ExportResult {
     QString videoEncoder, audioEncoder;
     QSize size;
 };
-// progress runs 0..1 over the output (kept) duration.
+// progress runs 0..1 over the output (kept) duration. A graphics card that takes
+// no picture at all is left out and the export starts over in software. A failed
+// export leaves no output file.
 Error exportClip(const ExportRequest&, ExportResult&, const std::atomic_bool& cancelled, const std::function<void(double)>& progress = {});
 // One decoded frame at clip time with the masks active at that time or at the
 // frame's own time applied (as the export covers it), scaled so the long edge

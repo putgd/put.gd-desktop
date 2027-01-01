@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -410,6 +411,9 @@ private slots:
         QTest::newRow("h264 drawing") << mp4 << h264 << hd << 0 << bt709 << true << false << true;
         QTest::newRow("h264 covers and drawing") << mp4 << h264 << small << 0 << bt709 << true << true << true;
         QTest::newRow("h265 small") << mp4 << QStringLiteral("h265") << small << 0 << bt709 << true << false << false;
+        // An AMD card opens its encoder for these sizes and then refuses the pictures (#4575).
+        QTest::newRow("h264 120 lines high") << mp4 << h264 << QSize(640, 120) << 0 << bt709 << true << false << false;
+        QTest::newRow("h265 124 lines high") << mp4 << QStringLiteral("h265") << QSize(640, 124) << 0 << bt709 << true << false << false;
         QTest::newRow("webm small") << QStringLiteral("webm") << QStringLiteral("vp9") << small << 0 << bt709 << true << false << false;
         QTest::newRow("webm covers and drawing") << QStringLiteral("webm") << QStringLiteral("vp9") << small << 0 << bt709 << true << true << true;
     }
@@ -487,6 +491,60 @@ private slots:
             const QColor hidden(exported.image.pixel(exported.image.width() * 7 / 8, exported.image.height() * 7 / 8));
             QVERIFY2(std::max({hidden.red(), hidden.green(), hidden.blue()}) <= lossy, qPrintable(hidden.name()));
         }
+    }
+
+    void aCardThatRefusesEveryPictureIsLeftOut_data() {
+        QTest::addColumn<QString>("format");
+        QTest::addColumn<int>("refusesAt");
+        QTest::addColumn<bool>("saved");
+        QTest::newRow("mp4, the first picture") << "mp4" << 0 << true;
+        QTest::newRow("gif, the first picture") << "gif" << 0 << true;
+        // The gif encoder returns every picture at once, so five are in the file by then.
+        QTest::newRow("gif, after five good pictures") << "gif" << 5 << false;
+    }
+
+    // #4575: the export starts over in software when the graphics card encodes
+    // nothing. A card that fails later ends the export and leaves no half file.
+    void aCardThatRefusesEveryPictureIsLeftOut() {
+        QFETCH(QString, format);
+        QFETCH(int, refusesAt);
+        QFETCH(bool, saved);
+        const QString clip = dir_.filePath("refused.mkv");
+        const QSize size(640, 120);
+        QVERIFY(writeClip(clip, AV_CODEC_ID_FFV1, AV_PIX_FMT_YUV420P, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, true, false, size));
+        QFile source(clip);
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        const auto before = source.readAll();
+
+        ExportRequest req;
+        req.input = clip;
+        req.output = dir_.filePath(QStringLiteral("refused-%1.%2").arg(refusesAt).arg(format));
+        req.durationUs = 1'000'000;
+        req.canvas = size;
+        req.config.format = format;
+        req.config.codec = QStringLiteral("h264");
+        req.config.fps = kFps;
+        req.config.audio.system = false;
+        req.simulatedCardRefusesAt = refusesAt;
+        ExportResult result;
+        std::atomic_bool cancelled{false};
+        QList<double> progress;
+        const auto error = exportClip(req, result, cancelled, [&](double fraction) { progress.append(fraction); });
+        if (error.code == QLatin1String("recording_unsupported")) QSKIP(qPrintable(error.message));
+        QVERIFY2(bool(error) != saved, qPrintable(error.message));
+        QCOMPARE(QFileInfo::exists(req.output), saved);
+        if (saved) {
+            QCOMPARE(result.frames, kFrames);
+            QVERIFY2(!result.videoEncoder.endsWith("_vaapi") && !result.videoEncoder.endsWith("_nvenc"), qPrintable(result.videoEncoder));
+            QVERIFY(std::adjacent_find(progress.cbegin(), progress.cend(), std::greater_equal<>()) == progress.cend());
+            QCOMPARE(progress.last(), 1.0);
+            qint64 durationUs = 0;
+            QSize canvas;
+            QVERIFY(!putgd::record::probeClip(req.output, durationUs, canvas));
+            QCOMPARE(canvas, size);
+        }
+        QVERIFY(source.seek(0));
+        QCOMPARE(source.readAll(), before);
     }
 
     void previewBlurAndExportMatchForBt709() {

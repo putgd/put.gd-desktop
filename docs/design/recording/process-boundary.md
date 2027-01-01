@@ -52,8 +52,8 @@ child's pipes, mirroring the capture and editor helpers:
   second from its main thread. Record on the helper's own bar starts inside the
   helper with no command to time it, so the helper first sends `starting` and
   the session moves to `starting`. A stop the helper begins itself (its bar's
-  Stop, the byte budget, a lost source) sends `stopping`, and the session moves
-  to `stopping` until `stopped` or `failed`. When no event at all arrives for
+  Stop, the byte budget, a lost source, a capture error) sends `stopping`, and the
+  session moves to `stopping` until `stopped` or `failed`. When no event at all arrives for
   twice the command deadline (30 s) while the session is starting, recording or
   paused, or for 60 s while it is stopping (finishing the clip drains the
   encoder and closes the PipeWire stream), the service takes the helper as
@@ -140,8 +140,10 @@ while the helper is finalizing. The review banner and tray explain the stop;
 CLI `recording.inspect` and MCP `get_recording` expose the same details.
 
 Sampling cannot prevent an arbitrary writer from consuming all remaining space
-between checks or during finalization. An explicit GStreamer no-space error
-reports `recording_disk_full`, `reason: disk_space`, and `finalized: false`,
+between checks or during finalization. A no-space error during the capture keeps the
+clip as written and opens review with `stopReason: error` and `stopDetails.reason: disk_space`
+(#4589). After a stop, or when nothing in the clip can be played, an explicit GStreamer
+no-space error reports `recording_disk_full`, `reason: disk_space`, and `finalized: false`,
 with the original error under `error.details.cause` (including its existing bounded
 debug details). Other write, encoder, drain or preview errors retain their actual
 error code and message: a prior low-space stop is not proof of their cause.

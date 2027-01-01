@@ -667,6 +667,9 @@ private:
  void pumpCopies();
  struct PendingCopy;struct UploadCopy;struct UploadCopyGroup;
  void beginUploadCopies(const Operation&,bool importing=false);
+ // #4598: take the clipboard state when Upload (or Keep) is clicked in the editor or recording review,
+ // so only copies made after that click keep the result off the clipboard.
+ void refreshCopyAtSubmission(Operation&,bool upload);
  // A split request's next part joins the copy of the part `with`: the same epoch, revision and list group.
  void joinUploadCopies(const Operation&,const QString& with);
  // Image-only council 2026-12-08: an imported payload (copied text or files) checked as one request against a

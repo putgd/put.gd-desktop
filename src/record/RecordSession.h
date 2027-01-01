@@ -38,6 +38,8 @@ public:
     explicit RecordSession(QObject* parent = nullptr);
     ~RecordSession() override;
     void command(const QString& command, const QJsonObject& params, Reply);
+    // An edit as it crosses a pipe, checked against the clip it is for.
+    static bool parseEdit(const QJsonObject&, qint64 durationUs, const QSize& canvas, RecordingEdit&);
     bool exporting() const { return exportThread_ != nullptr; }
 signals:
     void event(const QJsonObject&);
@@ -63,6 +65,8 @@ private:
     void sourceLost(const Error&);
     // Finishes a running capture on its own and opens review, like a budget stop.
     void endCapture(const QString& reason);
+    // After a capture that failed: review with what was recorded, or the failure when there is nothing to play.
+    void endedByError(Error, qint64 retainedUs);
     QString portalTokenKey() const;
     QString loadPortalToken() const;
     void storePortalToken(const QString&) const;
@@ -75,7 +79,6 @@ private:
     void releaseAcquisition();
     void preview(const QJsonObject& params, Reply);
     void exportClip(const QJsonObject& params, Reply);
-    bool parseEdit(const QJsonObject&, RecordingEdit&) const;
     void emitProgress();
     void showBar(const QString& state);
     void openReview();
