@@ -129,6 +129,121 @@ int countQueryIndexes(const QString& path,const QString& connName) {
  QSqlDatabase::removeDatabase(connName);
  return count;
 }
+struct DeletionTablesSnapshot {
+ QJsonArray deletions;
+ QJsonArray targets;
+ QJsonArray itemState;
+ QJsonArray history;
+};
+bool snapshotDeletionTables(const QString& path, const QString& ignoreDeletionId, DeletionTablesSnapshot& out) {
+ out = {};
+ bool ok = true;
+ const QString conn = QStringLiteral("snap-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+ {
+  auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+  db.setDatabaseName(path);
+  if (!db.open()) ok = false;
+  else {
+   QSqlQuery q(db);
+   q.prepare("SELECT id, data FROM deletions WHERE id <> ? ORDER BY id");
+   q.addBindValue(ignoreDeletionId);
+   if (!q.exec()) ok = false;
+   while (ok && q.next())
+    out.deletions.append(QJsonObject{
+        {"id", q.value(0).toString()},
+        {"data", QJsonDocument::fromJson(q.value(1).toByteArray()).object()}});
+
+   if (ok) {
+    q.prepare("SELECT deletion_id, history_id, active FROM deletion_targets WHERE deletion_id <> ? ORDER BY deletion_id, history_id");
+    q.addBindValue(ignoreDeletionId);
+    if (!q.exec()) ok = false;
+    while (ok && q.next())
+     out.targets.append(QJsonObject{
+         {"deletion_id", q.value(0).toString()},
+         {"history_id", q.value(1).toString()},
+         {"active", q.value(2).toInt()}});
+   }
+
+   if (ok) {
+    if (!q.exec("SELECT id, operation_id, remote_status, data, publication_identity, upload_status FROM item_state ORDER BY id")) ok = false;
+    while (ok && q.next())
+     out.itemState.append(QJsonObject{
+         {"id", q.value(0).toString()},
+         {"operation_id", q.value(1).toString()},
+         {"remote_status", q.value(2).toString()},
+         {"data", QJsonDocument::fromJson(q.value(3).toByteArray()).object()},
+         {"publication_identity", q.value(4).toString()},
+         {"upload_status", q.value(5).toString()}});
+   }
+
+   if (ok) {
+    if (!q.exec("SELECT id, operation_id, item_id, created, name, mime, category, profile_id, upload_status, local_status, remote_status, data FROM history ORDER BY id")) ok = false;
+    while (ok && q.next())
+     out.history.append(QJsonObject{
+         {"id", q.value(0).toString()},
+         {"operation_id", q.value(1).toString()},
+         {"item_id", q.value(2).toString()},
+         {"created", q.value(3).toString()},
+         {"name", q.value(4).toString()},
+         {"mime", q.value(5).toString()},
+         {"category", q.value(6).toString()},
+         {"profile_id", q.value(7).toString()},
+         {"upload_status", q.value(8).toString()},
+         {"local_status", q.value(9).toString()},
+         {"remote_status", q.value(10).toString()},
+         {"data", QJsonDocument::fromJson(q.value(11).toByteArray()).object()}});
+   }
+   db.close();
+  }
+ }
+ QSqlDatabase::removeDatabase(conn);
+ return ok;
+}
+StorageReceipt syntheticReceiptForHistory(const QString& historyId) {
+ StorageReceipt r;
+ r.destination = {QStringLiteral("s3"), QStringLiteral("prof-1"), QStringLiteral("rev-1"),
+                  QJsonObject{{"bucket", "shots"}, {"endpoint", "https://s3.example.invalid"}, {"addressing", "path"}},
+                  QJsonObject{{"mode", "keychain"}, {"reference", "ref-1"}}};
+ r.objectReference = {{"key", historyId}};
+ r.publicationId = QStringLiteral("pub-") + historyId;
+ r.concurrencyToken = QStringLiteral("tok-") + historyId;
+ r.directUrl = QStringLiteral("https://cdn.example.invalid/") + historyId;
+ return r;
+}
+Error seedUploadedBatch(HistoryStore& store, const Settings& settings, const QStringList& ids) {
+ for (qsizetype i = 0; i < ids.size(); ++i) {
+  const auto& id = ids[i];
+  Operation op;
+  op.id = QStringLiteral("op-") + id;
+  op.created = QStringLiteral("2026-12-20T00:00:%1.000Z").arg(i % 60, 2, 10, QChar('0'));
+  op.restore(OperationState::Completed);
+  op.settings = settings;
+  op.destination.providerId = QStringLiteral("s3");
+  op.destination.profileId = QStringLiteral("prof-1");
+  OperationItem item;
+  item.artifact.id = id;
+  item.artifact.name = id + QStringLiteral(".png");
+  item.artifact.mime = QStringLiteral("image/png");
+  item.artifact.category = QStringLiteral("images");
+  item.uploadStatus = QStringLiteral("uploaded");
+  item.remoteStatus = QStringLiteral("present");
+  item.receipt = syntheticReceiptForHistory(id);
+  op.items = {item};
+  if (auto err = store.saveOperation(op)) return err;
+ }
+ return {};
+}
+QJsonObject buildPendingDeletionDoc(const QString& deletionId, const QStringList& ids) {
+ QJsonArray items;
+ for (const auto& id : ids) {
+  items.append(QJsonObject{
+      {"historyId", id},
+      {"status", "pending"},
+      {"receipt", syntheticReceiptForHistory(id).toJson()},
+      {"progress", QJsonObject{{"schemaVersion", 1}}}});
+ }
+ return {{"id", deletionId}, {"state", "accepted"}, {"items", items}, {"cancelled", false}};
+}
 }
 class HistoryTest:public QObject {
  Q_OBJECT
@@ -2821,6 +2936,612 @@ private slots:
    QCOMPARE(err.code, QString("history_io"));
    QVERIFY(found.isEmpty());
   }
+ }
+
+ // Commit B kill-at-every-checkpoint test: simulate killing and reopening a fresh HistoryStore +
+ // recover() after every single checkpoint (accepted, running, deleting, ObjectIntent, Done,
+ // removed, completed) across a multi-item batch, verifying all 4 tables and resume semantics.
+ void incrementalWriteDeletionSurvivesKillAndRecoveryAtEveryCheckpoint() {
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  const QStringList ids{"k0", "k1", "k2", "k3"};
+  // Total checkpoints: 0=accepted, 1=running, 2..17=(4 phases * 4 items), 18=completed.
+  constexpr int totalCheckpoints = 2 + 4 * 4 + 1;
+
+  for (int killAt = 0; killAt < totalCheckpoints; ++killAt) {
+   QTemporaryDir d;
+   const QString path = d.filePath("history.sqlite");
+   QJsonObject expectedDoc;
+   {
+    HistoryStore store(path);
+    QVERIFY(!store.error());
+    QVERIFY(!seedUploadedBatch(store, settings, ids));
+
+    QJsonObject doc = buildPendingDeletionDoc("del-kill", ids);
+    QVERIFY(!store.saveDeletion(doc, true));
+    int step = 0;
+    if (step == killAt) { expectedDoc = doc; }
+    else {
+     doc["state"] = "running";
+     QVERIFY(!store.startDeletion(doc));
+     if (++step == killAt) { expectedDoc = doc; }
+     else {
+      bool killed = false;
+      for (int i = 0; i < ids.size() && !killed; ++i) {
+       auto items = doc["items"].toArray();
+       auto item = items[i].toObject();
+       // Phase 1: deleting
+       item["status"] = "deleting";
+       items[i] = item; doc["items"] = items;
+       QVERIFY(!store.saveDeletion(doc));
+       if (++step == killAt) { expectedDoc = doc; killed = true; break; }
+       // Phase 2: ObjectIntent
+       item["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "object_intent"}, {"seq", i}};
+       items[i] = item; doc["items"] = items;
+       QVERIFY(!store.saveDeletion(doc));
+       if (++step == killAt) { expectedDoc = doc; killed = true; break; }
+       // Phase 3: Done
+       item["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}, {"seq", i}};
+       items[i] = item; doc["items"] = items;
+       QVERIFY(!store.saveDeletion(doc));
+       if (++step == killAt) { expectedDoc = doc; killed = true; break; }
+       // Phase 4: removed
+       item["status"] = "removed";
+       items[i] = item; doc["items"] = items;
+       QVERIFY(!store.saveDeletion(doc));
+       if (++step == killAt) { expectedDoc = doc; killed = true; break; }
+      }
+      if (!killed) {
+       doc["state"] = "completed";
+       QVERIFY(!store.saveDeletion(doc));
+       ++step;
+       expectedDoc = doc;
+      }
+     }
+    }
+   }
+
+   // Fresh reopen + recover() after simulated kill at checkpoint `killAt`.
+   HistoryStore reopened(path);
+   QVERIFY(!reopened.error());
+   Error recErr;
+   reopened.recover(&recErr);
+   QVERIFY2(!recErr, qPrintable(recErr.code + ": " + recErr.message));
+
+   const QJsonObject recovered = reopened.deletion("del-kill", &recErr);
+   QVERIFY(!recErr);
+   const bool wasCompleted = killAt == totalCheckpoints - 1;
+   QCOMPARE(recovered["state"].toString(), wasCompleted ? QString("completed") : QString("interrupted"));
+
+   const auto expItems = expectedDoc["items"].toArray();
+   const auto recItems = recovered["items"].toArray();
+   QCOMPARE(recItems.size(), expItems.size());
+
+   DeletionTablesSnapshot snap;
+   QVERIFY(snapshotDeletionTables(path, QString(), snap));
+   QCOMPARE(snap.targets.size(), ids.size());
+   QCOMPARE(snap.itemState.size(), ids.size());
+   QCOMPARE(snap.history.size(), ids.size());
+
+   for (int i = 0; i < ids.size(); ++i) {
+    const auto exp = expItems[i].toObject();
+    const auto rec = recItems[i].toObject();
+    const QString expStatus = exp["status"].toString() == "deleting" ? QString("unknown") : exp["status"].toString();
+    QCOMPARE(rec["status"].toString(), expStatus);
+    QCOMPARE(rec["progress"].toObject(), exp["progress"].toObject());
+
+    const auto detail = reopened.detail(ids[i], &recErr);
+    QVERIFY(!recErr);
+    QCOMPARE(detail["remoteStatus"].toString(), expStatus);
+    QCOMPARE(detail["deleteProgress"].toObject(), exp["progress"].toObject());
+    QCOMPARE(detail["deleteOperationId"].toString(), QString("del-kill"));
+
+    const int expectedActive = expStatus == "removed" ? 0 : 1;
+    QCOMPARE(snap.targets[i].toObject()["active"].toInt(), expectedActive);
+    QCOMPARE(snap.itemState[i].toObject()["remote_status"].toString(), expStatus);
+   }
+
+   // Interrupted deletions can resume cleanly via startDeletion() and complete all remaining items.
+   if (!wasCompleted) {
+    QJsonObject resumed = recovered;
+    resumed["state"] = "running";
+    QVERIFY(!reopened.startDeletion(resumed));
+    auto items = resumed["items"].toArray();
+    for (int i = 0; i < items.size(); ++i) {
+     auto item = items[i].toObject();
+     if (item["status"].toString() == "removed") continue;
+     item["status"] = "removed";
+     item["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}, {"seq", i}};
+     items[i] = item; resumed["items"] = items;
+     QVERIFY(!reopened.saveDeletion(resumed));
+    }
+    resumed["state"] = "completed";
+    QVERIFY(!reopened.saveDeletion(resumed));
+    for (const auto& id : ids) QCOMPARE(reopened.detail(id)["remoteStatus"].toString(), QString("removed"));
+   }
+  }
+ }
+
+ // Commit B test #1: external mutations between two checkpoints of a running batch
+ // (link revoked via saveSharing, removed from History via forget, History cleared via clear,
+ // and a second deletion taking over an item via claim=true with rowid > self).
+ void incrementalWriteDeletionMatchesFullRewriteAcrossExternalMutations() {
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  const QStringList ids{"m0", "m1", "m2", "m3"};
+  const QString sentinel = QStringLiteral("zzz-ref-newer");
+
+  auto runCase = [&](int mutationKind, bool forceFullRewrite, const QString& dbPath) {
+   HistoryStore store(dbPath);
+   QVERIFY(!store.error());
+   QVERIFY(!seedUploadedBatch(store, settings, ids));
+
+   QJsonObject doc = buildPendingDeletionDoc("del-1", ids);
+   QVERIFY(!store.saveDeletion(doc, true));
+   if (forceFullRewrite) {
+    QJsonObject dummy{{"id", sentinel}, {"state", "completed"}, {"items", QJsonArray{}}};
+    QVERIFY(!store.saveDeletion(dummy));
+   }
+
+   doc["state"] = "running";
+   QVERIFY(!store.startDeletion(doc));
+
+   // Finish m0 -> removed (active=0), start m1 -> deleting (active=1).
+   auto setItem = [&](int idx, const QString& status, const QJsonObject& progress) {
+    auto items = doc["items"].toArray();
+    auto item = items[idx].toObject();
+    item["status"] = status;
+    item["progress"] = progress;
+    items[idx] = item;
+    doc["items"] = items;
+    QVERIFY(!store.saveDeletion(doc));
+   };
+   setItem(0, "deleting", {{"schemaVersion", 1}});
+   setItem(0, "deleting", {{"schemaVersion", 1}, {"phase", "object_intent"}});
+   setItem(0, "removed", {{"schemaVersion", 1}, {"phase", "done"}});
+   setItem(1, "deleting", {{"schemaVersion", 1}});
+
+   // Inject external mutation between two checkpoints of m1.
+   if (mutationKind == 0) {
+    // 1a: Link revoked on m2 via saveSharing.
+    auto revokedReceipt = syntheticReceiptForHistory("m2");
+    revokedReceipt.directUrl.clear();
+    QVERIFY(!store.saveSharing(QJsonObject{
+        {"id", "sh-rev"}, {"historyId", "m2"}, {"action", "revoke"},
+        {"state", "completed"}, {"status", "revoked"}, {"receipt", revokedReceipt.toJson()},
+        {"progress", QJsonObject{{"schemaVersion", 1}}}}));
+   } else if (mutationKind == 1) {
+    // 1b: Removed from History (forget) on finalized m0.
+    int removed = -1;
+    QVERIFY(!store.forget({"m0"}, {"del-1"}, &removed));
+    QCOMPARE(removed, 1);
+   } else if (mutationKind == 2) {
+    // 1c: History cleared (clear) -> clears finalized m0, retains unfinished m1..m3.
+    QVERIFY(!store.clear());
+   } else if (mutationKind == 3) {
+    // 1d: Second deletion claims m0 (finalized, active=0) with rowid > self.
+    QJsonObject taker = buildPendingDeletionDoc("del-taker", {"m0"});
+    QVERIFY(!store.saveDeletion(taker, true));
+   }
+
+   // Continue checkpoints on m1, m2, m3 and finish.
+   setItem(1, "deleting", {{"schemaVersion", 1}, {"phase", "object_intent"}});
+   setItem(1, "removed", {{"schemaVersion", 1}, {"phase", "done"}});
+   setItem(2, "deleting", {{"schemaVersion", 1}, {"phase", "object_intent"}});
+   setItem(2, "removed", {{"schemaVersion", 1}, {"phase", "done"}});
+   setItem(3, "deleting", {{"schemaVersion", 1}, {"phase", "object_intent"}});
+   setItem(3, "removed", {{"schemaVersion", 1}, {"phase", "done"}});
+   doc["state"] = "completed";
+   QVERIFY(!store.saveDeletion(doc));
+
+   if (mutationKind == 0) {
+    QCOMPARE(store.detail("m2")["shareStatus"].toString(), QString("revoked"));
+    QCOMPARE(store.detail("m2")["remoteStatus"].toString(), QString("removed"));
+   } else if (mutationKind == 1) {
+    Error missing;
+    store.detail("m0", &missing);
+    QCOMPARE(missing.code, QString("history_not_found"));
+   } else if (mutationKind == 2) {
+    Error missing;
+    store.detail("m0", &missing);
+    QCOMPARE(missing.code, QString("history_not_found"));
+    for (const auto& kept : QStringList{"m1", "m2", "m3"})
+     QCOMPARE(store.detail(kept)["remoteStatus"].toString(), QString("removed"));
+   } else if (mutationKind == 3) {
+    QCOMPARE(store.deletion("del-1")["items"].toArray()[0].toObject()["takenOverBy"].toString(), QString("del-taker"));
+    QCOMPARE(store.detail("m0")["deleteOperationId"].toString(), QString("del-taker"));
+    QCOMPARE(store.detail("m0")["remoteStatus"].toString(), QString("pending"));
+   }
+  };
+
+  for (int kind = 0; kind < 4; ++kind) {
+   QTemporaryDir d;
+   const QString incPath = d.filePath(QStringLiteral("inc-%1.sqlite").arg(kind));
+   const QString refPath = d.filePath(QStringLiteral("ref-%1.sqlite").arg(kind));
+   runCase(kind, false, incPath);
+   runCase(kind, true, refPath);
+   DeletionTablesSnapshot incSnap, refSnap;
+   QVERIFY(snapshotDeletionTables(incPath, sentinel, incSnap));
+   QVERIFY(snapshotDeletionTables(refPath, sentinel, refSnap));
+   QCOMPARE(incSnap.deletions, refSnap.deletions);
+   QCOMPARE(incSnap.targets, refSnap.targets);
+   QCOMPARE(incSnap.itemState, refSnap.itemState);
+   QCOMPARE(incSnap.history, refSnap.history);
+  }
+
+  // Also verify mid-batch takeover of an UNFINISHED item after an earlier deletion failed
+  // without a phase checkpoint and was later retried: hasNewer disables incremental skip and
+  // marks the item taken_over identically to full rewrite.
+  {
+   QTemporaryDir d;
+   const QString incPath = d.filePath("takeover-inc.sqlite");
+   const QString refPath = d.filePath("takeover-ref.sqlite");
+   auto runTakeover = [&](bool forceFull, const QString& dbPath) {
+    HistoryStore store(dbPath);
+    QVERIFY(!seedUploadedBatch(store, settings, {"t0", "t1"}));
+    QJsonObject oldDoc = buildPendingDeletionDoc("del-old", {"t0", "t1"});
+    QVERIFY(!store.saveDeletion(oldDoc, true));
+    if (forceFull) {
+     QJsonObject dummy{{"id", sentinel}, {"state", "completed"}, {"items", QJsonArray{}}};
+     QVERIFY(!store.saveDeletion(dummy));
+    }
+    auto items = oldDoc["items"].toArray();
+    auto i0 = items[0].toObject(); i0["status"] = "failed"; items[0] = i0;
+    auto i1 = items[1].toObject(); i1["status"] = "unknown"; i1["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "object_intent"}}; items[1] = i1;
+    oldDoc["state"] = "completed"; oldDoc["items"] = items;
+    QVERIFY(!store.saveDeletion(oldDoc));
+
+    QJsonObject newerDoc = buildPendingDeletionDoc("del-new", {"t0"});
+    QVERIFY(!store.saveDeletion(newerDoc, true));
+
+    oldDoc["state"] = "running";
+    QVERIFY(!store.startDeletion(oldDoc));
+    QCOMPARE(oldDoc["items"].toArray()[0].toObject()["status"].toString(), QString("taken_over"));
+    QCOMPARE(oldDoc["items"].toArray()[0].toObject()["takenOverBy"].toString(), QString("del-new"));
+    items = oldDoc["items"].toArray();
+    i1 = items[1].toObject(); i1["status"] = "removed"; i1["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}}; items[1] = i1;
+    oldDoc["items"] = items;
+    QVERIFY(!store.saveDeletion(oldDoc));
+    oldDoc["state"] = "completed";
+    QVERIFY(!store.saveDeletion(oldDoc));
+   };
+   runTakeover(false, incPath);
+   runTakeover(true, refPath);
+   DeletionTablesSnapshot incSnap, refSnap;
+   QVERIFY(snapshotDeletionTables(incPath, sentinel, incSnap));
+   QVERIFY(snapshotDeletionTables(refPath, sentinel, refSnap));
+   QCOMPARE(incSnap.deletions, refSnap.deletions);
+   QCOMPARE(incSnap.targets, refSnap.targets);
+   QCOMPARE(incSnap.itemState, refSnap.itemState);
+   QCOMPARE(incSnap.history, refSnap.history);
+  }
+ }
+
+ // Commit B test #2: restart in the middle (destroy HistoryStore, reopen fresh, recover(),
+ // then startDeletion()) rewrites ALL rows on state transitions even for unchanged items.
+ void incrementalWriteDeletionRewritesAllRowsAfterRestartRecovery() {
+  QTemporaryDir d;
+  const QString path = d.filePath("restart.sqlite");
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  const QStringList ids{"r0", "r1", "r2", "r3"};
+
+  {
+   HistoryStore store(path);
+   QVERIFY(!store.error());
+   QVERIFY(!seedUploadedBatch(store, settings, ids));
+   QJsonObject doc = buildPendingDeletionDoc("del-restart", ids);
+   QVERIFY(!store.saveDeletion(doc, true));
+   doc["state"] = "running";
+   QVERIFY(!store.startDeletion(doc));
+   auto items = doc["items"].toArray();
+   auto i0 = items[0].toObject(); i0["status"] = "removed"; i0["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}}; items[0] = i0;
+   auto i1 = items[1].toObject(); i1["status"] = "deleting"; i1["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "object_intent"}}; items[1] = i1;
+   doc["items"] = items;
+   QVERIFY(!store.saveDeletion(doc));
+  }
+
+  // Introduce synthetic drift on unchanged items r2 and r3 while store is closed to prove
+  // recover() ("running" -> "interrupted") performs a full rewrite of every row.
+  auto injectDrift = [&](const QString& targetId) {
+   const QString conn = QStringLiteral("drift-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+   {
+    auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    q.prepare("UPDATE deletion_targets SET active=0 WHERE deletion_id='del-restart' AND history_id=?");
+    q.addBindValue(targetId);
+    QVERIFY(q.exec());
+    q.prepare("UPDATE item_state SET remote_status='present', data=json_set(data,'$.remoteStatus','present') WHERE id=?");
+    q.addBindValue(targetId);
+    QVERIFY(q.exec());
+    db.close();
+   }
+   QSqlDatabase::removeDatabase(conn);
+  };
+  injectDrift("r2");
+
+  // Reopen a brand-new HistoryStore and run recover().
+  {
+   HistoryStore reopened(path);
+   QVERIFY(!reopened.error());
+   Error recErr;
+   reopened.recover(&recErr);
+   QVERIFY(!recErr);
+   const auto recovered = reopened.deletion("del-restart");
+   QCOMPARE(recovered["state"].toString(), QString("interrupted"));
+   QCOMPARE(recovered["items"].toArray()[1].toObject()["status"].toString(), QString("unknown"));
+   // Drift on unchanged r2 was repaired by the full rewrite during recover().
+   QCOMPARE(reopened.detail("r2")["remoteStatus"].toString(), QString("pending"));
+   QCOMPARE(reopened.forgetBlocker("r2", {}), QString("deletion"));
+  }
+
+  // Inject drift again on unchanged r3 while interrupted, then verify startDeletion()
+  // ("interrupted" -> "running") also rewrites ALL rows and finishes cleanly.
+  injectDrift("r3");
+  {
+   HistoryStore reopened(path);
+   QVERIFY(!reopened.error());
+   QJsonObject doc = reopened.deletion("del-restart");
+   doc["state"] = "running";
+   QVERIFY(!reopened.startDeletion(doc));
+   QCOMPARE(reopened.detail("r3")["remoteStatus"].toString(), QString("pending"));
+   QCOMPARE(reopened.forgetBlocker("r3", {}), QString("deletion"));
+
+   auto items = doc["items"].toArray();
+   for (int i = 1; i < ids.size(); ++i) {
+    auto item = items[i].toObject();
+    item["status"] = "removed";
+    item["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}};
+    items[i] = item;
+    doc["items"] = items;
+    QVERIFY(!reopened.saveDeletion(doc));
+   }
+   doc["state"] = "completed";
+   QVERIFY(!reopened.saveDeletion(doc));
+   for (const auto& id : ids) QCOMPARE(reopened.detail(id)["remoteStatus"].toString(), QString("removed"));
+  }
+ }
+
+ // Commit B test #3: mid-batch write failure (exclusive SQLite lock / SQLITE_BUSY and mid-tx
+ // rollback) rolls back cleanly and the next checkpoint persists BOTH the previously failed
+ // item and the newly updated item across all 4 tables (zero stale in-memory cache).
+ void incrementalWriteDeletionRecoversFromMidBatchWriteFailureAndLock() {
+  QTemporaryDir d;
+  const QString path = d.filePath("locked.sqlite");
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  const QStringList ids{"f0", "f1", "f2", "f3"};
+
+  HistoryStore::setBusyHandlingForTesting(20, 40);
+  QScopeGuard restoreBusy([] { HistoryStore::setBusyHandlingForTesting(-1, -1); });
+
+  HistoryStore store(path);
+  QVERIFY(!store.error());
+  QVERIFY(!seedUploadedBatch(store, settings, ids));
+
+  QJsonObject doc = buildPendingDeletionDoc("del-lock", ids);
+  QVERIFY(!store.saveDeletion(doc, true));
+  doc["state"] = "running";
+  QVERIFY(!store.startDeletion(doc));
+
+  auto items = doc["items"].toArray();
+  auto i0 = items[0].toObject(); i0["status"] = "removed"; i0["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}}; items[0] = i0;
+  doc["items"] = items;
+  QVERIFY(!store.saveDeletion(doc));
+
+  // (a) Hold an exclusive write lock on a second raw connection so saveDeletion fails with SQLITE_BUSY.
+  const QString lockConn = QStringLiteral("excl-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  {
+   auto locker = QSqlDatabase::addDatabase("QSQLITE", lockConn);
+   locker.setDatabaseName(path);
+   QVERIFY(locker.open());
+   QSqlQuery lq(locker);
+   QVERIFY(lq.exec("BEGIN EXCLUSIVE"));
+
+   QJsonObject proposed = doc;
+   auto pItems = proposed["items"].toArray();
+   auto i1 = pItems[1].toObject();
+   i1["status"] = "deleting";
+   i1["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "object_intent"}};
+   pItems[1] = i1;
+   proposed["items"] = pItems;
+
+   const Error busyErr = store.saveDeletion(proposed);
+   QCOMPARE(busyErr.code, QString("history_io"));
+   QVERIFY(lq.exec("ROLLBACK"));
+   locker.close();
+  }
+  QSqlDatabase::removeDatabase(lockConn);
+
+  // Committed DB still shows f1 as pending.
+  QCOMPARE(store.detail("f1")["remoteStatus"].toString(), QString("pending"));
+
+  // Next checkpoint carries f1=removed AND f2=deleting+object_intent: both differ from SQLite's
+  // committed `before` and must both persist across all 4 tables.
+  items = doc["items"].toArray();
+  auto i1 = items[1].toObject(); i1["status"] = "removed"; i1["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}}; items[1] = i1;
+  auto i2 = items[2].toObject(); i2["status"] = "deleting"; i2["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "object_intent"}}; items[2] = i2;
+  doc["items"] = items;
+  QVERIFY(!store.saveDeletion(doc));
+
+  QCOMPARE(store.detail("f1")["remoteStatus"].toString(), QString("removed"));
+  QCOMPARE(store.detail("f2")["remoteStatus"].toString(), QString("deleting"));
+  QCOMPARE(store.detail("f2")["deleteProgress"].toObject()["phase"].toString(), QString("object_intent"));
+
+  // (b) Mid-transaction failure via SQLite trigger on history UPDATE: rolls back deletions,
+  // deletion_targets, item_state, and history atomically; once cleared, next write persists all.
+  const QString trigConn = QStringLiteral("trig-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  {
+   auto db = QSqlDatabase::addDatabase("QSQLITE", trigConn);
+   db.setDatabaseName(path);
+   QVERIFY(db.open());
+   QSqlQuery tq(db);
+   QVERIFY(tq.exec("CREATE TRIGGER fail_del_history BEFORE UPDATE ON history BEGIN SELECT RAISE(ABORT,'synthetic mid-tx fail'); END"));
+
+   QJsonObject proposed = doc;
+   auto pItems = proposed["items"].toArray();
+   auto f2 = pItems[2].toObject(); f2["status"] = "removed"; f2["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}}; pItems[2] = f2;
+   proposed["items"] = pItems;
+   QCOMPARE(store.saveDeletion(proposed).code, QString("history_io"));
+
+   // Rolled back completely.
+   QCOMPARE(store.detail("f2")["remoteStatus"].toString(), QString("deleting"));
+   QVERIFY(tq.exec("DROP TRIGGER fail_del_history"));
+   db.close();
+  }
+  QSqlDatabase::removeDatabase(trigConn);
+
+  // Advance f2=removed and f3=removed together; both persist cleanly.
+  items = doc["items"].toArray();
+  auto f2 = items[2].toObject(); f2["status"] = "removed"; f2["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}}; items[2] = f2;
+  auto f3 = items[3].toObject(); f3["status"] = "removed"; f3["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}}; items[3] = f3;
+  doc["items"] = items;
+  QVERIFY(!store.saveDeletion(doc));
+  doc["state"] = "completed";
+  QVERIFY(!store.saveDeletion(doc));
+
+  DeletionTablesSnapshot snap;
+  QVERIFY(snapshotDeletionTables(path, QString(), snap));
+  QCOMPARE(snap.targets.size(), qsizetype(4));
+  for (int i = 0; i < 4; ++i) {
+   QCOMPARE(snap.targets[i].toObject()["active"].toInt(), 0);
+   QCOMPARE(snap.itemState[i].toObject()["remote_status"].toString(), QString("removed"));
+   QCOMPARE(store.detail(ids[i])["remoteStatus"].toString(), QString("removed"));
+  }
+ }
+
+ // Commit B test #4: 100-item row-by-row parity vs full-rewrite reference across ALL 4 tables
+ // (deletions, deletion_targets, item_state, history), plus SQLite trigger proof that each
+ // incremental checkpoint writes 1 item_state row instead of 100.
+ void incrementalWriteDeletionMatchesFullRewriteAcross100ItemsAllFourTables() {
+  QTemporaryDir d;
+  const QString incPath = d.filePath("parity100-inc.sqlite");
+  const QString refPath = d.filePath("parity100-ref.sqlite");
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  const QString sentinel = QStringLiteral("zzz-ref-newer");
+
+  QStringList ids;
+  ids.reserve(100);
+  for (int i = 0; i < 100; ++i) ids.append(QStringLiteral("item-%1").arg(i, 3, 10, QChar('0')));
+
+  auto installUpdateCounter = [](const QString& dbPath) {
+   const QString conn = QStringLiteral("cnt-add-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+   {
+    auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+    db.setDatabaseName(dbPath);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    QVERIFY(q.exec("CREATE TABLE IF NOT EXISTS _item_state_updates(n INTEGER NOT NULL)"));
+    QVERIFY(q.exec("DELETE FROM _item_state_updates"));
+    QVERIFY(q.exec("INSERT INTO _item_state_updates VALUES(0)"));
+    QVERIFY(q.exec("CREATE TRIGGER _count_item_state_upd AFTER UPDATE ON item_state BEGIN UPDATE _item_state_updates SET n = n + 1; END"));
+    db.close();
+   }
+   QSqlDatabase::removeDatabase(conn);
+  };
+  auto readAndRemoveUpdateCounter = [](const QString& dbPath) -> int {
+   int count = -1;
+   const QString conn = QStringLiteral("cnt-read-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+   {
+    auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+    db.setDatabaseName(dbPath);
+    if (db.open()) {
+     QSqlQuery q(db);
+     if (q.exec("SELECT n FROM _item_state_updates") && q.next()) count = q.value(0).toInt();
+     q.exec("DROP TRIGGER IF EXISTS _count_item_state_upd");
+     q.exec("DROP TABLE IF EXISTS _item_state_updates");
+     db.close();
+    }
+   }
+   QSqlDatabase::removeDatabase(conn);
+   return count;
+  };
+
+  int incStepUpdates = -1, refStepUpdates = -1;
+  auto run100 = [&](const QString& dbPath, bool forceFullRewrite, int& measuredUpdates, DeletionTablesSnapshot& midSnap) {
+   HistoryStore store(dbPath);
+   QVERIFY(!store.error());
+   QVERIFY(!seedUploadedBatch(store, settings, ids));
+
+   QJsonObject doc = buildPendingDeletionDoc("del-100", ids);
+   QVERIFY(!store.saveDeletion(doc, true));
+   if (forceFullRewrite) {
+    // A separate 0-item deletion with rowid > self makes hasNewer == true, forcing the exact
+    // unmodified full rewrite loop on every single one of the 400+ checkpoints.
+    QJsonObject dummy{{"id", sentinel}, {"state", "completed"}, {"items", QJsonArray{}}};
+    QVERIFY(!store.saveDeletion(dummy));
+   }
+
+   doc["state"] = "running";
+   QVERIFY(!store.startDeletion(doc));
+
+   for (int i = 0; i < 100; ++i) {
+    auto items = doc["items"].toArray();
+    auto item = items[i].toObject();
+    // Checkpoint 1: deleting
+    item["status"] = "deleting";
+    items[i] = item; doc["items"] = items;
+    QVERIFY(!store.saveDeletion(doc));
+    // Checkpoint 2: ObjectIntent (measure item_state row updates on item 50!)
+    if (i == 50) installUpdateCounter(dbPath);
+    item["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "object_intent"}, {"seq", i}};
+    items[i] = item; doc["items"] = items;
+    QVERIFY(!store.saveDeletion(doc));
+    if (i == 50) measuredUpdates = readAndRemoveUpdateCounter(dbPath);
+    // Checkpoint 3: Done (except item 50 stays at object_intent -> unknown)
+    if (i != 50) {
+     item["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}, {"seq", i}};
+     items[i] = item; doc["items"] = items;
+     QVERIFY(!store.saveDeletion(doc));
+    }
+    // Checkpoint 4: per-item outcome (mix of removed, already_missing, changed, unknown, failed)
+    if (i == 17) {
+     item["status"] = "already_missing";
+    } else if (i == 33) {
+     item["status"] = "changed";
+     item["error"] = Error{"delete_target_changed", "Synthetic object changed", {}}.toJson();
+    } else if (i == 50) {
+     item["status"] = "unknown";
+     item["error"] = Error{"s3_transport_unknown", "Synthetic timeout", {}}.toJson();
+    } else if (i == 72) {
+     item["status"] = "failed";
+     item["error"] = Error{"s3_failed", "Synthetic refusal", {}}.toJson();
+    } else {
+     item["status"] = "removed";
+    }
+    items[i] = item; doc["items"] = items;
+    QVERIFY(!store.saveDeletion(doc));
+    if (i == 50) QVERIFY(snapshotDeletionTables(dbPath, sentinel, midSnap));
+   }
+
+   doc["state"] = "completed";
+   QVERIFY(!store.saveDeletion(doc));
+  };
+
+  DeletionTablesSnapshot incMid, refMid;
+  run100(incPath, false, incStepUpdates, incMid);
+  run100(refPath, true, refStepUpdates, refMid);
+
+  // Proof that incremental mode updated 1 item_state row while full-rewrite updated all 100.
+  QCOMPARE(incStepUpdates, 1);
+  QCOMPARE(refStepUpdates, 100);
+
+  // Exact mid-batch (item 50) parity across all 4 tables.
+  QCOMPARE(incMid.deletions, refMid.deletions);
+  QCOMPARE(incMid.targets, refMid.targets);
+  QCOMPARE(incMid.itemState, refMid.itemState);
+  QCOMPARE(incMid.history, refMid.history);
+
+  // Exact final (completed, 100 items) parity across all 4 tables.
+  DeletionTablesSnapshot incFinal, refFinal;
+  QVERIFY(snapshotDeletionTables(incPath, sentinel, incFinal));
+  QVERIFY(snapshotDeletionTables(refPath, sentinel, refFinal));
+  QCOMPARE(incFinal.deletions.size(), qsizetype(1));
+  QCOMPARE(incFinal.targets.size(), qsizetype(100));
+  QCOMPARE(incFinal.itemState.size(), qsizetype(100));
+  QCOMPARE(incFinal.history.size(), qsizetype(100));
+  QCOMPARE(incFinal.deletions, refFinal.deletions);
+  QCOMPARE(incFinal.targets, refFinal.targets);
+  QCOMPARE(incFinal.itemState, refFinal.itemState);
+  QCOMPARE(incFinal.history, refFinal.history);
  }
 };
 QTEST_GUILESS_MAIN(HistoryTest)

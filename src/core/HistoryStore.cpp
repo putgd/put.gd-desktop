@@ -1362,9 +1362,20 @@ bool HistoryStore::writeDeletion(QJsonObject& doc,bool claim,Error* refused) {
  bool ok=true;const auto self=sequence(id,&ok);if(!ok)return false;
  QJsonObject stored;if(self>=0){q.prepare("SELECT data FROM deletions WHERE id=?");q.addBindValue(id);if(!q.exec())return false;if(q.next())stored=decode(q.value(0));q.finish();}
  QHash<QString,QJsonObject> before;for(const auto& v:stored["items"].toArray())before.insert(v.toObject()["historyId"].toString(),v.toObject());
- auto items=doc["items"].toArray();QList<bool> held,taken;QList<QJsonObject> states;QHash<QString,QStringList> release;QHash<QString,QJsonObject> journals;
+ // While a deletion is accepted or running, each target it may still send a request for is retained.
+ const bool live=doc["state"]=="accepted"||doc["state"]=="running";
+ const bool sameState=live&&self>=0&&stored["state"].toString()==doc["state"].toString();
+ bool hasNewer=false;
+ if(!claim&&sameState){
+  q.prepare("SELECT 1 FROM deletions WHERE rowid>? LIMIT 1");q.addBindValue(self);
+  if(!q.exec())return false;
+  hasNewer=q.next();q.finish();
+ }
+ const bool incremental=!claim&&sameState&&!hasNewer;
+ auto items=doc["items"].toArray();QList<bool> held,taken,changed;QList<QJsonObject> states;QHash<QString,QStringList> release;QHash<QString,QJsonObject> journals;
  for(qsizetype i=0;i<items.size();++i) {
   auto item=items[i].toObject();const auto historyId=item["historyId"].toString();
+  if(incremental&&before.contains(historyId)&&before.value(historyId)==item){held<<false;taken<<false;changed<<false;states<<QJsonObject{};continue;}
   q.prepare("SELECT data FROM item_state WHERE id=?");q.addBindValue(historyId);if(!q.exec())return false;
   const bool found=q.next();const auto data=found?decode(q.value(0)):QJsonObject{};q.finish();
   q.prepare("SELECT t.deletion_id FROM deletion_targets t JOIN deletions d ON d.id=t.deletion_id WHERE t.history_id=? ORDER BY d.rowid DESC LIMIT 1");q.addBindValue(historyId);if(!q.exec())return false;
@@ -1395,16 +1406,14 @@ bool HistoryStore::writeDeletion(QJsonObject& doc,bool claim,Error* refused) {
      item["status"]="taken_over";item["takenOverBy"]=holder;
      item["error"]=Error{"delete_taken_over",putgd::strings::core::history_store::a_newer_deletion_of_file(),{{"deleteOperationId",holder}}}.toJson();
     }
-    items[i]=item;held<<false;taken<<true;states<<QJsonObject{};continue;
+    items[i]=item;held<<false;taken<<true;changed<<true;states<<QJsonObject{};continue;
    }
   }
-  held<<found;taken<<false;states<<data;
+  held<<found;taken<<false;changed<<true;states<<data;
  }
  doc["items"]=items;
  q.prepare("INSERT INTO deletions VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data");q.addBindValue(id);q.addBindValue(encode(doc));ok=q.exec();
- // While a deletion is accepted or running, each target it may still send a request for is retained.
- const bool live=doc["state"]=="accepted"||doc["state"]=="running";
- for(qsizetype i=0;ok&&i<items.size();++i) {const auto item=items[i].toObject();const auto status=item["status"].toString();const bool final=finals.contains(status);const auto historyId=item["historyId"].toString();
+ for(qsizetype i=0;ok&&i<items.size();++i) {if(!changed[i])continue;const auto item=items[i].toObject();const auto status=item["status"].toString();const bool final=finals.contains(status);const auto historyId=item["historyId"].toString();
   // A finished one keeps a target that may still need a request, and one whose saved "phase" checkpoint
   // has no final outcome yet (#1763): until then its record can't leave History and a retry keeps it.
   const bool active=!taken[i]&&(live?!final:status=="pending"||status=="deleting"||status=="unknown"||status=="failed"||status=="hidden_version_retained"||(!final&&item["progress"].toObject().contains("phase")));
