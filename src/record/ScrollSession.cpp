@@ -670,8 +670,7 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
     TrackerHint hint{true, offset, int(std::lround(0.35 * std::abs(share))) + 4};
     if (stepSentAt_ >= 0) hint.stepLeft = std::max(0, int(std::ceil(pending_ + attributed_)));
     if (phase_ == Phase::Settle) hint.stepMoved = stepMoved_;
-    // Not where a step counted as still or a pause has dropped what was owed: the page may yet bring it.
-    hint.stepKnown = phase_ == Phase::Settle && stepSentAt_ >= 0 && stepNotches_ > 0 && stillSteps_ == 0 && attributed_ >= 0;
+    hint.stepKnown = phase_ == Phase::Settle && stepSentAt_ >= 0 && owedKnown_;
     if ((phase_ == Phase::Settle || phase_ == Phase::Step) && unplacedNotches_ > 0) {
         hint.notchPixels = notchPixels_;
         hint.sentNotches = unplacedNotches_;
@@ -1188,6 +1187,8 @@ void ScrollSession::autoTick() {
         stillRun_ = 0;
         passingSince_ = -1;
         afterProof_ = false;
+        // Not after a step that counted as still, which may yet be answered, nor with a step back still in the sum.
+        owedKnown_ = notches > 0 && stats_.pxPerNotch > 0 && stillSteps_ == 0 && attributed_ >= 0 && (restedBefore_ || owedKnown_);
         if (stats_.pxPerNotch > 0) {
             const double px = notches * stats_.pxPerNotch;
             pending_ += px;
@@ -1336,6 +1337,7 @@ void ScrollSession::startRecover() {
 // went.
 void ScrollSession::dropOwed() {
     pending_ = 0;
+    owedKnown_ = false;  // the page may yet bring what was owed
     if (tracker_->state() == TrackState::Lost) return;
     // The step's last frame was skipped (one frame: the tracker is not lost
     // yet), so the tracker's reference has not advanced and where the page

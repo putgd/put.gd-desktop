@@ -436,6 +436,7 @@ private:
     int64_t lastFrameAt_ = -1;   // when the last frame went to the tracker
     // The hint's model of what auto-scroll's steps still owe in movement.
     double pending_ = 0, attributed_ = 0;
+    bool owedKnown_ = false;     // the step under way owes what the two say, and no more (#4613)
     int unplacedNotches_ = 0, notchPixels_ = 0;
     long long emitted_ = 0;
     bool chainHinted_ = true;    // every frame since the tracker's last placed one had a hint

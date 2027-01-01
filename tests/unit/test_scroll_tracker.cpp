@@ -7238,46 +7238,46 @@ void testListRowWithinStep() {
   check("and the page is still in the end", !last.passing && !last.hintsKept);
 }
 
-// #4592: a slow desktop shows the list a row further on for longer than the
-// page takes to count as still. The step isn't over then, also where the screen
-// sends only changes. Where the step ends there, its last part two rows high, the
-// rows may be missing, but not without a word (beside a column, as on GitHub).
-// #4613: the page has one pixel to go, and the picture shows most of itself further on, as Firefox did with GitHub's list.
-// The wheel can't have taken it there. Where the driver doesn't know that, the place is as good as any.
+// #4613: the page has one pixel to go, and two pictures show most of themselves further on, as Firefox did with GitHub's
+// list. The wheel can't have taken it there. Where the driver doesn't know that, the place is as good as any.
 void testFurtherThanItsStep() {
   const Buf page = makePage(640, 2400);
   // `on`: how far on most of the picture is.
-  for (const auto& [known, on, pictures] : {std::tuple{false, 150, 1}, std::tuple{true, 150, 1}, std::tuple{true, 300, 2}}) {
+  for (const auto& [known, on] : {std::pair{false, 150}, std::pair{true, 150}, std::pair{true, 300}}) {
     MemoryCanvas canvas(640);
     ScrollTracker tracker(canvas);
-    tracker.addFrame(cropFrame(page, 0, 480).view(), {}, 0);
     TrackerHint hint{true, 113, 20};
     hint.driven = true;
     hint.stepKnown = known;
     hint.stepLeft = 114;
-    const int rests = 114;
-    check("further than its step: the step itself is placed", tracker.addFrame(cropFrame(page, 113, 480).view(), hint, 50).position == 113);
-    const Buf rest = cropFrame(page, rests, 480);
+    TrackResult at = tracker.addFrame(cropFrame(page, 0, 480).view(), {}, 0);
+    int64_t t = 0;
+    for (const int y : {113, 226, 339}) at = tracker.addFrame(cropFrame(page, y, 480).view(), hint, t += 50);
+    check("further than its step: the steps before are placed", at.position == 339);
+    const Buf rest = cropFrame(page, 340, 480);
     hint.offset = hint.stepLeft = 1;
     hint.uncertainty = 4;
-    TrackResult far;
-    for (int i = 0; i < pictures; ++i) {  // the light runs on
-      Buf mixed = cropFrame(page, 113 + on + i, 480);
+    for (int i = 0; i < (known ? 2 : 1); ++i) {
+      Buf mixed = cropFrame(page, 339 + on + i, 480);
       std::copy_n(rest.px.begin(), (480 - on) / 7 * 640 * 4, mixed.px.begin());
-      far = tracker.addFrame(mixed.view(), hint, 100 + 17 * i);
-      if (known) check("further than its step: refused", far.status == TrackStatus::Skipped);
+      at = tracker.addFrame(mixed.view(), hint, t += 17);
+      if (known) check(i ? "further than its step: refused again" : "further than its step: refused", at.status == TrackStatus::Skipped);
     }
     if (!known) {
-      check("further than its step: placed where the step is not known", far.position == 263);
+      check("further than its step: placed where the step is not known", at.position == 489);
       continue;
     }
-    check("further than its step: the next picture is found", tracker.addFrame(rest.view(), hint, 150).position == rests);
-    check("further than its step: no row twice", tracker.height() == 480 + rests);
+    check("further than its step: the next picture is found", tracker.addFrame(rest.view(), hint, t += 17).position == 340);
+    check("further than its step: no row twice", tracker.height() == 820);
     // A page that did go on agrees everywhere.
-    check("further than its step: a sure place counts", tracker.addFrame(cropFrame(page, rests + 90, 480).view(), hint, 200).position == rests + 90);
+    check("further than its step: a sure place counts", tracker.addFrame(cropFrame(page, 430, 480).view(), hint, t += 50).position == 430);
   }
 }
 
+// #4592: a slow desktop shows the list a row further on for longer than the
+// page takes to count as still. The step isn't over then, also where the screen
+// sends only changes. Where the step ends there, its last part two rows high, the
+// rows may be missing, but not without a word (beside a column, as on GitHub).
 void testListStepInParts() {
   using namespace putgd::record;
   for (const auto& [changesOnly, rests] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {

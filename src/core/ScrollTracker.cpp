@@ -3289,18 +3289,17 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // GitHub loads its list of files, a light runs over the grey bars in each row, and that looked like a scroll by whole
   // rows: with 1 px to go the page was placed 77 to 382 px on at 0.77 to 0.91 of its cells, and those rows were in the
   // image twice (#4613). The next frame is matched against the last placed one.
-  const auto refusePastStep = [&] {
-    if (pick < 0 || r.onHint || !hint.driven || !hint.stepKnown) return;
-    Candidate& candidate = cands[size_t(pick)];
-    if (candidate.d <= hint.stepLeft + kPastStep || candidate.cells >= opts_.recoverCells) return;
-    candidate.accepted = false;
+  const auto pastStep = [&](const Candidate& c) {
+    return hint.driven && hint.stepKnown && c.d > hint.stepLeft + kPastStep && c.cells < opts_.recoverCells;
+  };
+  refuseWeakFarAlias();
+  if (pick >= 0 && !r.onHint && pastStep(cands[size_t(pick)])) {
+    cands[size_t(pick)].accepted = false;
     pick = -1;
     pairD = INT_MIN;
     if (refusedUnexplained) hasRefusedCand = false;
     why = SkipReason::Ambiguous;
-  };
-  refuseWeakFarAlias();
-  refusePastStep();
+  }
   // A hinted pair pick outside the driver's hint whose step exceeds half the
   // frame (less than half the frame overlaps) and whose entire overlap repeats
   // verbatim inside the frame cannot place it (#3447): neither the pixels nor
@@ -3517,6 +3516,13 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       }
       if (storeUnexp >= 0 && found[size_t(storeUnexp)].cells < 1.0) storeUnexp = -1;
     }
+    // Nor further on than the step can take the page (#4613), before the parts that differ are marked as changing:
+    // the next such frame would agree without them.
+    if (fp >= 0 && pastStep(found[size_t(fp)])) {
+      fp = -1;
+      fw = SkipReason::Ambiguous;
+    }
+    if (storeUnexp >= 0 && pastStep(found[size_t(storeUnexp)])) storeUnexp = -1;
     // Recovering onto a playing video (>50% of card changed since stored):
     // when the image lookup found a unique match that meets the strict
     // recovery identity bar (`recoverCells` on both cells and bands, >= 1/3
@@ -3655,7 +3661,6 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   }
   // A store pick gets the same check as a pair pick (#2708, consolidated #2720).
   refuseWeakFarAlias();
-  refusePastStep();
   if (pick < 0) {
     if (hasRefusedCand) {
       std::swap(prev_, work_);
