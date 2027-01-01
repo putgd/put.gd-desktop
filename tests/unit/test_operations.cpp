@@ -2832,7 +2832,7 @@ private slots:
   {
    QTemporaryDir d;ProviderRegistry registry;auto provider=std::make_shared<OpaqueProvider>();provider->failUpload=true;provider->concurrency=3;registry.add("opaque",provider);
    SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});
-   auto doc=configuration(d.path(),false);auto limits=doc["limits"].toObject();limits["concurrentUploads"]=3;doc["limits"]=limits;
+   auto doc=configuration(d.path(),false);auto limits=doc["limits"].toObject();limits["concurrentUploads"]=3;doc["limits"]=limits;auto prefs=doc["preferences"].toObject();prefs["uploadClipboardBehavior"]="list";doc["preferences"]=prefs;
    QVERIFY(settings.save(doc,{}));
    QImage img(64,48,QImage::Format_RGB32);img.fill(QColor(90,90,220));
    DeferredClipboardSource source;source.payload={};source.payload.kind="image";source.payload.mime="image/png";source.payload.image=img;source.payload.encodedPng=makePng(QColor(90,90,220));
