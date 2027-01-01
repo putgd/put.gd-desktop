@@ -1161,21 +1161,21 @@ private slots:
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
 
-        // A server that takes one connection only: the deletion waits its turn and still succeeds.
+        // A server that takes one connection only: Test upload waits its turn and still succeeds.
         serverCtrl({{"reset", true}, {"clear_files", true}, {"write_delay_s", 0.0}});
         {
             SftpProvider provider(store, knownHosts_);
-            const auto up = upload(provider, dest, artifact(QStringLiteral("only.txt"), "only"));
-            QCOMPARE(up.status, QString("uploaded"));
+            QCOMPARE(upload(provider, dest, artifact(QStringLiteral("only.txt"), "only")).status, QString("uploaded"));
             serverCtrl({{"max_conns", 1}, {"write_delay_s", 1.5}});
             UploadResult big;
             const auto bigArtifact = artifact(QStringLiteral("big-2.txt"), "the second big one");
             std::thread holder([&] { big = upload(provider, dest, bigArtifact); });
             const auto joined = qScopeGuard([&] { if (holder.joinable()) holder.join(); });
             PUTGD_TRY_VERIFY_WITH_TIMEOUT(serverState()["active_writes"].toInt() >= 1, 5000);
-            const auto gone = removal(provider, up.receipt);
+            Error failed;
+            provider.testDestination(dest, accept, [&](QJsonObject, Error e) { failed = e; });
             holder.join();
-            QVERIFY2(gone.status == QLatin1String("removed"), qPrintable(gone.status + " " + gone.error.code + ": " + gone.error.message));
+            QVERIFY2(!failed, qPrintable(failed.code + ": " + failed.message));
             QCOMPARE(big.status, QString("uploaded"));
             QCOMPARE(serverState()["refused_conns"].toInt(), 1);
         }
