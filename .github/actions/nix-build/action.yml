@@ -54,7 +54,7 @@ runs:
       run: |
         sudo chgrp -R nixbld /tmp/putgd-ccache
         sudo chmod -R g+rwX /tmp/putgd-ccache
-        nix build -L --accept-flake-config --no-link --impure --file .github/actions/nix-build/check.nix
+        nix build -L --accept-flake-config --no-link .#ci.x86_64-linux.putgd
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.tag == '' && inputs.eval_only != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/nightly'
       with:

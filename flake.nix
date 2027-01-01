@@ -29,6 +29,28 @@
         aws-sdk = sdk;
         proton-runtime = proton;
       };
+      # Only CI checks mount a writable compiler cache in the sandbox.
+      ci.${system}.putgd =
+        let
+          launcher = "${pkgs.ccache}/bin/ccache";
+        in
+        self.checks.${system}.putgd.overrideAttrs (_: {
+          CMAKE_C_COMPILER_LAUNCHER = launcher;
+          CMAKE_CXX_COMPILER_LAUNCHER = launcher;
+          CCACHE_DIR = "/tmp/putgd-ccache";
+          CCACHE_MAXSIZE = "500M";
+          CCACHE_COMPRESSIONLEVEL = "6";
+          preBuild = ''
+            # The compiler wrapper also takes flags from the Nix environment.
+            export CCACHE_NAMESPACE=$(printf '%s\n' "$CXX" "$NIX_CFLAGS_COMPILE" | sha256sum | cut -d' ' -f1)
+            ${launcher} --zero-stats
+            started=$(date +%s)
+          '';
+          postBuild = ''
+            ${launcher} --show-stats
+            ${launcher} --evict-older-than "$(( $(date +%s) - started + 60 ))s"
+          '';
+        });
       checks.${system}.putgd =
         let
           configFor = modules: (nixpkgs.lib.nixosSystem { inherit system modules; }).config;
