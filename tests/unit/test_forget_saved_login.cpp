@@ -388,6 +388,32 @@ private slots:
             QVERIFY(json["keychainEntries"].toArray().contains(QJsonValue("putgd/http/custom-imported")));
         }
     }
+    // A new install has neither file. The first destination's login is missing until it is typed, not locked in the keychain.
+    void firstDestinationOfANewInstallHasNoSavedLogin_data() {
+        QTest::addColumn<bool>("damagedSettings");
+        QTest::newRow("new install") << false;
+        QTest::newRow("settings from before, damaged") << true;
+    }
+    void firstDestinationOfANewInstallHasNoSavedLogin() {
+        QFETCH(bool, damagedSettings);
+        QTemporaryDir dir;
+        if (damagedSettings) {
+            QFile config(dir.filePath("config.json"));
+            QVERIFY(config.open(QIODevice::WriteOnly));
+            config.write("{ invalid json");
+        }
+        SettingsService settings(dir.filePath("config.json"), [](auto, auto) { return Error{}; });
+        DestinationStatus status(dir.filePath("destination-status.json"), settings);
+        QObject::connect(&settings, &SettingsService::accepted, &status, [&status] { status.prune(); });
+        status.load();
+        auto document = test::configuration(dir.path(), true);
+        document["profiles"] = QJsonArray{QJsonObject{
+            {"id", "first"}, {"label", "Synthetic first"}, {"provider", "custom-http"}, {"credentials", keychain("putgd/http/first")},
+            {"settings", QJsonObject{{"requestMethod", "POST"}, {"requestUrl", "http://127.0.0.1:1/upload"}, {"body", "multipart"}, {"fileFormName", "file"}, {"headers", QJsonArray{QJsonObject{{"name", "Authorization"}, {"secret", true}}}}, {"allowInsecureHttp", true}}},
+        }};
+        QVERIFY2(settings.save(document, settings.metadata()["observedRevision"].toString()), "save failed");
+        QCOMPARE(status.keychainSaved("putgd/http/first"), damagedSettings);
+    }
 };
 QTEST_GUILESS_MAIN(ForgetSavedLogin)
 #include "test_forget_saved_login.moc"
