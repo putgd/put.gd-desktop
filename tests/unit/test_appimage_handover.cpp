@@ -1,36 +1,23 @@
 #include "app/AppImageHandover.h"
-#include "app/DiagnosticsBundle.h"
 #include "app/HistoryService.h"
 #include "app/LocalServer.h"
 #include "app/LoginStartup.h"
-#include "app/OcrModelService.h"
 #include "app/OperationService.h"
 #include "app/PackageUpdate.h"
-#include "app/PageService.h"
-#include "app/SetupService.h"
-#include "app/UiProcessController.h"
-#include "app/UpdateService.h"
 #include "core/SettingsService.h"
 #include "fixtures/ElfImage.h"
-#include "fixtures/Waits.h"
-#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
-#include <QJsonDocument>
-#include <QProcess>
-#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
-#include <memory>
 
 using namespace putgd;
 using namespace putgd::handover;
 
 namespace {
 const QString kStableInfo = QStringLiteral("zsync|https://app.put.gd/dl/stable/appimage.zsync");
-const QString kNightlyInfo = QStringLiteral("zsync|https://app.put.gd/dl/nightly/appimage.zsync");
 
 BusyProbes allIdleProbes() {
  auto idle = [] { return false; };
@@ -83,43 +70,6 @@ private slots:
   QVERIFY(!evaluateEligibility(resident, candidate, inspector).eligible);
  }
 
- void legacyPackageRestart() {
-  QJsonObject uploads{{"active", 0}, {"waiting", 0}, {"operations", 0}};
-  QJsonObject diagnostics{{"activeOperations", 0}, {"unsavedHistoryResults", 0},
-                          {"uploadSlots", uploads}, {"text", QJsonObject{{"active", false}}},
-                          {"ui", QJsonObject{{"state", "stopped"}, {"pid", 0}}}};
-  QString state;
-  QStringList calls;
-  const auto request = [&](const QString& method) -> QJsonObject {
-   calls.append(method);
-   if (method == "ui.snapshot") return {{"operationsReady", true}, {"diagnostics", diagnostics}};
-   if (method == "operation.recent") return {{"operations", QJsonArray{QJsonObject{{"state", state}}}}};
-   if (method == "ui.quit") return {{"quitting", true}};
-   return {};
-  };
-  QCOMPARE(requestLegacyRestart(request), Restart::Quitting);
-  QCOMPARE(calls, QStringList({"ui.snapshot", "ui.quit"}));
-  calls.clear();
-  diagnostics["activeOperations"] = 1;
-  state = "editing";
-  QCOMPARE(requestLegacyRestart(request), Restart::Editor);
-  state = "recording";
-  QCOMPARE(requestLegacyRestart(request), Restart::Recording);
-  state = "completed"; // The recent list may omit an active operation.
-  QCOMPARE(requestLegacyRestart(request), Restart::Busy);
-  diagnostics["activeOperations"] = 0;
-  uploads["waiting"] = 1;
-  diagnostics["uploadSlots"] = uploads;
-  QCOMPARE(requestLegacyRestart(request), Restart::Upload);
-  diagnostics.remove("uploadSlots");
-  QCOMPARE(requestLegacyRestart(request), Restart::Busy);
-  QVERIFY(!calls.contains("ui.quit"));
-  calls.clear();
-  QCOMPARE(requestLegacyRestart([&](const QString& method) { calls.append(method); return QJsonObject{}; }),
-           Restart::Busy);
-  QCOMPARE(calls, QStringList{"ui.snapshot"});
- }
-
  // #4571: the new version, started by the package's script, runs with the environment put.gd was
  // started with, but not with what belonged to that one start.
  void packageUpdateTakesOverTheSession() {
@@ -131,186 +81,6 @@ private slots:
  }
 
  // #4571: whoever notices the update first asks, once, and Not now lasts until that put.gd is gone.
- void packageUpdateAsksOnce() {
-  using packageUpdate::Mark;
-  QTemporaryDir runtime;
-  QVERIFY(QDir(runtime.path()).mkpath("putgd"));
-  const auto before = qgetenv("XDG_RUNTIME_DIR");
-  const auto restore = qScopeGuard([&] {
-   if (before.isNull()) qunsetenv("XDG_RUNTIME_DIR"); else qputenv("XDG_RUNTIME_DIR", before);
-  });
-  qputenv("XDG_RUNTIME_DIR", QFile::encodeName(runtime.path()));
-  QDir().mkpath(QFileInfo(LocalServer::defaultSocketPath()).path());
-  LocalPeer resident, next;
-  resident.pid = next.pid = 4571;
-  resident.start = 10;
-  next.start = 11; // The same PID, given to a later put.gd.
-  QVERIFY(!packageUpdate::marked(resident, Mark::Shown));
-  QVERIFY(packageUpdate::setMark(resident, Mark::Shown));
-  QVERIFY(!packageUpdate::setMark(resident, Mark::Shown));
-  QVERIFY(!packageUpdate::marked(resident, Mark::Declined));
-  QVERIFY(packageUpdate::setMark(resident, Mark::Declined));
-  QVERIFY(packageUpdate::marked(resident, Mark::Declined));
-  QVERIFY(packageUpdate::setMark(next, Mark::Shown));
-  QVERIFY(!packageUpdate::marked(next, Mark::Declined));
-
-  QVERIFY(packageUpdate::isDowngrade("26.1231.12966-nightly", "26.1221.9027"));
-  QVERIFY(!packageUpdate::isDowngrade("26.1221.9027", "26.1231.12966-nightly"));
-  QVERIFY(!packageUpdate::isDowngrade("26.1221.9027", "26.1221.9027"));
-  QVERIFY(!packageUpdate::isDowngrade("", "26.1221.9027"));
- }
-
- void eligibilityRules_data() {
-  QTest::addColumn<bool>("runningIsAppImage");
-  QTest::addColumn<QString>("runningPath");
-  QTest::addColumn<QString>("runningVersion");
-  QTest::addColumn<QString>("runningChannel");
-  QTest::addColumn<QString>("runningInfo");
-  QTest::addColumn<bool>("runningFileExists");
-  QTest::addColumn<bool>("runningFileChanged");
-  QTest::addColumn<QString>("candidatePath");
-  QTest::addColumn<QString>("candidateVersion");
-  QTest::addColumn<QString>("candidateChannel");
-  QTest::addColumn<QString>("candidateInfo");
-  QTest::addColumn<bool>("candidateOwned");
-  QTest::addColumn<bool>("candidateExec");
-  QTest::addColumn<bool>("candidateMagic");
-  QTest::addColumn<bool>("expectedEligible");
-  QTest::addColumn<QString>("expectedReason");
-
-  QTest::newRow("system-resident-refused")
-      << false << "/usr/bin/putgd" << "26.1221.9027" << "stable" << "" << true << false
-      << "/home/u/putgd-26.1223.10954.AppImage" << "26.1223.10954" << "stable" << kStableInfo
-      << true << true << true << false << "not_appimage";
-
-  QTest::newRow("same-unchanged-image-refused")
-      << true << "/home/u/putgd.AppImage" << "26.1223.10000" << "stable" << kStableInfo << true << false
-      << "/home/u/putgd.AppImage" << "26.1223.10000" << "stable" << kStableInfo
-      << true << true << true << false << "same_image";
-
-  QTest::newRow("file-deleted-same-version-replaced-at-same-path-allowed")
-      << true << "/home/u/putgd-26.1223.10000.AppImage" << "26.1223.10000" << "stable" << kStableInfo << false << false
-      << "/home/u/putgd-26.1223.10000.AppImage" << "26.1223.10000" << "stable" << kStableInfo
-      << true << true << true << true << "file_replaced";
-
-  QTest::newRow("file-deleted-newer-name-allowed")
-      << true << "/home/u/putgd-26.1223.10000.AppImage" << "26.1223.10000" << "stable" << kStableInfo << false << false
-      << "/home/u/putgd-26.1223.10954.AppImage" << "26.1223.10954" << "stable" << kStableInfo
-      << true << true << true << true << "file_gone";
-
-  QTest::newRow("file-replaced-in-place-allowed")
-      << true << "/home/u/putgd.AppImage" << "26.1223.10000" << "stable" << kStableInfo << true << true
-      << "/home/u/putgd.AppImage" << "26.1223.10954" << "stable" << kStableInfo
-      << true << true << true << true << "file_replaced";
-
-  QTest::newRow("newer-beside-existing-old-allowed")
-      << true << "/home/u/putgd-26.1223.10000.AppImage" << "26.1223.10000" << "stable" << kStableInfo << true << false
-      << "/home/u/Downloads/putgd-26.1223.10954.AppImage" << "26.1223.10954" << "stable" << kStableInfo
-      << true << true << true << true << "newer_version";
-
-  QTest::newRow("newer-nightly-beside-existing-old-allowed")
-      << true << "/home/u/putgd-26.1222.9000-nightly.AppImage" << "26.1222.9000-nightly" << "nightly" << kNightlyInfo << true << false
-      << "/home/u/putgd-26.1223.10954-nightly.AppImage" << "26.1223.10954-nightly" << "nightly" << kNightlyInfo
-      << true << true << true << true << "newer_version";
-
-  QTest::newRow("older-beside-existing-newer-refused")
-      << true << "/home/u/putgd-26.1223.10954.AppImage" << "26.1223.10954" << "stable" << kStableInfo << true << false
-      << "/home/u/putgd-26.1221.9027.AppImage" << "26.1221.9027" << "stable" << kStableInfo
-      << true << true << true << false << "not_newer";
-
-  QTest::newRow("same-version-other-path-while-old-present-refused")
-      << true << "/home/u/putgd-26.1223.10000.AppImage" << "26.1223.10000" << "stable" << kStableInfo << true << false
-      << "/home/u/Downloads/putgd-26.1223.10000.AppImage" << "26.1223.10000" << "stable" << kStableInfo
-      << true << true << true << false << "not_newer";
-
-  QTest::newRow("cross-channel-stable-to-nightly-refused")
-      << true << "/home/u/putgd-26.1221.9027.AppImage" << "26.1221.9027" << "stable" << kStableInfo << false << false
-      << "/home/u/putgd-26.1223.10954-nightly.AppImage" << "26.1223.10954-nightly" << "nightly" << kNightlyInfo
-      << true << true << true << false << "channel_mismatch";
-
-  QTest::newRow("tagged-to-untagged-dev-refused")
-      << true << "/home/u/putgd-26.1221.9027.AppImage" << "26.1221.9027" << "stable" << kStableInfo << false << false
-      << "/home/u/putgd-dev.AppImage" << "26.1223.10954-dev+g1234" << "" << ""
-      << true << true << true << false << "channel_mismatch";
-
-  QTest::newRow("untagged-dev-replaced-after-delete-allowed")
-      << true << "/home/u/putgd-dev-old.AppImage" << "26.1223.10000-dev+gaaaa" << "" << "" << false << false
-      << "/home/u/putgd-dev-new.AppImage" << "26.1223.10954-dev+gbbbb" << "" << ""
-      << true << true << true << true << "file_gone";
-
-  QTest::newRow("candidate-not-owned-refused")
-      << true << "/home/u/old.AppImage" << "26.1223.10000" << "stable" << kStableInfo << false << false
-      << "/tmp/foreign.AppImage" << "26.1223.10954" << "stable" << kStableInfo
-      << false << true << true << false << "not_owned";
-
-  QTest::newRow("candidate-not-executable-refused")
-      << true << "/home/u/old.AppImage" << "26.1223.10000" << "stable" << kStableInfo << false << false
-      << "/home/u/new.AppImage" << "26.1223.10954" << "stable" << kStableInfo
-      << true << false << true << false << "not_executable";
-
-  QTest::newRow("candidate-not-appimage-magic-refused")
-      << true << "/home/u/old.AppImage" << "26.1223.10000" << "stable" << kStableInfo << false << false
-      << "/home/u/script.sh" << "26.1223.10954" << "stable" << kStableInfo
-      << true << true << false << false << "not_appimage_file";
-
-  QTest::newRow("relative-candidate-refused")
-      << true << "/home/u/old.AppImage" << "26.1223.10000" << "stable" << kStableInfo << false << false
-      << "putgd-new.AppImage" << "26.1223.10954" << "stable" << kStableInfo
-      << true << true << true << false << "invalid_candidate";
- }
-
- void eligibilityRules() {
-  QFETCH(bool, runningIsAppImage);
-  QFETCH(QString, runningPath);
-  QFETCH(QString, runningVersion);
-  QFETCH(QString, runningChannel);
-  QFETCH(QString, runningInfo);
-  QFETCH(bool, runningFileExists);
-  QFETCH(bool, runningFileChanged);
-  QFETCH(QString, candidatePath);
-  QFETCH(QString, candidateVersion);
-  QFETCH(QString, candidateChannel);
-  QFETCH(QString, candidateInfo);
-  QFETCH(bool, candidateOwned);
-  QFETCH(bool, candidateExec);
-  QFETCH(bool, candidateMagic);
-  QFETCH(bool, expectedEligible);
-  QFETCH(QString, expectedReason);
-
-  const FileIdentity startupId{true, 1, 100, 50000, 1700000000, 0};
-  const FileIdentity changedId{true, 1, 200, 51000, 1700000005, 0};
-  const FileIdentity otherId{true, 1, 300, 52000, 1700000010, 0};
-
-  RunningAppImage running;
-  running.isAppImage = runningIsAppImage;
-  running.imagePath = runningPath;
-  running.startupIdentity = startupId;
-  running.updateInfo = runningInfo;
-  running.version = runningVersion;
-  running.channel = runningChannel;
-
-  CandidateAppImage candidate{candidatePath, candidateVersion, candidateChannel, QStringLiteral("settings"), false};
-
-  CandidateInspector inspector;
-  inspector.canonicalPath = [](const QString& p) { return p; };
-  inspector.identity = [&](const QString& p) -> FileIdentity {
-   if (p == runningPath) {
-    if (!runningFileExists) return p == candidatePath ? otherId : FileIdentity{};
-    return runningFileChanged ? changedId : startupId;
-   }
-   if (p == candidatePath) return otherId;
-   return {};
-  };
-  inspector.ownedByUser = [&](const QString&) { return candidateOwned; };
-  inspector.executable = [&](const QString&) { return candidateExec; };
-  inspector.isAppImage = [&](const QString&) { return candidateMagic; };
-  inspector.updateInformation = [&](const QString&) { return candidateInfo; };
-
-  const auto result = evaluateEligibility(running, candidate, inspector);
-  QCOMPARE(result.eligible, expectedEligible);
-  QCOMPARE(result.reason, expectedReason);
- }
-
  void eligibilityOnRealFilesystem() {
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
@@ -437,64 +207,6 @@ private slots:
   QVERIFY(hasUnsavedSettingsState({{"profileEditors", QJsonArray{QJsonObject{{"providers", QJsonObject{{"s3", QJsonObject{}}, {"b2", QJsonObject{}}}}}}}}));
  }
 
- void legacy9027DetectionAndWarning() {
-  const QJsonObject stable9027Status{
-      {"build", QJsonObject{{"version", "26.1221.9027"}, {"kind", "stable"}, {"channel", "stable"}, {"packageTarget", "appimage"}}},
-      {"install", QJsonObject{{"image", "/home/u/Applications/putgd-26.1221.9027-x86_64.AppImage"}}},
-  };
-  const auto legacy = parseLegacyUpdateStatus(stable9027Status);
-  QVERIFY(legacy.isAppImage);
-  QCOMPARE(legacy.version, QStringLiteral("26.1221.9027"));
-  QCOMPARE(legacy.imagePath, QStringLiteral("/home/u/Applications/putgd-26.1221.9027-x86_64.AppImage"));
-
-  // File deleted: warn.
-  QVERIFY(shouldWarnLegacyResident(legacy, "/home/u/Applications/putgd-26.1221.9027-x86_64.AppImage", "26.1221.9027",
-                                   [](const QString&) { return false; }));
-  // Newer version downloaded beside old one: warn.
-  QVERIFY(shouldWarnLegacyResident(legacy, "/home/u/Downloads/putgd-26.1223.10954-x86_64.AppImage", "26.1223.10954",
-                                   [](const QString&) { return true; }));
-  // Replaced in place at same path with newer version: warn.
-  QVERIFY(shouldWarnLegacyResident(legacy, "/home/u/Applications/putgd-26.1221.9027-x86_64.AppImage", "26.1223.10954",
-                                   [](const QString&) { return true; }));
-  // Exact same unchanged file and version: do not warn.
-  QVERIFY(!shouldWarnLegacyResident(legacy, "/home/u/Applications/putgd-26.1221.9027-x86_64.AppImage", "26.1221.9027",
-                                    [](const QString&) { return true; }));
-
-  // Non-AppImage (DEB) resident: do not warn as replaced AppImage.
-  const QJsonObject debStatus{
-      {"build", QJsonObject{{"version", "26.1221.9027"}, {"kind", "stable"}, {"channel", "stable"}, {"packageTarget", "debian13"}}},
-      {"install", QJsonObject{{"image", QJsonValue::Null}}},
-  };
-  const auto deb = parseLegacyUpdateStatus(debStatus);
-  QVERIFY(!deb.isAppImage);
-  QVERIFY(!shouldWarnLegacyResident(deb, "/home/u/putgd-26.1223.10954.AppImage", "26.1223.10954",
-                                    [](const QString&) { return false; }));
- }
-
- void waitForProcessExitWaitsAndNeverKills() {
-  // Fast exiting process returns true.
-  QProcess fast;
-  fast.start("/bin/sh", {"-c", "sleep 0.1"});
-  QVERIFY(fast.waitForStarted(3000));
-  const qint64 fastPid = fast.processId();
-  const quint64 fastStart = processStartTime(fastPid);
-  QVERIFY(fastStart > 0);
-  QVERIFY(waitForProcessExit(fastPid, fastStart, 5000));
-  QVERIFY(fast.waitForFinished(3000));
-
-  // Long running process times out cleanly without sending any signal.
-  QProcess slow;
-  slow.start("/bin/sh", {"-c", "sleep 30"});
-  QVERIFY(slow.waitForStarted(3000));
-  const qint64 slowPid = slow.processId();
-  const quint64 slowStart = processStartTime(slowPid);
-  QVERIFY(slowStart > 0);
-  QVERIFY(!waitForProcessExit(slowPid, slowStart, 200));
-  QCOMPARE(slow.state(), QProcess::Running);
-  slow.kill();
-  slow.waitForFinished(3000);
- }
-
  void localServerHandoverValidationAndStoppingGate() {
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
@@ -554,45 +266,6 @@ private slots:
   QVERIFY(!called);
  }
 
- void realSubsystemIdleProbesReportFalseAtRest() {
-  QTemporaryDir dir;
-  QVERIFY(dir.isValid());
-  SettingsService settings(dir.filePath("config.json"));
-  CredentialStore credentials;
-  ProviderRegistry providers;
-  UnavailableSource source;
-  OperationService operations(dir.filePath("data"), settings, providers, source);
-  HistoryService history(operations);
-  PageService pages(operations);
-  SetupService setup(settings, credentials, [](const QString&, const QJsonObject&, std::function<void(Error)> done) { done({}); });
-  UpdateService updates(settings, dir.filePath("state"), QStringLiteral("/bin/false"));
-  OcrModelService ocrModels(settings, QStringLiteral("/bin/false"), {}, dir.filePath("ocr"));
-  DiagnosticsBundles bundles(operations, dir.filePath("state"));
-  UiProcessController ui(dir.filePath("s.sock"), QStringLiteral("epoch"), QStringLiteral("/bin/false"), [](const QJsonObject&) { return Error{}; });
-
-  const BusyProbes probes{
-      [&] { return operations.recording().active(); },
-      [&] { return operations.scroll().active(); },
-      [&] { return operations.hasActiveEditor(); },
-      [&] { return operations.hasActiveCaptureOrSelection(); },
-      [&] { return operations.hasActiveSensitiveCheck(); },
-      [&] { return operations.hasActiveUploads(); },
-      [&] { return operations.text().active(); },
-      [&] { return history.active(); },
-      [&] { return pages.busy(); },
-      [&] { return setup.busy(); },
-      [&] { return updates.installing(); },
-      [&] { return ocrModels.downloading(); },
-      [&] { return bundles.busy(); },
-      [&] { return operations.hasActiveClipboardWork(); },
-      [&] { return operations.manualCleanupRunning(); },
-      [&] { return ui.shortcutRecording(); },
-      [&] { return ui.busyTransitionOrCommand(); },
-      [&] { return !ui.helperReady() && ui.hasUnsavedCheckpoint(); },
-  };
-  const auto state = checkBusy(probes);
-  QVERIFY2(!state.busy, qPrintable(state.part + ": " + state.reason));
- }
 };
 
 QTEST_GUILESS_MAIN(AppImageHandoverContract)

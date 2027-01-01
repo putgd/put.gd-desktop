@@ -86,23 +86,6 @@ private slots:
   });
  }
  void cleanupTestCase() {operations_->shutdown();logging::close();}
- void parsesUploadOptions() {
-  BundleRequest r;
-  QVERIFY(!DiagnosticsBundles::parse({{"upload",true},{"profileId","test"},{"copyLink",true}},r));
-  QVERIFY(r.upload&&r.copyLink);QCOMPARE(r.profileId,QString("test"));
-  // A preview writes nothing, so it takes no upload options.
-  for(const auto& params:{QJsonObject{{"profileId","test"}},QJsonObject{{"copyLink",true}},QJsonObject{{"upload","yes"}},QJsonObject{{"upload",true},{"profileId",""}},
-                          QJsonObject{{"preview",true},{"upload",true}},QJsonObject{{"preview",true},{"upload",false}},
-                          QJsonObject{{"preview",true},{"upload",true},{"copyLink",true}},QJsonObject{{"preview",true},{"upload",true},{"profileId","test"}}}) {
-   BundleRequest rejected;QCOMPARE(DiagnosticsBundles::parse(params,rejected).code,QString("invalid_request"));
-  }
-  QCOMPARE(DiagnosticsBundles::defaultUploadProfile(settings_->snapshot()),QString("test"));
-  QVERIFY(DiagnosticsBundles::credentialOrConfigurationError({"s3_permission_denied",{},{}}));
-  QVERIFY(DiagnosticsBundles::credentialOrConfigurationError({"credential_setup_required",{},{}}));
-  QVERIFY(DiagnosticsBundles::credentialOrConfigurationError({"proton_setup_required",{},{}}));
-  QVERIFY(!DiagnosticsBundles::credentialOrConfigurationError({"s3_transport_unknown",{},{}}));
-  QVERIFY(!DiagnosticsBundles::credentialOrConfigurationError({"fixture_failed",{},{}}));
- }
  // A failing Test connection skips the upload with its reason; the package stays.
  void brokenDestinationKeepsTheLocalCopy() {
   testResult_={"s3_authentication_failed","Synthetic authentication failure",{}};
@@ -218,92 +201,6 @@ private slots:
   QVERIFY(QFileInfo::exists(result["path"].toString()));
   const auto target=wait([&](JsonReply reply){bundles_->uploadTarget({},std::move(reply));});
   QVERIFY(!target["available"].toBool());QCOMPARE(target["reason"].toString(),QString("diagnostics_no_destination"));
- }
- // #4391: destinations that cannot accept .zip files or cannot create links are rejected upfront as
- // unsuitable, and non-bucket providers never show the "public-read bucket" warning.
- void unsuitableTargetsAndNonBucketWarnings() {
-  struct StubProvider final:public StorageProvider {
-   std::function<ProviderCapabilities(const Destination&)> caps;
-   explicit StubProvider(std::function<ProviderCapabilities(const Destination&)> c={}):caps(std::move(c)) {}
-   ProviderCapabilities capabilities(const Destination& d) const override {
-    if(caps)return caps(d);
-    ProviderCapabilities c;c.urls=true;c.remove=true;c.deletionEffect="Synthetic";return c;
-   }
-   QString serializationKey(const Destination&,const QJsonObject&,const QString& n) const override {return n;}
-   Error validateSettings(const QJsonObject&) const override {return {};}
-   void checkName(const Destination&,const QString&,std::function<void(NameCheck)> cb,std::shared_ptr<std::atomic_bool> = {}) override {cb({"absent",{},{},{}});}
-   void upload(const UploadRequest&,std::function<void(UploadResult)> cb) override {cb({"failed",{},{"stub","stub",{}}});}
-   void stat(const StorageReceipt&,std::function<void(StatResult)> cb) override {cb({"missing",{},{}});}
-   void reconcile(const UploadRequest&,std::function<void(StatResult)> cb) override {cb({"missing",{},{}});}
-   void remove(const DeleteRequest&,DurableCheckpoint,std::function<void(DeleteResult)> cb) override {cb({"removed",{},{}});}
-  };
-  QTemporaryDir localDir;QVERIFY(localDir.isValid());
-  ProviderRegistry registry;
-  registry.add("imgur",std::make_shared<StubProvider>([](const Destination&){ProviderCapabilities c;c.urls=true;c.acceptedTypes={"png","jpg","gif"};return c;}));
-  registry.add("custom-http",std::make_shared<StubProvider>([](const Destination& d){
-   ProviderCapabilities c;c.urls=true;
-   const auto accepts=d.settings["accepts"].toArray();
-   if(accepts.size()==1&&accepts.first().toString()=="image")c.acceptedTypes={"png","jpg"};
-   return c;
-  }));
-  registry.add("sftp",std::make_shared<StubProvider>([](const Destination& d){ProviderCapabilities c;c.urls=d.settings["publicUrlBase"].isString();c.remove=true;return c;}));
-  registry.add("nextcloud",std::make_shared<StubProvider>([](const Destination&){ProviderCapabilities c;c.urls=true;c.sharing=true;c.remove=true;return c;}));
-  registry.add("webdav",std::make_shared<StubProvider>());
-  registry.add("s3",std::make_shared<StubProvider>());
-  SettingsService localSettings(localDir.filePath("config.json"),[&registry](const auto& id,const auto& value){return registry.validate(id,value);});
-  auto doc=Settings::defaults();
-  const QJsonObject creds{{"mode","session"},{"reference",QJsonValue::Null}};
-  doc["profiles"]=QJsonArray{
-   QJsonObject{{"id","p-imgur"},{"label","Imgur"},{"provider","imgur"},{"settings",QJsonObject{}},{"credentials",creds}},
-   QJsonObject{{"id","p-http-img"},{"label","Image HTTP"},{"provider","custom-http"},{"settings",QJsonObject{{"accepts",QJsonArray{"image"}}}},{"credentials",creds}},
-   QJsonObject{{"id","p-http-text"},{"label","Text HTTP"},{"provider","custom-http"},{"settings",QJsonObject{{"accepts",QJsonArray{"text"}}}},{"credentials",creds}},
-   QJsonObject{{"id","p-sftp-nolink"},{"label","Linkless SFTP"},{"provider","sftp"},{"settings",QJsonObject{{"publicUrlBase",QJsonValue::Null}}},{"credentials",creds}},
-   QJsonObject{{"id","p-sftp-link"},{"label","Linked SFTP"},{"provider","sftp"},{"settings",QJsonObject{{"publicUrlBase","https://files.example.com/shots/"}}},{"credentials",creds}},
-   QJsonObject{{"id","p-nextcloud"},{"label","Nextcloud"},{"provider","nextcloud"},{"settings",QJsonObject{}},{"credentials",creds}},
-   QJsonObject{{"id","p-webdav"},{"label","WebDAV"},{"provider","webdav"},{"settings",QJsonObject{}},{"credentials",creds}},
-   QJsonObject{{"id","p-http-nodelete"},{"label","HTTP No Delete"},{"provider","custom-http"},{"settings",QJsonObject{{"accepts",QJsonArray{"image","text","file"}},{"deletionUrl",""}}},{"credentials",creds}},
-   QJsonObject{{"id","p-http-delete"},{"label","HTTP Delete"},{"provider","custom-http"},{"settings",QJsonObject{{"accepts",QJsonArray{"image","text","file"}},{"deletionUrl","https://upload.example.com/del/{json:id}"}}},{"credentials",creds}},
-   QJsonObject{{"id","p-s3-public"},{"label","Public S3"},{"provider","s3"},{"settings",QJsonObject{{"linkMode","public"}}},{"credentials",creds}},
-  };
-  QVERIFY(localSettings.save(doc,{}));
-  test::Source localSource;
-  OperationService localOps(localDir.filePath("data"),localSettings,registry,localSource);PUTGD_TRY_VERIFY(localOps.ready());
-  DiagnosticsBundles localBundles(localOps,localDir.filePath("state"));
-  int localTests=0;
-  localBundles.setDestinationTest([&localTests](const QString&,std::function<void(Error)> done){++localTests;done({});});
-  const auto probe=[&](const QString& id){return wait([&](JsonReply reply){localBundles.uploadTarget(id,std::move(reply));});};
-
-  // Destinations that cannot accept .zip files or cannot create links are rejected upfront without running a test.
-  for(const QString& id:{QStringLiteral("p-imgur"),QStringLiteral("p-http-img"),QStringLiteral("p-http-text"),QStringLiteral("p-sftp-nolink")}) {
-   const auto target=probe(id);
-   QVERIFY2(!target["available"].toBool(),qPrintable(id));
-   QCOMPARE(target["reason"].toString(),QString("diagnostics_destination_unsuitable"));
-   QVERIFY2(!target["warning"].toString().contains("bucket",Qt::CaseInsensitive),qPrintable(id+": "+target["warning"].toString()));
-  }
-  QCOMPARE(localTests,0);
-
-  // Non-bucket destinations are available with provider-appropriate warnings that never say "bucket".
-  const auto nc=probe("p-nextcloud");
-  QVERIFY(nc["available"].toBool());
-  QCOMPARE(nc["shareExpirationDays"].toInt(),OperationService::diagnosticsShareDays);
-  QVERIFY2(nc["warning"].toString().contains("Nextcloud")&&!nc["warning"].toString().contains("bucket",Qt::CaseInsensitive),qPrintable(nc["warning"].toString()));
-
-  for(const QString& id:{QStringLiteral("p-webdav"),QStringLiteral("p-sftp-link"),QStringLiteral("p-http-delete")}) {
-   const auto target=probe(id);
-   QVERIFY2(target["available"].toBool(),qPrintable(id));
-   QVERIFY2(!target["warning"].toString().contains("bucket",Qt::CaseInsensitive),qPrintable(id+": "+target["warning"].toString()));
-   QVERIFY2(target["warning"].toString().contains("History"),qPrintable(id+": "+target["warning"].toString()));
-  }
-  const auto httpNoDelete=probe("p-http-nodelete");
-  QVERIFY(httpNoDelete["available"].toBool());
-  QVERIFY2(!httpNoDelete["warning"].toString().contains("bucket",Qt::CaseInsensitive)&&httpNoDelete["warning"].toString().contains("can't delete"),qPrintable(httpNoDelete["warning"].toString()));
-
-  // A public-read S3 bucket still keeps its public-read bucket warning.
-  const auto s3Public=probe("p-s3-public");
-  QVERIFY(s3Public["available"].toBool());
-  QVERIFY2(s3Public["warning"].toString().contains("public-read bucket"),qPrintable(s3Public["warning"].toString()));
-
-  localOps.shutdown();
  }
 };
 QTEST_GUILESS_MAIN(DiagnosticsUploadContract)

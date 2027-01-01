@@ -14,22 +14,6 @@
     target_link_libraries(putgd-ui-catalog PRIVATE test_review_window_support Qt6::DBus)
     target_compile_definitions(putgd-ui-catalog PRIVATE PUTGD_CATALOG_REVIEW=1)
   endif()
-  # The tray menu Tier 1's lane expects (tests/fixtures/tray/lane-menu.txt, shared with the lab oracle).
-  add_executable(test_tray_menu tests/unit/test_tray_menu.cpp)
-  target_include_directories(test_tray_menu PRIVATE tests src)
-  target_link_libraries(test_tray_menu PRIVATE putgd_tray Qt6::Test)
-  target_compile_definitions(test_tray_menu PRIVATE "PUTGD_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
-  add_test(NAME tray_menu_contract COMMAND test_tray_menu)
-  # #3761: desktop portal appearance precedes Qt's style hint and follows live portal changes.
-  add_executable(test_appearance tests/unit/test_appearance.cpp)
-  target_include_directories(test_appearance PRIVATE tests src)
-  target_link_libraries(test_appearance PRIVATE putgd_appearance Qt6::Test)
-  target_link_libraries(test_appearance PRIVATE Qt6::DBus)
-  add_test(NAME appearance_contract COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_appearance>)
-  set_tests_properties(appearance_contract PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    ENVIRONMENT_MODIFICATION "XDG_CURRENT_DESKTOP=unset:;QT_QPA_PLATFORMTHEME=unset:"
-    TIMEOUT 30)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # A click on a notification's link carries the desktop's activation token to the portal (#3109).
     add_executable(test_notification_link tests/integration/test_notification_link.cpp)

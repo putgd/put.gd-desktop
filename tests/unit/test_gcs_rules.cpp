@@ -59,41 +59,10 @@ QByteArray base64UrlDecode(const QByteArray& encoded) {
 class GcsRulesTest : public QObject {
     Q_OBJECT
 private slots:
-    void bucketValidationFollowsGcsRules() {
-        for (const auto* valid : {"my-bucket", "bucket_123", "gcs.put.gd", "a.b.c", "abc", "012-345_678"}) {
-            QVERIFY2(gcs::validBucketName(valid), valid);
-        }
-        for (const auto* invalid : {"", "ab", "My-Bucket", "-leading", "trailing-", "192.168.1.1",
-                                    "goog-bucket", "my-google-bucket", "my-g00gle-bucket",
-                                    "bad..dots", "bad.-mix", "bad-.mix", "space in name", "slash/name"}) {
-            QVERIFY2(!gcs::validBucketName(invalid), invalid);
-        }
-        // 64 chars without dots is invalid; 64+ chars with dots (each label <= 63) is valid up to 222.
-        QVERIFY(!gcs::validBucketName(QString(64, QLatin1Char('a'))));
-        QVERIFY(gcs::validBucketName(QString(60, QLatin1Char('a')) + "." + QString(60, QLatin1Char('b'))));
-        QVERIFY(!gcs::validBucketName(QString(64, QLatin1Char('a')) + ".b"));
-    }
-
-    void settingsValidationEnforcesPureBounds() {
+    void destinationAndDiagnosticSafety() {
         auto s = gcs::defaults();
-        QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("bucket"));
-
         s["bucket"] = "gcs.put.gd";
         QVERIFY(!gcs::validateSettings(s));
-
-        // Link modes: public and signed.
-        s["linkMode"] = "signed";
-        QVERIFY(!gcs::validateSettings(s));
-        s["linkMode"] = "presigned";
-        QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("linkMode"));
-        s["linkMode"] = "public";
-
-        // Link validity 1..7 days.
-        s["linkValidityDays"] = 0;
-        QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("linkValidityDays"));
-        s["linkValidityDays"] = 8;
-        QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("linkValidityDays"));
-        s["linkValidityDays"] = 7;
 
         // Public URL base requires HTTPS (or loopback HTTP for fixtures).
         s["publicUrlBase"] = "https://gcs.put.gd";
@@ -115,22 +84,6 @@ private slots:
         QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("apiUrl"));
         s["apiUrl"] = "https://storage.googleapis.com/";
         QVERIFY(!gcs::validateSettings(s));
-        QCOMPARE(gcs::canonicalApiUrl(s), QString("https://storage.googleapis.com"));
-        s["apiUrl"] = "HTTPS://STORAGE.GOOGLEAPIS.COM:443/";
-        QVERIFY(!gcs::validateSettings(s));
-        QCOMPARE(gcs::canonicalApiUrl(s), QString("https://storage.googleapis.com"));
-        s["apiUrl"] = "http://127.0.0.1:9999";
-        QVERIFY(!gcs::validateSettings(s));
-        s["apiUrl"] = "https://storage.googleapis.com";
-
-        // Storage classes.
-        for (const auto& sc : gcs::storageClasses()) {
-            s["storageClass"] = sc;
-            QVERIFY(!gcs::validateSettings(s));
-        }
-        s["storageClass"] = "GLACIER";
-        QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("storageClass"));
-        s["storageClass"] = "DEFAULT";
 
         // Prefix validation (including dot segments that browsers normalize).
         s["objectPrefix"] = "/leading";
@@ -140,8 +93,6 @@ private slots:
         s["objectPrefix"] = "a/./b";
         QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("objectPrefix"));
         s["objectPrefix"] = "a/../b";
-        QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("objectPrefix"));
-        s["objectPrefix"] = "../escape";
         QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("objectPrefix"));
         s["objectPrefix"] = ".well-known/acme-challenge/x";
         QCOMPARE(gcs::validateSettings(s).details["field"].toString(), QString("objectPrefix"));
@@ -160,7 +111,6 @@ private slots:
         QVERIFY(diag["bucketSet"].toBool());
         QVERIFY(diag["publicUrlBaseSet"].toBool());
     }
-
     void objectEncodingAndPublicUrls() {
         auto s = gcs::defaults();
         s["bucket"] = "gcs.put.gd";

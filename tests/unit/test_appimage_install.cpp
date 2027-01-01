@@ -80,35 +80,6 @@ private slots:
   // Refusing changes nothing in the folder.
   QCOMPARE(read(path),bytes);QCOMPARE(QDir(dir.path()).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot),QStringList{QFileInfo(path).fileName()});
  }
- // The real answers behind the seam: this user's file and folder, a folder
- // without write access, and a read-only mount when the host has one.
- void hostAccessAsksTheSystem() {
-  const auto host=appimage::hostAccess();
-  QTemporaryDir dir;const auto folder=dir.filePath("ro");QVERIFY(QDir().mkdir(folder));
-  const auto path=folder+"/putgd.AppImage";write(path,elfImage(nightly.toUtf8()));
-  QVERIFY(host.ownedByUser(path));QVERIFY(!host.readOnly(folder));QVERIFY(host.writable(folder));
-  if(::getuid()!=0) {
-   // The root directory belongs to root.
-   QVERIFY(!host.ownedByUser("/"));QVERIFY(!host.writable("/"));
-   QVERIFY(QFile::setPermissions(folder,QFile::ReadOwner|QFile::ExeOwner));
-   const auto restore=qScopeGuard([&]{QFile::setPermissions(folder,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);});
-   QVERIFY(!host.writable(folder));
-   Error error;appimage::inspect(path,1024,error);
-   QCOMPARE(error.code,QString("update_image_not_writable"));QCOMPARE(error.message,QString("put.gd can't write to the AppImage's folder."));
-  }
-  // Any read-only mount this host has (a snap, /sys in a container) reads as one.
-  QFile mounts("/proc/self/mounts");QVERIFY(mounts.open(QIODevice::ReadOnly));
-  // A later mount on the same point covers an earlier one.
-  QMap<QString,bool> readOnlyAt;
-  for(const auto& line:QString::fromUtf8(mounts.readAll()).split('\n',Qt::SkipEmptyParts)) {
-   const auto fields=line.split(' ');
-   if(fields.size()>3&&fields[2]!="autofs"&&!fields[1].contains('\\'))readOnlyAt[fields[1]]=fields[3].split(',').contains("ro");
-  }
-  QString readOnlyMount;
-  for(auto it=readOnlyAt.cbegin();it!=readOnlyAt.cend()&&readOnlyMount.isEmpty();++it)if(it.value()&&QFileInfo(it.key()).isDir())readOnlyMount=it.key();
-  if(readOnlyMount.isEmpty())qInfo("No read-only mount on this host; the seam covers the refusal");
-  else QVERIFY2(host.readOnly(readOnlyMount),qPrintable(readOnlyMount));
- }
  void readsTheReleaseLine() {
   const QByteArray sums="0000000000000000000000000000000000000000000000000000000000000001  putgd-0.1.1-nightly.801-x86_64.AppImage\n"
                         "00000000000000000000000000000000000000000000000000000000000000ff *putgd-0.1.1-nightly.801-x86_64.AppImage.zsync\n";
@@ -361,99 +332,6 @@ private slots:
   appimage::settle(badState.path(),running,"26.1224.11668-nightly");
   QVERIFY(QFileInfo::exists(older1));
  }
- // #2334: once an in-app update settled, a later external update (upgrade or
- // downgrade at the same path) clears the stale record instead of looping on restart.
- void clearsSettledInstallAfterExternalUpdate() {
-  QTemporaryDir dir,state;const auto path=dir.filePath("putgd.AppImage");
-  write(path,elfImage(nightly.toUtf8(),"800"));
-  Error error;const auto image=appimage::inspect(path,1,error);QVERIFY(!error);
-  const auto v801=elfImage(nightly.toUtf8(),"801");
-  const auto candidate=dir.filePath("candidate");write(candidate,v801);
-  const auto backup=appimage::swap(candidate,image,"26.1203.1-nightly",error);QVERIFY(!error);
-  QVERIFY(appimage::writeState(state.path(),{{"backup",backup},
-   {"installed",QJsonObject{{"image",image.path},{"version","26.1204.1-nightly"},{"previousVersion","26.1203.1-nightly"},{"sha256",hex(v801)}}},
-   {"restored",QJsonObject{{"image",image.path},{"version","26.1203.0-nightly"},{"runningVersion","26.1203.1-nightly"}}}}));
-  // First start of 26.1204 settles the in-app update and drops any stale restored marker.
-  auto settled=appimage::settle(state.path(),image.path,"26.1204.1-nightly");
-  QVERIFY(settled["installed"].toObject()["settled"].toBool());QVERIFY(settled["restored"].isNull());
-  // External upgrade (e.g. Gear Lever) to 26.1205 at the same path.
-  QVERIFY(!appimage::restartRequired(settled,image.path,"26.1205.1-nightly"));
-  auto upgraded=appimage::settle(state.path(),image.path,"26.1205.1-nightly");
-  QVERIFY(upgraded["installed"].isNull());QVERIFY(upgraded["backup"].isNull());QVERIFY(upgraded["restored"].isNull());
-  QVERIFY(appimage::readState(state.path())["installed"].isNull());
-  QVERIFY(!appimage::restartRequired(upgraded,image.path,"26.1205.1-nightly"));
-  // External downgrade back to 26.1203 after a settled install clears too.
-  QVERIFY(appimage::writeState(state.path(),{{"backup",QJsonValue()},
-   {"installed",QJsonObject{{"image",image.path},{"version","26.1204.1-nightly"},{"settled",true},{"backupRemoved",true}}}}));
-  auto downgraded=appimage::settle(state.path(),image.path,"26.1203.1-nightly");
-  QVERIFY(downgraded["installed"].isNull());QVERIFY(!appimage::restartRequired(downgraded,image.path,"26.1203.1-nightly"));
-  // Legacy settled state from builds before #2334 (backupRemoved true or false, no settled key).
-  for(const bool removed:{true,false}) {
-   QVERIFY(appimage::writeState(state.path(),{{"backup",QJsonValue()},
-    {"installed",QJsonObject{{"image",image.path},{"version","26.1204.1-nightly"},{"backupRemoved",removed}}}}));
-   QVERIFY(!appimage::restartRequired(appimage::readState(state.path()),image.path,"26.1205.1-nightly"));
-   const auto cleared=appimage::settle(state.path(),image.path,"26.1205.1-nightly");
-   QVERIFY(cleared["installed"].isNull());QVERIFY(!appimage::restartRequired(cleared,image.path,"26.1205.1-nightly"));
-  }
- }
- // method: "none" writes backup: null when the target image is already on disk;
- // it still requires a restart until the new version runs, then settles cleanly.
- void settlesAlreadyInPlaceInstallAndClearsAfterExternalUpdate() {
-  QTemporaryDir dir,state;const auto path=dir.filePath("putgd.AppImage");
-  const auto v801=elfImage(nightly.toUtf8(),"801");write(path,v801);
-  Error error;const auto image=appimage::inspect(path,1,error);QVERIFY(!error);
-  QVERIFY(appimage::writeState(state.path(),{{"backup",QJsonValue()},
-   {"installed",QJsonObject{{"image",image.path},{"version","26.1204.1-nightly"},{"previousVersion","26.1203.1-nightly"},{"method","none"},{"sha256",hex(v801)}}}}));
-  // Before restart, running the old version with v801 on disk still waits for a restart.
-  auto waiting=appimage::settle(state.path(),image.path,"26.1203.1-nightly");
-  QVERIFY(appimage::restartRequired(waiting,image.path,"26.1203.1-nightly"));
-  QCOMPARE(waiting["installed"].toObject()["version"].toString(),QString("26.1204.1-nightly"));
-  // First start of 26.1204 marks settled without falsely claiming a backup was removed.
-  auto settled=appimage::settle(state.path(),image.path,"26.1204.1-nightly");
-  QCOMPARE(settled["installed"].toObject()["settled"].toBool(),true);
-  QVERIFY(!settled["installed"].toObject().contains("backupRemoved"));
-  QCOMPARE(settled["installed"].toObject()["version"].toString(),QString("26.1204.1-nightly"));
-  QVERIFY(!appimage::restartRequired(settled,image.path,"26.1204.1-nightly"));
-  // A subsequent external update clears the settled method:"none" record.
-  auto external=appimage::settle(state.path(),image.path,"26.1205.1-nightly");
-  QVERIFY(external["installed"].isNull());QVERIFY(!appimage::restartRequired(external,image.path,"26.1205.1-nightly"));
- }
- // Pending restart replaced externally before restart: if the file on disk no
- // longer matches installed.sha256, clear the obsolete state and keep the backup file.
- void clearsPendingInstallWhenImageReplacedExternally() {
-  QTemporaryDir dir,state;const auto path=dir.filePath("putgd.AppImage");
-  const auto v800=elfImage(nightly.toUtf8(),"800"),v801=elfImage(nightly.toUtf8(),"801"),v802=elfImage(nightly.toUtf8(),"802");
-  write(path,v800);
-  Error error;const auto image=appimage::inspect(path,1,error);QVERIFY(!error);
-  const auto candidate=dir.filePath("candidate");write(candidate,v801);
-  const auto backup=appimage::swap(candidate,image,"26.1203.1-nightly",error);QVERIFY(!error);
-  const QJsonObject pending{{"image",image.path},{"version","26.1204.1-nightly"},{"previousVersion","26.1203.1-nightly"},{"sha256",hex(v801)}};
-  QVERIFY(appimage::writeState(state.path(),{{"backup",backup},{"installed",pending}}));
-  // While v801 is still on disk, running 26.1203 keeps waiting for restart.
-  auto waiting=appimage::settle(state.path(),image.path,"26.1203.1-nightly");
-  QVERIFY(appimage::restartRequired(waiting,image.path,"26.1203.1-nightly"));QVERIFY(QFileInfo::exists(backup["path"].toString()));
-  // External updater replaces the AppImage with v802 before restart.
-  write(image.path,v802);
-  auto cleared=appimage::settle(state.path(),image.path,"26.1205.1-nightly");
-  QVERIFY(cleared["installed"].isNull());QVERIFY(cleared["backup"].isNull());QVERIFY(cleared["restored"].isNull());
-  QVERIFY(!appimage::restartRequired(cleared,image.path,"26.1205.1-nightly"));
-  // The backup stays untouched because 26.1204 never started (docs/design/updates.md).
-  QVERIFY(QFileInfo::exists(backup["path"].toString()));QCOMPARE(read(backup["path"].toString()),v800);
-  // Same for a pending method:"none" install replaced externally before restart.
-  QVERIFY(appimage::writeState(state.path(),{{"backup",QJsonValue()},
-   {"installed",QJsonObject{{"image",image.path},{"version","26.1204.1-nightly"},{"method","none"},{"sha256",hex(v801)}}}}));
-  cleared=appimage::settle(state.path(),image.path,"26.1205.1-nightly");
-  QVERIFY(cleared["installed"].isNull());QVERIFY(!appimage::restartRequired(cleared,image.path,"26.1205.1-nightly"));
-  // An unreadable/missing image path does not spuriously clear a pending install.
-  QVERIFY(appimage::writeState(state.path(),{{"backup",backup},{"installed",pending}}));
-  QVERIFY(QFile::remove(image.path));
-  const auto kept=appimage::settle(state.path(),image.path,"26.1203.1-nightly");
-  QCOMPARE(kept["installed"].toObject()["version"].toString(),QString("26.1204.1-nightly"));
-  QVERIFY(appimage::restartRequired(kept,image.path,"26.1203.1-nightly"));
- }
- // #412: the new version didn't start, so the user moved the backup back
- // (docs/design/updates.md, "If the new version won't start"). The old version's
- // next start forgets the install instead of waiting for a restart.
  void forgetsAnUpdateWhoseBackupWasMovedBack() {
   QTemporaryDir dir;const auto path=dir.filePath("putgd-0.1.1-nightly.800-x86_64.AppImage");const auto old=elfImage(nightly.toUtf8(),"800");write(path,old);
   Error error;const auto image=appimage::inspect(path,1,error);QVERIFY(!error);

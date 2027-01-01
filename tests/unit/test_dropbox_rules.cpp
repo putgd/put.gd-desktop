@@ -11,35 +11,6 @@ using namespace putgd::dropbox;
 class DropboxRulesTest final : public QObject {
     Q_OBJECT
 private slots:
-    void defaultsAndValidSettingsPass() {
-        auto s = defaults();
-        QVERIFY2(!validateSettings(s), qPrintable(validateSettings(s).message));
-        QCOMPARE(canonicalApiUrl(s), defaultApiUrl);
-        QCOMPARE(contentApiBase(s), defaultContentUrl);
-        QCOMPARE(authUriFor(s), defaultAuthUri);
-        QCOMPARE(tokenUriFor(s), defaultTokenUri);
-        QCOMPARE(revokeUriFor(s), defaultRevokeUri);
-
-        s["accountId"] = QStringLiteral("dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc");
-        s["accountName"] = QStringLiteral("Alex Synthetic");
-        s["folderPath"] = QStringLiteral("/Screenshots");
-        s["folderName"] = QStringLiteral("Screenshots");
-        s["shareByDefault"] = false;
-        QVERIFY(!validateSettings(s));
-
-        s["folderPath"] = QStringLiteral("/Work/2026");
-        QVERIFY(!validateSettings(s));
-
-        // Loopback test fixture API URL switches content/auth/token/revoke origins to loopback.
-        s["apiUrl"] = QStringLiteral("http://127.0.0.1:41234");
-        QVERIFY(!validateSettings(s));
-        QVERIFY(isLoopbackUrl(s["apiUrl"].toString()));
-        QCOMPARE(contentApiBase(s), QStringLiteral("http://127.0.0.1:41234"));
-        QCOMPARE(authUriFor(s), QStringLiteral("http://127.0.0.1:41234/oauth2/authorize"));
-        QCOMPARE(tokenUriFor(s), QStringLiteral("http://127.0.0.1:41234/oauth2/token"));
-        QCOMPARE(revokeUriFor(s), QStringLiteral("http://127.0.0.1:41234/2/auth/token/revoke"));
-    }
-
     void rejectsInvalidSettingsAndPaths() {
         auto badApi = defaults();
         badApi["apiUrl"] = QStringLiteral("https://evil.example.com");

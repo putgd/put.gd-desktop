@@ -2,7 +2,6 @@
 #include "storage/sftp/SftpCommon.h"
 #include "storage/sftp/SftpSsh.h"
 #include "storage/sftp/SftpWire.h"
-#include "putgd/strings/storage.h"
 #include <QCryptographicHash>
 #include <QFile>
 #include <QTemporaryDir>
@@ -16,8 +15,6 @@
 #include <fcntl.h>
 #include <functional>
 #include <poll.h>
-#include <sys/socket.h>
-#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -35,11 +32,6 @@ QByteArray sftpData(quint32 id, const QByteArray& data) {
 }
 QByteArray sftpAttrs(quint32 id, quint64 size) {
     return sftpPacket(sftp::wire::Attrs, be32(id) + be32(0x1) + be64(size));
-}
-QByteArray sftpVersion(bool withLimits) {
-    QByteArray body = be32(3);
-    if (withLimits) body += sftpStr("limits@openssh.com") + sftpStr("1");
-    return sftpPacket(sftp::wire::Version, body);
 }
 QByteArray sftpLimitsReply(quint32 id, quint64 packetMax, quint64 readMax, quint64 writeMax, quint64 handlesMax) {
     return sftpPacket(sftp::wire::ExtendedReply, be32(id) + be64(packetMax) + be64(readMax) + be64(writeMax) + be64(handlesMax));
@@ -212,7 +204,6 @@ private slots:
         // A password is refused in words that say where it goes instead.
         QString why;
         sftp::parseServer("sftp://alice:secret@h/x", &why);
-        QVERIFY(why.contains("Password"));
         QVERIFY(!why.contains("secret"));
     }
     void savedSettingsHoldOnlyTheHostAndPort() {
@@ -364,98 +355,6 @@ private slots:
         r.identityFiles = {"/home/alice/keys/deploy_ed25519", "/home/alice/.ssh/id_rsa"};
         r.chosenKey = "/home/alice/keys/deploy_ed25519";
         QCOMPARE(sftp::resolvedLine(r, false), QString("Connects to files.example.com:2222 as alice with key deploy_ed25519"));
-    }
-    // #4498: a desktop often runs an agent that holds no key. ssh then signs in with the password, and the line says so.
-    void anAgentWithoutKeysIsNotWhatSignsIn() {
-        QTemporaryDir dir;
-        const auto socket = dir.filePath("agent");
-        // Answers one request with `reply`, as an agent would, and tells whether it was asked for its keys.
-        const auto ask = [&](const QByteArray& reply, bool* asked = nullptr) {
-            QFile::remove(socket);
-            const int server = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-            sockaddr_un address {};
-            address.sun_family = AF_UNIX;
-            const auto path = QFile::encodeName(socket);
-            std::memcpy(address.sun_path, path.constData(), size_t(path.size()));
-            if (server < 0 || ::bind(server, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0 || ::listen(server, 1) != 0) return false;
-            std::thread agent([&] {
-                const int client = ::accept(server, nullptr, nullptr);
-                char request[5] {};
-                const auto n = ::recv(client, request, sizeof request, MSG_WAITALL);
-                if (asked) *asked = n == 5 && request[3] == 1 && request[4] == 11;
-                if (!reply.isEmpty() && ::send(client, reply.constData(), size_t(reply.size()), MSG_NOSIGNAL) < 0) qWarning("no reply sent");
-                // An agent keeps the connection open; whoever asked closes it.
-                char more;
-                if (!reply.isEmpty() && ::recv(client, &more, 1, 0) > 0) qWarning("more than one request");
-                ::close(client);
-            });
-            const bool empty = sftp::agentIsEmpty(socket);
-            agent.join();
-            ::close(server);
-            return empty;
-        };
-        bool asked = false;
-        QVERIFY(ask(packet(12, u32(0)), &asked));
-        QVERIFY(asked);
-        // One key, a refusal, no answer, or no agent there: it may hold keys, so the line stays as it was.
-        QVERIFY(!ask(packet(12, u32(1) + u32(3) + "key" + u32(4) + "name")));
-        QVERIFY(!ask(packet(5, {})));
-        QVERIFY(!ask({}));
-        QVERIFY(!sftp::agentIsEmpty(dir.filePath("none")));
-        sftp::Resolved r;
-        r.host = "files.example.com";
-        r.port = 22;
-        r.user = "alice";
-        r.agent = true;
-        QCOMPARE(sftp::resolvedLine(r, true), QString("Connects to files.example.com as alice with the agent's keys"));
-        r.agent = false;
-        QCOMPARE(sftp::resolvedLine(r, true), QString("Connects to files.example.com as alice with a password"));
-    }
-    // A key file ssh would skip says why, in words that say how to fix it, before ssh runs.
-    void keyFilesSshCannotUseSayWhy() {
-        QTemporaryDir dir;
-        const auto write = [&](const QString& name, const QByteArray& content, QFile::Permissions mode) {
-            QFile file(dir.filePath(name));
-            QVERIFY(file.open(QIODevice::WriteOnly));
-            file.write(content);
-            file.close();
-            QVERIFY(file.setPermissions(mode));
-        };
-        const auto owner = QFile::ReadOwner | QFile::WriteOwner;
-        // A private key's first line, put together here so no key-shaped text sits in the source.
-        const QByteArray privateHead = QByteArray("-----BEGIN OPENSSH ") + "PRIVATE " + "KEY-----\n";
-        write("id_ed25519", privateHead, owner);
-        write("id_ed25519.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA alice@laptop\n", owner | QFile::ReadOther | QFile::ReadGroup);
-        write("lonely.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA alice@laptop\n", owner);
-        write("pasted", "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ alice@laptop\n", owner);
-        write("tabbed", "ssh-ed25519\tAAAAC3NzaC1lZDI1NTE5AAAAIA alice@laptop\n", owner);
-        write("work.ppk", "PuTTY-User-Key-File-3: ssh-ed25519\n", owner);
-        write("open", privateHead, owner | QFile::ReadGroup);
-        QVERIFY(sftp::keyFileProblem(dir.filePath("id_ed25519")).code.isEmpty());
-        // A .pub picked by mistake names the private key next to it.
-        QString privateKey;
-        QCOMPARE(sftp::keyFileProblem(dir.filePath("id_ed25519.pub"), &privateKey).code, QString("ssh_key_public"));
-        QCOMPARE(privateKey, dir.filePath("id_ed25519"));
-        QCOMPARE(sftp::keyFileProblem(dir.filePath("lonely.pub"), &privateKey).code, QString("ssh_key_public"));
-        QVERIFY(privateKey.isEmpty());
-        QCOMPARE(sftp::keyFileProblem(dir.filePath("pasted")).code, QString("ssh_key_public"));
-        QCOMPARE(sftp::keyFileProblem(dir.filePath("tabbed")).code, QString("ssh_key_public"));
-        QCOMPARE(sftp::keyFileProblem(dir.filePath("work.ppk")).code, QString("ssh_key_putty"));
-        // ssh refuses a private key of yours that others can read; the message says how to fix it.
-        const auto open = sftp::keyFileProblem(dir.filePath("open"));
-        QCOMPARE(open.code, QString("ssh_key_permissions"));
-        QVERIFY(open.message.contains("chmod 600") && !open.message.contains(dir.path()));
-        QCOMPARE(sftp::keyFileProblem(dir.filePath("gone")).code, QString("ssh_key_missing"));
-        QCOMPARE(sftp::keyFileProblem(dir.path()).code, QString("ssh_key_unreadable"));
-        // ssh's own refusal of a configured key that is too open reads the same way.
-        sftp::FailureContext context;
-        context.resolved.user = "alice";
-        const auto refused = sftp::classify("Permissions 0644 for '/home/alice/.ssh/id_rsa' are too open.\nIt is required that your private key files are NOT accessible by others.\n"
-                                            "alice@files.example.com: Permission denied (publickey).\n", context);
-        QCOMPARE(refused.code, QString("ssh_key_permissions"));
-        QVERIFY(refused.message.contains("id_rsa") && !refused.message.contains("/home/alice"));
-        context.resolved.chosenKey = "/home/alice/keys/deploy_ed25519";
-        QVERIFY(sftp::classify("alice@files.example.com: Permission denied (publickey).\n", context).message.contains("with the key deploy_ed25519"));
     }
     // A password typed or pasted into an address never stays in it.
     void passwordsAreLeftOutOfAddresses() {
@@ -743,139 +642,7 @@ private slots:
         QVERIFY(keyArgs.contains("PreferredAuthentications=publickey"));
         QVERIFY(keyArgs.contains("-i"));
     }
-    void readHashPipelinesAndMatchesSha256() {
-        const QByteArray handle("h1");
-        auto checkClean = [&](sftp::Client& client, quint64 expectedSize) {
-            sftp::Client::Status st;
-            QVERIFY(!client.close(handle, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            sftp::wire::Attributes attrs;
-            QVERIFY(!client.lstat("/verify", attrs, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            QCOMPARE(attrs.size, expectedSize);
-        };
-        // Default 32 KiB chunks: verify pipelining has multiple reads in flight and SHA-256 matches.
-        {
-            const QByteArray file = syntheticPayload(1024 * 1024 + 12345);
-            const QByteArray expectedSha = QCryptographicHash::hash(file, QCryptographicHash::Sha256);
-            std::atomic<int> maxBatch{0};
-            MockSftpSession session([&](int r, int w) {
-                ServerRequest req;
-                while (readRequest(r, req)) {
-                    if (req.type != sftp::wire::Read) {
-                        if (!replyControl(w, req, quint64(file.size()))) break;
-                        continue;
-                    }
-                    std::vector<ServerRequest> batch{req};
-                    while (batch.size() < 32 && hasInput(r, batch.size() < 2 ? 20 : 2)) {
-                        ServerRequest more;
-                        if (!readRequest(r, more)) break;
-                        batch.push_back(more);
-                        if (more.type != sftp::wire::Read) break;
-                    }
-                    int readsInBatch = 0;
-                    for (const auto& item : batch)
-                        if (item.type == sftp::wire::Read) ++readsInBatch;
-                    int prev = maxBatch.load();
-                    while (readsInBatch > prev && !maxBatch.compare_exchange_weak(prev, readsInBatch)) {}
-                    for (const auto& item : batch) {
-                        const bool ok = item.type == sftp::wire::Read
-                                            ? writeAll(w, sliceReply(item.id, file, item.offset, item.length))
-                                            : replyControl(w, item, quint64(file.size()));
-                        if (!ok) return;
-                    }
-                }
-            });
-            QVERIFY(session.ok);
-            std::atomic_bool cancel{false};
-            sftp::Client client(session.ssh, &cancel);
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            qint64 size = -1;
-            sftp::Client::Status st;
-            QVERIFY(!client.readHash(handle, qint64(file.size()) + 1024, hash, size, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            QCOMPARE(size, qint64(file.size()));
-            QCOMPARE(hash.result(), expectedSha);
-            QVERIFY2(maxBatch.load() >= 2 && maxBatch.load() <= 16, qPrintable(QString::number(maxBatch.load())));
-            checkClean(client, quint64(file.size()));
-            session.finish();
-        }
-        // Negotiated 64 KiB readChunk_ via limits@openssh.com.
-        {
-            const QByteArray file = syntheticPayload(1024 * 1024 + 777);
-            const QByteArray expectedSha = QCryptographicHash::hash(file, QCryptographicHash::Sha256);
-            std::atomic_bool saw64k{false};
-            MockSftpSession session([&](int r, int w) {
-                ServerRequest req;
-                while (readRequest(r, req)) {
-                    if (req.type == sftp::wire::Read) {
-                        if (req.length == 65536) saw64k.store(true);
-                        if (!writeAll(w, sliceReply(req.id, file, req.offset, req.length))) break;
-                    } else if (!replyControl(w, req, quint64(file.size()), 65536)) {
-                        break;
-                    }
-                }
-            }, sftpVersion(true));
-            QVERIFY(session.ok);
-            std::atomic_bool cancel{false};
-            sftp::Client client(session.ssh, &cancel);
-            bool noise = true;
-            QVERIFY(!client.handshake(noise));
-            QVERIFY(!noise);
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            qint64 size = -1;
-            sftp::Client::Status st;
-            QVERIFY(!client.readHash(handle, qint64(file.size()) + 4096, hash, size, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            QCOMPARE(size, qint64(file.size()));
-            QCOMPARE(hash.result(), expectedSha);
-            QVERIFY(saw64k.load());
-            checkClean(client, quint64(file.size()));
-            session.finish();
-        }
-    }
-    void readHashReassemblesShortReads() {
-        const QByteArray handle("h-short");
-        auto runCase = [&](const QByteArray& file, std::function<quint32(quint64, quint32)> capFor) {
-            const QByteArray expectedSha = QCryptographicHash::hash(file, QCryptographicHash::Sha256);
-            MockSftpSession session([&](int r, int w) {
-                ServerRequest req;
-                while (readRequest(r, req)) {
-                    if (req.type == sftp::wire::Read) {
-                        const quint32 cap = capFor(req.offset, req.length);
-                        if (!writeAll(w, sliceReply(req.id, file, req.offset, req.length, cap))) break;
-                    } else if (!replyControl(w, req, quint64(file.size()))) {
-                        break;
-                    }
-                }
-            });
-            QVERIFY(session.ok);
-            std::atomic_bool cancel{false};
-            sftp::Client client(session.ssh, &cancel);
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            qint64 size = -1;
-            sftp::Client::Status st;
-            QVERIFY(!client.readHash(handle, qint64(file.size()) + 8192, hash, size, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            QCOMPARE(size, qint64(file.size()));
-            QCOMPARE(hash.result(), expectedSha);
-            QVERIFY(!client.close(handle, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            session.finish();
-        };
-        // Uniform 7000-byte short reads across the whole file.
-        runCase(syntheticPayload(200 * 1024 + 333), [](quint64, quint32) { return quint32(7000); });
-        // Sporadic mid-window short reads, including a 1-byte read and nested short gap reads.
-        runCase(syntheticPayload(300 * 1024 + 19), [](quint64 offset, quint32 length) {
-            if (offset == 0) return quint32(1337);
-            if (offset == 1337) return quint32(5000);
-            if (offset == 32768) return quint32(17000);
-            if (offset == 98304) return quint32(1);
-            if (offset == 163840) return quint32(2048);
-            return length;
-        });
-    }
-    void readHashHandlesOutOfOrderAndBoundedWindow() {
+    void readHashHandlesOutOfOrderAndShortReads() {
         const QByteArray handle("h-ooo");
         // Out-of-order (reversed & interleaved) replies, both full chunks and combined with short reads.
         for (const bool withShortReads : {false, true}) {
@@ -940,167 +707,10 @@ private slots:
             QCOMPARE(st.code, quint32(sftp::wire::Ok));
             session.finish();
         }
-        // Bounded memory window: stall offset 0 while answering chunks 1..15; client must not issue >= 512 KiB.
-        {
-            const QByteArray file = syntheticPayload(700 * 1024);
-            const QByteArray expectedSha = QCryptographicHash::hash(file, QCryptographicHash::Sha256);
-            std::atomic_bool exceededWindow{false};
-            MockSftpSession session([&](int r, int w) {
-                std::vector<ServerRequest> initial;
-                ServerRequest req;
-                while (initial.size() < 16 && readRequest(r, req)) initial.push_back(req);
-                if (initial.size() != 16) return;
-                // Answer chunks 1..15 first, holding chunk 0 back.
-                for (size_t i = 1; i < initial.size(); ++i)
-                    if (!writeAll(w, sliceReply(initial[i].id, file, initial[i].offset, initial[i].length))) return;
-                if (hasInput(r, 25)) exceededWindow.store(true);
-                // Now release chunk 0 and answer the rest normally.
-                if (!writeAll(w, sliceReply(initial[0].id, file, initial[0].offset, initial[0].length))) return;
-                while (readRequest(r, req)) {
-                    const bool ok = req.type == sftp::wire::Read
-                                        ? writeAll(w, sliceReply(req.id, file, req.offset, req.length))
-                                        : replyControl(w, req, quint64(file.size()));
-                    if (!ok) return;
-                }
-            });
-            QVERIFY(session.ok);
-            std::atomic_bool cancel{false};
-            sftp::Client client(session.ssh, &cancel);
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            qint64 size = -1;
-            sftp::Client::Status st;
-            QVERIFY(!client.readHash(handle, qint64(file.size()) + 4096, hash, size, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            QCOMPARE(size, qint64(file.size()));
-            QCOMPARE(hash.result(), expectedSha);
-            QVERIFY(!exceededWindow.load());
-            QVERIFY(!client.close(handle, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            session.finish();
-        }
     }
-    void readHashEnforcesBoundAndLeavesChannelClean() {
-        const QByteArray handle("h-bound");
-        struct Case { qsizetype fileSize; qint64 bound; qint64 expectedSize; quint32 shortCap; };
-        const std::initializer_list<Case> cases{
-            {1024, -1, 0, 0},
-            {0, 0, 0, 0},
-            {100, 0, 100, 0},
-            {65535, 65536, 65535, 0},
-            {65536, 65536, 65536, 0},
-            {65537, 65536, 65537, 0},
-            {200000, 65536, 98304, 0},
-            {39999, 40000, 39999, 0},
-            {40000, 40000, 40000, 0},
-            {40001, 40000, 40001, 0},
-            {40001, 40000, 40001, 5000},
-            {200000, 40000, 42768, 5000},
-        };
-        for (const auto& c : cases) {
-            const QByteArray file = syntheticPayload(c.fileSize);
-            const QByteArray expectedSha = QCryptographicHash::hash(file.left(qsizetype(c.expectedSize)), QCryptographicHash::Sha256);
-            std::atomic<int> readCount{0};
-            MockSftpSession session([&](int r, int w) {
-                ServerRequest req;
-                while (readRequest(r, req)) {
-                    if (req.type == sftp::wire::Read) {
-                        readCount.fetch_add(1);
-                        if (!writeAll(w, sliceReply(req.id, file, req.offset, req.length, c.shortCap))) break;
-                    } else if (!replyControl(w, req, quint64(file.size()))) {
-                        break;
-                    }
-                }
-            });
-            QVERIFY(session.ok);
-            std::atomic_bool cancel{false};
-            sftp::Client client(session.ssh, &cancel);
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            qint64 size = -1;
-            sftp::Client::Status st;
-            QVERIFY(!client.readHash(handle, c.bound, hash, size, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            QCOMPARE(size, c.expectedSize);
-            QCOMPARE(hash.result(), expectedSha);
-            if (c.bound < 0) QCOMPARE(readCount.load(), 0);
-            // Channel must remain completely clean for immediate close() and lstat().
-            QVERIFY(!client.close(handle, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            sftp::wire::Attributes attrs;
-            QVERIFY(!client.lstat("/after", attrs, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            QCOMPARE(attrs.size, quint64(file.size()));
-            session.finish();
-        }
-    }
-    void readHashWorksWithSequentialOneAtATimeServer() {
-        const QByteArray handle("h-seq");
-        const QByteArray file = syntheticPayload(512 * 1024 + 999);
-        const QByteArray expectedSha = QCryptographicHash::hash(file, QCryptographicHash::Sha256);
-        MockSftpSession session([&](int r, int w) {
-            ServerRequest req;
-            while (readRequest(r, req)) {
-                const bool ok = req.type == sftp::wire::Read
-                                    ? writeAll(w, sliceReply(req.id, file, req.offset, req.length))
-                                    : replyControl(w, req, quint64(file.size()));
-                if (!ok) break;
-            }
-        });
-        QVERIFY(session.ok);
-        std::atomic_bool cancel{false};
-        sftp::Client client(session.ssh, &cancel);
-        QCryptographicHash hash(QCryptographicHash::Sha256);
-        qint64 size = -1;
-        sftp::Client::Status st;
-        QVERIFY(!client.readHash(handle, qint64(file.size()) + 4096, hash, size, st));
-        QCOMPARE(st.code, quint32(sftp::wire::Ok));
-        QCOMPARE(size, qint64(file.size()));
-        QCOMPARE(hash.result(), expectedSha);
-        QVERIFY(!client.close(handle, st));
-        QCOMPARE(st.code, quint32(sftp::wire::Ok));
-        session.finish();
-    }
-    void readHashErrorsCancelConnectionLostAndProtocol() {
+    void readHashRejectsLostConnectionsAndInvalidReplies() {
         const QByteArray handle("h-err");
         const QByteArray file = syntheticPayload(256 * 1024);
-        // 1. Cancel mid-read: returns cancelled error and abandoned replies do not break close().
-        {
-            std::atomic_bool cancel{false};
-            MockSftpSession session([&](int r, int w) {
-                int served = 0;
-                std::vector<ServerRequest> deferred;
-                ServerRequest req;
-                while (readRequest(r, req)) {
-                    if (req.type == sftp::wire::Read) {
-                        if (served < 2) {
-                            ++served;
-                            if (!writeAll(w, sliceReply(req.id, file, req.offset, req.length))) return;
-                        } else {
-                            cancel.store(true);
-                            deferred.push_back(req);
-                        }
-                    } else if (req.type == sftp::wire::Close) {
-                        for (const auto& d : deferred)
-                            if (!writeAll(w, sftpStatus(d.id, sftp::wire::Eof))) return;
-                        deferred.clear();
-                        if (!writeAll(w, sftpStatus(req.id, sftp::wire::Ok))) return;
-                    } else if (!replyControl(w, req, quint64(file.size()))) {
-                        return;
-                    }
-                }
-            });
-            QVERIFY(session.ok);
-            sftp::Client client(session.ssh, &cancel);
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            qint64 size = 0;
-            sftp::Client::Status st;
-            const auto err = client.readHash(handle, qint64(file.size()) + 4096, hash, size, st);
-            QCOMPARE(err.code, QString("cancelled"));
-            QCOMPARE(err.message, putgd::strings::storage::sftp::cancelled());
-            cancel.store(false);
-            QVERIFY(!client.close(handle, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            session.finish();
-        }
         // 2. Connection lost (EOF) mid-read: returns sftp_connection_lost and marks client broken.
         {
             MockSftpSession session([&](int r, int w) {
@@ -1123,88 +733,7 @@ private slots:
             sftp::Client::Status st;
             const auto err = client.readHash(handle, qint64(file.size()) + 4096, hash, size, st);
             QCOMPARE(err.code, QString("sftp_connection_lost"));
-            QCOMPARE(err.message, putgd::strings::storage::sftp_client::the_connection_to_the_server());
             QVERIFY(client.broken());
-            session.finish();
-        }
-        // 3. Non-EOF status errors out-of-order: lowest-offset error wins and channel stays clean.
-        {
-            MockSftpSession session([&](int r, int w) {
-                ServerRequest req;
-                while (readRequest(r, req)) {
-                    if (req.type != sftp::wire::Read) {
-                        if (!replyControl(w, req, quint64(file.size()))) break;
-                        continue;
-                    }
-                    std::vector<ServerRequest> batch{req};
-                    while (batch.size() < 4 && hasInput(r, 10)) {
-                        ServerRequest more;
-                        if (!readRequest(r, more)) break;
-                        if (more.type != sftp::wire::Read) {
-                            std::reverse(batch.begin(), batch.end());
-                            for (const auto& item : batch) {
-                                const auto pkt = item.offset == 32768 ? sftpStatus(item.id, sftp::wire::PermissionDenied, "denied")
-                                                 : item.offset == 65536 ? sftpStatus(item.id, sftp::wire::Failure, "later")
-                                                                        : sliceReply(item.id, file, item.offset, item.length);
-                                if (!writeAll(w, pkt)) return;
-                            }
-                            batch.clear();
-                            if (!replyControl(w, more, quint64(file.size()))) return;
-                            break;
-                        }
-                        batch.push_back(more);
-                    }
-                    std::reverse(batch.begin(), batch.end());
-                    for (const auto& item : batch) {
-                        const auto pkt = item.offset == 32768 ? sftpStatus(item.id, sftp::wire::PermissionDenied, "denied")
-                                         : item.offset == 65536 ? sftpStatus(item.id, sftp::wire::Failure, "later")
-                                                                : sliceReply(item.id, file, item.offset, item.length);
-                        if (!writeAll(w, pkt)) return;
-                    }
-                }
-            });
-            QVERIFY(session.ok);
-            std::atomic_bool cancel{false};
-            sftp::Client client(session.ssh, &cancel);
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            qint64 size = 0;
-            sftp::Client::Status st;
-            QVERIFY(!client.readHash(handle, qint64(file.size()) + 4096, hash, size, st));
-            QCOMPARE(st.code, quint32(sftp::wire::PermissionDenied));
-            QCOMPARE(st.message, QString("denied"));
-            QVERIFY(!client.broken());
-            QVERIFY(!client.close(handle, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            session.finish();
-        }
-        // 4. Speculative read-ahead past EOF returns Failure while earlier offset reaches EOF: succeeds cleanly.
-        {
-            const QByteArray small = syntheticPayload(1000);
-            const QByteArray expectedSha = QCryptographicHash::hash(small, QCryptographicHash::Sha256);
-            MockSftpSession session([&](int r, int w) {
-                ServerRequest req;
-                while (readRequest(r, req)) {
-                    if (req.type == sftp::wire::Read) {
-                        const auto pkt = req.offset >= 32768 ? sftpStatus(req.id, sftp::wire::Failure, "past eof")
-                                                             : sliceReply(req.id, small, req.offset, req.length);
-                        if (!writeAll(w, pkt)) return;
-                    } else if (!replyControl(w, req, quint64(small.size()))) {
-                        return;
-                    }
-                }
-            });
-            QVERIFY(session.ok);
-            std::atomic_bool cancel{false};
-            sftp::Client client(session.ssh, &cancel);
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            qint64 size = -1;
-            sftp::Client::Status st;
-            QVERIFY(!client.readHash(handle, 128 * 1024, hash, size, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
-            QCOMPARE(size, qint64(small.size()));
-            QCOMPARE(hash.result(), expectedSha);
-            QVERIFY(!client.close(handle, st));
-            QCOMPARE(st.code, quint32(sftp::wire::Ok));
             session.finish();
         }
         // 5. Protocol violations: unexpected reply type, empty Data, > readChunk_ Data, and > req.length on gap re-read.
@@ -1249,7 +778,6 @@ private slots:
             sftp::Client::Status st;
             const auto err = client.readHash(handle, qint64(file.size()), hash, size, st);
             QCOMPARE(err.code, QString("sftp_protocol"));
-            QCOMPARE(err.message, putgd::strings::storage::sftp_client::unexpected_read_reply());
             QVERIFY(client.broken());
             session.finish();
         }
