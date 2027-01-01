@@ -88,7 +88,8 @@ round's model choice does not override this rule. A review alone does not count 
 authorship, and another thread, provider, account or effort level does not make the same
 model independent.
 
-If both Neon and Opus 5.6 contributed, ask Patrick to pick a third model. An explicit
+If both Neon and Opus 5.6 contributed, use GPT 6.1 Sol on high effort. If Sol also
+contributed, the coordinator picks another independent model. An explicit
 reviewer override from Patrick follows the same independence rule. If authorship is still
 unclear after checking the task history, or the selected model is unavailable, stop and
 report the blocker instead of silently switching models.
@@ -113,6 +114,8 @@ the review needs, never secrets or users' payloads.
    editing the scoped files or declaring approval. A timeout, error or empty reply is not approval: cancel
    it, check it stopped, and restart with the ledger.
 
+A reviewer may [ask for a test](../../AGENTS.md#code) only to prevent lost files, leaked secrets or a wrong upload or deletion.
+
 Round 1 brief (a delegated child has no history):
 
 ```
@@ -129,11 +132,6 @@ smallest change: flag code, tests or guards the intent does not need. Judge seve
 impact, evidence and scope, not by how often a case happens: a rare path that leaks a
 credential, loses data or corrupts state is still a blocker. Other paths with minor impact,
 small performance costs and extra compatibility are nits.
-Ask for a test only to prevent lost files, leaked secrets or a wrong upload or deletion.
-If test lines outnumber code lines, the PR must explain which of those risks warrants them.
-Add a code test only if one sentence explains which mistake would reach someone and why daily desktop runs would miss it.
-Put one-off proof for risky changes in the PR as a result. Give a flaky test one short fix attempt,
-then delete it if it still flakes. No retries or longer timeouts.
 blocker = the intended case is wrong, or any security, credential, data-loss or corruption bug
 the change introduces. should = a real bug callers will hit, in scope. nit = the rest.
 Reply in plain English:
@@ -148,7 +146,7 @@ a small cost with minor impact is a nit whatever label it came with. A rare case
 credential, loses data or corrupts state keeps its severity.
 
 - **Agree:** make the smallest fix. Prefer deleting or narrowing code over a new lock, cache,
-  helper or option. Fix the case that happened. Follow the [test rules](../../AGENTS.md#code).
+  helper or option. Fix the case that happened.
 - **Disagree:** say why, with evidence (file:line, a test, output).
 - **Out of scope or nit:** decline in one line. A real bug outside the change becomes a
   GitHub issue, and whoever files it fixes it.
