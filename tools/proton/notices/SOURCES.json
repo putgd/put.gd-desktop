@@ -21,13 +21,11 @@
     "openpgpModifiedCompiledRoundtripVerified": true,
     "nativeBunRelinkVerified": true,
     "argon2WasmRebuildVerified": true,
-    "finalPackageAcceptanceVerified": false,
+    "finalPackageAcceptanceVerified": true,
     "nativeCompiledHelperSourceSelectionVerified": true,
     "argon2ModifiedCompiledCryptoVerified": true
   },
-  "openGates": [
-    "Fresh final-helper desktop functional/resource and actual package acceptance (P6) for this helper (47e0c9c74cf0); the retained receipt describes helper 51b50c9c8f4a"
-  ],
+  "openGates": [],
   "artifacts": [
     {
       "filename": "putgd-proton-build-controls.tar.gz",
@@ -194,10 +192,10 @@
     "scope": "Fresh source build of Bun 1.4.5 in one Kubernetes pod with Bun Rust, JavaScriptCore and TinyCC markers from the published packet, and current-overlay relink of helper 47e0c9c7 (SDK 0.25.0 / ky 2.2.0, #3982). Native byte identity is not claimed."
   },
   "desktopResourceAcceptance": {
-    "helperSha256": "51b50c9c8f4a6edc6952ba697ba44a449024a7ff3b09d0386d6b2b67b0acf09c",
+    "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
     "status": "passed",
-    "receipt": "tools/proton/native_relink/evidence/desktop-resource-51b50c9c.json",
-    "receiptSha256": "e683a5ccae95afd90453a7bf5738cf7f58924785e84a97bd62a2d96858d1f47d",
+    "receipt": "tools/proton/native_relink/evidence/desktop-resource-47e0c9c7.json",
+    "receiptSha256": "06a53ce3fd0394deaabecd64876b3ed863f2f4ab96c47d80e2dc11bce6f1d1de",
     "historicalProofTransferred": false,
     "sourcePins": {
       "sdk": "792634361d6f8c5f0f7b7bd83b28bd7ddde459a0",
@@ -208,6 +206,6 @@
       "tinycc": "05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
       "argon2id": "6fc76bcf69fbe07b5ec532a7912772d28f1ea43a"
     },
-    "scope": "Current-helper pull-request CI packages of #2459 (CI run 48168289282, built from test merge b51d948a8 of 367a73c49 into nightly c4652cbba; not a published nightly): installed-package functional including a link password saved in each desktop keychain, region-helper lifetime and kept-helper counts after uploads and cancellations, normal UI exit plus kept-helper wait, 180-second settle and two quiet >=300-second windows on each physical Cinnamon/GNOME/KDE desktop; seven installer Proton audits."
+    "scope": "Published nightly 27.101.13251-nightly (641b1694f) on one Kubuntu Wayland desktop in a lab container: real account with an 8 MB upload slowed to 140 seconds, a link password, a delayed picture, three links opened before and after the revoke, and the sign-out; two quiet windows of 301 seconds afterwards, signed out. A stand-in for the helper ran 14 cases that need no account. 7 of the earlier 27 cases did not run as such; the receipt names the nearest evidence, such as the daily provider test on Mint with this helper. Seven installer Proton audits. Smaller than the earlier runs on three physical desktops; no measurement under load."
   }
 }
