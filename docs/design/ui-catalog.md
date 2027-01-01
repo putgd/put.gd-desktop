@@ -41,31 +41,28 @@ it wrote and any `skippedCaptures`.
 
 ## The render-only test
 
-With `-DPUTGD_UI_CATALOG_RENDER=ON` (the Ubuntu 26.04 CI leg only), CTest
-registers six shard tests, `ui_catalog_render_1` to `_6`, and `ui_catalog_render`,
-which needs them (a CTest fixture). Each runs `tools/ci/check_catalog_render.py`,
-which renders offscreen and keeps the catalog's own checks (stepper sizes,
+The catalog job runs `tools/ci/check_catalog_render.py --sharded` outside CTest.
+It starts six offscreen renders in parallel, each in its own temporary folder.
+Each render keeps the catalog’s own checks (stepper sizes,
 review footers, state waits, no source reads). A nonzero renderer exit,
 unreadable manifest, restricted or native run, skipped capture, empty image
 inventory or missing listed image fails the check.
 
-The shards render in parallel, each into `build/dev/ui-catalog/shards/N`, and
-`ui_catalog_render` merges them (`putgd-ui-catalog --merge`) into
-`build/dev/ui-catalog/dark`: the same files and the same `manifest.json`, byte
-for byte, as one unsharded run, apart from `catalog-check.json`. The merge
-moves the shards' files rather than copying them, so running it again needs the
-shards again; CTest reruns all six with it, as the fixture requires. The surface map and secret-control gate check
-that directory afterwards. CI uploads it as `ui-catalog` with missing files
-treated as an error; the nightly desktop checker downloads the exact-build
+If a shard fails, the job log shows its name and output. The checker exits without
+merging or retrying. When all six pass, `putgd-ui-catalog --merge` moves their
+files into `build/dev/ui-catalog/dark`. The files and `manifest.json` match an
+unsharded render byte for byte, apart from `catalog-check.json`. The surface map and
+secret-control gate check that directory afterwards. CI uploads it as `ui-catalog` with missing files
+treated as an error. The nightly desktop checker downloads the exact-build
 artifact for live gate admission. `catalog-check.json` records render status
-and timing; the merged report records each shard's time.
+and timing. The merged report records each shard's time.
 
 ### Shards
 
 `PUTGD_CATALOG_PARTS` names the parts a run keeps, in catalog order: `main-1`,
 `main-2` and `main-3` (the main window's states), `pages` (the 68-item History),
 `editor`, `review` (recording review, control bars, overlays and the Proton
-recovery window), `about`, `widths` and `large-text`. `cmake/TestsGui.cmake`
+recovery window), `about`, `widths` and `large-text`. `tools/ci/check_catalog_render.py`
 lists the shards: `main-1`, `main-2`, `main-3`, `pages,editor`,
 `review,large-text` and `about,widths`. Without the variable, one run renders
 everything.
@@ -97,9 +94,7 @@ On k72 (2026-11-29) one unsharded run took 229 s, and the original five shards
 (the fifth then `review,about,large-text`) 70, 71, 74, 54 and 35 s side by side,
 using about 1.4 cores together. On 2026-12-01 a sixth shard took the window-width
 renders and `about` moved into it; that `about,widths` shard took 102 s on k72 on
-2026-12-02, as `cmake/TestsGui.cmake` records. The shards
-stay out of the `cpu` pool. A failed shard leaves `ui_catalog_render` unrun, and
-`tools/ci/ctest_retry.py` reruns it with the shard's retry.
+2026-12-02.
 
 ### Reproducible renders
 
