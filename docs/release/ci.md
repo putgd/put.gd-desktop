@@ -58,7 +58,7 @@ and the same six sanitizer jobs and coverage report as the nightly
 ([below](#every-test-under-the-sanitizers-nightly)).
 The nightly caller sets `reuse_source_ci: true`: `tools/ci/reuse_ci.py` looks for
 a successful `ci.yml` push run on `nightly` at the exact commit. It requires
-the three contracts jobs, all ten Linux jobs, all seven sanitizer test jobs and `CI` to
+both contracts jobs, all ten Linux jobs, all seven sanitizer test jobs and `CI` to
 have succeeded in that run's successful attempt. Only then are source builds
 and sanitizers skipped. Contracts, tagged packages, AppImage checks, source
 delivery and scans still run. Missing, cancelled, incomplete, unrelated or
@@ -83,7 +83,7 @@ verified public nightly. Otherwise `nightly-publish.yml` takes the
 `nightly-publication` lock. Its own `plan` checks again, reserves the installer
 and source tags in one atomic push and runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
-`nightly` and exactly this commit, whose successful attempt passed the three contracts jobs,
+`nightly` and exactly this commit, whose successful attempt passed both contracts jobs,
 all ten Linux jobs, all seven sanitizer test jobs, the five native package builds, `source-build`, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
@@ -162,7 +162,7 @@ or `tools/proton/` selects package builds.
 A pull request selects the union of its rows, so a documentation edit pushed to a
 code pull request re-runs that pull request's whole build. Keep documentation in
 its own pull request (see `AGENTS.md`): a documentation-only pull request runs
-only the three contracts jobs. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
+only the two contracts jobs. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
 select packages, because the source archive carries them.
 
 The **sanitizers** jobs run for changes to `src/core/`, `src/app/`, `src/ipc/`
@@ -190,23 +190,11 @@ scripts, so edits to those scripts alone skip `linux`.
 ## Jobs
 
 **contracts** uses `tools/ci/contracts.py` on a plain `ubuntu-24.04` runner
-for four groups:
+for two groups:
 
-- `release`: `tests/ci`, `tests/releases` and the Python suites in `tests/unit`.
-  `tests/ci/test_layers.py` runs `tools/ci/check_layers.py` to flag unapproved
-  includes between modules under `src/`, cycles in the allowed dependencies,
-  and rules or file-specific exceptions that no file uses.
+- `release`: `tests/ci`, `tests/releases`, the Python suites in `tests/unit`,
+  and the remaining privacy/safety checks under `tests/desktop` and `tests/maintenance`.
 - `proton`: the helper source and redistribution suites in `tools/proton`.
-- `lab`: the desktop and maintenance Python suites except the
-  `surface` group below. QEMU disk utilities are installed so overlay tests run.
-- `evidence`: the saved historical live-S3 numeric replay, which is historical
-  validation rather than a fresh cloud or desktop run.
-
-**contracts (surface)** runs beside it with the same packages. It runs the `surface` group
-(the map's surface driver, map, fixture, redact and recipe suites, and its adversarial
-review), compares the pinned harness with the desktop driver, checks desktop Git
-provenance, and runs the recipe tests against the current app sources. Documentation
-pull requests run it too, because every change runs all three contracts jobs.
 
 **contracts (secrets, viewer)** scans every commit of every branch and tag for leaked secrets.
 Then it checks the pinned encrypted-link viewer and runs its vectors in Firefox and Chromium.
@@ -214,16 +202,13 @@ It installs no packages, because the runner has all it needs.
 
 `contracts.py` gives each suite its own process and runs one per processor at a time, the
 largest files first. `contracts.py tests TEST... --name NAME` does the same for named test
-files and patterns; the provenance checks and the recipe tests use it. Don't use pytest-xdist:
+files and patterns. Don't use pytest-xdist:
 its workers sometimes run a test outside the main thread, where the test can't set a signal,
-and a test that then fails now and then can pass any number of repeat runs. A contract keeps it
-out of the workflows. For a new way of running tests side by side, repeat every step of the
-changed jobs at least ten times before merging.
+and a test that then fails now and then can pass any number of repeat runs. For a new way of
+running tests side by side, repeat every step of the changed jobs at least ten times before merging.
 
-Each group writes a JSON report and log to its job's artifact, `contracts` or
-`contracts-surface`. The scan's report, without the values it found, is in `contracts-secrets`.
-In `contracts-surface`, every suite also writes a JUnit file, under `surface-tests/`,
-`provenance-tests/` or `recipes-tests/`. A failing
+Each group writes a JSON report and log to the `contracts` artifact. The scan's report,
+without the values it found, is in `contracts-secrets`. A failing
 suite's output, with its failing cases and tracebacks, is also printed in the
 job log. **contracts** also runs `actionlint` 1.7.12, pinned by SHA-256, on every workflow.
 
@@ -853,9 +838,8 @@ registered tests, environment/version identity, JUnit and LastTest.log for each
 attempt. Preserve failures before retrying; never fix a long path by weakening
 socket checks or silently excluding a test.
 
-In a Kubernetes job, run `python3 tools/ci/contracts.py GROUP` for `release`,
-`proton` or `evidence`. For `lab` and `surface`, follow the
-[pinned harness commands](../testing/README.md#pinned-contracts). Reports land
+In a Kubernetes job, run `python3 tools/ci/contracts.py GROUP` for `release`
+or `proton`. Reports land
 in `build/contracts`. Download the per-job artifacts for hosted failures,
 and compare full commit/build identity and test names first. A workflow
 scheduling or cache change requires hosted validation of both Linux
@@ -997,7 +981,7 @@ run side by side:
 The parts are named `NAME_part_a`, `NAME_part_b` and so on, up to nine. They take turns through the
 program's test functions, so a new function lands in one of them by itself.
 Started by hand, the program runs everything. `PUTGD_TEST_PART=2/3` runs only the second
-of three parts. `gui_settings_destination_drafts` is the example to copy.
+of three parts.
 
 To change the number of jobs, edit the `part` list and the `/4` of the `--shard` option in
 `ci.yml`, `LINUX_JOBS` in `tools/ci/reuse_ci.py` and the same list in
@@ -1047,8 +1031,7 @@ waits for something that will happen. Product timing contracts are not
 budgets and never scale. The B2 and S3 fixture servers scale their own
 barriers the same way.
 
-`tools/ci/check_test_waits.py` (run by `tests/ci/test_wait_lint.py` in the
-`contracts` job's `release` group) rejects `QTest::qWait`, `qWaitFor`, `QTRY_*`,
+`tools/ci/check_test_waits.py` can be run directly to check for `QTest::qWait`, `qWaitFor`, `QTRY_*`,
 `QSignalSpy::wait`, `qWaitForWindowExposed/Active`, and a `settle()` followed
 directly by a plain `QVERIFY`/`QCOMPARE` (a sleep standing in for a wait).
 Exceptions go in `tools/ci/test-waits-allowlist.json` with a reason and an
@@ -1240,7 +1223,7 @@ and the paths under it).
 ## Package installs
 
 `tools/ci/install-packages.sh` (dnf or apt-get; Arch uses pacman directly) installs the profiles'
-packages at image build time. `contracts`, `contracts (surface)`, `appimage-sources`, `sbom` and the nightly's `publish`
+packages at image build time. `contracts`, `appimage-sources`, `sbom` and the nightly's `publish`
 still call it directly on the hosted runner for their few packages. It works in three
 layers:
 
@@ -1329,8 +1312,7 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `packages / appimage-sources` | 3–4 | 45 |
 | `packages / source-build` | 3–4 with a warm compiler cache, up to 20 after a change to many source files | 90 |
 | `packages / collect` | 5–8 | 75 |
-| `contracts` | 3–5 | 75 |
-| `contracts (surface)` | 3–4 | 30 |
+| `contracts` | 1–2 | 75 |
 | `contracts (secrets, viewer)` | 1–2 | 45 |
 | `linux` (2 releases, 5 jobs each) | 3–5, or 8–13 when a widely used header changed since `nightly` last saved its compiler cache | 60 |
 | `sanitizer-build.yml` `build` | 5–6 with a full compiler cache, 13–18 after a change to many source files; more when QtCore is rebuilt | 90 |

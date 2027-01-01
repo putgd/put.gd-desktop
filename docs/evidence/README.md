@@ -15,7 +15,7 @@ Review and sanitize records before publication. Follow the harness
 and [map export requirements](https://github.com/putgd/test-harness/blob/trunk/docs/testing/map-rounds.md#publish).
 Keep raw results private.
 
-Two directories stay here because the repository's own checks read them:
+Two historical directories remain here for reference:
 
-- [live-s3-memory/source114](live-s3-memory/source114/): CI replays it (`python3 tools/ci/contracts.py evidence`).
-- [cold-family-metadata-race](cold-family-metadata-race/): `tests/performance/test_observe_cold_family.py` loads `metadata_churn.py` from it.
+- [live-s3-memory/source114](live-s3-memory/source114/): historical live-S3 memory replay fixture.
+- [cold-family-metadata-race](cold-family-metadata-race/): historical metadata-race fixture (`metadata_churn.py`).
