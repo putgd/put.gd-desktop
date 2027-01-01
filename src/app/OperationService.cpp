@@ -2219,7 +2219,10 @@ void OperationService::editorCommand(const QString& id,const QString& command,co
  });
 }
 void OperationService::pump() {
- while(!queue_.isEmpty()&&running_<queue_.head().op.settings.limits.concurrentUploads&&!stopping_) {auto job=queue_.dequeue();++running_;if(!job.op.destination.profileId.isEmpty())emit uploadStarting(job.op);background([this,job=std::move(job)](Error&) mutable {bool persistedFinal=false;auto done=run(std::move(job),&persistedFinal);return QJsonObject{{"operation",done.toJson()},{"alreadySaved",persistedFinal}};},[this](Error,QJsonObject doc) {--running_;auto op=Operation::fromJson(doc["operation"].toObject());finish(op,{},doc["alreadySaved"].toBool());pump();});}
+ // A job that uploads nothing has places of its own: uploads that wait for their server don't hold up a screenshot that is only saved (#4616).
+ const auto here=[](const Job& job){return job.op.destination.profileId.isEmpty();};
+ const auto next=[&]{for(int i=0;i<queue_.size();++i)if((here(queue_[i])?runningHere_:running_-runningHere_)<queue_[i].op.settings.limits.concurrentUploads)return i;return -1;};
+ for(int index;!stopping_&&(index=next())>=0;) {auto job=queue_.takeAt(index);const bool stays=here(job);++running_;runningHere_+=stays;if(!stays)emit uploadStarting(job.op);background([this,job=std::move(job)](Error&) mutable {bool persistedFinal=false;auto done=run(std::move(job),&persistedFinal);return QJsonObject{{"operation",done.toJson()},{"alreadySaved",persistedFinal}};},[this,stays](Error,QJsonObject doc) {--running_;runningHere_-=stays;auto op=Operation::fromJson(doc["operation"].toObject());finish(op,{},doc["alreadySaved"].toBool());pump();});}
 }
 bool OperationService::encryptAvailableFor(const QString& action) const {return encryptStateFor(action)["available"].toBool();}
 Error OperationService::encryptRefusal(const QString& action,const QString& profileId,const QString& installation) const {
