@@ -12153,6 +12153,8 @@ struct LostWheelHarness {
     int ups = 0, steps = 0;
     double perNotch = 0;
     double least = 0, most = 0;        // the distance per notch while the capture ran
+    int found = 0;                     // the wheel step that brought a lost page back
+    bool sure = false;                 // the one after it was held to what it owes
     bool gapless = false;              // every row from where the image begins to the page's end
   };
 
@@ -12173,7 +12175,13 @@ struct LostWheelHarness {
         out.most = std::max(out.most, p.pixelsPerNotch);
       }
     };
-    opts.onFrame = [&](const TrackResult& r, const TrackerHint&, int64_t) { if (r.addedBottom > 0) page.grewAt = page.time; };
+    bool lost = false;
+    opts.onFrame = [&](const TrackResult& r, const TrackerHint& hint, int64_t) {
+      if (r.addedBottom > 0) page.grewAt = page.time;
+      const bool now = r.state == TrackState::Lost;
+      if (std::exchange(lost, now) && !now) out.found = page.steps;
+      if (out.found && page.steps == out.found + 1 && hint.stepLeft > 0) out.sure |= hint.stepKnown;
+    };
     ScrollSession session(page, page, page, page, opts);
     out.end = session.run(page.stop, discard);
     out.reached = session.stats().reachedEnd;
@@ -12221,6 +12229,14 @@ void testLostWheelStepsBusy() {
     check("a step whose end has no place is not the distance per notch", unseen.least > 85 && unseen.most < 95);
     check("and its page is captured whole", LostWheelHarness::ended(unseen) && unseen.whole);
   }
+  // #4613: the distance per notch may be what was wrong where the page got lost. The step after the way back is not yet
+  // held to it.
+  const Outcome back = LostWheelHarness::run("a lost page is found again", [](Page& p, SessionOptions&) {
+    p.page = makePage(320, 4000);
+    p.covered = [&p] { return p.steps == 5 && double(p.time - p.wheeled) >= 0.3 * p.glide; };
+  });
+  check("the page was lost and found", back.found == 6 && LostWheelHarness::ended(back) && back.whole);
+  check("the step after the way back is not held to what it owes", !back.sure);
   const Outcome atEnd = LostWheelHarness::run("already at its end", [](Page& p, SessionOptions&) { p.from = p.to = p.end(); });
   check("a page at its end from the start is handed back as before", LostWheelHarness::handedBack(atEnd) && atEnd.ups == 0 && atEnd.steps == 8);
   const Outcome small = LostWheelHarness::run("a page that fits", [](Page& p, SessionOptions&) { p.page = makePage(320, 480); });

@@ -1439,7 +1439,9 @@ void ScrollSession::settled(int64_t now) {
     restedBefore_ = placed;
     cutShort_ = phase_ == Phase::Settle && !lastSkipped_ && endedOnTheWay();
     // Where the steps came whole, nothing but the next one can take the page on. One that came short may yet bring the rest.
-    const bool whole = !lastSkipped_ && tracker_->state() != TrackState::Lost && (stats_.pxPerNotch <= 0 || std::abs(owed_) <= scroll::kPastStep);
+    // The way back to a lost page shows no such thing: there the distance per notch may be the one that was wrong, and
+    // every right place would be refused as too far on.
+    const bool whole = phase_ == Phase::Settle && !afterProof_ && placed && (stats_.pxPerNotch <= 0 || std::abs(owed_) <= scroll::kPastStep);
     owed_ = asked_ = 0;
     if (phase_ == Phase::Settle) topUndrawn_ = false;
     if (phase_ == Phase::Settle && measure && stepNotches_ > 0 && stepMoved_ > 0) {
