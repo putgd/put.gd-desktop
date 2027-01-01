@@ -146,6 +146,7 @@ date is the day it was published.
 - **Copy text** can read the letter l as the digit 1 in a terminal. Check commands before you run them. ([#4094](https://github.com/putgd/put.gd-desktop/issues/4094))
 - Quick redact can miss private text, most often in small type or under a red spelling line. Check the picture before you share it. ([#2921](https://github.com/putgd/put.gd-desktop/issues/2921)) ([#3220](https://github.com/putgd/put.gd-desktop/issues/3220))
 - Pins show up in later captures and close when put.gd quits. You can open up to 12. ([#4124](https://github.com/putgd/put.gd-desktop/pull/4124))
+- On KDE Plasma with Wayland, a region capture can in rare cases show put.gd's selection outline along its edges. Check the picture before you share it, and capture again if you see the outline. ([#4697](https://github.com/putgd/put.gd-desktop/issues/4697))
 - On Linux Mint, KDE Plasma and Hyprland, a put.gd warning or a notification with a button can still be in a screenshot you take right after it. On Linux Mint, so can a notification with an upload link. ([#4122](https://github.com/putgd/put.gd-desktop/pull/4122)) ([#3875](https://github.com/putgd/put.gd-desktop/pull/3875))
 
 ## [26.1221.9027] - 2026-12-21
