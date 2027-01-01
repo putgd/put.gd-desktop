@@ -10763,6 +10763,8 @@ struct UnevenText {
   int markW = 4;             // width in pixels of the left-edge terminal scroll mark
   int prefix = 0;            // repeated timestamp/log prefix width beyond the first digit
   bool whole = false;        // a line that doesn't fit whole at the bottom isn't drawn
+  std::function<int(int)> mark;  // how many rows from the bottom the mark takes, by the first line
+  bool dense = false;        // no empty lines
   int lines = 400;
   // The text from its first line on, with line `first` at the top of `rows` rows.
   Buf at(int first, int rows) const {
@@ -10770,7 +10772,7 @@ struct UnevenText {
     for (int i = first; i < lines; ++i) {
       const int y = int(std::lround((i - first) * pitch));
       if (y >= rows || (whole && (i - first + 1) * pitch > rows - footer)) break;
-      if (i % 7 == 5) continue;  // an empty line
+      if (i % 7 == 5 && !dense) continue;  // an empty line
       const uint32_t seed = uint32_t(i + 1) * 2654435761u;
       const int charStart = side + markW + 1;
       const int bodyStart = charStart + std::max(9, prefix);
@@ -10790,7 +10792,7 @@ struct UnevenText {
     drawLines(f, 12, 500, 8, header - 8, 26, 0, 0, 77u);
     for (int y = header; y < h && side; ++y) std::memset(&f.px[size_t(y) * size_t(w) * 4], 240, size_t(side) * 4);
     drawLines(f, 12, side - 12, header + 6, header + 300, 31, 0, 0, 91u);
-    for (int y = h - (first % 4 + 3) * 60; y < h && terminal; ++y)
+    for (int y = h - (mark ? mark(first) : (first % 4 + 3) * 60); y < h && terminal; ++y)
       std::memset(&f.px[(size_t(y) * size_t(w) + size_t(side)) * 4], 120, size_t(markW) * 4);
     for (int y = h - footer; y < h; ++y) std::memset(&f.px[size_t(y) * size_t(w) * 4], 235, size_t(w) * 4);
     drawLines(f, 12, 120, h - footer + 6, h, 16, 0, 0, 55u);
@@ -11433,6 +11435,29 @@ void testUnevenLines() {
         edge.prefix = prefix;
         if (beside.barEnd) edge.bar = {edge.w - 260, beside.barEnd - 50, 240, 50};
         checkUnevenText(("lines of 18.75 rows over a blank edge, " + std::to_string(h) + " rows, a prefix of " + std::to_string(prefix) + " pixels, " + beside.name).c_str(), edge, turns);
+      }
+  // #4665: Konsole at 200%. Its mark fills the first cells, and the cells beside it, with the left half
+  // of every line's first digit, are the margin of what stands still. For five steps it is as high as the window.
+  UnevenText terminal30 = terminal;
+  terminal30.whole = true;
+  terminal30.pitch = 30;
+  terminal30.markW = 8;
+  terminal30.w = 1400;
+  terminal30.h = 820;
+  std::vector<int> pages{0};
+  for (int k = 0; k < 25; ++k) pages.push_back(4 + 9 * k);
+  // The window's bars may stand still above the text and below it, too.
+  for (const auto& [header, footer] : {std::pair{0, 0}, std::pair{48, 0}, std::pair{48, 24}})
+    for (const bool dense : {false, true})
+      for (const int prefix : {9, 64}) {
+        terminal30.h = 820 + header + footer;
+        terminal30.header = header;
+        terminal30.footer = footer;
+        terminal30.mark = [footer = footer](int first) { return footer + (first >= 4 + 7 * 9 && first <= 4 + 11 * 9 ? 810 : 270); };
+        terminal30.dense = dense;
+        terminal30.prefix = prefix;
+        checkUnevenText(("lines of 30 rows beside a mark as high as the window, a prefix of " + std::to_string(prefix) + " pixels" +
+                         (dense ? ", no empty lines" : "") + (footer ? ", between two bars" : header ? ", under a bar" : "")).c_str(), terminal30, pages);
       }
   checkUnevenText("lines of 22.5 rows above a panel with more lines than the page", panel, steps(3, 60));
   checkUnevenText("lines of 22.5 rows under put.gd's bar", bar, steps(3, 60));
