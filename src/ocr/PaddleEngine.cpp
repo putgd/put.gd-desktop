@@ -1623,7 +1623,8 @@ QList<PaddleCtcToken> decodeCtcGreedy(const float* output,
   if (bestClass == 0) {
    // A blank can edge out a space between narrow letters. Keep the hint
    // from probability outputs only, without changing the decoded words.
-   if (space > 0 && space < numClasses && minVal >= 0.0f && bestVal <= 1.0f && row[space] >= 0.10f) spaceBefore = true;
+   if (space > 0 && space < numClasses && minVal >= 0.0f && bestVal <= 1.0f &&
+       std::isfinite(row[space]) && row[space] >= 0.10f) spaceBefore = true;
    prevClass = 0;
    continue;
   }

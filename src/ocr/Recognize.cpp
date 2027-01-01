@@ -1275,34 +1275,29 @@ private:
  QString startFailedLanguage_;
 };
 
-// Keep the engine's original word boxes for Quick redact. On the copy, use
-// a second-choice space only between capitals or after the English pronoun I.
-bool restoreSpaces(QList<Word>& words) {
+// Split only the copy. Quick redact needs the original readings and boxes.
+bool restoreSpaceAfterI(QList<Word>& words) {
  QList<Word> split;
  for (qsizetype i = 0; i < words.size(); ++i) {
   const auto& word = std::as_const(words)[i];
   const auto& text = word.text;
-  qsizetype start = 0;
-  const auto appendPart = [&](qsizetype end) {
-   Word part = word;
-   part.text = text.mid(start, end - start);
-   part.symbols = word.symbols.mid(start, end - start);
-   part.rect = word.symbols[start].rect.united(word.symbols[end - 1].rect);
-   split.append(std::move(part));
-   start = end;
-  };
-  if (word.kept && !word.attach && word.symbols.size() == text.size()) {
-   for (qsizetype j = 1; j < text.size(); ++j) {
-    if (!word.symbols[j].spaceBefore) continue;
-    const auto upper = [](QChar c) { return c >= u'A' && c <= u'Z'; };
-    if (!(upper(text[j - 1]) && upper(text[j])) &&
-        !(j == 1 && text[0] == u'I' && text[j] >= u'a' && text[j] <= u'z')) continue;
-    if (split.isEmpty()) split = words.mid(0, i);
-    appendPart(j);
-   }
+  if (!word.kept || word.attach || text.size() < 2 || text[0] != u'I' || text[1] < u'a' || text[1] > u'z' ||
+      word.symbols.size() != text.size() || !word.symbols[1].spaceBefore) {
+   if (!split.isEmpty()) split.append(word);
+   continue;
   }
-  if (start) appendPart(text.size());
-  else if (!split.isEmpty()) split.append(word);
+  if (split.isEmpty()) split = words.mid(0, i);
+  Word pronoun = word;
+  pronoun.text = text.left(1);
+  pronoun.symbols = {word.symbols.first()};
+  pronoun.rect = word.symbols.first().rect;
+  split.append(std::move(pronoun));
+  Word rest = word;
+  rest.text = text.mid(1);
+  rest.symbols = word.symbols.mid(1);
+  rest.rect = {};
+  for (const auto& symbol : std::as_const(rest.symbols)) rest.rect |= symbol.rect;
+  split.append(std::move(rest));
  }
  if (split.isEmpty()) return false;
  words = std::move(split);
@@ -1466,7 +1461,7 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
   result.ordered = copied.words;
  }
  if (activeBackend->name() == QLatin1String("paddle") && options.languages == QStringList{QStringLiteral("eng")} &&
-     restoreSpaces(copied.words)) result.ordered = copied.words;
+     restoreSpaceAfterI(copied.words)) result.ordered = copied.words;
  QList<QRect> columns = std::move(backendOut.copyPanels);
  if (options.panels && activeBackend->name() == QLatin1String("paddle") && result.recognition.panels == 1 &&
      !result.recognition.lines.isEmpty() && qint64(image.width) * image.height >= options.limits.largeInputPixels) {
