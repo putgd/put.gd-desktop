@@ -163,6 +163,10 @@ to the same folder.
 | The recording helper stopped, crashed or was ended because it didn't answer | at once |
 | An upload that ended before put.gd had stored its own copy | at once |
 
+If put.gd itself ends within 10 seconds of a notice that came at once, the next
+start gives it again. At a logout the helper can go a moment before put.gd, and
+nobody sees a notice on a desktop that is closing.
+
 - The file is the clip as it was captured. Blurs, covers, cuts and every other
   edit from the review are missing, and the notice says so.
 - A clip that was still being written plays up to about a second before the
@@ -173,8 +177,16 @@ to the same folder.
 - A recording that is saved, uploaded or waiting as an unfinished copy isn't
   kept a second time. **Discard** and `recording.cancel` delete it. A recording
   without a single picture leaves nothing.
-- The failed operation's `error.details` holds the same entry as `recovered`
-  and the notice's text as `recoveredMessage`.
+- In `recording.recovered`, an entry for such a clip has `original: true` and
+  `moved`: `false` when it couldn't be moved and is still at `path`. An
+  unfinished copy from **Save a copy** has `destination` instead of these two,
+  and contains the edits. `message` is about the original clips only, and empty
+  when there are none.
+- When the recording itself failed, for example because the helper stopped, the
+  operation's `error.details` holds the same entry as `recovered` and the
+  notice's text as `recoveredMessage`. An upload that failed before put.gd had
+  its own copy, and a recording interrupted by a quit, a logout or a crash,
+  don't have them; `recording.recovered` does.
 - With notifications off there is no notice; `recording.recovered` (MCP
   `list_recovered_recordings`) still answers.
 - put.gd never deletes anything from the folder. While it holds a file, **Manage**

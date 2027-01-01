@@ -1431,8 +1431,11 @@ step at 100% of the way, not at rest, leaves more cells unwritten (189,952).
 helper's own, outside the rectangle: the bar where it is beside the rectangle (or inside
 its corner), else a clear 32 px pad at a spot 16 px outside it (not on GNOME, where only
 the Shell places windows). For a step it comes in just inside the edge it rests beyond
-(48 px at the output's scale), is put there again 60 ms later (the application has to see
-it enter), turns the wheel, stays 30 ms and goes back. A browser waits 80 ms after the
+(5 px from a side edge, 48 px from the top or bottom, at the output's scale), is put there
+again 60 ms later (the application has to see it enter), turns the wheel, stays 30 ms and
+goes back. A box that scrolls by itself, such as a log in a forum topic, often begins about
+10 px from the page's side: there the wheel is turned in the page's margin and moves the
+page, not the box ([#4583](https://github.com/putgd/put.gd-desktop/issues/4583)). A browser waits 80 ms after the
 pointer last moved before it shows a link's address, and a visit is shorter. Where nothing
 scrolls at that point, the centre a third of the way down, near the right edge and two
 thirds down follow, two single notches at each. On Plasma Wayland (`kde-screencast` with
@@ -1579,10 +1582,27 @@ finds the page, it says **Found the page again** (`paused`, `pausedBy: lost`), a
 **The end of the page.** A step that moved nothing for its response time (600 ms, or three
 times the slowest answer seen, at most 3 s) is still. A second one, of one notch with
 twice the patience, that also shows the page where it was in frames that arrived after its
-response time, is the end, but only at the centre of the region: still steps at another
-wheel point move the wheel to the centre, which keeps it from then on, and the two steps are
-made again there. (A side bar that sticks once the page has moved can take the wheel for its
-own list; Python's documentation in Chrome ended at 1,071 of 110,440 px before this rule.)
+response time, is the end. Where the two were turned decides whether that is enough, because
+the wheel may be over a part that scrolls by itself. (A side bar that sticks once the page has
+moved can take it for its own list; Python's documentation in Chrome ended at 1,071 of
+110,440 px before this rule.) At the centre of the region it is enough. In a margin of the
+page a part that moved is seen, so there the second step must have changed nothing on the
+screen, and one of these must hold as well
+([#4583](https://github.com/putgd/put.gd-desktop/issues/4583)):
+
+- The last step that moved the page was cut short: what it left is no whole number of
+  notches (it is off by more than 4 px, 5% of a notch and 1.5% of the distance asked for).
+  Only the page's end stops a step on its way, and a part that takes the wheel takes whole
+  ones. No other wheel point is visited.
+- Two steps in the page's other margin, 5 px from the opposite edge, change nothing either.
+
+Where something did change (a side list, a box that reaches to the edge, a picture that
+moves by itself), and from every other wheel point, the steps are made again at the centre.
+Where the page does move at the other margin or at the centre, it was not the end, and the
+wheel stays at the centre from then on. The centre stays the last resort, because a box that
+scrolls by itself may lie there: the wheel that was to prove the end turned a log at the
+foot of a forum topic, and the image got rows of it.
+
 The stream alone does not prove the end: one that sent no frame (a damage-driven stream
 while the screen is still) has nothing from after the steps, and one that went stale sends
 its last picture again with new times. So every end is taken from a fresh frame of the
@@ -1597,7 +1617,7 @@ The tracker can also return `NoMovement` while keeping the previous reference an
 wheel hints (`hintsKept`). It could not establish where the new picture belongs.
 On a nonblank final frame that result hands the wheel back with `pausedBy: no_movement`
 and leaves `reachedEnd` false. The user can continue scrolling, finish or cancel.
-When the fresh frame proves the nonblank page stayed still after both centre steps,
+When the fresh frame proves the nonblank page stayed still after both steps there,
 auto-scroll finishes the capture with `reachedEnd` true, unless a step was lost before
 (below) or the way to the top moved the page and no step down has.
 A blank stretch still follows the [blank-page rule](#known-limits). On the GTK 4
