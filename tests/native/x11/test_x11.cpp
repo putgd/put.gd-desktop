@@ -85,6 +85,72 @@ private slots:
   QCOMPARE(captured->payload.image.pixelColor(40,40),QColor(0,255,0));
  }
 
+ void frozenRegionCaptureOnCinnamonUsesRootAfterTwoDraws() {
+  X11DesktopFixture closed;auto* c=closed.connection;
+  const auto* xscreen=xcb_setup_roots_iterator(xcb_get_setup(c)).data;const auto root=xscreen->root;
+  const auto blueWindow=xcb_generate_id(c);const uint32_t blueValues[]{0x0000ff,1};
+  xcb_create_window(c,xscreen->root_depth,blueWindow,root,140,20,80,60,0,XCB_WINDOW_CLASS_INPUT_OUTPUT,xscreen->root_visual,XCB_CW_BACK_PIXEL|XCB_CW_OVERRIDE_REDIRECT,blueValues);
+  xcb_map_window(c,blueWindow);xcb_flush(c);closed.inputFocus();
+  const auto cleanupBlue=qScopeGuard([&]{xcb_destroy_window(c,blueWindow);xcb_flush(c);closed.inputFocus();});
+  CinnamonFixture cinnamon(closed);QVERIFY(cinnamon.registered);cinnamon.pictureColor=QColor(255,0,0);
+  X11Capture screen;QVERIFY(screen.cinnamonCompositor());
+  Error error;auto target=screen.freeze("region",error);QVERIFY(!error);target.screenshotFirst=true;
+  const auto before=screen.frames(target,error);QVERIFY(!error);
+  QCOMPARE(before.first().pixels.pixelColor(40,40),QColor(0,255,0));
+  QCOMPARE(before.first().pixels.pixelColor(160,40),QColor(0,0,255));
+  const auto shown=[]{return std::ranges::any_of(QApplication::topLevelWidgets(),[](const QWidget* widget){return widget->objectName()=="putgd-region-overlay"&&widget->isVisible();});};
+  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);putgd::test::settle(50);};
+  std::optional<PayloadResult> captured;X11SourceAdapter source;
+  source.acquireFrozen(target,{},[&](PayloadResult result){captured=std::move(result);});
+  PUTGD_TRY_VERIFY(shown());
+  QCOMPARE(cinnamon.areas,(QList<QSize>{QSize(1,1),QSize(1,1)}));
+  putgd::test::settle(100);
+  send(XCB_MOTION_NOTIFY,0,20,20);send(XCB_BUTTON_PRESS,1,0,0);send(XCB_MOTION_NOTIFY,0,110,60);send(XCB_MOTION_NOTIFY,0,200,100);send(XCB_BUTTON_RELEASE,1,0,0);
+  PUTGD_TRY_VERIFY(captured);
+  QVERIFY2(!captured->error,qPrintable(captured->error.message));
+  QCOMPARE(cinnamon.areas,(QList<QSize>{QSize(1,1),QSize(1,1)}));
+  QVERIFY(captured->payload.image.pixelColor(20,20)!=QColor(0,255,0));
+  QCOMPARE(captured->payload.image.pixelColor(140,20),QColor(0,0,255));
+ }
+
+ void frozenRegionCaptureGoesAheadWhenCinnamonDoesNotDraw() {
+  X11DesktopFixture window;auto* c=window.connection;
+  const auto root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+  CinnamonFixture cinnamon(window);QVERIFY(cinnamon.registered);cinnamon.draws=false;
+  X11Capture screen;Error error;auto target=screen.freeze("region",error);QVERIFY(!error);target.screenshotFirst=true;
+  const auto shown=[]{return std::ranges::any_of(QApplication::topLevelWidgets(),[](const QWidget* widget){return widget->objectName()=="putgd-region-overlay"&&widget->isVisible();});};
+  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);putgd::test::settle(50);};
+  std::optional<PayloadResult> captured;X11SourceAdapter source;
+  source.acquireFrozen(target,{},[&](PayloadResult result){captured=std::move(result);});
+  PUTGD_TRY_VERIFY_WITH_TIMEOUT(shown(),5000);
+  putgd::test::settle(100);
+  send(XCB_MOTION_NOTIFY,0,20,20);send(XCB_BUTTON_PRESS,1,0,0);send(XCB_MOTION_NOTIFY,0,70,60);send(XCB_MOTION_NOTIFY,0,120,100);send(XCB_BUTTON_RELEASE,1,0,0);
+  PUTGD_TRY_VERIFY(captured);
+  QVERIFY2(!captured->error,qPrintable(captured->error.message));
+  QCOMPARE(cinnamon.areas,(QList<QSize>{QSize(1,1)}));
+  QCOMPARE(captured->payload.image.pixelColor(20,20),QColor(0,255,0));
+ }
+
+ void liveRegionCaptureOnCinnamonStillReadsCinnamonScene() {
+  X11DesktopFixture desktop;auto* c=desktop.connection;
+  const auto root=xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+  CinnamonFixture cinnamon(desktop);QVERIFY(cinnamon.registered);cinnamon.pictureColor=QColor(255,0,0);
+  X11Capture screen;QVERIFY(screen.cinnamonCompositor());
+  Error error;const auto target=screen.freeze("region",error);QVERIFY(!error);
+  const auto shown=[]{return std::ranges::any_of(QApplication::topLevelWidgets(),[](const QWidget* widget){return widget->objectName()=="putgd-region-overlay"&&widget->isVisible();});};
+  const auto send=[&](uint8_t type,uint8_t detail,int16_t x,int16_t y){xcb_test_fake_input(c,type,detail,0,root,x,y,0);xcb_flush(c);putgd::test::settle(50);};
+  std::optional<PayloadResult> captured;X11SourceAdapter source;
+  source.acquireFrozen(target,{},[&](PayloadResult result){captured=std::move(result);});
+  PUTGD_TRY_VERIFY(shown());
+  QVERIFY(cinnamon.areas.isEmpty());
+  putgd::test::settle(100);
+  send(XCB_MOTION_NOTIFY,0,20,20);send(XCB_BUTTON_PRESS,1,0,0);send(XCB_MOTION_NOTIFY,0,70,60);send(XCB_MOTION_NOTIFY,0,120,100);send(XCB_BUTTON_RELEASE,1,0,0);
+  PUTGD_TRY_VERIFY(captured);
+  QVERIFY2(!captured->error,qPrintable(captured->error.message));
+  QCOMPARE(cinnamon.areas,(QList<QSize>{target.layout.first().nativeRect.size()}));
+  QCOMPARE(captured->payload.image.pixelColor(20,20),QColor(255,0,0));
+ }
+
  void selectionSurvivesAWindowThatOpens() {
   X11DesktopFixture other,desktop;
   auto* c=desktop.connection;

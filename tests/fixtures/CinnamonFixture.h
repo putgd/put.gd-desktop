@@ -1,9 +1,12 @@
 #pragma once
 #include "X11DesktopFixture.h"
 #include "platform/x11/X11Reply.h"
+#include <QColor>
 #include <QDBusConnection>
 #include <QImage>
+#include <QList>
 #include <QObject>
+#include <QSize>
 #include <QTimer>
 // Cinnamon on the disposable bus and display. A drawing reaches the screen only after
 // its picture is written; until then the screen shows a window that has already closed.
@@ -25,12 +28,15 @@ public:
   xcb_delete_property(c_,root_,putgd::x11::internAtom(c_,"_NET_SUPPORTING_WM_CHECK"));xcb_destroy_window(c_,leader_);closed_.inputFocus();
  }
  bool registered=false,draws=true;
+ QColor pictureColor=Qt::black;
+ QList<QSize> areas;
 public slots:
  void ScreenshotArea(bool,int,int,int width,int height,bool,const QString& path){
+  areas.append(QSize(width,height));
   if(!draws)return;
   QTimer::singleShot(0,this,[this,width,height,path]{
    if(drawn_){xcb_unmap_window(c_,closed_.window);closed_.inputFocus();}
-   drawn_=true;QImage picture(width,height,QImage::Format_RGB32);picture.fill(Qt::black);picture.save(path,"PNG");
+   drawn_=true;QImage picture(width,height,QImage::Format_RGB32);picture.fill(pictureColor);picture.save(path,"PNG");
   });
  }
 private:
