@@ -24,7 +24,7 @@ date is the day it was published.
 
 - Pin a picture above your other windows. Choose **Pin to screen** and select an area, or pin an image from History or the image editor. Drag to move it, scroll to zoom and hold Ctrl while you scroll to change its opacity. ([#4124](https://github.com/putgd/put.gd-desktop/pull/4124))
 - Pick a color from the screen as hex, RGB or HSL, or measure a distance with the pixel ruler. ([#4125](https://github.com/putgd/put.gd-desktop/pull/4125))
-- In the image editor, paste or insert a picture as a layer you can move and resize. Blur, Pixelate, Highlight, Redact and text recognition work on it too. Pasted pictures aren't checked for private text before an upload, so check them with **Quick redact**. ([#4227](https://github.com/putgd/put.gd-desktop/pull/4227)) ([#4245](https://github.com/putgd/put.gd-desktop/pull/4245))
+- In the image editor, paste or insert a picture as a layer you can move and resize. Blur, Pixelate, Highlight, Redact and text recognition work on it too. Pasted or inserted pictures aren't checked for private text before an upload, so check them with **Quick redact**. ([#4227](https://github.com/putgd/put.gd-desktop/pull/4227)) ([#4245](https://github.com/putgd/put.gd-desktop/pull/4245))
 - Point a speech bubble at a detail, or enlarge the detail with a round or rectangular magnifier. ([#4259](https://github.com/putgd/put.gd-desktop/pull/4259)) ([#4263](https://github.com/putgd/put.gd-desktop/pull/4263))
 - Delete a capture that is only on this computer from **History**. put.gd names the files and asks first, then moves the saved picture and its original to the trash. ([#4605](https://github.com/putgd/put.gd-desktop/pull/4605))
 - On Hyprland, **Capture window** in the tray menu lets you click the window you want. ([#4345](https://github.com/putgd/put.gd-desktop/pull/4345))
@@ -115,7 +115,7 @@ date is the day it was published.
 - **Save to keychain** keeps what you typed until the login is stored. ([#4338](https://github.com/putgd/put.gd-desktop/pull/4338)) ([#4367](https://github.com/putgd/put.gd-desktop/pull/4367)) ([#4371](https://github.com/putgd/put.gd-desktop/pull/4371))
 - Selecting **Test upload and link** while its tooltip shows no longer crashes the window. ([#4334](https://github.com/putgd/put.gd-desktop/pull/4334))
 - Uploads and albums you start right after put.gd opens wait for your saved logins instead of failing. ([#4442](https://github.com/putgd/put.gd-desktop/pull/4442)) ([#4450](https://github.com/putgd/put.gd-desktop/pull/4450))
-<!-- SLOT #4681 (unfinished destination). When merged, add: - An unfinished destination no longer blocks captures and uploads that don't use it, unless you typed a login there and haven't saved it. If something does block them, put.gd names it and has a button that opens the right page. ([#4681](https://github.com/putgd/put.gd-desktop/pull/4681)) -->
+<!-- SLOT #4681 (unfinished destination). When merged, add: - An unfinished destination no longer blocks captures and uploads that don't use it, though screen captures still stop if you typed a login or encryption passphrase and haven't saved it. If something does block an action, put.gd names it and has a button that opens the right page. ([#4681](https://github.com/putgd/put.gd-desktop/pull/4681)) -->
 
 **Files, History and windows**
 
