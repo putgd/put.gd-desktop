@@ -38,9 +38,9 @@ filenames, history URLs, authorization values or credential references.
 | `history_record_retained` | Remove from History only kept the record: an earlier deletion may have reached the file, or a share link change hasn't finished (`details.retainedBy` says which). Check the file at the destination, or its link in History, first |
 | `history_in_album` | The item is in your unfinished album. Remove it from the album, then delete it |
 | `history_busy` | The item is still uploading, recording or open in the editor, or an album with it is being shared. Finish or cancel that, then delete it |
-| `delete_target_invalid` | **Delete…** isn't for this item: its upload can still be finished, checked or deleted online. Do that first |
+| `delete_target_invalid` | This command isn't for this item. **Delete…** is for items put.gd can't delete online: for the others use **Delete from destination…**, **Remove from History only**, a retry or **Edit album**. Deleting at the destination works only for a finished upload |
 | `trash_unavailable` | The file couldn't go to the trash, so it's still in its folder and in History. The folder may be read-only, its disk may have no trash, or the name may be too long for the trash. Move the file yourself, then delete the item again |
-| `trash_incomplete` | The original is in the trash, but the picture couldn't go there and is still in its folder. The item stays in History. Free the folder and delete the item again, or restore the original from the trash |
+| `trash_incomplete` | The message says which of two things happened, and the item stays in History. Either one file is in the trash and another couldn't go there and is still in its folder: make that folder writable or move the file yourself, then delete the item again, or restore the first file from the trash. Or a file changed while put.gd was moving it to the trash: restore it there to get it back |
 | `destination_not_removed` | The error log entry's destination is back in Destinations, so the file can be deleted there: delete it from History instead of removing the record |
 | remote `changed` | Replacement is preserved; no destructive request was sent |
 | remote `unknown` / `hidden_version_retained` | Explicitly retry the recorded deletion/progress |
