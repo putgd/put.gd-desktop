@@ -53,6 +53,7 @@ DestinationStatus::DestinationStatus(QString path,SettingsService& settings,QObj
  :QObject(parent),path_(std::move(path)),settings_(settings) {}
 void DestinationStatus::load() {
  records_.clear();encryptRecords_.clear();credentialRevisions_.clear();
+ pendingCustomHttpBackfill_=false;
  {std::lock_guard lock(keychainMutex_);keychainEntries_.clear();}
  QFile file(path_);
  // A file from before #1890 has no record of saved keychain entries: the entries of a destination
@@ -72,7 +73,7 @@ void DestinationStatus::load() {
   }
   if(persist)save();
  };
- if(!file.exists()){upgrade(true,false);return;}
+ if(!file.exists()){pendingCustomHttpBackfill_=!settings_.metadata()["validation"].toObject()["ok"].toBool();upgrade(true,false);return;}
  if(!file.open(QIODevice::ReadOnly)||file.size()>maximumFileBytes){logging::warning(logSettings(),"Destination check records unreadable; starting without them",{});upgrade(false,false);return;}
  QJsonParseError parse;const auto document=QJsonDocument::fromJson(file.readAll(),&parse);
  if(parse.error!=QJsonParseError::NoError||!document.isObject()||document.object()["schemaVersion"]!=1){logging::warning(logSettings(),"Destination check records invalid; starting without them",{});upgrade(false,false);return;}
@@ -97,10 +98,37 @@ void DestinationStatus::load() {
   const auto profile=profiles.value(it.key());if(profile["provider"]!="cloudflare-r2"||it->fingerprint!=destinationcheck::allSettingsFingerprint(profile))continue;
   it->fingerprint=destinationcheck::fingerprint(profile);renewed=true;}};
  renew(records_);renew(encryptRecords_);
+ // #4620: earlier releases imported .sxcu uploaders into the keychain without recording
+ // putgd/http/<id> in keychainEntries. Backfill those once on an accepted config (without touching
+ // the keychain at startup); schemaVersion stays 1 for downgrade compatibility. If config validation
+ // failed on first start, keep pendingCustomHttpBackfill_ until SettingsService::accepted runs prune().
+ const bool needsBackfill=!root.contains("keychainEntries")||root["keychainEntriesVersion"].toInt()<2;
+ bool backfilled=false;
+ if(needsBackfill){pendingCustomHttpBackfill_=true;backfilled=backfillCustomHttp();}
  // After the records are read, so the upgrade's save keeps them. One save for both: a file with
- // keychainEntries never gets this upgrade again.
+ // keychainEntries never gets the pre-#1890 upgrade again, and keychainEntriesVersion >= 2 skips
+ // the one-time .sxcu backfill so newly added unsaved manual custom uploaders stay unmarked (#3969).
  if(!root.contains("keychainEntries"))upgrade(true,true);
- else if(renewed)save();
+ else if(backfilled||renewed)save();
+}
+bool DestinationStatus::backfillCustomHttp() {
+ if(!pendingCustomHttpBackfill_||!settings_.metadata()["validation"].toObject()["ok"].toBool())return false;
+ const auto profiles=settings_.snapshot().profiles;
+ {
+  std::lock_guard lock(keychainMutex_);
+  for(auto it=profiles.cbegin();it!=profiles.cend();++it){
+   const auto& profile=*it;
+   if(profile["provider"]!=QLatin1String("custom-http"))continue;
+   const auto credentials=profile["credentials"].toObject();
+   const auto reference=credentials["reference"].toString();
+   // Only mark the exact entry name stable's .sxcu importer wrote; never claim a user-edited custom reference.
+   if(credentials["mode"]!=QLatin1String("keychain")||reference!=QLatin1String("putgd/http/")+it.key())continue;
+   if(usesCredentials_&&!usesCredentials_(profile))continue;
+   keychainEntries_.insert(reference);
+  }
+ }
+ pendingCustomHttpBackfill_=false;
+ return true;
 }
 void DestinationStatus::follow(OperationService& operations) {
  connect(&settings_,&SettingsService::accepted,this,[this]{prune();});
@@ -135,6 +163,7 @@ void DestinationStatus::save() {
  // A check made with session-only keys ends with the session, as the destination's own does.
  QJsonObject encrypts;for(auto it=encryptRecords_.cbegin();it!=encryptRecords_.cend();++it)if(!it->sessionOnly)encrypts.insert(it.key(),QJsonObject{{"passed",it->passed},{"reason",it->reason},{"fingerprint",it->fingerprint},{"credentialRevision",double(it->credentialRevision)}});
  QJsonObject root{{"schemaVersion",1},{"destinations",destinations},{"credentialRevisions",revisions},{"keychainEntries",QJsonArray::fromStringList(entries)},{"encryptChecks",encrypts}};
+ if(!pendingCustomHttpBackfill_)root["keychainEntriesVersion"]=2;
  const auto bytes=QJsonDocument(root).toJson(QJsonDocument::Compact);
  QDir().mkpath(QFileInfo(path_).absolutePath());
  QSaveFile file(path_);file.setDirectWriteFallback(false);
@@ -215,9 +244,10 @@ void DestinationStatus::prune() {
  for(auto it=records_.begin();it!=records_.end();)if(!profiles.contains(it.key())){it=records_.erase(it);removed=true;}else ++it;
  {std::lock_guard lock(encryptMutex_);for(auto it=encryptRecords_.begin();it!=encryptRecords_.end();)if(!profiles.contains(it.key())){it=encryptRecords_.erase(it);removed=true;}else ++it;}
  for(auto it=credentialRevisions_.begin();it!=credentialRevisions_.end();)if(!profiles.contains(it.key())){it=credentialRevisions_.erase(it);removed=true;}else ++it;
+ const bool backfilled=backfillCustomHttp();
  const auto owned=ownedEntries(profiles);
  {std::lock_guard lock(keychainMutex_);for(auto it=keychainEntries_.begin();it!=keychainEntries_.end();)if(!owned.contains(*it)){it=keychainEntries_.erase(it);removed=true;}else ++it;}
- if(removed){save();emit changed();}
+ if(removed||backfilled){save();emit changed();}
 }
 QJsonObject DestinationStatus::publicJson() const {
  QJsonObject out;

@@ -47,6 +47,10 @@ bool signsIn(const QString& method) {
     static const QStringList methods{"connect", "checkName", "upload", "stat", "reconcile", "remove", "createFolder", "testDestination"};
     return methods.contains(method);
 }
+// Short requests a person waits for: a big upload never holds them up (#4616).
+bool goesAside(const QString& method) {
+    return method == QLatin1String("stat") || method == QLatin1String("remove") || method == QLatin1String("createFolder") || method == QLatin1String("testDestination");
+}
 // What a recorded upload needs for the identity check before a deletion (#1871).
 bool recordable(const QJsonObject& object) {
     // The worker's own rule: the recorded known_hosts lines are the identity; a display fingerprint
@@ -82,10 +86,11 @@ SftpProvider::SftpProvider(CredentialStore& credentials, QString knownHostsFile)
     });
 }
 void SftpProvider::refreshKeyLimitLocked(KeyState& ks, std::chrono::steady_clock::time_point now) {
-    if (ks.limitUntil != std::chrono::steady_clock::time_point{} && now >= ks.limitUntil && ks.active == 0 && !ks.probing) {
+    if (ks.limitUntil != std::chrono::steady_clock::time_point{} && now >= ks.limitUntil && ks.active == 0 && !ks.aside && !ks.probing) {
         ks.limitUntil = {};
         ks.probed = false;
         ks.maxConcurrent = 1;
+        ks.asideRefused = false;
         ks.extraAuth.clear();
     }
 }
@@ -93,7 +98,7 @@ void SftpProvider::pruneKeysLocked(std::chrono::steady_clock::time_point now) {
     for (auto it = keys_.begin(); it != keys_.end();) {
         refreshKeyLimitLocked(it->second, now);
         const bool hasIdle = idle_.find(it->first) != idle_.end();
-        const bool busy = it->second.active > 0 || it->second.probing || hasIdle;
+        const bool busy = it->second.active > 0 || it->second.aside || it->second.probing || hasIdle;
         const bool hasActiveLimit = it->second.limitUntil != std::chrono::steady_clock::time_point{};
         if (!busy && !hasActiveLimit && it->second.lastUsed != std::chrono::steady_clock::time_point{} && (now - it->second.lastUsed) >= keyStateIdleTtl) {
             it = keys_.erase(it);
@@ -105,7 +110,7 @@ void SftpProvider::pruneKeysLocked(std::chrono::steady_clock::time_point now) {
         auto victim = keys_.end();
         for (auto it = keys_.begin(); it != keys_.end(); ++it) {
             const bool hasIdle = idle_.find(it->first) != idle_.end();
-            if (it->second.active > 0 || it->second.probing || hasIdle) continue;
+            if (it->second.active > 0 || it->second.aside || it->second.probing || hasIdle) continue;
             if (victim == keys_.end() || it->second.lastUsed < victim->second.lastUsed) victim = it;
         }
         if (victim == keys_.end()) break;
@@ -278,7 +283,7 @@ std::shared_ptr<void> SftpProvider::anticipate(const Destination& destination) {
         const auto it = idle_.find(k);
         const auto kit = keys_.find(k);
         if (stopping_.load() || (it != idle_.end() && !it->second.empty()) ||
-            (kit != keys_.end() && (kit->second.active > 0 || kit->second.probing)))
+            (kit != keys_.end() && (kit->second.active > 0 || kit->second.aside || kit->second.probing)))
             return {};
         // Threads that are done are joined here, so none is ever left behind.
         for (auto it = anticipations_.begin(); it != anticipations_.end();)
@@ -319,6 +324,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
     const bool pooled = !overrideCredentials && signsIn(method);
     const auto key = overrideCredentials ? QString() : sessionKey(destination);
     const auto k = key.toStdString();
+    const bool uploads = method == QLatin1String("upload");
     const bool mutation = method == QLatin1String("upload") || method == QLatin1String("remove") || method == QLatin1String("testDestination") ||
                           method == QLatin1String("createFolder");
 
@@ -328,19 +334,23 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
         error = {};
         if (uncertain) *uncertain = false;
         bool holdsSlot = false;
+        bool isAside = false;
         bool isProber = false;
         QString extraAuth;
         auto releaseSlot = [&] {
-            if (!holdsSlot) return;
+            if (!holdsSlot && !isAside) return;
             {
                 std::lock_guard lock(mutex_);
                 if (const auto it = keys_.find(k); it != keys_.end()) {
                     if (isProber) it->second.probing = false;
-                    if (it->second.active > 0) --it->second.active;
+                    if (isAside) it->second.aside = false;
+                    else if (it->second.active > 0) --it->second.active;
+                    if (holdsSlot && uploads && it->second.uploading > 0) --it->second.uploading;
                     it->second.lastUsed = std::chrono::steady_clock::now();
                 }
             }
             holdsSlot = false;
+            isAside = false;
             isProber = false;
             poolCv_.notify_all();
         };
@@ -382,9 +392,16 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                     holdsSlot = true;
                     if (ks.active > 1) extraAuth = ks.extraAuth;
                     break;
+                } else if (ks.uploading > 0 && !ks.aside && !ks.asideRefused && goesAside(method) && !fromConnectFallback) {
+                    // Parked afterwards, so the next deletion reuses this sign-in.
+                    ks.aside = true;
+                    isAside = true;
+                    extraAuth = ks.extraAuth;
+                    break;
                 }
                 poolCv_.wait_for(lock, std::chrono::milliseconds(50));
             }
+            if (uploads) ++keys_[k].uploading;
         }
 
         const auto id = ++nextId_;
@@ -587,15 +604,19 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                                       error.code == QLatin1String("ssh_no_sftp") ||
                                       error.code == QLatin1String("sftp_connection_lost");
             bool fallback = false;
+            // A deletion saves its intent before it connects, so its journal says nothing about the server.
+            const bool untouched = journaled.isEmpty() || method == QLatin1String("remove");
             if (pooled && connectFailed && !seenConnected &&
-                (capacityCode || authFallbackCode) && !cancelSent && journaled.isEmpty() && !finalUncertain &&
+                (capacityCode || authFallbackCode) && !cancelSent && untouched && !finalUncertain &&
                 !stopping_.load() && !(cancellation && cancellation->load()) && !(kill && kill->load())) {
                 std::lock_guard lock(mutex_);
                 const auto kit = keys_.find(k);
-                const bool otherActive = kit != keys_.end() && kit->second.active > 1;
+                const bool otherActive = kit != keys_.end() && kit->second.active > (isAside ? 0 : 1);
                 const auto iit = idle_.find(k);
                 const bool warmIdle = iit != idle_.end() && !iit->second.empty();
-                const bool canFallback = attempt == 0 && (!reusedWarm || !extraAuth.isEmpty()) && (otherActive || warmIdle);
+                // A refused agent key (the person said no) is final: waiting wouldn't change the answer.
+                const bool refused = isAside && authFallbackCode && extraAuth.isEmpty();
+                const bool canFallback = attempt == 0 && !refused && (!reusedWarm || !extraAuth.isEmpty()) && (otherActive || warmIdle);
                 if (canFallback) {
                     if (kit != keys_.end()) {
                         const auto now = std::chrono::steady_clock::now();
@@ -604,6 +625,7 @@ QJsonObject SftpProvider::call(const QString& method, const Destination& destina
                         kit->second.extraAuth.clear();
                         kit->second.limitUntil = now + limitCooldown;
                         kit->second.lastUsed = now;
+                        if (isAside) kit->second.asideRefused = true;
                     }
                     fallback = true;
                 } else if (kit != keys_.end() && (!extraAuth.isEmpty() || kit->second.maxConcurrent > 1)) {

@@ -1155,7 +1155,10 @@ int main(int argc,char* argv[]) {
  setup.setNamedCredentials([](const QJsonObject& profile,const QMap<QString,QString>& values,QStringList* names){return profile["provider"]==putgd::sftp::providerId?putgd::sftp::namedCredentials(profile,values,names):profile["provider"]==putgd::gcs::providerId?putgd::gcs::namedCredentials(profile,values,names):profile["provider"]==putgd::gdrive::providerId?putgd::gdrive::namedCredentials(profile,values,names):profile["provider"]==putgd::dropbox::providerId?putgd::dropbox::namedCredentials(profile,values,names):putgd::catbox::isCatboxFamily(profile["provider"].toString())?putgd::catbox::namedCredentials(profile,values,names):putgd::http::namedCredentials(profile,values,names);});
  setup.setCredentialBinding([](const QJsonObject& profile){const auto provider=profile["provider"].toString();return putgd::dav::isDav(provider)?putgd::dav::binding(profile["settings"].toObject(),provider):QString();});
  server.setSetupService(&setup);
- server.setUploaderImport([&settings,&credentials](const QJsonObject& params,putgd::JsonReply reply){putgd::http::importUploaderFile(settings,credentials,params,std::move(reply));});
+ server.setUploaderImport([&settings,&credentials,&destinationStatus](const QJsonObject& params,putgd::JsonReply reply){
+  putgd::http::importUploaderFile(settings,credentials,params,std::move(reply),putgd::http::importStoreDeadline,
+   [&destinationStatus](const QString& reference){destinationStatus.keychainWritten(reference);});
+ });
  // A diagnostics package uploads only to a destination whose Test connection
  // passes now, with the credentials already loaded (#123).
  // A Test connection that passes in Settings clears an earlier failed upload's block.

@@ -519,15 +519,17 @@ EditorWindow::EditorWindow(editor::EditDocument& doc,QWidget* parent):QWidget(pa
  connect(chooser_,&FileDialog::stateChanged,this,[this]{if(auto* dialog=chooser_->fallbackDialog();dialog&&dialog->acceptMode()==QFileDialog::AcceptSave)dialog->setDefaultSuffix("png");});
  connect(cancel_,&QPushButton::clicked,this,&EditorWindow::requestCancel);
 
- resize(initialSize(doc_.size(),screen()?screen()->availableGeometry().size():QSize(1280,800)));Ui::fitToScreen(this);
  selectTool(Tool::Redact);
+ const QSize available=screen()?screen()->availableGeometry().size():QSize(1280,800);
+ resize(initialSize(doc_.size(),available,toolbarSingleRowWidth()));Ui::fitToScreen(this);
 }
 
-QSize EditorWindow::initialSize(const QSize& image,const QSize& available){
- // Prefer at least 900x620, but never exceed 90% of a smaller screen.
+QSize EditorWindow::initialSize(const QSize& image,const QSize& available,int minimumWidth){
+ // Prefer at least minimumWidth x 620 (at least 900 px, widened for one toolbar row when the screen allows),
+ // but never exceed 90% of a smaller screen.
  const QSize wanted(image.width()+64,image.height()+150);
  const int maximumWidth=std::max(320,int(available.width()*0.9)),maximumHeight=std::max(240,int(available.height()*0.9));
- return {std::min(std::max(wanted.width(),900),maximumWidth),std::min(std::max(wanted.height(),620),maximumHeight)};
+ return {std::min(std::max(wanted.width(),std::max(900,minimumWidth)),maximumWidth),std::min(std::max(wanted.height(),620),maximumHeight)};
 }
 
 void EditorWindow::setSavedStyle(const CaptureStyle& style){
@@ -719,6 +721,28 @@ void EditorWindow::placeDestination(){
  saveFeedback_->setAccessibleName(!message_->isHidden()?message_->text():folderFailed?folderError_->text():lastSave_.value("status")=="failed"?saveError_->accessibleDescription():savedLabel_->text());
  saveFeedback_->dismissButton()->setVisible(feedback||(!message_->isHidden()&&!busy_&&!savingCopy_));
  placeSaveFeedback();
+}
+int EditorWindow::toolbarSingleRowWidth(){
+ // Measure one toolbar row with ordinary tools folded to icons, Redact/Blur labelled, and a 3-digit zoom label.
+ auto* toolbar=findChild<QWidget*>("editorToolbar");
+ toolbar->ensurePolished();
+ for(auto* child:toolbar->findChildren<QWidget*>())child->ensurePolished();
+ const QString previous=status_->text();
+ status_->setText(putgd::strings::editor::editor_window::fit_percent(100));
+ for(auto it=toolButtons_.cbegin();it!=toolButtons_.cend();++it){
+  auto* button=it.value();
+  const bool label=it.key()==int(Tool::Redact)||it.key()==int(Tool::Blur);
+  button->setMinimumWidth(0);button->setMaximumWidth(QWIDGETSIZE_MAX);
+  button->setToolButtonStyle(label?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonIconOnly);
+  if(!label)button->setFixedWidth(Ui::scaled(36));
+ }
+ toolsLayout_->setSpacing(Ui::space(Space::xs));actionsLayout_->setSpacing(Ui::space(Space::xs));
+ toolsLayout_->invalidate();actionsLayout_->invalidate();
+ const auto margins=toolbarGrid_->contentsMargins();
+ const int sep=actionsSeparator_->isHidden()?actionsSeparator_->sizeHint().width()+actionsLayout_->spacing():0;
+ const int needed=margins.left()+margins.right()+toolsLayout_->sizeHint().width()+actionsLayout_->sizeHint().width()+sep;
+ status_->setText(previous);
+ return needed;
 }
 void EditorWindow::placeTools(){
  auto apply=[&](bool allLabels){for(auto it=toolButtons_.cbegin();it!=toolButtons_.cend();++it){auto* button=it.value();const bool label=allLabels||it.key()==int(Tool::Redact)||it.key()==int(Tool::Blur);button->setMinimumWidth(0);button->setMaximumWidth(QWIDGETSIZE_MAX);button->setToolButtonStyle(label?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonIconOnly);if(!label)button->setFixedWidth(Ui::scaled(36));}};

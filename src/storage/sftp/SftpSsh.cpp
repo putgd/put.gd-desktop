@@ -70,6 +70,7 @@ QString withoutDebug(const QByteArray& raw) {
 struct SshAuthObservation {
     bool partial = false;
     bool ambiguous = false;
+    bool agentKey = false, fileKey = false;  // the server accepted a key the agent holds, or one ssh read from a file
     QString method;
 };
 // Reads the final OpenSSH authentication method from `ssh -v` stderr
@@ -89,6 +90,8 @@ SshAuthObservation observeSshAuth(const QByteArray& raw) {
             obs.partial = true;
             return obs;
         }
+        // `ssh -v` ends this line with "agent" when the agent holds the key and so signs with it.
+        if (line.startsWith(QLatin1String("debug1: Server accepts key: "))) (line.endsWith(QLatin1String(" agent")) ? obs.agentKey : obs.fileKey) = true;
         if (line.startsWith(fullPrefix) && line.endsWith(fullSuffix)) {
             const auto marker = line.lastIndexOf(usingMarker);
             if (marker > fullPrefix.size()) {
@@ -620,14 +623,16 @@ ExtraAuthMode classifyPoolAuth(const Resolved& resolved, const QStringList& keyF
         return ExtraAuthMode::LocalKeyOnly;
     }
 
-    // Unencrypted non-SK local key file with no SSH agent available. Whenever an agent socket
+    // Unencrypted non-SK local key file that signed without an SSH agent. While an agent socket
     // exists (or is unresolved), OpenSSH may sign via ssh-agent (e.g. `ssh-add -c`, FIDO key
     // in agent, or a password manager agent) even with `-i` and `IdentitiesOnly=yes`, so keep
-    // a single connection. When GSSAPIAuthentication is enabled (Debian/Ubuntu/Fedora default),
+    // a single connection unless `ssh -v` names every accepted key without the agent: Ubuntu and
+    // Fedora desktops run an agent, often an empty one (#4616). When GSSAPIAuthentication is enabled (Debian/Ubuntu/Fedora default),
     // require `ssh -v` stderr (`Authenticated to ... using "publickey".`, with no
     // `Authenticated using "<method>" with partial success.`) to prove `publickey` succeeded so a
     // real Kerberos/GSSAPI server stays at 1 worker with zero extra failed login attempts.
-    if (!resolved.agent && !resolved.agentUnresolved && !askedPassword && !askedPassphrase && hasPlainSoftwareKey) {
+    const bool fileSigned = obs.method == QLatin1String("publickey") && obs.fileKey && !obs.agentKey;
+    if ((fileSigned || (!resolved.agent && !resolved.agentUnresolved)) && !askedPassword && !askedPassphrase && hasPlainSoftwareKey) {
         if (resolved.gssapi) {
             if (obs.method != QLatin1String("publickey"))
                 return ExtraAuthMode::None;

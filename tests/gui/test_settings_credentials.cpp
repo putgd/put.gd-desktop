@@ -1244,6 +1244,40 @@ private slots:
   PUTGD_TRY_VERIFY2(window.focusWidget()==data&&data->visibleRegion().contains(data->rect().center()),
    qPrintable(QString("expected uploaderData, got %1").arg(window.focusWidget()?window.focusWidget()->objectName():QString("nothing"))));
  }
+ // #4620: when a custom-http destination's keychain entry is recorded and locked at startup,
+ // selecting it in Destinations shows "Locked in the system keychain" with Unlock saved credentials,
+ // never "Needs credentials" / "Add credentials…".
+ void lockedCustomUploaderShowsLockedNotNeedsCredentials(){
+  QTemporaryDir dir;CredentialStore secrets;
+  SettingsService service(dir.filePath("config.json"),[](auto,auto){return Error{};});
+  auto doc=Settings::defaults();
+  doc["profiles"]=QJsonArray{QJsonObject{
+   {"id","imported-http"},{"label","Imported HTTP"},{"provider","custom-http"},
+   {"credentials",QJsonObject{{"mode","keychain"},{"reference","putgd/http/imported-http"}}},
+   {"settings",QJsonObject{{"requestMethod","POST"},{"requestUrl","https://media.example.test/upload"},{"body","multipart"},{"fileFormName","file"},{"headers",QJsonArray{QJsonObject{{"name","Authorization"},{"secret",true}}}}}},
+  }};
+  QVERIFY(service.save(doc,{}));
+  DestinationStatus checks(dir.filePath("destination-status.json"),service);
+  checks.load();
+  checks.keychainWritten("putgd/http/imported-http");
+  UiSessionFixture fixture(service,secrets);
+  fixture.setup.setNamedCredentials(http::namedCredentials);
+  fixture.server.setDestinationStatus(&checks);
+  fixture.setup.setDestinationStatus(&checks);
+  MainWindow window(fixture.session);window.navigate("destinations");window.show();
+  auto* list=window.findChild<QListWidget*>("destinationList");
+  auto* state=window.findChild<QLabel*>("destinationProviderState");
+  auto* add=window.findChild<QPushButton*>("addDestinationCredentials");
+  auto* unlock=window.findChild<QPushButton*>("unlockCredentials");
+  auto* hint=window.findChild<QLabel*>("storedCredentialHint");
+  QVERIFY(list&&state&&add&&unlock&&hint);
+  PUTGD_TRY_VERIFY(hint->text().contains("Locked in the system keychain"));
+  QVERIFY(unlock->isVisibleTo(&window));
+  QCOMPARE(state->text(),QStringLiteral("Locked in the system keychain"));
+  QVERIFY(list->count()==1&&list->item(0)->text().contains("Locked in the system keychain"));
+  QVERIFY(!list->item(0)->text().contains("Needs credentials"));
+  QVERIFY(!add->isVisibleTo(&window));
+ }
 };
 PUTGD_TEST_MAIN_IN_PARTS(SettingsGui)
 #include "test_settings_credentials.moc"

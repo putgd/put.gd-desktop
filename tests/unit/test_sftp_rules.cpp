@@ -524,6 +524,24 @@ private slots:
         auto distroUnresolvedAgent = distroGssapi;
         distroUnresolvedAgent.agentUnresolved = true;
         QCOMPARE(sftp::classifyPoolAuth(distroUnresolvedAgent, {plainKey}, false, false, {}, {}, pubkeyVerbose), ExtraAuthMode::None);
+
+        // #4616: `ssh -v` says whose key the server accepted. A key file ssh read itself pools beside a
+        // running agent; a key the agent holds doesn't, also when a key file was accepted before it.
+        const QByteArray byFile = "debug1: Offering public key: /home/alice/.ssh/id ED25519 SHA256:c3ludGhldGlj explicit\r\ndebug1: Server accepts key: /home/alice/.ssh/id ED25519 SHA256:c3ludGhldGlj explicit\r\n";
+        const QByteArray byAgent = "debug1: Server accepts key: /home/alice/.ssh/id ED25519 SHA256:c3ludGhldGlj explicit agent\r\n";
+        for (const auto& r : {distroGssapiAgent, distroUnresolvedAgent, distroGssapi}) {
+            QCOMPARE(sftp::classifyPoolAuth(r, {plainKey}, false, false, {}, {}, byFile + pubkeyVerbose), ExtraAuthMode::LocalKeyOnly);
+        }
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {plainKey}, false, false, {}, {}, byAgent + pubkeyVerbose), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {plainKey}, false, false, {}, {}, byFile + byAgent + pubkeyVerbose), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {plainKey}, false, false, {}, {}, byAgent + byFile + pubkeyVerbose), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {plainKey}, false, false, {}, {}, byFile), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {plainKey}, false, false, {}, {}, byFile + gssapiVerbose), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {plainKey}, false, false, {}, {}, byFile + partialPubkeyVerbose), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {plainKey}, false, false, {"other"}, {}, byFile + pubkeyVerbose), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {encKey}, false, false, {}, {}, byFile + pubkeyVerbose), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {plainKey, skPlain}, false, false, {}, {}, byFile + pubkeyVerbose), ExtraAuthMode::None);
+        QCOMPARE(sftp::classifyPoolAuth(distroGssapiAgent, {}, false, false, {}, {}, byFile + pubkeyVerbose), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {skPlain}, false, false, {}, {}, pubkeyVerbose), ExtraAuthMode::None);
         QCOMPARE(sftp::classifyPoolAuth(distroGssapi, {skEnc}, false, true, {"passphrase"}, skEnc, pubkeyVerbose), ExtraAuthMode::None);
         // Even with gssapi=false, non-publickey / partial / conflicting verbose auth fails closed.

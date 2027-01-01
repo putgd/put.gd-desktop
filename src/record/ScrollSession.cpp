@@ -435,6 +435,63 @@ bool ScrollSession::endsHere() const {
 void ScrollSession::sentOwn(int notches) {
     if (notches < 0 && (phase_ == Phase::Recover || phase_ == Phase::Prove)) ownBack_ = true;
     ownDown_ = notches > 0;
+    if (phase_ == Phase::ToTop) return;
+    checkOwnWay();
+    // The tracker sees nothing of the proof: compared anew from the first step after it.
+    if (phase_ == Phase::Prove) { ownWay_.anew = true; return; }
+    if (std::exchange(ownWay_.anew, false)) compareFromHere();
+    ownWay_.step = notches;
+    ownWay_.from = ownWay_.position;
+    ownWay_.unplaced = false;
+    ownWay_.fromRest = ownWay_.still;
+    ownWay_.turned += notches;
+    ownWay_.most = std::max(ownWay_.most, ownWay_.turned);
+    ownWay_.least = std::min(ownWay_.least, ownWay_.turned);
+}
+
+// The wheel's last step is over. Where rows look alike, a tracker that lost the
+// page can find it whole rows off, and the rows in between are missing (#4624:
+// Dolphin's list, 10 rows, without a word). The wheel tells: between two steps
+// of a whole distance the page went as far as the notches say. Further up than
+// that it may also be because the page had ended and the wheel ran on. Then it
+// ends just there: one that goes on lost rows.
+void ScrollSession::checkOwnWay() {
+    constexpr int slack = 10;  // less than any row of text is high
+    OwnWay& way = ownWay_;
+    if (way.end && way.furthest > *way.end + slack) way.wrong = true;
+    const int step = std::exchange(way.step, 0);
+    // Steps that run into each other say nothing one by one: only those from rest to rest count.
+    if (!step || way.unplaced || !way.fromRest || !way.still) return;
+    const double sample = double(way.position - way.from) / step, before = std::exchange(way.sample, sample);
+    if (sample * std::abs(step) < -slack) way.lost = true;  // against the wheel: found in a wrong place without a frame skipped
+    if (way.notch <= 0 || sample <= 0 || std::abs(sample - way.notch) * std::abs(step) > 4) {
+        // Twice the same in a row: the page's own distance, or a new one, with which the way so far can't be compared.
+        const bool agreed = std::min(sample, before) > slack && std::abs(sample - before) <= 1, first = way.notch <= 0;
+        if (agreed) way.notch = (sample + before) / 2;
+        const double owed = agreed ? 0 : way.owed + step * way.notch - double(way.position - way.from);
+        if (!first && (agreed || !way.lost)) compareFromHere(), way.owed = owed;
+        if (!first || !agreed) return;
+    }
+    const double off = double(way.position - way.base) - double(way.turned - way.baseTurned) * way.notch;
+    const double tolerance = slack + double(way.most - way.least) / 2;  // a notch may be measured half a pixel off
+    // Whole notches are turns of the wheel the page never got, and no rows lost: a menu or a dialog over it took them.
+    const auto whole = [&](double px) { return std::abs(px - std::round(px / way.notch) * way.notch) <= tolerance; };
+    const bool stray = way.lost && !whole(off) && !whole(off - way.owed);
+    if (stray && off < 0) {
+        const long long end = std::llround(double(way.base) + double(way.most - way.baseTurned) * way.notch + off);
+        way.end = std::min(end, way.end.value_or(end));
+    }
+    // Further down: unless the page's top stopped the wheel's way up.
+    if (stray && off > 0 && double(way.base) + double(way.least - way.baseTurned) * way.notch > 0) way.wrong = true;
+    if (way.end && way.furthest > *way.end + slack) way.wrong = true;
+    compareFromHere();
+}
+
+void ScrollSession::compareFromHere() {
+    ownWay_.base = ownWay_.position;
+    ownWay_.baseTurned = ownWay_.most = ownWay_.least = ownWay_.turned;
+    ownWay_.lost = false;
+    ownWay_.owed = 0;
 }
 
 // The step up is made good once a step down has taken the image further. Until
@@ -528,7 +585,8 @@ void ScrollSession::finishTracker(bool mayEndHere) {
     stats_.capReached = totals.capReached || capped_;
     stats_.hiddenCells = totals.hiddenCells;
     stats_.hiddenRows = totals.hiddenRows;
-    stats_.mismatched = totals.mismatched;
+    checkOwnWay();
+    stats_.mismatched = totals.mismatched + ownWay_.wrong;
     // Part of the page was only ever seen covered: nobody can tell from the
     // image. The cap cuts the page anyway, and says so.
     if (!stats_.mismatched && totals.hiddenCells > 0 && !stats_.capReached) stats_.mismatched = 1;
@@ -692,12 +750,16 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
         lostSincePlaced_ = false;
         if (!auto_ || phase_ == Phase::Off || r.joinedVideo) ++stats_.foundAgain;
     }
+    if (r.status == TrackStatus::Placed || r.status == TrackStatus::NoMovement)
+        ownWay_.furthest = std::max(ownWay_.furthest, ownWay_.position = r.position);
+    if (r.status == TrackStatus::Skipped || r.recovered) ownWay_.unplaced = ownWay_.lost = true;
     // One that may show the page on its way counts as skipped here: only the next frames say where the page is (#4592).
     lastSkipped_ = r.status == TrackStatus::Skipped || r.passing;
     if (!r.passing) passingSince_ = -1;
     else if (passingSince_ < 0) passingSince_ = clock_.nowMs();
     // Whether this frame showed the page where the last placed frame had it.
     lastShowedStill_ = (r.status == TrackStatus::NoMovement && !r.passing) || (r.status == TrackStatus::Placed && r.offset == 0);
+    ownWay_.still = lastShowedStill_;
     // And whether it proved it: not a frame the tracker let through as still
     // without proving it (hintsKept). Only such a frame shows the rest the
     // first distance per notch is measured between (#1535).
@@ -744,6 +806,8 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 // does not get. It comes with the pointer or the wheel, and is no answer to the step nor
                 // a sign that the page still answers.
                 const long long lateUp = topUndrawn_ && d < 0 ? std::min<long long>(-d, r.addedTop) : 0;
+                ownWay_.from -= lateUp;
+                ownWay_.base -= lateUp;
                 const bool lateOnly = lateUp > 0 && lateUp == -d;
                 if (!lateOnly) movedYet_ = true;
                 lastActivity_ = t;
@@ -865,6 +929,7 @@ void ScrollSession::applyRequests() {
         return;
     }
     if (phase_ == Phase::ToTop) endToTop(false, putgd::strings::record::scroll_session::scroll_was_turned_off_on().toStdString());
+    if (auto_) checkOwnWay();  // before the person scrolls
     auto_ = false;
     phase_ = Phase::Off;
     pausedBy_ = HandBack::None;
@@ -910,6 +975,8 @@ void ScrollSession::startAuto() {
     recoversWithoutGrowth_ = 0;
     ++stats_.autoRuns;
     unplacedNotches_ = 0;
+    // The person may have scrolled meanwhile: the way is compared from here on.
+    compareFromHere();
     stillSteps_ = 0;
     patience_ = 1;
     recoverTries_ = 0;
@@ -969,6 +1036,7 @@ void ScrollSession::startAuto() {
 void ScrollSession::handBack(HandBack why) {
     if (!auto_) return;
     if (phase_ == Phase::ToTop) endToTop(false, why == HandBack::Pointer ? putgd::strings::record::scroll_session::the_way_to_the_top().toStdString() : putgd::strings::record::scroll_session::top_interrupted().toStdString());
+    checkOwnWay();  // before the person scrolls
     auto_ = false;
     phase_ = Phase::Off;
     pausedBy_ = why;
@@ -1251,6 +1319,7 @@ void ScrollSession::autoTick() {
                 if (fresh && lastProvedStill_) settled(clock_.nowMs());
                 return;  // no frame, or one that proves nothing: wait on, until the step's time is up
             }
+            if (quiet && !lastSkipped_) ownWay_.still = true;  // a stream that sends only changes
             settled(now);
             return;
         }
@@ -1969,6 +2038,7 @@ void ScrollSession::resetTracker() {
     opening_ = {};
     movedYet_ = false;
     ownBack_ = false;
+    ownWay_ = {};
     // Known to move the page under the wheel only where a step of the way did.
     movedDown_ = toTopMoved_ && !digest_.empty();
     pending_ = 0;

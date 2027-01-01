@@ -1573,6 +1573,72 @@ private slots:
         QCOMPARE(f.fetch(operation.items[1].receipt.directUrl).second, QByteArray("second"));
         QCOMPARE(f.stored(), 1);
     }
+    // #4620: importing an .sxcu into the keychain notifies the caller so DestinationStatus records
+    // the keychain entry immediately (including when the write succeeded but read-back failed);
+    // session-mode imports do not.
+    void importRecordsKeychainEntryWhenStoredInKeychain() {
+        struct FakeKeychain final : CredentialStore {
+            void save(const QString&, const QJsonObject&, Credentials, std::function<void(Error)> reply) override { reply({}); }
+        };
+        QTemporaryDir dir;
+        FakeKeychain credentials;
+        ProviderRegistry registry;
+        registry.add("custom-http", std::make_shared<HttpUploaderProvider>(credentials));
+        const auto cfgPath = dir.filePath("config.json");
+        bool failReadback = false;
+        SettingsService settings(
+            cfgPath,
+            [&](auto id, auto value) { return registry.validate(id, value); },
+            nullptr,
+            {},
+            [&](auto id, auto value) -> Error {
+                if (failReadback) {
+                    QFile f(cfgPath);
+                    if (f.open(QIODevice::ReadOnly) && f.readAll().contains("host-readback-fail"))
+                        return {"readback_failed", "synthetic read-back failure", {}};
+                }
+                return registry.validate(id, value);
+            });
+        QVERIFY(settings.save(putgd::test::configuration(dir.path(), true), {}));
+        const auto path = dir.filePath("host.sxcu");
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            out.write(QJsonDocument(QJsonObject{
+                {"Version", "17.0.0"}, {"Name", "My Host"}, {"DestinationType", "ImageUploader"},
+                {"RequestMethod", "POST"}, {"RequestURL", "https://media.example.test/upload"},
+                {"Headers", QJsonObject{{"Authorization", "Bearer synthetic-token-value"}}},
+                {"Body", "MultipartFormData"}, {"FileFormName", "file"}, {"URL", "{json:url}"},
+            }).toJson());
+        }
+        QStringList recorded;
+        auto run = [&](const QString& mode, const QString& pid, Error* errOut = nullptr) {
+            bool done = false;
+            Error err;
+            http::importUploaderFile(
+                settings, credentials,
+                {{"path", path}, {"expectedRevision", settings.metadata()["observedRevision"].toString()}, {"credentialMode", mode}, {"profileId", pid}},
+                [&](Error e, QJsonObject) { err = e; done = true; },
+                http::importStoreDeadline,
+                [&](const QString& ref) { recorded.append(ref); });
+            QVERIFY(waitFor([&] { return done; }, 10000));
+            if (errOut) *errOut = err;
+            else QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
+        };
+        run("session", "host-session");
+        QVERIFY(recorded.isEmpty());
+        run("keychain", "host-keychain");
+        QCOMPARE(recorded, QStringList{"putgd/http/host-keychain"});
+
+        // Partial read-back failure (saved.error && saved.written): config was written, so the
+        // keychain entry is still recorded and the error reports destinationWritten.
+        failReadback = true;
+        Error readbackErr;
+        run("keychain", "host-readback-fail", &readbackErr);
+        QCOMPARE(readbackErr.code, QStringLiteral("readback_failed"));
+        QVERIFY(readbackErr.details["destinationWritten"].toBool());
+        QCOMPARE(recorded, QStringList({"putgd/http/host-keychain", "putgd/http/host-readback-fail"}));
+    }
 };
 QTEST_GUILESS_MAIN(HttpUploaderTest)
 #include "test_http_uploader.moc"

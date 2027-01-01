@@ -259,6 +259,16 @@ One connection serves a whole upload (its name check, upload and link) and is ke
 minute for the next one, so a burst of captures signs in once. An idle one ends on time even if
 nothing asks again.
 
+Several uploads at once use up to four connections when put.gd can sign in again without you: with
+a password, or with a key file ssh read itself. When your SSH agent signed in, uploads take turns on
+one connection, because the key might ask you to confirm or touch it each time. A small file then
+waits behind a big one. put.gd also stays at one connection when the server refuses more.
+
+A deletion, **Test upload** and **Create folder** don't wait for a running upload. When no
+connection is free, put.gd signs in once more, so a key that asks for confirmation asks again.
+Several deletions in a row share that sign-in. If the server refuses it, they wait for the upload
+instead.
+
 ## Troubleshooting
 
 | Code | What to do |
