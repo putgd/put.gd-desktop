@@ -539,6 +539,43 @@ QJsonArray OperationService::activeObservations() const {
  for(const auto& document:observations_)if(Operation::activeState(document["state"].toString()))result.append(document);
  return result;
 }
+QString OperationService::formatUpdateBusyReason(const UpdateBusyState& state,bool restarting) {
+ namespace s=putgd::strings::resident::operation_service;
+ if(state.scrolling)return restarting?s::update_busy_scroll_restart():s::update_busy_scroll_install();
+ if(state.recording){
+  if(state.recordingReview)return restarting?s::update_busy_recording_review_restart():s::update_busy_recording_review_install();
+  if(state.recordingExport)return restarting?s::update_busy_recording_export_restart():s::update_busy_recording_export_install();
+  return restarting?s::update_busy_recording_restart():s::update_busy_recording_install();
+ }
+ if(state.editor)return restarting?s::update_busy_editor_restart():s::update_busy_editor_install();
+ if(state.sensitivePrompt)return restarting?s::update_busy_sensitive_prompt_restart():s::update_busy_sensitive_prompt_install();
+ if(state.sensitiveCheck)return restarting?s::update_busy_sensitive_check_restart():s::update_busy_sensitive_check_install();
+ if(state.textRecognition)return restarting?s::update_busy_text_restart():s::update_busy_text_install();
+ if(state.captureOrSelection)return restarting?s::update_busy_capture_restart():s::update_busy_capture_install();
+ if(state.uploading)return restarting?s::update_busy_upload_restart():s::update_busy_upload_install();
+ if(state.savingCapture)return restarting?s::update_busy_save_restart():s::update_busy_save_install();
+ return {};
+}
+QString OperationService::updateBusyReason(bool restarting) const {
+ UpdateBusyState state;
+ state.scrolling=scroll_&&scroll_->active();
+ state.recording=recording_&&recording_->active();
+ state.recordingReview=recording_&&recording_->reviewing();
+ state.recordingExport=recording_&&recording_->exporting();
+ state.editor=hasActiveEditor();
+ state.sensitiveCheck=hasActiveSensitiveCheck();
+ for(auto it=checkOperations_.cbegin();it!=checkOperations_.cend();++it)
+  if(it->phase=="sensitive_text_found"||sensitivePromptWaiting(it.key())){state.sensitivePrompt=true;break;}
+ state.textRecognition=text_&&text_->active();
+ state.captureOrSelection=hasActiveCaptureOrSelection();
+ const auto observations=activeObservations();
+ bool anyUpload=storageActive();
+ for(const auto& value:observations)
+  if(!value.toObject()["destination"].toObject()["providerId"].toString().isEmpty()){anyUpload=true;break;}
+ state.uploading=anyUpload;
+ state.savingCapture=!anyUpload&&!observations.isEmpty();
+ return formatUpdateBusyReason(state,restarting);
+}
 void OperationService::clearObservation(const QString& id){std::lock_guard lock(observationsMutex_);observations_.remove(id);observationsDirty_.remove(id);}
 QJsonObject OperationService::currentObservation(QJsonObject document)const{
  // A finished operation that still holds its slot says so: Retry waits for it to clear (#1578).

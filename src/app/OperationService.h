@@ -89,6 +89,22 @@ public:
  bool hasActiveSensitiveCheck() const {return !checkSessions_.isEmpty()||!checkQueue_.isEmpty();}
  bool hasActiveUploads() const {return !active_.isEmpty()||!queue_.isEmpty()||running_>0||storageRequests_>0;}
  bool hasActiveClipboardWork() const {return shorteningClipboard_||!copies_.isEmpty()||bool(currentCopy_);}
+ // Why an AppImage update install or restart must wait (#4646), or empty.
+ struct UpdateBusyState {
+  bool scrolling=false;
+  bool recording=false;
+  bool recordingReview=false;
+  bool recordingExport=false;
+  bool editor=false;
+  bool sensitiveCheck=false;
+  bool sensitivePrompt=false;
+  bool textRecognition=false;
+  bool captureOrSelection=false;
+  bool uploading=false;
+  bool savingCapture=false;
+ };
+ static QString formatUpdateBusyReason(const UpdateBusyState& state,bool restarting=false);
+ QString updateBusyReason(bool restarting=false) const;
  // Relays one recording.* command to the shared recording service.
  void recordingCommand(const QString& command,const QJsonObject& params,JsonReply);
  // Unfinished copies and unsaved recordings put.gd kept; drained by TrayController.
