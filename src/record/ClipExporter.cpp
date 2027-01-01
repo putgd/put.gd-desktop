@@ -146,8 +146,10 @@ struct Graph {
     AVFilterContext* source = nullptr;
     AVFilterContext* palette = nullptr;
     AVFilterContext* sink = nullptr;
-    ~Graph() { if (graph) avfilter_graph_free(&graph); }
+    ~Graph() { reset(); }
+    void reset() { if (graph) avfilter_graph_free(&graph); source = palette = sink = nullptr; }
     Error build(const QString& description, const AVCodecContext* decoder, AVRational timeBase, bool withPalette, const AVFrame* paletteFrame = nullptr, const char* scalers = nullptr) {
+        reset();
         graph = avfilter_graph_alloc();
         if (!graph || (scalers && !(graph->scale_sws_opts = av_strdup(scalers)))) return fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_allocate_a_filter_graph());
         const auto args = QStringLiteral("video_size=%1x%2:pix_fmt=%3:time_base=%4/%5:pixel_aspect=1/1").arg(decoder->width).arg(decoder->height).arg(int(decoder->pix_fmt)).arg(timeBase.num).arg(timeBase.den);
@@ -1143,6 +1145,7 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
     // picture per output tick. The second graph only scales and converts it.
     // Both GIF passes take this path, including repeats across capture gaps.
     QString base = drawing ? QStringLiteral("[in]null") : scrubbed;
+    QString colorspaceFallbackBase;
     if (drawing || hasCovers) {
         if (resize) base += QStringLiteral(",scale=w=%1:h=%2:flags=lanczos").arg(outputSize.width()).arg(outputSize.height());
     } else if (isGif) {
@@ -1158,6 +1161,9 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
         // through rgb24. Keep #4291's limited-range BT.601 output contract (for MP4,
         // WebM and WebP): skip scale altogether only when the input is already
         // limited-range BT.601 in the encoder's pixel format at the output size;
+        // for unresized, even-sized, measured BT.709 limited-range yuv420p clips
+        // (put.gd's own recordings), prefer FFmpeg's slice-threaded colorspace
+        // filter and fall back silently to scale if unavailable or rejected;
         // otherwise run one explicit scale carrying the input matrix/range and
         // out_color_matrix=bt601:out_range=tv so FFmpeg 6.1 and 8.0 agree on
         // direct YUV->YUV matrix conversions and VA-API yuv420p->nv12 repacks.
@@ -1168,7 +1174,15 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
                                 || input.video->colorspace == AVCOL_SPC_BT470BG;
         const bool inLimited = input.video->color_range == AVCOL_RANGE_MPEG && !isFullRangeInput(*input.video);
         const bool needColorConvert = inIsRgb || !inTaggedBt601 || !inLimited;
-        if (needColorConvert || resize || pixFmtChange) {
+        const bool inMeasuredBt709 = !resize
+            && input.video->pix_fmt == AV_PIX_FMT_YUV420P
+            && input.video->width > 0 && input.video->height > 0
+            && (input.video->width % 2 == 0) && (input.video->height % 2 == 0)
+            && inLimited
+            && input.video->colorspace == AVCOL_SPC_BT709
+            && input.video->color_primaries == AVCOL_PRI_BT709
+            && (input.video->color_trc == AVCOL_TRC_BT709 || input.video->color_trc == AVCOL_TRC_IEC61966_2_1);
+        auto scaleSuffix = [&] {
             QStringList args;
             if (resize) {
                 args << QStringLiteral("w=%1").arg(outputSize.width())
@@ -1177,7 +1191,26 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
             }
             appendInputColorArgs(args, *input.video, untagged);
             args << QStringLiteral("out_color_matrix=bt601") << QStringLiteral("out_range=tv");
-            base += QStringLiteral(",scale=") + args.join(QLatin1Char(':'));
+            return QStringLiteral(",scale=") + args.join(QLatin1Char(':'));
+        };
+        if (inMeasuredBt709) {
+            const bool haveColorspace = avfilter_get_by_name("colorspace") != nullptr
+#ifdef PUTGD_TESTING_HOOKS
+                && !request.simulateColorspaceMissing
+#endif
+                ;
+            if (haveColorspace) {
+                colorspaceFallbackBase = base + scaleSuffix();
+                base += QStringLiteral(",colorspace=ispace=bt709:irange=tv:iprimaries=bt709:itrc=bt709:space=smpte170m:range=tv:primaries=bt709:trc=bt709");
+#ifdef PUTGD_TESTING_HOOKS
+                if (request.simulateColorspaceGraphFailure) base += QStringLiteral(":invalid_test_option=1");
+#endif
+            } else {
+                debugLog(QStringLiteral("export colorspace fallback to scale: filter unavailable"));
+                base += scaleSuffix();
+            }
+        } else if (needColorConvert || resize || pixFmtChange) {
+            base += scaleSuffix();
         }
     }
     AVCodecContext rgb{};
@@ -1238,7 +1271,17 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
     }
     Graph graph;
     const auto description = isGif ? base + "[pv];[pv][pal]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle[out]" : base + tail + "[out]";
-    if (auto e = graph.build(description, source, {1, fps}, isGif, paletteFrame.get(), scalers)) return e;
+#ifdef PUTGD_TESTING_HOOKS
+    bool usedColorspace = !colorspaceFallbackBase.isEmpty();
+#endif
+    if (auto e = graph.build(description, source, {1, fps}, isGif, paletteFrame.get(), scalers)) {
+        if (colorspaceFallbackBase.isEmpty()) return e;
+        debugLog(QStringLiteral("export colorspace fallback to scale: %1").arg(e.message));
+#ifdef PUTGD_TESTING_HOOKS
+        usedColorspace = false;
+#endif
+        if (auto fallback = graph.build(colorspaceFallbackBase + tail + "[out]", source, {1, fps}, false, nullptr, scalers)) return fallback;
+    }
     if (graph.palette) {
         rc = av_buffersrc_add_frame_flags(graph.palette, paletteFrame.get(), AV_BUFFERSRC_FLAG_KEEP_REF);
         if (rc >= 0) rc = flushSource(graph.palette);
@@ -1385,6 +1428,9 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
     result.durationUs = av_rescale_q(lastPts + 1, video.context->time_base, microseconds);
     result.videoEncoder = video.name;
     result.size = outputSize;
+#ifdef PUTGD_TESTING_HOOKS
+    result.usedColorspaceFilter = usedColorspace;
+#endif
     // namesStep: the message already says the export failed, so the review shows it as it is (ReviewWindow::refreshStatus).
     if (result.bytes < 1) return {"recording_export_failed", putgd::strings::record::clip_exporter::the_produced_no_file(), {{"namesStep", true}}};
     report(1.0);
