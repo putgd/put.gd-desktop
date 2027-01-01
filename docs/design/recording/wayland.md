@@ -166,7 +166,8 @@ once with `recording_start_failed` and `details.reason: pipewire_unreachable`
 ("PipeWire is not running, so the screen could not be recorded"). A window
 source that can't be reopened stops the capture with `stopReason: source_lost`;
 the clip so far goes to review when that stop finishes it, and the session
-fails if it doesn't. Scrolling capture's frame source still lets `pipewiresrc`
+fails if it doesn't. When the stream of a screen or region fails and the desktop
+didn't close it, the clip is kept the same way, with `stopReason: error`. Scrolling capture's frame source still lets `pipewiresrc`
 connect on its own; its helper is ended whenever a command misses its deadline.
 
 A PipeWire restart while the source starts removes the stream the compositor

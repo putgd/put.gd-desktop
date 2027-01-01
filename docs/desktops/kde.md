@@ -212,7 +212,7 @@ is no scrolling capture for any caller: the probe says `available: false` (reaso
 rectangle named through `putgd-cli` or MCP as well as without one. The ring, bar and heartbeat
 would be ordinary windows that the compositor places, inside the rectangle among other places.
 While frames are read the pointer waits outside the rectangle and comes in only for each wheel
-step, 48 px inside the edge it waits beyond, so that its travel stays short: KWin takes a pointer
+step, just inside the edge it waits beyond, so that its travel stays short: KWin takes a pointer
 that goes back and forth several times within a second over an area 100 logical pixels or more
 across (corner to corner) for one its user shakes to find it, and blows it up on an overlay item
 that appears in the screencast even with the cursor hidden. When a wheel point sits more than

@@ -242,10 +242,19 @@ RunPoint ScrollSession::parkPoint(int position, int width, int height) {
 // The point just inside the edge the pointer rests beyond, level with it: the
 // way into the rectangle stays short (on Plasma a pointer that goes back and
 // forth over more than a hundred pixels several times a second is one its
-// user shakes to find, and KWin blows it up).
-RunPoint ScrollSession::entryPoint(RunPoint away, int entryInset, int width, int height) {
-    const int inset = std::min({entryInset, width / 2, height / 2});
-    return {std::clamp(away.x, inset, std::max(inset, width - 1 - inset)), std::clamp(away.y, inset, std::max(inset, height - 1 - inset))};
+// user shakes to find, and KWin blows it up). At a side edge it is in the
+// page's margin: a box that scrolls by itself (a log in a forum topic) often
+// begins about 10 px from there, and further in it took the wheel (#4583).
+RunPoint ScrollSession::entryPoint(RunPoint away, int edgeInset, int entryInset, int width, int height) {
+    const int inset = std::min({entryInset, width / 2, height / 2}), side = std::min(edgeInset, inset);
+    const int right = std::max(inset, width - 1 - inset);
+    const int x = away.x <= inset ? side : away.x >= right ? std::max(side, width - 1 - side) : away.x;
+    return {x, std::clamp(away.y, inset, std::max(inset, height - 1 - inset))};
+}
+// The other margin, level with an entry point in one of them.
+std::optional<RunPoint> ScrollSession::otherMargin(RunPoint entry, int edgeInset, int width) {
+    if (width < 4 * edgeInset || (entry.x != edgeInset && entry.x != width - 1 - edgeInset)) return std::nullopt;
+    return RunPoint{width - 1 - entry.x, entry.y};
 }
 std::vector<RunPoint> ScrollSession::wheelPoints(int width, int height) const {
     std::vector<RunPoint> points;
@@ -253,13 +262,30 @@ std::vector<RunPoint> ScrollSession::wheelPoints(int width, int height) const {
     const int rows = !opts_.excluded.empty() && opts_.excluded.y > height / 4 ? std::min(opts_.excluded.y, height) : height;
     // A rest inside the frame (the bar inside the rectangle) is no edge to come in from.
     if (away_ && (away_->x < 0 || away_->y < 0 || away_->x >= width || away_->y >= height))
-        points.push_back(entryPoint(*away_, opts_.entryInset, width, rows));
+        points.push_back(entryPoint(*away_, opts_.edgeInset, opts_.entryInset, width, rows));
+    const bool enters = !points.empty();
     for (int position = 0; position < 3; ++position) points.push_back(parkPoint(position, width, rows));
+    if (const auto other = enters ? otherMargin(points.front(), opts_.edgeInset, width) : std::nullopt) points.push_back(*other);
     return points;
 }
 int ScrollSession::centreIndex() const {
     // wheelPoints: the entry point first where the rest is outside the frame, then parkPoint(0).
-    return int(wheelPoints(frameW_, frameRowsFull()).size()) - 3;
+    return int(wheelPoints(frameW_, frameRowsFull()).size()) > 3 ? 1 : 0;
+}
+int ScrollSession::otherMarginIndex() const {
+    const int last = int(wheelPoints(frameW_, frameRowsFull()).size()) - 1;
+    return last > centreIndex() + 2 ? last : -1;
+}
+bool ScrollSession::inMargin() const {
+    const int other = otherMarginIndex();
+    return other >= 0 && (wheelAt_ == 0 || wheelAt_ == other);
+}
+// Whether what the last steps left unmoved is no whole number of notches: the
+// page came to its end on the way. A part of the page that took the wheel takes
+// whole ones. A notch measured a little off adds up over a step of many.
+bool ScrollSession::endedOnTheWay() const {
+    const double notch = stats_.pxPerNotch;
+    return notch > 0 && owed_ > 0 && std::abs(owed_ - notch * std::round(owed_ / notch)) > std::max({4.0, 0.05 * notch, 0.015 * asked_});
 }
 RunPoint ScrollSession::wheelPoint() const {
     const auto points = wheelPoints(frameW_, frameRowsFull());
@@ -534,6 +560,7 @@ void ScrollSession::feed(const RunFrame& frame) {
         return;
     }
     leftOutAt_ = -1;
+    if (auto_ && phase_ == Phase::Settle && stillSteps_ == 0 && stepFirstMoveAt_ < 0 && wheelAt_ == 0) digestRows(view, seenDigest_);
     width_ = view.width;
     height_ = view.height;
     if (phase_ == Phase::ToTop) {
@@ -694,7 +721,12 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 if ((stepNotches_ > 0 && pending_ < 0) || (stepNotches_ < 0 && pending_ > 0)) pending_ = 0;
             }
             resetChain();
-            if (d > 0) provesEnd_ = false;  // the page goes on in the middle
+            if (d > 0) {
+                // The page goes on, and from the middle: at its other margin a contents list may stick later and
+                // take the wheel.
+                if (provesEnd_) wheelAt_ = centreIndex();
+                provesEnd_ = false;
+            }
             if (d != 0) {
                 // A single wheel send can be drawn in several frames. Keep
                 // only the unaccounted whole notches of that same send.
@@ -723,7 +755,9 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                     }
                     lastMoveAt_ = t;
                     if (stepFirstMoveAt_ < 0 && stepSentAt_ >= 0 && !lateOnly) stepFirstMoveAt_ = t;
+                    owed_ -= double(d + lateUp);
                     if (d > 0) {
+                        cutShort_ = false;
                         missedStep_ = missedStep_ || stillSince_;
                         stillSince_ = false;
                         movedDown_ = true;
@@ -862,7 +896,7 @@ void ScrollSession::startAuto() {
         const size_t before = wheelPoints(frameW_, frameH_).size();
         away_ = opts_.beforeAuto();
         // The points moved with the rest: start again at the first.
-        if (wheelPoints(frameW_, frameH_).size() != before) wheelAt_ = 0;
+        if (wheelPoints(frameW_, frameH_).size() != before) { wheelAt_ = 0; provesEnd_ = false; }
     }
     if (stopping()) return;
     auto_ = true;
@@ -876,7 +910,9 @@ void ScrollSession::startAuto() {
     videoRowsBefore_ = 0;
     triesHere_ = 0;
     proofs_ = 0;
-    answered_ = afterProof_ = stillSince_ = provesEnd_ = false;
+    if (provesEnd_) wheelAt_ = centreIndex();
+    answered_ = afterProof_ = stillSince_ = provesEnd_ = cutShort_ = false;
+    owed_ = asked_ = 0;
     stepSentAt_ = -1;
     pending_ = 0;
     const int64_t now = clock_.nowMs();
@@ -1116,6 +1152,13 @@ void ScrollSession::stayUntilAnswered() {
 
 void ScrollSession::autoTick() {
     const int64_t now = clock_.nowMs();
+    // The page answered a step just after that one counted as still: it settles as
+    // any other. Else the page's end is compared with the screen from before. Only a
+    // step down that took the page down, and the rest of its way is still to come.
+    if (phase_ == Phase::Step && stillSteps_ > 0 && stepSentAt_ >= 0 && stepNotches_ > 0 && stepFirstMoveAt_ >= 0 && stepMoved_ > 0) {
+        phase_ = Phase::Settle;
+        if (owed_ > 0) pending_ = owed_;
+    }
     if (phase_ == Phase::Step) {
         if (now < nextStepAt_) return;
         const int notches = planNotches();
@@ -1128,6 +1171,7 @@ void ScrollSession::autoTick() {
         // Nor does the first one after the way to the top: the screen may show the page further down than it is, with
         // no jump up to tell. 114 px less 87 passed for 26, the next steps went past a screen and lost rows (#4473).
         stepFromRest_ = restedBefore_ && !topUndrawn_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
+        seenDigest_.clear();
         stepNotches_ = notches;
         stepMoved_ = 0;
         lastStepMove_ = 0;
@@ -1137,7 +1181,12 @@ void ScrollSession::autoTick() {
         lastStill_ = false;
         stillRun_ = 0;
         afterProof_ = false;
-        if (stats_.pxPerNotch > 0) pending_ += notches * stats_.pxPerNotch;
+        if (stats_.pxPerNotch > 0) {
+            const double px = notches * stats_.pxPerNotch;
+            pending_ += px;
+            owed_ = restedBefore_ ? px : owed_ + px;
+            asked_ = restedBefore_ ? px : asked_ + px;
+        }
         phase_ = Phase::Settle;
         if (!visit(notches)) { stepSentAt_ = -1; pending_ = 0; if (auto_) phase_ = Phase::Step; return; }
         return;
@@ -1256,6 +1305,8 @@ void ScrollSession::startRecover() {
     lastStill_ = false;
     stillRun_ = 0;
     pending_ = stats_.pxPerNotch > 0 ? notches * stats_.pxPerNotch : 0;
+    owed_ = asked_ = 0;
+    cutShort_ = false;
     if (!visit(notches)) { stepSentAt_ = -1; pending_ = 0; if (auto_) phase_ = Phase::Step; }
 }
 
@@ -1290,6 +1341,8 @@ void ScrollSession::settled(int64_t now) {
     // moved on, nor one the tracker let through as still unproved (#1535).
     const bool measure = stepFromRest_ && (stats_.pxPerNotch > 0 || lastProvedStill_);
     restedBefore_ = true;
+    cutShort_ = phase_ == Phase::Settle && !lastSkipped_ && endedOnTheWay();
+    owed_ = asked_ = 0;
     if (phase_ == Phase::Settle) topUndrawn_ = false;
     if (phase_ == Phase::Settle && measure && stepNotches_ > 0 && stepMoved_ > 0) {
         const double sample = double(stepMoved_) / stepNotches_;
@@ -1364,7 +1417,7 @@ void ScrollSession::stillStep(int64_t now) {
         // Nothing has scrolled under the wheel yet: two single notches at each of its points.
         if (++triesHere_ >= 2) {
             triesHere_ = 0;
-            if (++wheelAt_ >= int(wheelPoints(frameW_, frameRowsFull()).size())) {
+            if (++wheelAt_ >= centreIndex() + 3) {
                 wheelAt_ = 0;
                 handBack(HandBack::NoMovement);
                 return;
@@ -1376,24 +1429,35 @@ void ScrollSession::stillStep(int64_t now) {
         return;
     }
     stillSince_ = true;
-    if (++stillSteps_ >= 2 && wheelAt_ != centreIndex()) {
-        // Still twice, but not at the centre: the wheel may be over a part
+    ++stillSteps_;
+    if (stillSteps_ >= 2 && !inMargin() && wheelAt_ != centreIndex()) {
+        // Still twice, but only here: the wheel may be over a part
         // that scrolls by itself once the page has moved (Python's
         // documentation has a side bar that sticks and then takes the wheel
         // at the left edge; a false end at 1,071 of 110,440 px, 2026-11-14).
         // The end is proved at the centre, which keeps the wheel from here on.
-        wheelAt_ = centreIndex();
-        provesEnd_ = true;
-        stillSince_ = false;  // no lost step: the wheel may have been over another part
-        stillSteps_ = 0;
-        patience_ = 1;
-        phase_ = Phase::Step;
-        nextStepAt_ = now + opts_.stepGapMs;
+        proveEndAt(centreIndex(), now);
         return;
+    }
+    // What the second step in the margin is compared with (lookAtEnd).
+    if (stillSteps_ == 1 && wheelAt_ == 0) {
+        if (seenDigest_.empty())
+            if (const auto fresh = source_.freshFrame(2000)) digestRows(fresh->view, seenDigest_);
+        marginDigest_ = seenDigest_;
     }
     if (stillSteps_ >= 2) { lookAtEnd(); return; }
     // Once more, one notch with twice the patience: a busy page may answer late.
     patience_ = 2;
+    phase_ = Phase::Step;
+    nextStepAt_ = now + opts_.stepGapMs;
+}
+
+void ScrollSession::proveEndAt(int point, int64_t now) {
+    wheelAt_ = point;
+    provesEnd_ = true;
+    stillSince_ = false;  // no lost step: the wheel may have been over another part
+    stillSteps_ = 0;
+    patience_ = 1;
     phase_ = Phase::Step;
     nextStepAt_ = now + opts_.stepGapMs;
 }
@@ -1427,6 +1491,24 @@ void ScrollSession::lookAtEnd() {
         if (tracker_->state() == TrackState::Lost) startRecover();
         else { phase_ = Phase::Step; nextStepAt_ = clock_.nowMs(); }
         return;
+    }
+    // In a margin of the page the wheel may be over a part that scrolls by itself
+    // too, but there it is seen: the step changed something on the screen, and the
+    // end is proved at the centre. Where nothing changed, and the page's last step
+    // was cut short, the page is at its end, and no box at the centre is turned
+    // (#4583). Else a side bar may have kept the wheel to itself (Python's in
+    // Chrome), and the page's other margin has to stand still as well.
+    if (inMargin()) {
+        digestRows(fresh->view, scratchDigest_);
+        const int changed = differingRows(scratchDigest_, marginDigest_);
+        const bool stands = lastProvedStill_ && changed <= samePictureRows;
+        std::swap(scratchDigest_, marginDigest_);
+        const bool cut = cutShort_ || endedOnTheWay();
+        if (opts_.onMarginEnd) opts_.onMarginEnd(lastProvedStill_, changed, cut);
+        if (!stands || (wheelAt_ == 0 && !cut)) {
+            proveEndAt(stands ? otherMarginIndex() : centreIndex(), clock_.nowMs());
+            return;
+        }
     }
     // A fallback NoMovement keeps the reference because the new
     // picture could not be placed. Further wheel steps risk losing
@@ -1691,7 +1773,7 @@ void ScrollSession::toTopTick() {
         // page, or once every wheel point has been tried (one more still step
         // at each) and moved nothing: a page that does not scroll here, or
         // its top.
-        const int points = int(wheelPoints(frameW_, frameRowsFull()).size());
+        const int points = centreIndex() + 3;
         if (!toTopMoved_ && toTopPointsTried_ < points) {
             ++toTopPointsTried_;
             wheelAt_ = (wheelAt_ + 1) % points;
