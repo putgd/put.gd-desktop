@@ -463,6 +463,22 @@ jobs:
             cmake --build --preset dev --parallel "$(nproc)"
           fi
           ccache --show-stats
+      - name: Test the MCP helper against the built app
+        # tests/integration/test_mcp.py starts put.gd by itself, without a window, with new settings and a
+        # server on this machine. CTest doesn't know these tests. About 20 seconds, once per run.
+        if: matrix.distribution == '26.04' && matrix.part == 'build'
+        timeout-minutes: 5
+        run: |
+          archive="$RUNNER_TEMP/uv.tar.gz"
+          python3 tools/releases/http_retry.py https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz "$archive"
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C /usr/local/bin --strip-components=1
+          mcp_tmp="$(mktemp -d /tmp/pgmcp.XXXXXX)"
+          chown putgd-ci:putgd-ci "$mcp_tmp"
+          # tools/mcp/uv.lock names every library and its hash.
+          runuser -u putgd-ci -- env HOME="$mcp_tmp" TMPDIR="$mcp_tmp" UV_PROJECT_ENVIRONMENT="$mcp_tmp/venv" PYTHONDONTWRITEBYTECODE=1 \
+            PUTGD_APP="$PWD/build/dev/putgd" PUTGD_CLI="$PWD/build/dev/putgd-cli" \
+            uv run --project tools/mcp --locked --no-python-downloads python -m unittest discover -s tests/integration -p test_mcp.py -v
       - name: Keep only this build's compiler cache entries
         if: matrix.part == 'build'
         # Entries this build neither hit nor stored would only grow the saved cache.

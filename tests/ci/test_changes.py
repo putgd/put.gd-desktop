@@ -28,12 +28,17 @@ class Selection(unittest.TestCase):
     def test_python_lab_and_release_tests_run_contracts_only(self):
         self.assertSelects(['tools/lab/lab.py', 'tests/desktop/test_lab.py', 'tests/desktop/kde.yaml',
                             'tests/releases/test_publish.py', 'tests/ci/test_changes.py',
-                            'tests/performance/observe_cold_family.py', 'tools/mcp/share_mcp/server.py',
+                            'tests/performance/observe_cold_family.py',
                             '.github/renovate.json', '.github/dependabot.yml', 'tools/maintenance/refresh_pins.py',
                             '.gitleaks.toml', 'tools/git-hooks/hooklib.py',
                             'tools/lab/surface_driver/secret-states.json', 'tools/lab/surface_driver/redact.py',
                             'tools/lab/surface_driver/gate.py', 'tools/lab/surface_driver/context.py'],
                            False, False)
+
+    def test_the_mcp_helper_builds_the_app_its_tests_need(self):
+        self.assertSelects(['tools/mcp/share_mcp/server.py'], True, False)
+        self.assertSelects(['tools/mcp/uv.lock', 'docs/automation/mcp.md'], True, False)
+        self.assertSelects(['tests/integration/test_mcp.py'], True, False)
 
     def test_published_nixos_modules_select_the_flake_build(self):
         for name in ('appimage.nix', 'appimage-run.nix', 'autostart.nix'):
