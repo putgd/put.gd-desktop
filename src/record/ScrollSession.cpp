@@ -1051,7 +1051,7 @@ int ScrollSession::responseWaitMs(int currentResponseMs) const {
 
 int ScrollSession::planNotches() const {
     // The first step learns the distance per notch; a still step is asked again with one.
-    if (!movedDown_ || stillSteps_ > 0 || stats_.pxPerNotch <= 0) return 1;
+    if (!movedDown_ || stillSteps_ > 0 || stats_.pxPerNotch <= 0 || shortTurns_ >= 2) return 1;
     int n = int(std::floor(height_ * opts_.stepFraction / stats_.pxPerNotch));
     n = std::clamp(n, 1, opts_.maxNotches);
     if (stepCap_ > 0) n = std::min(n, stepCap_);
@@ -1433,6 +1433,11 @@ void ScrollSession::settled(int64_t now) {
     if (phase_ == Phase::Settle) topUndrawn_ = false;
     if (phase_ == Phase::Settle && measure && stepNotches_ > 0 && stepMoved_ > 0) {
         const double sample = double(stepMoved_) / stepNotches_;
+        // A list that takes several notches sent at once for one (Omarchy's Folio): two
+        // such steps in a row, and from there on it gets one at a time. Asked for more,
+        // the page was expected, and matched, where it can't have gone (#4644).
+        if (shortTurns_ < 2 && stepNotches_ > 1 && stats_.pxPerNotch > 0)
+            shortTurns_ = std::abs(stepMoved_ - stats_.pxPerNotch) <= 0.05 * stats_.pxPerNotch ? shortTurns_ + 1 : 0;
         // A short step (the last, partial one at the end) keeps the distance per
         // notch, and so does one that moved far more than a notch can: a page
         // that laid itself out anew during the step (GitHub in Chrome gave
