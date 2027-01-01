@@ -762,7 +762,7 @@ private slots:
             QCOMPARE(desktop.closedIds, QList<uint>{8u});
             PUTGD_TRY_VERIFY(tray.openNotificationIds().isEmpty());
 
-            // Notifications without buttons on Plasma stay non-resident with a 10 s timeout.
+            // Notifications without buttons or links on Plasma stay non-resident with a 10 s timeout.
             for (const bool warning : {false, true}) {
                 desktop.hints.clear(); desktop.timeout = -1;
                 tray.notify("Notice", "No buttons.", warning);
@@ -774,7 +774,14 @@ private slots:
             tray.notify("Upload complete", "Click to open in browser.", false, QUrl("https://example.com/a.png"));
             PUTGD_TRY_VERIFY(!desktop.hints.isEmpty());
             QCOMPARE(desktop.timeout, 10000);
-            QVERIFY(!desktop.hints.contains("resident"));
+            QVERIFY(desktop.hints.value("resident").toBool());
+            PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(11u));
+            int opened = 0;
+            connect(&tray, &NativeTray::notificationActivated, this, [&] { ++opened; });
+            desktop.closedIds.clear();
+            QVERIFY(sendSignal("ActionInvoked", 11u, "default") && sendSignal("ActionInvoked", 11u, "default"));
+            PUTGD_TRY_COMPARE(opened, 1);
+            QVERIFY(desktop.closedIds.isEmpty());
 
             // An unused resident notification on Plasma is closed when NativeTray exits so no dead button stays behind.
             desktop.closedIds.clear();
@@ -782,7 +789,8 @@ private slots:
                         {{"save-diagnostics", "Save diagnostics for this upload", "op-quit"}});
             PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(12u));
         }
-        PUTGD_TRY_COMPARE(desktop.closedIds, QList<uint>{12u});
+        PUTGD_TRY_COMPARE(desktop.closedIds.size(), 2);
+        QVERIFY(desktop.closedIds.contains(11u) && desktop.closedIds.contains(12u));
 
         // If the Plasma notification server restarts, stale resident ids are cleared so quit never
         // closes another app's renumbered notification on the new server.
