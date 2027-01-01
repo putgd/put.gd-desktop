@@ -7242,6 +7242,32 @@ void testListRowWithinStep() {
 // page takes to count as still. The step isn't over then, also where the screen
 // sends only changes. Where the step ends there, its last part two rows high, the
 // rows may be missing, but not without a word (beside a column, as on GitHub).
+// #4613: the page has one pixel to go, and the picture shows most of itself further on, as Firefox did with GitHub's list.
+// The wheel can't have taken it there. Where the driver doesn't know that, the place is as good as any.
+void testFurtherThanItsStep() {
+  const Buf page = makePage(640, 2400);
+  for (const bool known : {false, true}) {
+    MemoryCanvas canvas(640);
+    ScrollTracker tracker(canvas);
+    tracker.addFrame(cropFrame(page, 0, 480).view(), {}, 0);
+    TrackerHint hint{true, 113, 20};
+    hint.driven = true;
+    hint.stepKnown = known;
+    hint.stepLeft = 114;
+    check("further than its step: the step itself is placed", tracker.addFrame(cropFrame(page, 113, 480).view(), hint, 50).position == 113);
+    Buf mixed = cropFrame(page, 263, 480);
+    const Buf rest = cropFrame(page, 114, 480);
+    std::copy(rest.px.begin() + 410 * 640 * 4, rest.px.end(), mixed.px.begin() + 410 * 640 * 4);
+    hint.offset = hint.stepLeft = 1;
+    hint.uncertainty = 4;
+    const TrackResult far = tracker.addFrame(mixed.view(), hint, 100);
+    check("further than its step: refused only where the step is known", known ? far.status == TrackStatus::Skipped : far.position == 263);
+    if (!known) continue;
+    check("further than its step: the next picture is found", tracker.addFrame(rest.view(), hint, 150).position == 114);
+    check("further than its step: no row twice", tracker.height() == 594);
+  }
+}
+
 void testListStepInParts() {
   using namespace putgd::record;
   for (const auto& [changesOnly, rests] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {
@@ -11782,6 +11808,7 @@ void testSnapping() {
   testTableRowAfterSamePicture();
   testListRowWithinStep();
   testListStepInParts();
+  testFurtherThanItsStep();
   testStepLeft();
   testPaneMargins();
   testPanelOverlap();

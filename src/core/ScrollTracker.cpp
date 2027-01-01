@@ -3694,6 +3694,14 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       return skip(SkipReason::Ambiguous);
     }
   }
+  // Nor further than auto-scroll's wheel step can still take the page, unless nearly all of it agrees: Firefox
+  // showed GitHub's list with 1 px to go, and it was placed 13 to 382 px on at 0.77 to 0.92 of its cells. Those rows
+  // were in the image twice (#4613). The next frame is matched against the last placed one.
+  if (hint.driven && hint.stepKnown && !r.onHint && d > hint.stepLeft + kPastStep && cands[size_t(pick)].cells < opts_.recoverCells) {
+    prevHasPos_ = false;
+    prevViewMoved_ = false;
+    return skip(SkipReason::Ambiguous);
+  }
   r.confidence = r.onHint ? 0.0 : cands[size_t(pick)].cells;
   r.byExpectation = byExp;
   totals_.byExpectation += byExp;

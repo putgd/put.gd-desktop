@@ -251,6 +251,8 @@ struct TrackerHint {
   // How far the driver's own wheel steps can still take the page from where the
   // last placed frame had it, whenever that is (0: not known) (#4465).
   int stepLeft = 0;
+  // `stepLeft` is measured, also where it is 0: nothing but a person takes the page further (#4613).
+  bool stepKnown = false;
   // How far the page has moved since the driver's last wheel step (#4592).
   long long stepMoved = 0;
   // The page stood still twice and the driver now turns the wheel in the middle
@@ -297,6 +299,9 @@ const char* toString(TrackState);
 // Milliseconds within which auto-scroll's wheel step has moved the page on from
 // where a frame of it looked like a box that scrolled (TrackResult::passing).
 inline constexpr int kStepPassesMs = 300;
+// How far past auto-scroll's step a place may be that does not agree nearly everywhere (#4613), in pixels: a step may be
+// measured a few off.
+inline constexpr int kPastStep = 8;
 
 struct TrackResult {
   TrackStatus status = TrackStatus::Skipped;

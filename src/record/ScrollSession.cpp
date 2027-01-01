@@ -668,7 +668,8 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
     const int offset = int(target - emitted_);
     emitted_ = target;
     TrackerHint hint{true, offset, int(std::lround(0.35 * std::abs(share))) + 4};
-    if (stepSentAt_ >= 0) hint.stepLeft = std::max(0, int(std::ceil(pending_ + attributed_)));
+    hint.stepKnown = stepSentAt_ >= 0;
+    if (hint.stepKnown) hint.stepLeft = std::max(0, int(std::ceil(pending_ + attributed_)));
     if (phase_ == Phase::Settle) hint.stepMoved = stepMoved_;
     if ((phase_ == Phase::Settle || phase_ == Phase::Step) && unplacedNotches_ > 0) {
         hint.notchPixels = notchPixels_;
