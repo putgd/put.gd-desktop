@@ -1781,7 +1781,8 @@ footer may cross them there. The wait
 ends after 500 ms, or at once on Cancel. A capture whose bar sat outside the region, or that ended
 at the height cap, lost or by itself after the idle limit, does not wait. The other compositors
 that paint the pointer (`image-copy` frames) don't either, because put.gd cannot ask them where
-it is. "Saving…" comes back when writing the image takes longer than another 400 ms.
+it is. With the bar inside the region, the corner under it can be missing there, with the warning.
+"Saving…" comes back when writing the image takes longer than another 400 ms.
 
 Cells still covered get their column's plain colour. The result counts them in `hiddenCells` and
 `hiddenRows`, and `mismatched` is at least 1, so the usual warning says that parts may be missing.
