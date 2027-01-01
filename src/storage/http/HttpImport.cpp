@@ -208,7 +208,7 @@ void importUploaderFile(SettingsService& settings, CredentialStore& credentials,
                 store->erase(id, reference, cleaned);
                 return;
             }
-            if (keychain && onKeychainWritten) onKeychainWritten(id, name);
+            if (keychain && onKeychainWritten) onKeychainWritten(name);
             if (guarded) result["metadata"] = guarded->metadata();
             logging::info(logApp(), "Custom uploader imported", {{"profileId", id}, {"storedValues", result["storedValues"].toArray().size()}, {"credentialMode", result["credentials"].toObject()["mode"]}});
             finish({}, result);
