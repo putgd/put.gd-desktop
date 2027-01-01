@@ -499,9 +499,29 @@ std::vector<uint8_t> standing(const Rows& rows, const uint16_t* onScreen, const 
   const int H = cur.rows, C = cur.cells, blockRows = rows.blockRows;
   std::vector<uint8_t> out(size_t(H) * size_t(C));
   const auto same = [&](int y, int c) { return cur.row(y)[c] == onScreen[size_t(y) * size_t(C) + size_t(c)]; };
+  const auto any = [&](const CellRows& frame, int y, const auto& counts) {
+    const uint8_t* skip = rows.skipRow(y);
+    for (int c = 0; c < C; ++c)
+      if (frame.textureRow(y)[c] && !skip[c] && !pick.stays[size_t(c)] && counts(c)) return true;
+    return false;
+  };
+  const auto changed = [&](int y) { return any(cur, y, [&](int c) { return !same(y, c); }); };
+  // Beside a bar a blank row has the bar's edge for texture, so it is compared with the next row further in.
+  const auto blank = [&](int y, int in) {
+    return !any(rows.ref, y, [&](int c) { return !rows.skipRow(in)[c] && std::abs(int(rows.ref.row(y)[c]) - int(rows.ref.row(in)[c])) > kSameCell; });
+  };
+  // A terminal draws no line that doesn't fit whole: the rows under its last one are
+  // blank. What a line begins with, and the one before it here began with too, isn't
+  // missing there because it stood still (#3790).
+  int first = rows.top, last = rows.bottom;
+  while (last > first + 1 && blank(last - 1, last - 2)) --last;
+  while (first < last - 1 && blank(first, first + 1)) ++first;
+  std::vector<uint8_t> tells(size_t(H), 0);
+  for (int y = std::max(0, pick.lo); y < std::min(H, pick.hi); ++y)
+    tells[size_t(y)] = (y + pick.d + 1 >= first && y + pick.d < last) || !changed(y);
   const auto known = [&](int y) { return y >= pick.lo && y < pick.hi; };
   const auto stands = [&](int y, int c) {
-    return known(y) && cur.textureRow(y)[c] && same(y, c) && !rows.moved(y, c, pick.d);
+    return known(y) && tells[size_t(y)] && cur.textureRow(y)[c] && same(y, c) && !rows.moved(y, c, pick.d);
   };
   for (int c = 0; c < C; ++c)
     for (int y = 0, n = stands(0, c) + stands(1, c); y < H; ++y) {

@@ -10762,13 +10762,14 @@ struct UnevenText {
   bool terminal = false;     // every line begins with the same digit, beside a mark that comes and goes
   int markW = 4;             // width in pixels of the left-edge terminal scroll mark
   int prefix = 0;            // repeated timestamp/log prefix width beyond the first digit
+  bool whole = false;        // a line that doesn't fit whole at the bottom isn't drawn
   int lines = 400;
   // The text from its first line on, with line `first` at the top of `rows` rows.
   Buf at(int first, int rows) const {
     Buf f{w, rows, std::vector<uint8_t>(size_t(w) * size_t(rows) * 4, 255)};
     for (int i = first; i < lines; ++i) {
       const int y = int(std::lround((i - first) * pitch));
-      if (y >= rows) break;
+      if (y >= rows || (whole && (i - first + 1) * pitch > rows - footer)) break;
       if (i % 7 == 5) continue;  // an empty line
       const uint32_t seed = uint32_t(i + 1) * 2654435761u;
       const int charStart = side + markW + 1;
@@ -11414,6 +11415,25 @@ void testUnevenLines() {
   UnevenText terminalLog18 = terminal18;
   terminalLog18.prefix = 80;
   checkUnevenText("lines of 18.75 rows with a repeated log prefix beside a mark, 15 lines at a time", terminalLog18, steps(15, 20));
+  // #3790: Konsole at 125%. The last rows of its window are blank where no whole line
+  // fits, and a turn of the wheel puts the same digits where the last lines' were.
+  UnevenText terminalEnd = terminal18;
+  terminalEnd.whole = true;
+  std::vector<int> turns = steps(18, 14);
+  for (int& first : turns) first -= first ? 14 : 0;
+  // Alone, over the window's tab bar, and with put.gd's bar inside, whose lower edge ends
+  // within a block of rows or with one.
+  struct Edge { const char* name; int footer, barEnd; };
+  for (const Edge& beside : {Edge{"alone", 0, 0}, {"a tab bar under it", 32, 0}, {"put.gd's bar inside", 0, 906}, {"put.gd's bar a little higher", 0, 904}})
+    for (const int h : {910, 912, 914})
+      for (const int prefix : {9, 20, 28, 80}) {
+        UnevenText edge = terminalEnd;
+        edge.h = h + beside.footer;
+        edge.footer = beside.footer;
+        edge.prefix = prefix;
+        if (beside.barEnd) edge.bar = {edge.w - 260, beside.barEnd - 50, 240, 50};
+        checkUnevenText(("lines of 18.75 rows over a blank edge, " + std::to_string(h) + " rows, a prefix of " + std::to_string(prefix) + " pixels, " + beside.name).c_str(), edge, turns);
+      }
   checkUnevenText("lines of 22.5 rows above a panel with more lines than the page", panel, steps(3, 60));
   checkUnevenText("lines of 22.5 rows under put.gd's bar", bar, steps(3, 60));
   checkUnevenText("lines of 18.75 rows", quarter, steps(3, 60));
