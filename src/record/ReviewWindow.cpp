@@ -5385,7 +5385,12 @@ void ReviewWindow::askDiscard() {
     connect(box, &QMessageBox::finished, this, [this, box] {
         const bool discard = box->clickedButton() == box->findChild<QPushButton*>("confirmDiscard");
         if (discard_ == box) discard_ = nullptr;
-        if (!discard || closing_) return;
+        if (closing_) return;
+        if (!discard) {
+            // A logout closes the question too, but Qt drops its request to close the review behind it (#4640).
+            if (plasmaLogsOut()) QTimer::singleShot(0, this, [this] { if (isVisible()) close(); });
+            return;
+        }
         closing_ = true;
         emit cancelRequested();
     });
