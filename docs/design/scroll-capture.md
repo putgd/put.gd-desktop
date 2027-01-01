@@ -1772,8 +1772,9 @@ uses a frame only when all of these hold:
 - The rest of the screen, without its side margins, shows the same page at the same place as the
   last placed frame: at least 48 cells show something, and at most one cell differs for every
   20 of them.
-- On Hyprland, the pointer is on the bar or at least 64 pixels away from it. At the bar's edge and
-  just beside it, a painted pointer could reach into the picture (`paintedPointerOffBar`).
+- On Hyprland, the pointer was on the bar before and after the frame was taken, or at least 128 pixels
+  away from it both times. At the bar's edge and just beside it, a painted pointer could reach into
+  the picture (`pointerAtBar`). put.gd waits for a pointer that is on its way out.
 
 The frame fills only cells under the bar that no other frame wrote. The columns that stay on the
 screen beside the page (`drawStaticColumns`) take their lower end from it too, because the page's
