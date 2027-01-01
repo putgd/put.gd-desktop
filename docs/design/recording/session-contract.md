@@ -167,6 +167,11 @@ If put.gd itself ends within 10 seconds of a notice that came at once, the next
 start gives it again. At a logout the helper can go a moment before put.gd, and
 nobody sees a notice on a desktop that is closing.
 
+At a logout KDE Plasma asks every window to close and waits two minutes for one
+that refuses. While Plasma's `org.kde.Shutdown` service runs, the review closes
+without its discard question (#4609). If the logout is called off, the review
+is back within about a second.
+
 - The file is the clip as it was captured. Blurs, covers, cuts and every other
   edit from the review are missing, and the notice says so.
 - A clip that was still being written plays up to about a second before the
