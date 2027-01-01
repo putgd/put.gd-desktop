@@ -27,6 +27,10 @@ Look up recorded results in [put.gd-evidence](https://github.com/putgd/put.gd-ev
 - Text a person or an agent reads comes from the English catalog in `src/strings/en/`, never a literal in code. [Interface strings](docs/design/strings.md) says how to add or change one and what stays outside, such as log lines.
 - Build windows from the shared pieces in `src/ui/Ui.h` and the IconArt glyphs. Use `Ui::choiceBox()` for a dropdown and `Ui::wheelSafe<T>()` for any other control the mouse wheel would change, so scrolling a page never changes a setting. Draw rounded shapes with the helpers in `src/ui/RoundedBox.h`.
 - Everything a person can do in the interface must also work through a session method, `putgd-cli` and the MCP helper.
+- Add a code test only if one sentence explains which mistake would reach someone and why daily desktop runs would miss it.
+- Put proof for a risky change in the pull request as a result. Keep one-off checks out of the repository.
+- If test lines outnumber code lines, explain in the pull request how they prevent lost files, leaked secrets or a wrong upload or deletion. Reviewers may ask for a test only for those risks.
+- Give a flaky test one short attempt at a fix, then delete it if it still flakes. No retries or longer timeouts.
 
 ## Hard limits
 
