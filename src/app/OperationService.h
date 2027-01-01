@@ -81,6 +81,8 @@ public:
  void setFalseAlarmReports(FalseAlarmReports* reports) {falseAlarms_=reports;}
  FalseAlarmReports* falseAlarmReports() const {return falseAlarms_;}
  QString editingOperation() const {return editingId_;}
+ // The file the open editor was given (Edit of a saved file); empty when none is open or it edits a capture.
+ QString editingFile() const {return editingId_.isEmpty()?QString():editingFile_;}
  // Handover busy probes (#2976): every active work path on OperationService.
  bool hasActiveEditor() const {return !editingId_.isEmpty()||bool(editor_);}
  bool hasActiveCaptureOrSelection() const {return !selectingId_.isEmpty()||imageCopy_.has_value();}
@@ -89,7 +91,7 @@ public:
  bool hasActiveClipboardWork() const {return shorteningClipboard_||!copies_.isEmpty()||bool(currentCopy_);}
  // Relays one recording.* command to the shared recording service.
  void recordingCommand(const QString& command,const QJsonObject& params,JsonReply);
- // Unfinished cross-FS Save a copy recordings recovered on startup; drained once by TrayController.
+ // Unfinished copies and unsaved recordings put.gd kept; drained by TrayController.
  QJsonArray takeRecoveredRecordingCopies() {return std::exchange(recoveredRecordingCopies_,{});}
  // Tests inject a fake backend; production installs the helper supervisor.
  void setRecordingBackend(std::unique_ptr<RecordingBackend> backend) {recording_->setBackend(std::move(backend));}
@@ -187,6 +189,7 @@ public:
  void pinSources(const QStringList& operationIds);
  void unpinSources(const QStringList& operationIds);
  QStringList pinnedSources() const {std::lock_guard lock(pinsMutex_);return pins_.keys();}
+ int pinCount(const QString& operationId) const {std::lock_guard lock(pinsMutex_);return pins_.value(operationId);}
  // A draft is being saved and its pins looked up (#2179 Sol P6): from before its write until its pins are taken,
  // cleanup removes no operation folder at all, since it can't yet know which ones the draft will hold.
  void beginPinning() {std::lock_guard lock(pinsMutex_);++pinsPending_;}
@@ -505,7 +508,7 @@ signals:
  void incompleteUploadsKept(const QJsonObject& notice);
  // History could not save an operation's result (#1579); sent once per resident session.
  void historyResultsUnsaved();
- // Unfinished cross-FS Save a copy recordings recovered on startup into recovered-recordings/.
+ // Unfinished copies and unsaved recordings (#4568), kept in recovered-recordings/ at startup or when a recording ends by itself.
  void recordingCopiesRecovered(const QJsonArray& copies);
  void shortenedLinkSaved();
  // A text recognition ended (#1428). record is its terminal record, which holds
@@ -563,6 +566,8 @@ private:
  QJsonObject lastCleanup_;
  // localOnly (#1804): a capture whose sensitive text check was cancelled keeps only its local copy.
  struct Job {Operation op;ClipboardPayload payload;bool acquire=false;std::shared_ptr<std::atomic_bool> cancelled;std::shared_ptr<qint64> payloadLease;QStringList origins={};bool sharingOnly=false;bool localOnly=false;std::shared_ptr<std::atomic_bool> interrupted={};
+  // Set just before the lease goes when put.gd has its own copy of the payload; a recording's clip stays otherwise (#4568).
+  std::shared_ptr<std::atomic_bool> payloadStored={};
   // #1804: each checked file's identity (device, inode, size, mtime in ns) when it was checked; the upload refuses one that changed.
   QHash<QString,QString> checkedFiles={};
   // #1820: a covered upload. `original` is the capture before covering, saved locally with Keep a local copy on;
@@ -752,7 +757,7 @@ private:
  quint64 invocation_=0;
  QString selectingId_;
  // At most one editor session exists; it holds no pixels on the session thread.
- QString editingId_,editorAppearance_=QStringLiteral("dark");std::shared_ptr<EditorSession> editor_;
+ QString editingId_,editingFile_,editorAppearance_=QStringLiteral("dark");std::shared_ptr<EditorSession> editor_;
  Error acceptScroll(Operation&);
  Error acceptDestination(Destination&) const;
  QHash<QString,std::function<void()>> scrollEditorReleases_;

@@ -1255,9 +1255,9 @@ void RecordingPipeline::drain(std::initializer_list<const char*> before, std::fu
         callback(kept ? Error{} : Error{"recording_stop_timeout", putgd::strings::record::recording_pipeline::stopping_the_recording_timed_out(), {}}, retained);
     });
 }
-void RecordingPipeline::cancel() {
+void RecordingPipeline::cancel(bool removeOutput) {
     tearDown();
-    if (!output_.isEmpty()) QFile::remove(output_);
+    if (removeOutput && !output_.isEmpty()) QFile::remove(output_);
 }
 void RecordingPipeline::poll() {
     if (!pipeline_) return;

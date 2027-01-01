@@ -326,7 +326,7 @@ int main(int argc, char** argv) {
     // A scroll-capture session, made at bootstrap when the resident asks for one.
     std::unique_ptr<record::ScrollCapture> scroll;
     // The resident is gone or broke the protocol: a scroll capture injects
-    // nothing more from here, not even the pointer's way back.
+    // nothing more from here, not even the pointer's way back. A recording stays on disk.
     QObject::connect(&pipes, &QIODevice::readChannelFinished, &app, [&] { if (scroll) scroll->abandon(); app.exit(5); });
     QObject::connect(&control, &UiControl::failed, &app, [&] { if (scroll) scroll->abandon(); app.exit(3); });
     auto result = [&](const QString& requestId, const QJsonObject& value) {

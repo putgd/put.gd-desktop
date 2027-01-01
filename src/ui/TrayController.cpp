@@ -1803,7 +1803,18 @@ void TrayController::showSavedPackage(const QString& path) {
  logError("diagnostics",error);
  notifyMessage("show_in_folder_refused",strings::tray::diagnostics::show_failed(),error.message,true);
 }
-void TrayController::announceRecoveredRecordings(const QJsonArray& copies) {
+void TrayController::announceRecoveredRecordings(const QJsonArray& recovered) {
+ QJsonArray copies,moved,left;
+ for(const auto& value:recovered){
+  const auto entry=value.toObject();
+  (!entry["original"].toBool()?copies:entry["moved"].toBool()?moved:left).append(value);
+ }
+ // A recording nobody saved says itself that it is the clip without the review's blurs and covers (#4568).
+ for(const auto& originals:{moved,left}){
+  if(originals.isEmpty())continue;
+  for(const auto& value:originals)recoveredRecordingPaths_.insert(value.toObject()["path"].toString());
+  if(operations_.settingsSnapshot().notifications)notifyMessage("recordings_kept",strings::resident::recording_service::kept_title(int(originals.size())),RecordingService::keptMessage(originals),false,{},{},originals.first().toObject()["path"].toString(),{},{},{},QString::fromLatin1(showRecoveredRecordingKey));
+ }
  if(copies.isEmpty())return;
  QString firstPath,firstName,folder;
  int validCount=0;

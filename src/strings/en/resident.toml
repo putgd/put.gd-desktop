@@ -2003,6 +2003,37 @@ context = "User feedback and command results for screen recording and review req
 text = "encrypt is true or false"
 context = "User feedback and command results for screen recording and review requests."
 
+[resident.recording_service.kept_many]
+one = "put.gd kept %{count} recording you hadn't saved, uploaded or discarded in %{folder}. It's the original: blurs, covers and other edits from the review aren't in it."
+other = "put.gd kept %{count} recordings you hadn't saved, uploaded or discarded in %{folder}. They're the originals: blurs, covers and other edits from the review aren't in them."
+count = "count"
+params = {count = "int", folder = "path"}
+context = "Notification body, session method and MCP: several unsaved recordings moved to the recovered recordings folder after a quit, a logout, a crash or a recording that ended by itself. folder is that folder."
+
+[resident.recording_service.kept_not_moved_many]
+one = "put.gd kept %{count} recording you hadn't saved, uploaded or discarded, but couldn't move it to your recovered recordings. It's still in %{folder}. It's the original: blurs, covers and other edits from the review aren't in it."
+other = "put.gd kept %{count} recordings you hadn't saved, uploaded or discarded, but couldn't move them to your recovered recordings. They're still in %{folder}. They're the originals: blurs, covers and other edits from the review aren't in them."
+count = "count"
+params = {count = "int", folder = "path"}
+context = "As kept_many, when the recovered recordings folder can't be written; put.gd tries again at every start. folder is put.gd's working folder, which holds one folder per recording."
+
+[resident.recording_service.kept_not_moved_one]
+text = "put.gd kept a recording you hadn't saved, uploaded or discarded, but couldn't move it to your recovered recordings. It's still %{path}. It's the original: blurs, covers and other edits from the review aren't in it."
+params = {path = "path"}
+context = "As kept_one, when the recovered recordings folder can't be written; put.gd tries again at every start. path is the recording's full path."
+
+[resident.recording_service.kept_one]
+text = "put.gd kept a recording you hadn't saved, uploaded or discarded: %{file} in %{folder}. It's the original: blurs, covers and other edits from the review aren't in it."
+params = {file = "path", folder = "path"}
+context = "Notification body, session method and MCP: one unsaved recording moved to the recovered recordings folder after a quit, a logout, a crash or a recording that ended by itself. file is its name and folder that folder."
+
+[resident.recording_service.kept_title]
+one = "Recording kept"
+other = "Recordings kept"
+count = "count"
+params = {count = "int"}
+context = "Notification title for resident.recording_service.kept_one, kept_many and the two kept_not_moved messages; count is how many recordings it is about."
+
 [resident.recording_service.not_enough_free_disk_space]
 text = "Not enough free disk space to record. %{free_bytes} is free, put.gd reserves %{reserved_bytes} for the system, and a recording needs %{minimum_budget_bytes} more. Free up at least %{shortfall} and try again."
 params = {free_bytes = "string", reserved_bytes = "string", minimum_budget_bytes = "string", shortfall = "string"}
@@ -3721,6 +3752,10 @@ text = "saveCopy needs an absolute path ending in .%{extension}"
 params = {extension = "code"}
 context = "recording.saveCopy refusal for agents: extension is the recording format's (mp4, webm). saveCopy is the command as typed."
 
+[resident.recording_service.stay_awake_reason]
+text = "Recording the screen"
+context = "Reason shown by the desktop's power manager while put.gd keeps the screen awake during a recording."
+
 [resident.operation_service.encrypt_unavailable_refusal]
 text = "%{reason} Or upload it without encryption."
 params = {reason = "string"}
@@ -4093,3 +4128,43 @@ context = "The running version did not quit after a package update."
 text = "%{reason} Open put.gd again when you're done."
 params = {reason = "string"}
 context = "Explanation when a running system package deferred an update because work is in progress."
+
+[resident.history_service.delete_item_active]
+text = "“%{name}” is still uploading, recording or open in the editor. Finish or cancel that, then delete it."
+params = {name = "string"}
+context = "Why Delete… in History refuses an item; name is its file name."
+
+[resident.history_service.delete_item_in_album]
+text = "“%{name}” is in your unfinished album “%{album}”. Remove it from the album, then delete it."
+params = {name = "string", album = "string"}
+context = "Why Delete… in History refuses an item; name is its file name, album the album's title."
+
+[resident.history_service.delete_item_in_untitled_album]
+text = "“%{name}” is in your unfinished album, which has no title yet. Remove it from the album, then delete it."
+params = {name = "string"}
+context = "Why Delete… in History refuses an item; name is its file name."
+
+[resident.history_service.delete_item_album_running]
+text = "An album with “%{name}” is being shared. Wait until that finishes, then delete it."
+params = {name = "string"}
+context = "Why Delete… in History refuses an item; name is its file name."
+
+[resident.history_service.delete_item_upload]
+text = "“%{name}” has an upload that put.gd can still finish, check or delete. Do that first, then delete the item."
+params = {name = "string"}
+context = "Why Delete… in History refuses an item that Delete from destination…, Retry upload or Edit album is for; name is its file name."
+
+[resident.history_service.couldnt_trash]
+text = "Couldn't move “%{name}” to the trash, so put.gd left it in %{folder}. That folder may be read-only, its disk may have no trash, or the name may be too long for the trash."
+params = {name = "string", folder = "path"}
+context = "Delete… in History failed and the item stays in History; name is the saved file, folder where it is."
+
+[resident.history_service.partly_trashed]
+text = "“%{moved}” is in the trash now, but “%{name}” couldn't go there and is still in %{folder}. The item stays in History, so you can delete it again."
+params = {moved = "string", name = "string", folder = "path"}
+context = "Delete… in History stopped halfway; moved is the original file already in the trash, name the saved file."
+
+[resident.history_service.changed_into_trash]
+text = "“%{name}” changed while put.gd was moving it to the trash. It's in the trash now: restore it there to get it back."
+params = {name = "string"}
+context = "Delete… in History stopped because another file took the saved file's place at that moment."

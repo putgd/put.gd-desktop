@@ -95,6 +95,36 @@ private slots:
         PUTGD_TRY_VERIFY(!terminal(events).isEmpty());
         QVERIFY(!pipeline.running()); QCOMPARE(session.portalFd_, -1); QVERIFY(readerClosed(share[1]));
     }
+    // #4568: put.gd crashed or was killed during a recording, or the desktop session closed and Qt ended the helper.
+    // The clip stays, playable; only a cancel deletes it.
+    void clipSurvivesItsHelper_data() {
+        QTest::addColumn<bool>("cancelled");
+        QTest::newRow("helper ends") << false;
+        QTest::newRow("cancelled") << true;
+    }
+    void clipSurvivesItsHelper() {
+        QFETCH(bool, cancelled);
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString clip = dir.filePath("working.mkv");
+        RecordingConfig config; QSize canvas;
+        {
+            RecordSession session; setup(session, dir);
+            session.pipeline_.storageProbe_ = [] { return healthy(); };
+            const auto started = start(session); QVERIFY2(!started, qPrintable(started.message));
+            PUTGD_TRY_VERIFY_WITH_TIMEOUT(session.pipeline_.retainedUs() > 2500000, 15000);
+            config = session.config_; canvas = session.resolved_.canvas;
+            // As on Budgie, where the pictures come from a source the session owns: the capture has to end before that goes.
+            session.imageCopy_ = std::make_unique<ImageCopySource>();
+            session.pipeline_.options_.imageCopy = session.imageCopy_.get();
+            if (cancelled) session.command("cancel", {}, [](Error, QJsonObject) {});
+        }
+        QCOMPARE(QFileInfo::exists(clip), !cancelled);
+        if (cancelled) return;
+        QImage frame;
+        const auto error = previewFrame(clip, {}, config, 1000000, 64, canvas, frame);
+        QVERIFY2(!error, qPrintable(error.message));
+        QVERIFY(!frame.isNull());
+    }
     // #4589: an encoder that gave back an empty picture ended the recording, and everything recorded until then was
     // deleted. Whatever fails in the middle, what can be played opens in review, with the failure beside it.
     void failureKeepsWhatWasRecorded_data() {
