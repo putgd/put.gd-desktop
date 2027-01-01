@@ -1,0 +1,400 @@
+{
+  "schemaVersion": 1,
+  "issue": 3310,
+  "status": "passed",
+  "recordedUtc": "2027-01-01T16:20:26+00:00",
+  "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
+  "sourcePins": {
+    "sdk": "792634361d6f8c5f0f7b7bd83b28bd7ddde459a0",
+    "crypto": "68b93b7d2cadd043cd08203710af382706ed1458",
+    "openpgp": "36198c3369ab8d4a02d70372d62f1aa8bc247dcb",
+    "bun": "a7733435cf40429e3b35c36072769df2052b80f1",
+    "webkit": "d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
+    "tinycc": "05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
+    "argon2id": "6fc76bcf69fbe07b5ec532a7912772d28f1ea43a"
+  },
+  "historicalProofTransferred": false,
+  "scope": "A smaller P6 than the earlier ones, as the maintainer approved it: one Kubuntu desktop in a lab container with the published nightly and the real lab account, the daily provider test of the same helper for the other account cases, and a stand-in for the helper for the cases that need no account. No stable-release acceptance.",
+  "smallerThanEarlierRuns": [
+    "One desktop (Plasma on Wayland) in a container with a virtual display, instead of three physical desktops. The daily test runs on Cinnamon. No GNOME run of this helper belongs to this receipt: the sign-out check on Ubuntu GNOME (#3310, check 1) tested the sign-out only.",
+    "Of the 27 cases, 5 ran here with the real account, 8 are taken from the daily test and 14 ran against the stand-in.",
+    "The resources under load (the earlier \"active\" measurements) were not measured.",
+    "Idle use was measured after the sign-out, so that the account stayed signed in only briefly. The earlier runs were signed in."
+  ],
+  "packageVersion": "27.101.13251-nightly",
+  "packageCommit": "641b1694fbf0fa7204723ef48e4194afb7cdb8c1",
+  "packagePublished": true,
+  "testedEmbeddedCatalogSha256": "ef101c6f7388d13a2e6098939b879bcd080a8a8b14f21cc3f319f900bcd9aff1",
+  "embeddedCatalogRetainsBuildTimePendingFlags": true,
+  "requiredResourceEvidence": {
+    "postUseIdleWindows": 2,
+    "minimumSecondsPerWindow": 300,
+    "idleRssMiBMaximum": 40,
+    "idlePssMiBMaximum": 40,
+    "idleCpuOneCorePercentStrictUpperBound": 0.5,
+    "idleSwapBytes": 0,
+    "idleHelperProcesses": 0,
+    "hostLoadOneMinuteMaximum": 1,
+    "nativeSettlingSeconds": 180
+  },
+  "desktop": {
+    "host": "lab74",
+    "environment": "One private Kubernetes container with Kubuntu 26.04 and a virtual display",
+    "desktop": "plasma",
+    "sessionType": "wayland",
+    "packages": {
+      "firefox": "162.0.2~build1",
+      "gnome-keyring": "50.0-1",
+      "kwin-wayland": "4:6.6.7-0ubuntu0.1",
+      "libqt6core6t64:amd64": "6.10.2+dfsg-7",
+      "plasma-workspace": "4:6.6.7-0ubuntu0.1",
+      "putgd": "27.101.13251~nightly"
+    },
+    "installedPackage": {
+      "file": "putgd-27.101.13251-nightly-ubuntu26.04-x86_64.deb",
+      "sha256": "0898b44e8ed07ca9887f46eec4047a253d16a4bea160b913c1126510a135d2c2",
+      "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a"
+    },
+    "installedBinariesSha256": {
+      "putgd": "f768243f7120ad8a324e349b257655929f887fd955f1f08a3d419d66b6ecccc9",
+      "putgd-cli": "7d2a3a98f73e13f3f84bef354a31f8f4a77856071297736d3202ff3a9d0084c8",
+      "putgd-ui": "6e185be69271a2bccd618324aacb08cc85fe44a6388732e707999cd8cea3387e"
+    },
+    "installedBinariesMatch": "the release's release-builds.json",
+    "helperCheckedBeforeStart": true
+  },
+  "realAccount": {
+    "signedInUtc": "2027-01-01 16:01:10",
+    "signedOutUtc": "2027-01-01 16:05:12",
+    "signIns": 1,
+    "uploads": 3,
+    "linksMade": 3,
+    "linksRevoked": 3,
+    "signOuts": 1,
+    "deletedFiles": 0,
+    "cases": [
+      {
+        "name": "file-8m",
+        "passed": true,
+        "seconds": 140.14,
+        "bytes": [
+          8388608
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "history.share",
+        "passed": true,
+        "seconds": 1.86,
+        "keptHelpers": 0,
+        "helperProcessCountAfter": 0
+      },
+      {
+        "name": "history.inspectLink",
+        "passed": true,
+        "seconds": 2.88,
+        "keptHelpers": 0,
+        "helperProcessCountAfter": 0
+      },
+      {
+        "name": "link-password",
+        "passed": true,
+        "seconds": 3.72,
+        "bytes": [
+          65536
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "desktop-delay3",
+        "passed": true,
+        "seconds": 7.29,
+        "bytes": [
+          216553
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "history.revokeLink",
+        "passed": true,
+        "seconds": 4.12,
+        "keptHelpers": 0,
+        "helperProcessCountAfter": 0
+      },
+      {
+        "name": "history.revokeLink",
+        "passed": true,
+        "seconds": 1.65,
+        "keptHelpers": 0,
+        "helperProcessCountAfter": 0
+      },
+      {
+        "name": "history.revokeLink",
+        "passed": true,
+        "seconds": 1.85,
+        "keptHelpers": 0,
+        "helperProcessCountAfter": 0
+      }
+    ],
+    "slowUpload": {
+      "bytes": 8388608,
+      "seconds": 140.14,
+      "uploadLimitBytesPerSecond": 62000,
+      "how": "put.gd and its helper went through a local proxy that limits what is sent. It does not read the encrypted traffic.",
+      "shows": "An upload that lasts longer than two minutes and keeps moving finishes (#3982). Both five-minute limits were not reached, so their end was not seen live."
+    },
+    "linkPages": {
+      "method": "Each link was opened in a new browser profile without an account, before and after the revoke. Before it, the page showed the file with a download button, or asked for the password. After it, the page said that the link was gone. The HTTP status was not used. Nobody typed the password or downloaded the files here.",
+      "before": 3,
+      "after": 3,
+      "passed": true
+    },
+    "signOut": {
+      "sessionEndedAtProton": true,
+      "loginDeletedFromKeychain": true,
+      "noLoginAfterwards": true,
+      "keychain": "gnome-keyring, unlocked by hand before the sign-in, because this desktop logs in automatically"
+    }
+  },
+  "idle": {
+    "sameProcessAs": "the uploads with the link password and of the delayed picture, and the sign-out. The slowed upload ran in the put.gd process before it.",
+    "signedIn": false,
+    "settlingSeconds": 180,
+    "keptHelperWaitSeconds": 0.0,
+    "sampleCadenceSeconds": 0.2,
+    "windows": [
+      {
+        "seconds": 301.0,
+        "samples": 1461,
+        "oneProcess": true,
+        "loadMax": 0.68896484375,
+        "loadStart": 0.20556640625,
+        "rssMiB": 11.434,
+        "pssMiB": 6.163,
+        "swapKiB": 0.0,
+        "cpuPercent": 0.0,
+        "gates": {
+          "oneProcess": true,
+          "rss": true,
+          "pss": true,
+          "cpu": true,
+          "swap": true,
+          "quiet": true
+        }
+      },
+      {
+        "seconds": 301.0,
+        "samples": 1462,
+        "oneProcess": true,
+        "loadMax": 0.44970703125,
+        "loadStart": 0.255859375,
+        "rssMiB": 11.434,
+        "pssMiB": 6.163,
+        "swapKiB": 0.0,
+        "cpuPercent": 0.0,
+        "gates": {
+          "oneProcess": true,
+          "rss": true,
+          "pss": true,
+          "cpu": true,
+          "swap": true,
+          "quiet": true
+        }
+      }
+    ],
+    "cpuNote": "No clock tick of 10 ms was counted in either window."
+  },
+  "dailyProviderTest": {
+    "cases": [
+      "account-folder",
+      "file-64k",
+      "file-1m",
+      "text-small",
+      "history.revokeLink",
+      "revoke-all",
+      "revoke-additions",
+      "link-answers"
+    ],
+    "desktop": "Linux Mint, Cinnamon on X11, in a lab container",
+    "result": "passed on each nightly listed here",
+    "helperSha256": "47e0c9c74cf0f5a41d056012e72ba93797c04feeb4793145f1f00165715cfd0a",
+    "nightlies": [
+      "26.1226.11850",
+      "26.1226.11860",
+      "26.1227.11876",
+      "26.1229.12248",
+      "26.1230.12459",
+      "26.1231.12823",
+      "27.101.13239"
+    ],
+    "links": "It downloads each file through its link in a browser and compares the bytes, so it does not depend on the HTTP status.",
+    "record": "https://github.com/putgd/put.gd-evidence/blob/908ca8d80fa6efaedf7da2e1b064926530d4c7ed/records/2027-01-01-nightly-27.101.13239/README.md"
+  },
+  "standIn": {
+    "what": "A script that speaks the helper's protocol, with no network and no account. put.gd's own network was cut. In the container the helper's checksum inside /usr/bin/putgd was replaced by the script's; nothing else of put.gd changed.",
+    "shows": "put.gd's side only: starting a helper, keeping it for 90 seconds, using it again and cancelling. It says nothing about the real helper or about Proton.",
+    "cases": [
+      {
+        "name": "batch-3",
+        "passed": true,
+        "seconds": 4.36,
+        "bytes": [
+          98304,
+          98304,
+          98304
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "back-to-back",
+        "passed": true,
+        "seconds": null,
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "desktop-now",
+        "passed": true,
+        "seconds": 2.06,
+        "bytes": [
+          216553
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "desktop-delay3-again",
+        "passed": true,
+        "seconds": 4.48,
+        "bytes": [
+          216553
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "monitor-delay3",
+        "passed": true,
+        "seconds": 4.5,
+        "bytes": [
+          216553
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "region-complete",
+        "passed": true,
+        "seconds": 9.64,
+        "bytes": [
+          49667
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "region-cancel",
+        "passed": true,
+        "seconds": 1.68,
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "cancel-countdown",
+        "passed": true,
+        "seconds": 1.72,
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "after-cancel",
+        "passed": true,
+        "seconds": 2.02,
+        "bytes": [
+          65536
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "history-picture",
+        "passed": true,
+        "seconds": 2.12,
+        "bytes": [
+          270062
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "sequential-desktop-1",
+        "passed": true,
+        "seconds": 2.39,
+        "bytes": [
+          281704
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "sequential-desktop-2",
+        "passed": true,
+        "seconds": 2.07,
+        "bytes": [
+          287397
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "sequential-desktop-3",
+        "passed": true,
+        "seconds": 2.08,
+        "bytes": [
+          299484
+        ],
+        "keptHelpers": 1,
+        "helperProcessCountAfter": 1
+      },
+      {
+        "name": "editor-private",
+        "passed": true,
+        "seconds": 1.74,
+        "bytes": [
+          1109
+        ]
+      }
+    ]
+  },
+  "findings": [
+    {
+      "finding": "Proton's share page answers HTTP 200 even for a link that never existed.",
+      "consequence": "The December P6 checked its live links by the HTTP status. That does not show that they worked. Its receipt stays as it is, because its checksum is recorded; VERIFICATION.md says so.",
+      "currentProductFailure": false
+    }
+  ],
+  "notRun": [
+    "resources under load",
+    "GNOME and other desktops for these cases",
+    "KWallet and other keychains",
+    "an account with two-factor sign-in or a second password",
+    "an upload that reaches one of the five-minute limits",
+    "the 13 cases and the editor upload with the real helper"
+  ],
+  "installerAudits": {
+    "passed": true,
+    "count": 7,
+    "receipt": "tools/proton/native_relink/evidence/installers-47e0c9c7.json",
+    "receiptSha256": "72945a4a7f437590ee7c79c9024ed4c04f1fcf4818207fcc601c1ae58aad4e18",
+    "scope": "CI installer Proton integrity, embedded runtime identity and official Bun advisories only"
+  },
+  "evidenceRecord": {
+    "repository": "putgd/put.gd-evidence",
+    "record": "2027-01-01-proton-helper-47e0c9c7",
+    "commit": "066c7b0f8a78dcf7f5f77cb07106f0acf159f442"
+  }
+}
