@@ -578,20 +578,59 @@ private slots:
   Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));
   const auto item=op.items.value(0);QCOMPARE(item.uploadStatus,QString("uploaded"));QCOMPARE(item.encrypted(),request);QCOMPARE(h.provider->uploads.load(),1);
  }
- // #4464: Copy path in the review, then Upload: the link follows. Copied elsewhere in between, it doesn't.
- void linkFollowsTheReviewsCopyPath_data(){QTest::addColumn<bool>("elsewhere");QTest::newRow("copy path")<<false;QTest::newRow("copy path, then copied elsewhere")<<true;}
+ // #4464, #4598: copies made before clicking Upload in Review (Copy path, during recording, or in another app while reviewing)
+ // still allow the uploaded recording's link to be copied.
+ void linkFollowsTheReviewsCopyPath_data(){
+  QTest::addColumn<QString>("when");
+  QTest::newRow("copy path")<<"copy_path";
+  QTest::newRow("copy path, then copied elsewhere before upload")<<"during_review";
+  QTest::newRow("copied elsewhere during recording")<<"during_recording";
+ }
  void linkFollowsTheReviewsCopyPath(){
-  QFETCH(bool,elsewhere);
+  QFETCH(QString,when);
   Harness h(false);uploadRecordings(h,{});PUTGD_TRY_VERIFY(h.operations->ready());
-  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
-  // Nothing saved yet: nothing to copy.
-  h.backend->sink({{"id",id},{"event","copyPathRequested"}});QCOMPARE(h.source.copies,0);
-  const auto path=h.dir.filePath("copy.mp4");QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",path}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
-  h.backend->sink({{"id",id},{"event","copyPathRequested"}});PUTGD_TRY_COMPARE(h.source.copied.text,path);putgd::test::settle(50);
-  if(elsewhere)++h.source.revision;
+  QString id;
+  if(when=="during_recording"){
+   id=h.prepareReady();QVERIFY(!id.isEmpty());
+   QVERIFY(!h.rec("start",{{"id",id}}).error);
+   ++h.source.revision;
+   QCOMPARE(h.rec("stop",{{"id",id}}).result["state"].toString(),QString("reviewing"));
+  }else{
+   id=reviewing(h);QVERIFY(!id.isEmpty());
+   // Nothing saved yet: nothing to copy.
+   h.backend->sink({{"id",id},{"event","copyPathRequested"}});QCOMPARE(h.source.copies,0);
+   const auto path=h.dir.filePath("copy.mp4");QVERIFY(!h.rec("saveCopy",{{"id",id},{"path",path}}).error);PUTGD_TRY_COMPARE(h.state(id),QString("reviewing"));
+   h.backend->sink({{"id",id},{"event","copyPathRequested"}});PUTGD_TRY_COMPARE(h.source.copied.text,path);putgd::test::settle(50);
+   if(when=="during_review")++h.source.revision;
+  }
   windowUpload(h,id);
-  Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));QCOMPARE(op.copyStatus,QString(elsewhere?"suppressed":"copied"));
-  QCOMPARE(h.source.copied.text,elsewhere?path:op.items.first().link());
+  Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));QCOMPARE(op.copyStatus,QString("copied"));
+  QCOMPARE(h.source.copied.text,op.items.first().link());
+ }
+ // #4598: a copy made after clicking Upload in Review (during export or during upload) keeps the link off the clipboard.
+ void copyAfterReviewUploadSuppressesTheLink_data(){
+  QTest::addColumn<QString>("phase");
+  QTest::newRow("during export")<<"export";
+  QTest::newRow("during upload")<<"upload";
+ }
+ void copyAfterReviewUploadSuppressesTheLink(){
+  QFETCH(QString,phase);
+  Harness h(false);uploadRecordings(h,{});h.provider->dispatcher=h.operations.get();PUTGD_TRY_VERIFY(h.operations->ready());
+  const auto id=reviewing(h);QVERIFY(!id.isEmpty());
+  if(phase=="export")h.backend->deferExports=true;
+  else h.provider->deferUploads=true;
+  windowUpload(h,id);
+  if(phase=="export"){
+   PUTGD_TRY_COMPARE(h.backend->pendingExports.size(),1);
+   ++h.source.revision;
+   h.backend->pendingExports.takeFirst()();
+  }else{
+   PUTGD_TRY_COMPARE_WITH_TIMEOUT(h.provider->completions.size(),1,20000);
+   ++h.source.revision;
+   h.provider->completions.takeFirst()();
+  }
+  Operation op;QVERIFY(settled(h,id,op));QCOMPARE(op.stateName(),QString("completed"));QCOMPARE(op.copyStatus,QString("suppressed"));
+  QCOMPARE(h.source.copies,0);
  }
  // The review's window writes the clipboard itself only where put.gd can't. Another refusal can mean something was just copied elsewhere.
  void reviewCopiesThePathItselfOnlyWithoutAClipboard_data(){QTest::addColumn<QString>("code");QTest::addColumn<bool>("inWindow");
@@ -3275,6 +3314,58 @@ for line in sys.stdin:
    QVERIFY(restarted2.takeRecoveredRecordingCopies().isEmpty());
    restarted2.shutdown();
   }
+ }
+ void recordingKeepsScreenAwakeOnlyWhileCapturing(){
+  struct FakeInhibit final:RecordingInhibit {
+   int acquires=0,releases=0;bool active=false;QString lastReason;
+   void acquire(const QString& reason)override{++acquires;active=true;lastReason=reason;}
+   void release()override{++releases;active=false;}
+  } inhibit;
+  Harness h;PUTGD_TRY_VERIFY(h.operations->ready());
+  h.operations->recording().setInhibit(&inhibit);
+
+  // Ready and cancelled before recording: never inhibited.
+  const auto early=h.prepareReady();QVERIFY(!early.isEmpty());
+  QCOMPARE(inhibit.acquires,0);QVERIFY(!inhibit.active);
+  QVERIFY(!h.rec("cancel",{{"id",early}}).error);
+  QCOMPARE(inhibit.acquires,0);QCOMPARE(inhibit.releases,0);
+
+  // Recording -> paused -> resumed -> stopped -> reviewing: held once, kept across pause, released on stop.
+  const auto id=h.prepareReady();QVERIFY(!id.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",id}}).error);
+  QCOMPARE(inhibit.acquires,1);QCOMPARE(inhibit.releases,0);QVERIFY(inhibit.active);
+  QCOMPARE(inhibit.lastReason,putgd::strings::resident::recording_service::stay_awake_reason());
+  QVERIFY(!h.rec("pause",{{"id",id}}).error);
+  QCOMPARE(inhibit.acquires,1);QCOMPARE(inhibit.releases,0);QVERIFY(inhibit.active);
+  QVERIFY(!h.rec("resume",{{"id",id}}).error);
+  QCOMPARE(inhibit.acquires,1);QCOMPARE(inhibit.releases,0);QVERIFY(inhibit.active);
+  QVERIFY(!h.rec("stop",{{"id",id}}).error);
+  QCOMPARE(inhibit.releases,1);QVERIFY(!inhibit.active);
+  QVERIFY(!h.rec("cancel",{{"id",id}}).error);
+  QCOMPARE(inhibit.releases,1);
+
+  // Helper failure while recording releases.
+  const auto failedId=h.prepareReady();QVERIFY(!failedId.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",failedId}}).error);
+  QCOMPARE(inhibit.acquires,2);QVERIFY(inhibit.active);
+  h.backend->sink({{"id",failedId},{"event","failed"},{"error",QJsonObject{{"code","recording_failed"},{"message","boom"}}}});
+  PUTGD_TRY_VERIFY(!inhibit.active);
+  QCOMPARE(inhibit.releases,2);
+
+  // Cancel while recording releases.
+  const auto cancelId=h.prepareReady();QVERIFY(!cancelId.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",cancelId}}).error);
+  QCOMPARE(inhibit.acquires,3);QVERIFY(inhibit.active);
+  QVERIFY(!h.rec("cancel",{{"id",cancelId}}).error);
+  QCOMPARE(inhibit.releases,3);QVERIFY(!inhibit.active);
+
+  // Quit (shutdown) while paused releases.
+  const auto quitId=h.prepareReady();QVERIFY(!quitId.isEmpty());
+  QVERIFY(!h.rec("start",{{"id",quitId}}).error);
+  QVERIFY(!h.rec("pause",{{"id",quitId}}).error);
+  QCOMPARE(inhibit.acquires,4);QVERIFY(inhibit.active);
+  h.operations->shutdown();
+  QCOMPARE(inhibit.releases,4);QVERIFY(!inhibit.active);
  }
 };
 

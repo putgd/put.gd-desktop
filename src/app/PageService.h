@@ -41,6 +41,8 @@ public:
  // What ui.snapshot carries: {revision, rows, typed}. typed: the draft holds typed work (a title, or a caption), so
  // it counts as a draft even without rows.
  QJsonObject snapshot() const {return {{"revision",double(revision_)},{"rows",draft_.value("rows").toArray().size()},{"typed",typed()}};}
+ // What Delete… leaves alone (#4550): the draft's title, the History items its rows come from and the operations it pins.
+ QJsonObject draftHold() const;
  // Whether an album share admission or local-image import is currently running (#2976).
  bool busy() const {return !sharing_.isEmpty()||!pendingCopies_.isEmpty();}
  // The UI view a returned draft opens ("page:returned").

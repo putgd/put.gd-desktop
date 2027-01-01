@@ -170,6 +170,9 @@ public:
  static bool retryLocalSave(const QJsonObject&);static bool copyLocalResult(const QJsonObject&);
  // One stored file whose original remote target delete.prepare can accept.
  static bool remoteDeletable(const QJsonObject& file);
+ // Delete… is every file's command (#4550): the resident says so per file (localDeletable), and only where it can't
+ // delete online. While one of these runs, Cancel is.
+ static bool localDeletable(const QList<QJsonObject>& files);
 signals:void activityChanged();void busyChanged(bool);void loaded();void error(const QString&);void countsChanged();
 private:
  void rebuild();void loadThumbnail(const QString&)const;void nextThumbnail()const;
