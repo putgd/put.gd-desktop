@@ -233,14 +233,15 @@ private slots:
     // and leaves newly added manual custom-http destinations unmarked afterwards (#3969).
     void stableUpgradeBackfillsImportedCustomHttpWithoutStartupKeychainRead() {
         Rig rig;
-        auto customProfile = [](const QString& id, bool secretHeader, const QString& mode) {
+        auto customProfile = [](const QString& id, bool secretHeader, const QString& mode, const QString& customRef = {}) {
             QJsonArray headers;
             if (secretHeader) headers.append(QJsonObject{{"name", "Authorization"}, {"secret", true}});
+            const QString ref = customRef.isEmpty() ? ("putgd/http/" + id) : customRef;
             return QJsonObject{
                 {"id", id},
                 {"label", "Synthetic " + id},
                 {"provider", "custom-http"},
-                {"credentials", mode == "keychain" ? keychain("putgd/http/" + id) : QJsonObject{{"mode", "session"}, {"reference", QJsonValue::Null}}},
+                {"credentials", mode == "keychain" ? keychain(ref) : QJsonObject{{"mode", "session"}, {"reference", QJsonValue::Null}}},
                 {"settings", QJsonObject{{"requestMethod", "POST"}, {"requestUrl", "http://127.0.0.1:1/upload"}, {"body", "multipart"}, {"fileFormName", "file"}, {"headers", headers}, {"allowInsecureHttp", true}}},
             };
         };
@@ -267,6 +268,7 @@ private slots:
         document["profiles"] = QJsonArray{
             s3,
             customProfile("custom-imported", true, "keychain"),
+            customProfile("custom-foreign-ref", true, "keychain", "external/my-token"),
             customProfile("custom-no-secrets", false, "keychain"),
             customProfile("custom-session", true, "session"),
         };
@@ -294,11 +296,16 @@ private slots:
         // Automatic unlocking is off: nothing may read the keychain at startup.
         QVERIFY(rig.store.asked.isEmpty());
         QVERIFY(rig.status.keychainSaved("putgd/http/custom-imported"));
+        // S1: a user-edited custom keychain reference must NEVER be claimed as written by put.gd.
+        QVERIFY(!rig.status.keychainSaved("external/my-token"));
+        QCOMPARE(rig.run("forgetCredentials", "custom-foreign-ref")["result"].toObject()["kept"].toString(), QString("not_saved_by_putgd"));
+        QVERIFY(rig.store.deleted.isEmpty());
         QVERIFY(!rig.status.keychainSaved("putgd/http/custom-no-secrets"));
 
         const auto states = rig.setup.destinationCredentials();
         QCOMPARE(states["s3-main"].toString(), QString("locked"));
         QCOMPARE(states["custom-imported"].toString(), QString("locked"));
+        QCOMPARE(states["custom-foreign-ref"].toString(), QString("missing"));
         QCOMPARE(states["custom-no-secrets"].toString(), QString("available"));
         QCOMPARE(states["custom-session"].toString(), QString("missing"));
 
@@ -329,6 +336,57 @@ private slots:
         rig.status.load();
         QVERIFY(!rig.status.keychainSaved("putgd/http/custom-manual-new"));
         QCOMPARE(rig.setup.destinationCredentials()["custom-manual-new"].toString(), QString("missing"));
+    }
+    // #4620 (S2): if config.json fails validation on the first start after updating, backfill is
+    // deferred without writing keychainEntriesVersion: 2 and runs once a valid config is accepted.
+    void invalidConfigAtFirstStartDefersCustomHttpBackfillUntilAccepted() {
+        QTemporaryDir dir;
+        {
+            QFile cfg(dir.filePath("config.json"));
+            QVERIFY(cfg.open(QIODevice::WriteOnly));
+            cfg.write("{ invalid json");
+        }
+        {
+            QFile st(dir.filePath("destination-status.json"));
+            QVERIFY(st.open(QIODevice::WriteOnly));
+            st.write(QJsonDocument(QJsonObject{
+                {"schemaVersion", 1},
+                {"destinations", QJsonObject{}},
+                {"credentialRevisions", QJsonObject{}},
+                {"keychainEntries", QJsonArray{}},
+                {"encryptChecks", QJsonObject{}},
+            }).toJson(QJsonDocument::Compact));
+        }
+        SettingsService settings(dir.filePath("config.json"), [](auto, auto) { return Error{}; });
+        QVERIFY(!settings.metadata()["validation"].toObject()["ok"].toBool());
+        DestinationStatus status(dir.filePath("destination-status.json"), settings);
+        QObject::connect(&settings, &SettingsService::accepted, &status, [&status] { status.prune(); });
+        status.load();
+        // Status file still must not carry keychainEntriesVersion: 2 before backfill has run.
+        {
+            QFile st(dir.filePath("destination-status.json"));
+            QVERIFY(st.open(QIODevice::ReadOnly));
+            const auto json = QJsonDocument::fromJson(st.readAll()).object();
+            QVERIFY(!json.contains("keychainEntriesVersion"));
+        }
+        // Now the user fixes config.json with their imported custom-http destination.
+        auto doc = test::configuration(dir.path(), true);
+        doc["profiles"] = QJsonArray{QJsonObject{
+            {"id", "custom-imported"},
+            {"label", "Synthetic Imported"},
+            {"provider", "custom-http"},
+            {"credentials", keychain("putgd/http/custom-imported")},
+            {"settings", QJsonObject{{"requestMethod", "POST"}, {"requestUrl", "http://127.0.0.1:1/upload"}, {"body", "multipart"}, {"fileFormName", "file"}, {"headers", QJsonArray{QJsonObject{{"name", "Authorization"}, {"secret", true}}}}, {"allowInsecureHttp", true}}},
+        }};
+        QVERIFY2(settings.save(doc, settings.metadata()["observedRevision"].toString()), "save fixed config failed");
+        QVERIFY(status.keychainSaved("putgd/http/custom-imported"));
+        {
+            QFile st(dir.filePath("destination-status.json"));
+            QVERIFY(st.open(QIODevice::ReadOnly));
+            const auto json = QJsonDocument::fromJson(st.readAll()).object();
+            QCOMPARE(json["keychainEntriesVersion"].toInt(), 2);
+            QVERIFY(json["keychainEntries"].toArray().contains(QJsonValue("putgd/http/custom-imported")));
+        }
     }
 };
 QTEST_GUILESS_MAIN(ForgetSavedLogin)

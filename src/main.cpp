@@ -1157,10 +1157,7 @@ int main(int argc,char* argv[]) {
  server.setSetupService(&setup);
  server.setUploaderImport([&settings,&credentials,&destinationStatus](const QJsonObject& params,putgd::JsonReply reply){
   putgd::http::importUploaderFile(settings,credentials,params,std::move(reply),putgd::http::importStoreDeadline,
-   [&destinationStatus](const QString& profileId,const QString& reference){
-    destinationStatus.keychainWritten(reference);
-    destinationStatus.credentialsChanged(profileId);
-   });
+   [&destinationStatus](const QString& reference){destinationStatus.keychainWritten(reference);});
  });
  // A diagnostics package uploads only to a destination whose Test connection
  // passes now, with the credentials already loaded (#123).

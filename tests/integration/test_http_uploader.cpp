@@ -1596,7 +1596,7 @@ private slots:
                 {"Body", "MultipartFormData"}, {"FileFormName", "file"}, {"URL", "{json:url}"},
             }).toJson());
         }
-        QList<QPair<QString, QString>> recorded;
+        QStringList recorded;
         auto run = [&](const QString& mode, const QString& pid) {
             bool done = false;
             Error err;
@@ -1606,7 +1606,7 @@ private slots:
                 {{"path", path}, {"expectedRevision", settings.metadata()["observedRevision"].toString()}, {"credentialMode", mode}, {"profileId", pid}},
                 [&](Error e, QJsonObject r) { err = e; res = r; done = true; },
                 http::importStoreDeadline,
-                [&](const QString& id, const QString& ref) { recorded.append({id, ref}); });
+                [&](const QString& ref) { recorded.append(ref); });
             QVERIFY(waitFor([&] { return done; }, 10000));
             QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
             return res;
@@ -1614,9 +1614,7 @@ private slots:
         run("session", "host-session");
         QVERIFY(recorded.isEmpty());
         run("keychain", "host-keychain");
-        QCOMPARE(recorded.size(), 1);
-        QCOMPARE(recorded[0].first, QString("host-keychain"));
-        QCOMPARE(recorded[0].second, QString("putgd/http/host-keychain"));
+        QCOMPARE(recorded, QStringList{"putgd/http/host-keychain"});
     }
 };
 QTEST_GUILESS_MAIN(HttpUploaderTest)

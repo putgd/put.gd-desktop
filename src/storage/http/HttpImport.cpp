@@ -65,7 +65,7 @@ Error namedCredentials(const QJsonObject& profile, const QMap<QString, QString>&
     }
     return {};
 }
-void importUploaderFile(SettingsService& settings, CredentialStore& credentials, const QJsonObject& params, std::function<void(Error, QJsonObject)> reply, std::chrono::milliseconds storeDeadline, std::function<void(const QString& profileId, const QString& reference)> onKeychainWritten) {
+void importUploaderFile(SettingsService& settings, CredentialStore& credentials, const QJsonObject& params, std::function<void(Error, QJsonObject)> reply, std::chrono::milliseconds storeDeadline, std::function<void(const QString& reference)> onKeychainWritten) {
     static const QStringList allowed{"path", "expectedRevision", "label", "profileId", "credentialMode", "allowInsecureHttp"};
     for (auto it = params.begin(); it != params.end(); ++it) if (!allowed.contains(it.key())) { reply(invalid(putgd::strings::storage::http_import::unknown_import_field()), {}); return; }
     const auto path = params["path"].toString();
@@ -185,7 +185,7 @@ void importUploaderFile(SettingsService& settings, CredentialStore& credentials,
             if (saved.error && saved.written) {
                 // The write went through and only reading the configuration back failed:
                 // the destination is in the file, and it needs what was stored for it.
-                if (keychain && onKeychainWritten) onKeychainWritten(id, name);
+                if (keychain && onKeychainWritten) onKeychainWritten(name);
                 auto failed = saved.error;
                 failed.message = putgd::strings::storage::http_import::saved_not_read_back(failed.message);
                 failed.details["destinationWritten"] = true;
