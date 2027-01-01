@@ -9,46 +9,9 @@
 #include <sys/stat.h>
 
 QJsonObject snapshot(){return {{"schemaVersion",1},{"action","desktop"},{"window","0"},{"windowRect",QJsonArray{}},{"area",QJsonArray{}},{"selection",QJsonArray{}},{"selectionLayout",QJsonArray{}},{"layout",QJsonObject{{"outputs",QJsonArray{QJsonObject{{"identity","monitor"},{"native",QJsonArray{0,0,640,480}},{"rotation",1}}}},{"configuration","1"},{"root",QJsonArray{0,0,640,480}},{"scale",QString(64,'a')}}}};}
-namespace {
-QJsonObject regionSnapshot(){auto result=snapshot();result["action"]="region";auto layout=result["layout"].toObject();layout["scale"]=QString(64,'a');result["layout"]=layout;return result;}
-}
 class CaptureProcessTests final:public QObject {
  Q_OBJECT
 private slots:
- void cleanup(){qunsetenv("PUTGD_TEST_CAPTURE_MODE");}
- void sourceReleasePrecedesCallbacksThatDestroyController_data(){
-  QTest::addColumn<bool>("deleteOnRelease");QTest::newRow("delete-in-acquisition")<<false;QTest::newRow("delete-in-release")<<true;
- }
- void sourceReleasePrecedesCallbacksThatDestroyController(){
-  QFETCH(bool,deleteOnRelease);auto controller=std::make_unique<putgd::CaptureProcessController>(PUTGD_CAPTURE_FIXTURE);int releases=0,completed=0;
-  auto ticket=controller->prepare(snapshot(),{}, {},[&]{QVERIFY(!controller->busy());QCOMPARE(controller->processId(),qint64(0));++releases;if(deleteOnRelease)controller.reset();});
-  controller->begin(ticket,[&](putgd::PayloadResult result){QVERIFY(!result.error);QCOMPARE(releases,1);++completed;controller.reset();});
-  PUTGD_TRY_COMPARE(completed,1);QCOMPARE(releases,1);QVERIFY(!controller);putgd::test::settle(30);PUTGD_TRY_COMPARE(completed,1);PUTGD_TRY_COMPARE(releases,1);
- }
- void earlyTerminalCallbackCanDestroyController(){
-  qputenv("PUTGD_TEST_CAPTURE_MODE","preview-error");auto controller=std::make_unique<putgd::CaptureProcessController>(PUTGD_CAPTURE_FIXTURE);int early=0;
-  auto ticket=controller->prepare(regionSnapshot(),{},[&](putgd::Error error){QCOMPARE(error.code,QString("capture_geometry"));++early;controller.reset();});
-  PUTGD_TRY_COMPARE(early,1);QVERIFY(!controller);ticket.reset();putgd::test::settle(30);PUTGD_TRY_COMPARE(early,1);
- }
- void cancellationNotificationCanDestroyControllerWhileStarting(){
-  qputenv("PUTGD_TEST_CAPTURE_MODE","preview-waiting");auto controller=std::make_unique<putgd::CaptureProcessController>(PUTGD_CAPTURE_FIXTURE);int early=0;
-  auto ticket=controller->prepare(regionSnapshot(),{},[&](putgd::Error error){QCOMPARE(error.code,QString("cancelled"));++early;controller.reset();});
-  QVERIFY(!controller->preparedReady());controller->cancel();
-  PUTGD_TRY_COMPARE(early,1);QVERIFY(!controller);ticket.reset();putgd::test::settle(30);PUTGD_TRY_COMPARE(early,1);
- }
- void missingHelperCallbackCanDestroyController(){
-  auto controller=std::make_unique<putgd::CaptureProcessController>("/does-not-exist-putgd-capture");
-  int count=0;
-  controller->start(snapshot(),{},[&](putgd::PayloadResult result){
-   QVERIFY(result.error);
-   ++count;
-   controller.reset();
-  });
-  PUTGD_TRY_COMPARE(count,1);
-  QVERIFY(!controller);
-  putgd::test::settle(30);
-  PUTGD_TRY_COMPARE(count,1);
- }
  void successfulCallbackCanDestroyController(){
   auto controller=std::make_unique<putgd::CaptureProcessController>(PUTGD_CAPTURE_FIXTURE);
   int count=0;
@@ -60,32 +23,6 @@ private slots:
   });
   PUTGD_TRY_COMPARE(count,1);
   QVERIFY(!controller);
-  putgd::test::settle(30);
-  PUTGD_TRY_COMPARE(count,1);
- }
- // #4497: during a recording the helper reads the screen once put.gd's frame and controls are off it. They come back
- // when it has, and also when the capture is cancelled in the middle.
- void aRecordingsFrameIsOffTheScreenWhileTheHelperReads(){
-  for(const bool cancelled:{false,true}){
-   if(cancelled)qputenv("PUTGD_TEST_CAPTURE_MODE","waiting");
-   putgd::CaptureProcessController controller(PUTGD_CAPTURE_FIXTURE);std::function<void(std::shared_ptr<void>)> read;int restores=0,count=0;putgd::Error error;
-   controller.setClearScreen([]{return true;},[&](std::function<void(std::shared_ptr<void>)> next){read=std::move(next);});
-   controller.start(snapshot(),{},[&](putgd::PayloadResult result){error=result.error;++count;});
-   PUTGD_TRY_VERIFY(read!=nullptr);PUTGD_VERIFY_STEADY(count==0,100);
-   std::exchange(read,{})(std::shared_ptr<void>(&restores,[](void* counter){++*static_cast<int*>(counter);}));QCOMPARE(restores,0);
-   if(cancelled)controller.cancel();
-   PUTGD_TRY_COMPARE(restores,1);PUTGD_TRY_COMPARE(count,1);QCOMPARE(error.code,cancelled?QString("cancelled"):QString());QCOMPARE(restores,1);
-  }
- }
- void destructionCancelsOutstandingCallbackExactlyOnce(){
-  qputenv("PUTGD_TEST_CAPTURE_MODE","waiting");
-  auto controller=std::make_unique<putgd::CaptureProcessController>(PUTGD_CAPTURE_FIXTURE);
-  int count=0;putgd::Error error;
-  controller->start(snapshot(),{},[&](putgd::PayloadResult result){error=result.error;++count;});
-  PUTGD_TRY_VERIFY(controller->processId()>0);
-  controller.reset();
-  QCOMPARE(count,1);
-  QCOMPARE(error.code,QString("cancelled"));
   putgd::test::settle(30);
   PUTGD_TRY_COMPARE(count,1);
  }

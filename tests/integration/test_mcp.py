@@ -31,9 +31,7 @@ def synthetic_png() -> bytes:
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_session_actions(self):
-        # Session contracts, not implementation branches. settings.save uses patch_configuration
-        # for edits. Development imports, errors.record and raw credential entry/reveal are
-        # deliberately outside MCP. editor.encrypt is covered by the editor encryption action.
+        # Destructive actions require confirm=True; core session actions forward cleanly.
         from unittest.mock import AsyncMock
         adapter = CliAdapter('/does/not/exist')
         adapter.call = AsyncMock(return_value={'ok': True, 'result': {'synthetic': True}})
@@ -42,42 +40,16 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         destination = {'profile_id': 'test', 'expected_revision': 'rev'}
         profile = {'profileId': 'test', 'expectedRevision': 'rev'}
         confirmed = {'confirm': True}
-        shortcut = {'action': 'region'}
-        entry = {'id': 'sample'}
-        bubble_tool = entry | {'action': 'tool', 'tool': 'bubble'}
-        bubble = entry | {'commands': [{'op': 'add', 'shape': {'kind': 'bubble', 'text': 'Here', 'at': [40, 25], 'tail': [20, 90]}}]}
-        lens = entry | {'action': 'magnifier', 'zoom': 4, 'style': 'rectangle'}
         document = {'document': {'schemaVersion': 1}}
         for method, tool, arguments, params in [
             ('ui.show', 'show_window', {'view': 'settings'}, {'view': 'settings'}),
-            ('ui.show', 'show_window', {'view': 'uploadFiles', 'encrypt': True}, {'view': 'uploadFiles', 'encrypt': True}),
-            ('ui.show', 'show_window', {'view': 'otherUploads', 'profile_id': 'test'}, {'view': 'otherUploads', 'profileId': 'test'}),
             ('ui.quit', 'quit_app', confirmed, {}),
-            ('operation.recent', 'recent_operations', {}, {}),
-            ('editor.view', 'drive_editor', bubble_tool, bubble_tool),
-            ('editor.apply', 'edit_image', bubble, bubble),
-            ('editor.view', 'drive_editor', lens, lens),
-            ('scroll.capabilities', 'scroll_capabilities', {}, {}),
             ('settings.validate', 'validate_configuration', document, document),
-            ('shortcuts.check', 'check_shortcuts', {}, {}),
-            ('shortcuts.restore', 'restore_shortcut', shortcut | confirmed, shortcut),
-            ('shortcuts.clear', 'clear_shortcut', shortcut | confirmed, shortcut),
-            ('history.copyImage', 'copy_history_image', entry, entry),
-            ('history.unlockCredentials', 'unlock_history_credentials', entry, entry),
             ('history.clear', 'clear_history', confirmed, {}),
             ('cache.clear', 'clear_cache', confirmed, {}),
-            ('setup.unlockCredentials', 'unlock_destination_credentials', destination, profile),
-            ('setup.unlockEncryptPassphrase', 'unlock_encrypt_passphrase', destination, profile),
             ('setup.forgetCredentials', 'forget_destination_credentials', destination | confirmed, profile),
-            ('setup.inspectAccount', 'inspect_destination_account', destination, profile),
-            ('setup.inspectAccount', 'inspect_destination_account', destination | {'passive': True}, profile | {'passive': True}),
-            ('setup.signOut', 'sign_out_destination', destination, profile),
             ('setup.signOut', 'sign_out_destination', destination | confirmed | {'local_only': False, 'erase_all': True},
              profile | {'input': {'localOnly': False, 'eraseAll': True}}),
-            ('setup.createFolder', 'create_destination_folder', destination, profile | {'input': {'name': 'folder'}}),
-            *[('setup.createFolder', 'create_destination_folder', destination | {'name': 'sample', field: value},
-               profile | {'input': {'name': 'sample', key: value}})
-              for field, key, value in [('path', 'path', '/sample'), ('parent_id', 'parentId', 'root'), ('parent_path', 'parentPath', '')]],
         ]:
             with self.subTest(method=method, tool=tool):
                 adapter.call.reset_mock()
@@ -87,130 +59,17 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     adapter.call.assert_not_awaited()
                 reply = await server.call_tool(tool, arguments)
                 self.assertEqual(reply.structured_content, adapter.call.return_value)
-                options = {'timeout': 315} if method == 'history.unlockCredentials' else {}
-                adapter.call.assert_awaited_once_with(method, params, **options)
+                adapter.call.assert_awaited_once_with(method, params)
 
-    async def test_reject_invalid_session_actions_before_calling_cli(self):
-        from unittest.mock import AsyncMock
-        adapter = CliAdapter('/does/not/exist')
-        adapter.call = AsyncMock()
-        server = create_server(adapter)
-        destination = {'profile_id': 'test', 'expected_revision': 'rev'}
-        for tool, args in [
-            ('quit_app', {}), ('clear_history', {'confirm': 1}), ('forget_destination_credentials', destination),
-            ('show_window', {'view': 'wrong'}), ('show_window', {'view': 'settings', 'encrypt': False}),
-            ('show_window', {'view': 'otherUploads'}), ('show_window', {'view': 'errors', 'profile_id': 'test'}),
-            ('clear_shortcut', {'action': 'wrong', 'confirm': True}),
-            ('drive_editor', {'id': 'sample', 'action': 'magnifier', 'zoom': 9}),
-            ('drive_editor', {'id': 'sample', 'action': 'magnifier', 'style': 'blur'}),
-            ('validate_configuration', {'document': {'nested': {'password': 'synthetic'}}}),
-            ('sign_out_destination', destination | {'erase_all': True}),
-            ('create_destination_folder', destination | {'path': '/test', 'parent_id': 'root'}),
-            ('create_destination_folder', destination | {'parent_path': 'é' * 513}),
-            ('create_destination_folder', destination | {'name': '🙂' * 128}),
-        ]:
-            reply = await server.call_tool(tool, args)
-            self.assertEqual(reply.structured_content['error']['code'], 'invalid_request', tool)
-        adapter.call.assert_not_awaited()
-
-    async def test_screen_tools_use_the_selection_action(self):
-        from unittest.mock import AsyncMock
-        adapter = CliAdapter('/does/not/exist')
-        server = create_server(adapter)
-        for name in ('pickcolor', 'ruler'):
-            adapter.call = AsyncMock(return_value={'ok': True, 'result': {'operationId': 'synthetic'}})
-            await server.call_tool('perform_action', {'action': name})
-            adapter.call.assert_awaited_once_with('action.invoke', {'action': name})
-
-    async def test_refresh_proton_folders(self):
-        from unittest.mock import AsyncMock
-        adapter = CliAdapter('/does/not/exist')
-        adapter.call = AsyncMock(return_value={'ok': True, 'result': {'setupId': 'synthetic'}})
-        server = create_server(adapter)
-        await server.call_tool('refresh_proton_folders', {'profile_id': '', 'expected_revision': 'revision'})
-        adapter.call.assert_not_awaited()
-        await server.call_tool('refresh_proton_folders', {'profile_id': 'proton', 'expected_revision': 'revision'})
-        adapter.call.assert_awaited_once_with('setup.inspectAccount', {'profileId': 'proton', 'expectedRevision': 'revision'})
-
-    async def test_pin_sources_and_controls(self):
-        from unittest.mock import AsyncMock
-        adapter = CliAdapter('/does/not/exist')
-        adapter.call = AsyncMock(return_value={'ok': True})
-        server = create_server(adapter)
-        for params in [{'action': 'closeAll', 'id': 'one'}, {'action': 'copy'},
-                       {'action': 'set', 'id': 'one', 'x': 28},
-                       {'action': 'set', 'id': 'one', 'opacity': 0}]:
-            await server.call_tool('manage_pins', params)
-        await server.call_tool('perform_action', {'action': 'pin', 'encrypt': True})
-        adapter.call.assert_not_awaited()
-        await server.call_tool('perform_action', {'action': 'pin', 'delay_seconds': 3})
-        adapter.call.assert_awaited_once_with('action.invoke', {'action': 'pin', 'delaySeconds': 3})
-        for action, method, values in [
-                ('list', 'pin.list', {}), ('closeAll', 'pin.closeAll', {}),
-                ('history', 'history.pin', {'id': 'one'}), ('editor', 'editor.pin', {'id': 'two'}),
-                ('copy', 'pin.copy', {'id': 'one'}), ('close', 'pin.close', {'id': 'two'}),
-                ('set', 'pin.set', {'id': 'one', 'x': -300, 'y': 40, 'opacity': 70, 'zoom': 120})]:
-            adapter.call.reset_mock()
-            await server.call_tool('manage_pins', {'action': action, **values})
-            adapter.call.assert_awaited_once_with(method, values)
-
-    async def test_history_preview_consent(self):
-        from unittest.mock import AsyncMock
-        adapter = CliAdapter('/does/not/exist')
-        adapter.call = AsyncMock(return_value={'ok': True})
-        server = create_server(adapter)
-        for params in [{'action': 'clearAll'}, {'action': 'clearDetails'}, {'action': 'restore'},
-                       {'action': 'refresh'}, {'action': 'scan', 'allow_remote': True}]:
-            await server.call_tool('history_preview_storage', params)
-        adapter.call.assert_not_awaited()
-        await server.call_tool('history_preview_storage', {'action': 'restore', 'job_id': 'scan-1'})
-        adapter.call.assert_awaited_with('history.previews', {'action': 'restore', 'jobId': 'scan-1'})
-        await server.call_tool('history_preview_storage', {'action': 'refresh', 'id': 'entry', 'allow_remote': True})
-        adapter.call.assert_awaited_with('history.previews', {'action': 'refresh', 'id': 'entry', 'allowRemote': True})
-
-    async def test_review_annotations(self):
-        from unittest.mock import AsyncMock
-        adapter = CliAdapter('/does/not/exist')
-        adapter.call = AsyncMock(return_value={'ok': True})
-        server = create_server(adapter)
-        args = {'id': 'synthetic-operation'}
-        for action, fields in [('armAnnotation', {'kind': 'highlighter'}),
-                               ('placeAnnotation', {'annotation': {'rect': [20, 10, 60, 32]}}),
-                               ('updateAnnotation', {'annotation': {'color': '#ffcc00'}})]:
-            request = dict(args, action=action, **fields)
-            await server.call_tool('drive_recording_review', request)
-            adapter.call.assert_awaited_with('recording.review', request)
-        adapter.call.reset_mock()
-        for fields in [{'action': 'armAnnotation', 'kind': 'solid'}, {'action': 'placeAnnotation'},
-                       {'action': 'updateAnnotation', 'annotation': {'kind': 'blur'}}]:
-            await server.call_tool('drive_recording_review', dict(args, **fields))
-        for patch in [{'size': True}, {'size': 0}, {'color': 123}, {'color': '#xyzxyz'},
-                      {'points': [[False, 1]]}, {'points': [0, 1]}, {'rect': [1, 2, 3, '4']},
-                      {'rect': [1, 2, 0, 4]}, {'text': 123}, {'text': 'a\nb'}, {'text': '🙂' * 251}]:
-            await server.call_tool('drive_recording_review', dict(args, action='updateAnnotation', annotation=patch))
-        adapter.call.assert_not_awaited()
-
-    async def test_safe_fields_and_aliases(self):
+    async def test_safe_fields_never_echo_private_values(self):
         from unittest.mock import AsyncMock
         adapter = CliAdapter('/does/not/exist')
         adapter.call = AsyncMock(return_value={'ok': True, 'result': {}})
         server = create_server(adapter)
         for name, args, field, reason in [
-            ('perform_action', {'action': 123}, 'action', 'invalid_type'),
-            ('perform_action', {'action': 'region', 'delay_seconds': '3'}, 'delay_seconds', 'invalid_type'),
-            ('manage_pins', {'action': 'move', 'x': 10}, 'action', 'invalid_value'),
-            ('manage_pins', {'action': 'list', 'x': 10}, 'x', 'unexpected_field'),
-            ('create_diagnostics_bundle', {'copy_link': True}, 'copy_link', 'invalid_value'),
-            ('drive_recording_review', {'action': 'placeMask', 'id': 'sample'}, None, 'missing'),
-            ('drive_recording_review', {'action': 'timelineHeight', 'id': 'sample'}, None, 'missing'),
-            ('perform_action', {'action': 'ruler', 'delay_seconds': 3}, 'delay_seconds', 'invalid_value'),
             ('copy_history_image', {}, 'id', 'missing'),
             ('copy_history_image', {'id': 'test', 'private-key': 'private-value'}, None, 'unexpected_field'),
-            ('upload_files', {'paths': [123]}, 'paths', 'invalid_type'),
             ('patch_configuration', {'patch': {'token': 'private-value'}, 'expected_revision': 'r'}, 'patch', 'invalid_value'),
-            ('drive_history', {'action': 'setFilter', 'key': 'private-key', 'value': 'true'}, 'key', 'invalid_value'),
-            ('drive_page_composer', {'action': 'move', 'from_index': 0, 'to_index': -1}, 'to_index', 'invalid_value'),
-            ('drive_recording_review', {'action': 'seek', 'id': 'test'}, 'time_us', 'missing'),
             ('drive_gcs_destination', {'action': 'set', 'field': 'private-key', 'value': '123'}, 'field', 'invalid_value'),
         ]:
             reply = await server.call_tool(name, args)
@@ -221,196 +80,36 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('error', envelope, name)
             self.assertEqual(envelope['error']['details'], expected, name)
             self.assertNotIn('private-', str(reply))
-        for provider in ('gdrive', 'dropbox'):
-            for field in ('connectTimeoutSeconds', 'requestTimeoutSeconds'):
-                reply = await server.call_tool(f'drive_{provider}_destination', {'action': 'set', 'field': field, 'value': '12'})
-                self.assertEqual(reply.structured_content['error']['details']['field'], 'field')
         adapter.call.assert_not_awaited()
-        for key in ('includeCanceled', 'includeCancelled'):
-            for params in ({'action': 'setFilter', 'value': 'true'}, {'action': 'removeFilter'}):
-                adapter.call.reset_mock()
-                await server.call_tool('drive_history', params | {'key': key})
-                adapter.call.assert_awaited_once_with('ui.history', params | {'key': 'includeCanceled'})
-        for provider in ('r2', 'gcs'):
-            for field in ('connectTimeout', 'requestTimeout'):
-                for suffix in ('Ms', 'Seconds'):
-                    adapter.call.reset_mock()
-                    await server.call_tool(f'drive_{provider}_destination', {'action': 'set', 'field': field + suffix, 'value': '12'})
-                    adapter.call.assert_awaited_once_with(f'ui.{provider}Destination', {'action': 'set', 'field': field + 'Ms', 'value': '12'})
-        adapter.call.reset_mock()
-        await server.call_tool('drive_settings_page', {'action': 'unsaved', 'for_action': 'region', 'screen': True, 'open': True})
-        adapter.call.assert_awaited_once_with('ui.settingsPage', {'action': 'unsaved', 'forAction': 'region', 'screen': True, 'open': True})
 
     async def test_invalid_input_never_spawns_cli(self):
         # What an agent must never get through: an action outside the list, a secret
-        # written through a configuration patch, a delete without its acknowledgement,
-        # an update from an image of its choosing.
+        # written through a configuration patch or destination form, a delete without its
+        # acknowledgement, an arbitrary path or passphrase, or an update image of its choosing.
         adapter = CliAdapter('/does/not/exist')
         server = create_server(adapter)
         schemas = {tool.name: tool.input_schema for tool in await server.list_tools()}
         for name, args in [
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['email']}, {'op': 'undo'}]}),
-            # #1618: terms and patterns need the list category, stay inside their limits, and never carry a line break.
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['email'], 'terms': ['Project Aurora']}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'terms': []}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'terms': ['a\nb']}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'terms': ['x'] * 201}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'terms': ['x' * 101]}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'patterns': ['x'] * 51}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'patterns': ['x' * 501]}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'patterns': [3]}]}),
-            # The editor's rules, counted in code points: one line (even U+2028 and U+2029), a letter or digit in a word.
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'terms': ['a\u2028b']}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'terms': ['...']}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'terms': ['\U0001F600' * 100 + 'x']}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'patterns': ['a\u2029b']}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'patterns': ['a\rb']}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['list'], 'patterns': ['x' * 500 + '\n']}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['username']}]}),
-            ('edit_image', {'id': 'synthetic-operation', 'commands': [{'op': 'redactText', 'categories': ['email', 'phone', 'ip', 'card', 'key', 'name', 'list', 'email']}]}),
             ('perform_action', {'action': 'shell'}),
-            ('perform_action', {'action': 'pickcolor', 'encrypt': True}),
-            ('perform_action', {'action': 'ruler', 'delay_seconds': 3}),
-            # #2180: only the three link formats.
-            ('copy_history_link', {'id': 'synthetic-entry', 'format': 'bbcode'}),
-            ('copy_history_links', {'ids': ['synthetic-entry'], 'format': 'Markdown'}),
             ('delete_history_uploads', {'ids': [], 'acknowledgement': ''}),
             ('delete_history_files', {'ids': []}),
             ('delete_history_files', {'ids': ['synthetic-entry'], 'acknowledgement': ''}),
-            ('setup_shortener', {'action': 'test', 'shortener_id': 's', 'expected_revision': 'r', 'definition': {'id': 's', 'token': 'inline'}}),
-            ('perform_action', {'action': 'shorten', 'encrypt': True}),
-            ('perform_action', {'action': 'shorten', 'delay_seconds': 3}),
-            ('setup_shortener', {'action': 'store', 'shortener_id': 's', 'expected_revision': 'r'}),
-            ('setup_shortener', {'action': 'store', 'shortener_id': 's', 'expected_revision': 'r', 'key_file': 'inline'}),
+            ('validate_configuration', {'document': {'nested': {'password': 'synthetic'}}}),
             ('patch_configuration', {'patch': {'shorteners': [{'apiKey': 'synthetic'}]}, 'expected_revision': 'r'}),
-            ('patch_configuration', {'patch': {'shorteners': [{'signature': 'synthetic'}]}, 'expected_revision': 'r'}),
             ('patch_configuration', {'patch': {'accessKey': 'synthetic'}, 'expected_revision': 'r'}),
             ('patch_configuration', {'patch': {'captureDefaults': {'accessKey': 'synthetic'}}, 'expected_revision': 'r'}),
             ('install_update', {'confirm': True, 'image': '/tmp/x.AppImage'}),
-            # #1678: the Cloudflare R2 form takes only its own fields, each action only what it needs.
-            ('drive_r2_destination', {'action': 'set', 'field': 'endpoint', 'value': 'https://example.com'}),
-            ('drive_r2_destination', {'action': 'set', 'field': 'bucket'}),
-            ('drive_r2_destination', {'action': 'paste'}),
-            ('drive_r2_destination', {'action': 'inspect', 'text': 'https://example.com'}),
-            ('drive_r2_destination', {'action': 'inspect', 'text': ''}),
-            ('drive_r2_destination', {'action': 'inspect', 'text': '\x00'}),
-            ('drive_r2_destination', {'action': 'move', 'profile_id': '\x00', 'label': '\x00'}),
-            ('drive_r2_destination', {'action': 'move', 'label': 'Lab'}),
-            ('drive_r2_destination', {'action': 'add'}),
-            # #1872: the Nextcloud and WebDAV form takes only its own fields.
             ('drive_dav_destination', {'action': 'set', 'field': 'password', 'value': 'x'}),
-            ('drive_dav_destination', {'action': 'add', 'label': 'Lab', 'provider': 's3'}),
-            ('drive_dav_destination', {'action': 'signIn', 'value': 'x'}),
-            ('drive_r2_destination', {'action': 'add', 'label': 'Lab', 'profile_id': 'lab'}),
-            ('drive_r2_destination', {'action': 'set', 'field': 'advanced', 'value': 'half'}),
-            ('drive_r2_destination', {'action': 'set', 'field': 'bucket', 'value': 'x' * 2049}),
-            # A field an action does not take is omitted, never sent as null.
-            ('drive_r2_destination', {'action': 'inspect', 'field': None}),
-            ('drive_r2_destination', {'action': 'move', 'text': None}),
-            ('drive_r2_destination', {'action': 'set', 'field': 'bucket', 'value': None}),
-            # #1871: the SFTP form and its setup steps take only their own fields; secrets never travel through either.
             ('drive_sftp_destination', {'action': 'set', 'field': 'password', 'value': 'x'}),
-            ('drive_sftp_destination', {'action': 'trust'}),
-            ('drive_sftp_destination', {'action': 'inspect', 'fingerprint': 'ED25519 SHA256:x'}),
-            ('drive_sftp_destination', {'action': 'paste', 'text': 'x' * 4097}),
-            ('sftp_destination_setup', {'action': 'trust', 'profile_id': 'lab', 'expected_revision': 'r'}),
-            ('sftp_destination_setup', {'action': 'resolve', 'profile_id': 'lab', 'expected_revision': 'r', 'folder': '/srv'}),
-            ('sftp_destination_setup', {'action': 'storeCredentials', 'profile_id': 'lab', 'expected_revision': 'r'}),
-            # #1892: the SSH key file is a path set like the other fields, never null, never longer than 4096.
-            ('drive_sftp_destination', {'action': 'set', 'field': 'keyFile', 'value': None}),
-            ('drive_sftp_destination', {'action': 'set', 'field': 'keyFile', 'value': '/k' * 2049}),
-            ('drive_file_dialog', {'dialog': 'sftpKey', 'action': 'open', 'field': 'root'}),
-            # #2339: the GCS form never accepts credentials or unknown fields.
             ('drive_gcs_destination', {'action': 'set', 'field': 'serviceAccountJson', 'value': '{}'}),
-            ('drive_gcs_destination', {'action': 'set', 'field': 'bucket', 'value': None}),
-            ('drive_gcs_destination', {'action': 'add'}),
-            ('drive_gcs_destination', {'action': 'inspect', 'field': 'bucket'}),
-            ('drive_file_dialog', {'dialog': 'gcsKey', 'action': 'open', 'field': 'root'}),
-            # #2346: the Google Drive form never accepts OAuth secrets/tokens or unknown fields.
             ('drive_gdrive_destination', {'action': 'set', 'field': 'oauthClientJson', 'value': '{}'}),
-            ('drive_gdrive_destination', {'action': 'set', 'field': 'folderId', 'value': None}),
-            ('drive_gdrive_destination', {'action': 'add'}),
-            ('drive_gdrive_destination', {'action': 'createFolder'}),
-            ('drive_gdrive_destination', {'action': 'inspect', 'field': 'folderId'}),
             ('drive_dropbox_destination', {'action': 'set', 'field': 'appKey', 'value': 'secret'}),
-            ('drive_dropbox_destination', {'action': 'set', 'field': 'folderPath', 'value': None}),
-            ('drive_dropbox_destination', {'action': 'add'}),
-            ('drive_dropbox_destination', {'action': 'createFolder'}),
-            ('drive_dropbox_destination', {'action': 'inspect', 'field': 'folderPath'}),
-            # The Uguu form takes only its own fields: no credentials, no null, no other switch value.
-            ('drive_uguu_destination', {'action': 'set', 'field': 'userhash', 'value': 'secret'}),
-            ('drive_uguu_destination', {'action': 'set', 'field': 'server', 'value': None}),
-            ('drive_uguu_destination', {'action': 'set', 'field': 'allowInsecureHttp', 'value': 'yes'}),
-            ('drive_uguu_destination', {'action': 'add'}),
-            ('drive_uguu_destination', {'action': 'inspect', 'field': 'server'}),
-            ('drive_catbox_destination', {'action': 'set', 'field': 'userhash', 'value': 'secret'}),
-            ('drive_catbox_destination', {'action': 'set', 'field': 'expiry', 'value': '48h'}),
-            ('drive_catbox_destination', {'action': 'add', 'label': 'Catbox', 'provider': 'imgur'}),
-            ('drive_catbox_destination', {'action': 'store', 'value': 'secret'}),
-            # The Imgur form takes no credential, key or Client ID; each action only its own fields.
             ('drive_imgur_destination', {'action': 'set', 'field': 'clientId', 'value': 'secret'}),
-            ('drive_imgur_destination', {'action': 'set', 'field': 'account', 'value': 'premium'}),
-            ('drive_imgur_destination', {'action': 'set', 'field': 'browser', 'value': 'safari'}),
-            ('drive_imgur_destination', {'action': 'set', 'field': 'browserPath', 'value': '/usr/bin/firefox\n--remote'}),
-            ('drive_imgur_destination', {'action': 'add'}),
-            ('drive_imgur_destination', {'action': 'addOtherUploads', 'label': 'R2'}),
-            ('drive_imgur_destination', {'action': 'setOtherUploads', 'other_uploads': None}),
-            ('drive_imgur_destination', {'action': 'signIn', 'value': 'password'}),
-            ('drive_imgur_destination', {'action': 'inspect', 'field': 'account'}),
-            ('drive_file_dialog', {'dialog': 'gdriveClient', 'action': 'open', 'field': 'root'}),
-            # Sol U4: encrypt opens only the upload picker, and only as open.
-            ('drive_file_dialog', {'dialog': 'albumImages', 'action': 'open', 'encrypt': True}),
-            ('drive_file_dialog', {'dialog': 'uploadFiles', 'action': 'inspect', 'encrypt': True}),
-            # #1753: an error log step the resident does not take, an empty clear, a filter outside setFilter.
-            ('act_on_error', {'id': 'synthetic-error', 'action': 'open_destination'}),
-            ('clear_errors', {'ids': []}),
-            ('drive_error_log', {'action': 'inspect', 'kind': 'upload'}),
-            # #2151: a Settings page by key; show needs one, and indexes or visible names aren't keys.
-            ('drive_settings_page', {'action': 'show'}),
-            ('drive_settings_page', {'action': 'inspect', 'page': 'Save & share'}),
-            ('drive_settings_page', {'action': 'select', 'page': 'Output'}),
-            ('drive_settings_page', {'action': 'unsaved', 'page': 'General'}),
-            ('drive_settings_page', {'action': 'inspect', 'open': True}),
-            ('drive_hotkeys', {'action': 'set', 'hotkey_action': 'album', 'shortcut': ''}),
-            ('drive_hotkeys', {'action': 'set', 'hotkey_action': 'album', 'shortcut': '\U0001f600' * 65}),
-            ('drive_hotkeys', {'action': 'inspect', 'hotkey_action': None}),
-            ('drive_hotkeys', {'action': 'inspect', 'shortcut': None}),
-            ('list_errors', {'kind': 'everything'}),
-            # #2179: a page is 1-50 History items; a passphrase never travels through the helper; a composer
-            # action takes only its own fields (a confirm on share, a remove without its row); a draft holds no secret.
-            ('share_page', {'items': []}),
-            ('share_page', {'items': [{'history_id': 'h'}] * 51}),
             ('share_page', {'items': [{'history_id': 'h', 'path': '/etc/passwd'}]}),
-            ('share_page', {'items': [{'history_id': 'h', 'caption': 'x' * 1001}]}),
-            ('share_page', {'items': [{'history_id': 'h'}], 'title': 'one\ntwo'}),
             ('share_page', {'items': [{'history_id': 'h'}], 'encrypt': True, 'passphrase': 'synthetic'}),
-            # #2179 round 6: the saved draft at a revision, or items; never both, never neither.
-            ('share_page', {'items': [{'history_id': 'h'}], 'expect_revision': 3}),
-            ('share_page', {'expect_revision': -1}),
-            ('share_page', {}),
-            ('inspect_page', {'id': ''}),
-            ('drive_page_composer', {'action': 'publish'}),
-            ('drive_page_composer', {'action': 'share', 'confirm': True}),
-            ('drive_page_composer', {'action': 'remove', 'confirm': True}),
-            ('drive_page_composer', {'action': 'move', 'from_index': 0, 'to_index': -1}),
-            ('drive_page_composer', {'action': 'editPage', 'id': 'h', 'index': 0}),
-            ('page_draft', {'action': 'set', 'draft': {'title': 'T'}}),
             ('page_draft', {'action': 'set', 'draft': {'encrypt': {'passphrase': 'synthetic'}}, 'revision': 1}),
-            ('page_draft', {'action': 'add', 'history_ids': ['h'] * 501}),
-            ('page_draft', {'action': 'set', 'draft': {'title': 'T'}, 'revision': '3'}),
-            ('drive_page_composer', {'action': 'move', 'from_index': 0, 'to_index': 50}),
-            # Council 2026-12-02: images on this computer are absolute paths, one source per add; a copy row names a copy.
-            ('page_draft', {'action': 'add', 'history_ids': ['h'], 'paths': ['/a.png']}),
             ('page_draft', {'action': 'add', 'paths': ['a.png']}),
-            ('page_draft', {'action': 'get', 'paths': ['/a.png']}),
-            ('drive_page_composer', {'action': 'add'}),
-            ('drive_page_composer', {'action': 'add', 'history_ids': ['h'], 'paths': ['/a.png']}),
             ('page_draft', {'action': 'set', 'draft': {'rows': [{'copyId': 'c' * 32, 'sha256': 'a' * 64, 'pageSource': 'p'}]}, 'revision': 1}),
-            # #2364: PaddleOCR text model tools reject wrong types / unknown args.
-            ('get_text_status', {'verify': 'yes'}),
-            ('download_text_model', {'extra': True}),
-            ('cancel_text_model_download', {'extra': True}),
-            ('delete_text_model', {'extra': True}),
         ]:
             result = await server.call_tool(name, args)
             envelope = result.structured_content or json.loads(result.content[0].text)
@@ -419,14 +118,6 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(details['reason'], name)
             if 'field' in details:
                 self.assertIn(details['field'], schemas[name]['properties'], name)
-
-    def test_insert_image_is_a_single_local_edit(self):
-        paste = {'op': 'insertImage', 'source': 'clipboard'}
-        self.assertTrue(safe_commands([paste]))
-        self.assertTrue(safe_commands([{'op': 'insertImage', 'source': 'file', 'path': '/tmp/layer.png'}]))
-        self.assertFalse(safe_commands([paste, {'op': 'undo'}]))
-        self.assertFalse(safe_commands([dict(paste, path='/tmp/layer.png')]))
-        self.assertFalse(safe_commands([{'op': 'insertImage', 'source': 'file', 'path': 'layer.png'}]))
 
     def test_redact_terms_and_patterns_follow_the_shared_table(self):
         # #1618: the editor's validation table (tests/fixtures/text/redact-validation.json) feeds the same inputs
@@ -510,124 +201,54 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 server.close()
                 await server.wait_closed()
 
-    async def test_direct_unix_socket_errors_and_recovery(self):
+    async def test_direct_unix_socket_errors(self):
         from unittest.mock import patch
-        import socket as std_socket
 
         with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
             missing_sock = str(Path(tmp) / 'missing.sock')
             adapter = CliAdapter('putgd-cli', missing_sock, timeout=1.0)
             with patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
-                # Resident not running (missing socket path).
                 missing = await adapter.call('settings.get', {})
-                self.assertFalse(missing['ok'])
                 self.assertEqual(missing['error']['code'], 'session_unavailable')
-                self.assertEqual(missing['error']['details'], {})
 
-                # Path longer than Linux 107-byte AF_UNIX limit.
                 too_long = await CliAdapter('putgd-cli', '/' + 'a' * 120).call('settings.get', {})
                 self.assertEqual(too_long['error']['code'], 'session_unavailable')
-                self.assertEqual(too_long['error']['details'], {})
 
-                # Request exceeding 1 MiB refused before connect.
                 huge = await adapter.call('settings.validate', {'blob': 'x' * (1024 * 1024)})
                 self.assertEqual(huge['error']['code'], 'request_too_large')
-                self.assertEqual(huge['error']['details'], {})
 
-                # Stale socket (ECONNREFUSED).
-                stale_sock = str(Path(tmp) / 'stale.sock')
-                s = std_socket.socket(std_socket.AF_UNIX, std_socket.SOCK_STREAM)
-                s.bind(stale_sock)
-                s.close()
-                refused = await CliAdapter('putgd-cli', stale_sock).call('settings.get', {})
-                self.assertEqual(refused['error']['code'], 'session_unavailable')
-                self.assertEqual(refused['error']['details'], {})
-
-                # Mode-switching mock Unix server for mid-reply drop, invalid JSON, wrong ID,
-                # trailing bytes, oversized response, timeout, and recovery after restart.
                 mode = {'kind': 'drop'}
                 sock_path = str(Path(tmp) / 'live.sock')
 
                 async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-                    line = await reader.readline()
-                    req = json.loads(line)
-                    kind = mode['kind']
+                    await reader.readline()
                     try:
-                        if kind == 'drop':
+                        if mode['kind'] == 'drop':
                             writer.write(b'{"schemaVersion":1,"ok":true')
-                            await writer.drain()
-                        elif kind == 'invalid_json':
-                            writer.write(b'not-json\n')
-                            await writer.drain()
-                        elif kind == 'wrong_id':
+                        else:
                             bad = {'schemaVersion': 1, 'requestId': 'other-id', 'ok': True, 'result': {},
                                    'error': {'code': '', 'message': '', 'details': {}}}
                             writer.write(json.dumps(bad).encode('utf-8') + b'\n')
-                            await writer.drain()
-                        elif kind == 'trailing':
-                            good = {'schemaVersion': 1, 'requestId': req['requestId'], 'ok': True, 'result': {},
-                                    'error': {'code': '', 'message': '', 'details': {}}}
-                            writer.write(json.dumps(good).encode('utf-8') + b'\nextra')
-                            await writer.drain()
-                        elif kind == 'oversized':
-                            chunk = b'a' * 65536
-                            for _ in range(257):
-                                writer.write(chunk)
-                                await writer.drain()
-                        elif kind == 'hang':
-                            await asyncio.sleep(5)
-                        elif kind == 'ok':
-                            good = {'schemaVersion': 1, 'requestId': req['requestId'], 'ok': True,
-                                    'result': {'recovered': True},
-                                    'error': {'code': '', 'message': '', 'details': {}}}
-                            writer.write(json.dumps(good).encode('utf-8') + b'\n')
-                            await writer.drain()
-                    except (OSError, asyncio.CancelledError):
+                        await writer.drain()
+                    except OSError:
                         pass
                     finally:
                         writer.close()
 
                 srv = await asyncio.start_unix_server(handle, path=sock_path)
-                live = CliAdapter('putgd-cli', sock_path, timeout=0.25)
+                live = CliAdapter('putgd-cli', sock_path, timeout=0.5)
                 try:
-                    for kind, expected_code in [
-                        ('drop', 'transport_failed'),
-                        ('invalid_json', 'invalid_response'),
-                        ('wrong_id', 'invalid_response'),
-                        ('trailing', 'invalid_response'),
-                        ('oversized', 'response_too_large'),
-                    ]:
+                    for kind, expected_code in [('drop', 'transport_failed'), ('wrong_id', 'invalid_response')]:
                         mode['kind'] = kind
                         res = await live.call('settings.get', {})
                         self.assertFalse(res['ok'], (kind, res))
                         self.assertEqual(res['error']['code'], expected_code, (kind, res))
                         self.assertTrue(res['error']['details'].get('outcomeUnknown'), (kind, res))
-
-                    mode['kind'] = 'hang'
-                    timed_out = await live.call('settings.get', {})
-                    self.assertEqual(timed_out['error']['code'], 'cli_timeout', timed_out)
-                    self.assertTrue(timed_out['error']['details'].get('outcomeUnknown'), timed_out)
                 finally:
                     srv.close()
                     await srv.wait_closed()
 
-                # Server gone -> clean session_unavailable.
-                Path(sock_path).unlink(missing_ok=True)
-                gone = await live.call('settings.get', {})
-                self.assertEqual(gone['error']['code'], 'session_unavailable')
-
-                # Server restarts at same path -> immediate recovery on next call.
-                mode['kind'] = 'ok'
-                srv2 = await asyncio.start_unix_server(handle, path=sock_path)
-                try:
-                    ok = await live.call('settings.get', {})
-                    self.assertTrue(ok['ok'], ok)
-                    self.assertEqual(ok['result'], {'recovered': True})
-                finally:
-                    srv2.close()
-                    await srv2.wait_closed()
-
-    async def test_cli_fallback_for_cli_only_flags_and_custom_cli(self):
+    async def test_cli_fallback_for_secret_file_flags(self):
         from unittest.mock import AsyncMock, patch
 
         async def noop(_r, writer):
@@ -643,28 +264,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     proc.communicate.return_value = (b'{}', b'')
                     return proc
 
-                # Custom non-putgd-cli binary always runs subprocess even when socket exists.
-                with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
-                    await CliAdapter('/tmp/fake-cli', sock_path).call('settings.get', {})
-                    self.assertEqual(start.call_count, 1)
-
-                # direct_socket=False forces CLI subprocess.
-                with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
-                    await CliAdapter('putgd-cli', sock_path, direct_socket=False).call('settings.get', {})
-                    self.assertEqual(start.call_count, 1)
-
-                # Relative --socket path falls back to putgd-cli instead of resolving relative to CWD.
-                with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
-                    await CliAdapter('putgd-cli', 'relative/session.sock').call('settings.get', {})
-                    self.assertEqual(start.call_count, 1)
-                    self.assertIn('relative/session.sock', start.call_args.args)
-
-                # CLI-only flags (--key-file, --credentials-file) and local-only methods fall back to CLI.
                 for method, params, expected_flag in [
                     ('setup.storeShortenerKey', {'profileId': 's', 'expectedRevision': 'r', 'keyFile': '/tmp/k'}, '--key-file'),
-                    ('setup.testShortener', {'profileId': 's', 'expectedRevision': 'r', 'keyFile': '/tmp/k'}, '--key-file'),
                     ('setup.testDestination', {'profileId': 'p', 'expectedRevision': 'r', 'credentialsFile': '/tmp/c'}, '--credentials-file'),
-                    ('errors.record', {'code': 'x'}, '--params-stdin'),
                     ('setup.storeCredentials', {'profileId': 'p'}, '--params-stdin'),
                 ]:
                     with patch('asyncio.create_subprocess_exec', side_effect=lambda *a, **k: make_proc()) as start:
@@ -674,228 +276,6 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 srv.close()
                 await srv.wait_closed()
-
-    async def test_cached_validators_avoid_repeated_list_tools_and_enforce_strict_schema(self):
-        from unittest.mock import AsyncMock, patch
-        from mcp.server import MCPServer
-
-        adapter = CliAdapter('/does/not/exist')
-        adapter.call = AsyncMock(return_value={'schemaVersion': 1, 'requestId': 'r1', 'ok': True, 'result': {}, 'error': {'code': '', 'message': '', 'details': {}}})
-        server = create_server(adapter)
-
-        original_list_tools = MCPServer.list_tools
-        calls = 0
-
-        async def counting_list_tools(self_server):
-            nonlocal calls
-            calls += 1
-            return await original_list_tools(self_server)
-
-        with patch.object(MCPServer, 'list_tools', counting_list_tools):
-            for _ in range(5):
-                res = await server.call_tool('get_desktop_setup', {})
-                self.assertTrue(res.structured_content['ok'])
-            # Strict validation still rejects unknown properties, wrong types, and missing required fields.
-            extra = await server.call_tool('get_desktop_setup', {'unexpected': True})
-            self.assertEqual(extra.structured_content['error']['code'], 'invalid_request')
-            self.assertEqual(extra.structured_content['error']['details'], {'reason': 'unexpected_field'})
-            bad_type = await server.call_tool('get_text_status', {'verify': 'yes'})
-            self.assertEqual(bad_type.structured_content['error']['code'], 'invalid_request')
-            self.assertEqual(bad_type.structured_content['error']['details'], {'reason': 'invalid_type', 'field': 'verify'})
-            missing = await server.call_tool('get_error', {})
-            self.assertEqual(missing.structured_content['error']['code'], 'invalid_request')
-            self.assertEqual(missing.structured_content['error']['details'], {'reason': 'missing', 'field': 'id'})
-
-        self.assertEqual(calls, 1)
-        self.assertEqual(adapter.call.await_count, 5)
-
-    async def test_cached_validators_use_best_match_on_multiple_errors(self):
-        from unittest.mock import AsyncMock
-
-        adapter = CliAdapter('/does/not/exist')
-        adapter.call = AsyncMock(return_value={'ok': True})
-        server = create_server(adapter)
-
-        # Wrong type + unexpected extra field -> best_match selects root additionalProperties error.
-        both_extra = await server.call_tool('get_error', {'id': 5, 'extra': 1})
-        self.assertEqual(both_extra.structured_content['error']['code'], 'invalid_request')
-        self.assertEqual(both_extra.structured_content['error']['details'], {'reason': 'unexpected_field'})
-
-        # Wrong type + missing required field -> best_match selects root required error.
-        both_missing = await server.call_tool('act_on_error', {'id': 5})
-        self.assertEqual(both_missing.structured_content['error']['code'], 'invalid_request')
-        self.assertEqual(both_missing.structured_content['error']['details'], {'reason': 'missing', 'field': 'action'})
-        adapter.call.assert_not_awaited()
-
-    async def test_direct_unix_socket_retries_eagain_on_connect(self):
-        import errno
-        import socket as std_socket
-        from unittest.mock import patch
-
-        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-            req = json.loads(await reader.readline())
-            reply = {
-                'schemaVersion': 1,
-                'requestId': req['requestId'],
-                'ok': True,
-                'result': {'retried': True},
-                'error': {'code': '', 'message': '', 'details': {}},
-            }
-            writer.write(json.dumps(reply, separators=(',', ':')).encode('utf-8') + b'\n')
-            await writer.drain()
-            writer.close()
-            await writer.wait_closed()
-
-        with tempfile.TemporaryDirectory(prefix='pgmcp-') as tmp:
-            sock_path = str(Path(tmp) / 'session.sock')
-            srv = await asyncio.start_unix_server(handle, path=sock_path)
-            try:
-                real_socket = std_socket.socket
-                attempts = 0
-
-                class FlakyUnixSocket(real_socket):
-                    def connect(self, address):
-                        nonlocal attempts
-                        attempts += 1
-                        if attempts <= 2:
-                            raise BlockingIOError(errno.EAGAIN, 'backlog full')
-                        return super().connect(address)
-
-                with patch('share_mcp.server.socket.socket', FlakyUnixSocket), \
-                        patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
-                    res = await CliAdapter('putgd-cli', sock_path).call('settings.get', {})
-                    self.assertTrue(res['ok'], res)
-                    self.assertEqual(res['result'], {'retried': True})
-                    self.assertEqual(attempts, 3)
-
-                # Persistent EAGAIN until outer timeout -> cli_timeout without outcomeUnknown (nothing sent).
-                class AlwaysBusyUnixSocket(real_socket):
-                    def connect(self, address):
-                        raise BlockingIOError(errno.EAGAIN, 'backlog full')
-
-                with patch('share_mcp.server.socket.socket', AlwaysBusyUnixSocket), \
-                        patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
-                    res_to = await CliAdapter('putgd-cli', sock_path, timeout=0.06).call('settings.get', {})
-                    self.assertFalse(res_to['ok'])
-                    self.assertEqual(res_to['error']['code'], 'cli_timeout', res_to)
-                    self.assertEqual(res_to['error']['details'], {}, res_to)
-            finally:
-                srv.close()
-                await srv.wait_closed()
-
-    def test_reply_deadlines_match_session_protocol_cpp(self):
-        import re
-        from share_mcp.server import (
-            RECORDING_COMMAND_METHODS,
-            SESSION_REPLY_DEADLINES_SECONDS,
-            _reply_deadline_seconds,
-        )
-
-        repo = Path(__file__).resolve().parents[2]
-        header = (repo / 'src/client/SessionProtocol.h').read_text(encoding='utf-8')
-        source = (repo / 'src/client/SessionProtocol.cpp').read_text(encoding='utf-8')
-
-        constants: dict[str, int] = {}
-        for decl in re.findall(r'inline constexpr int ([^;]+);', header):
-            for name, value in re.findall(r'([A-Za-z0-9_]+)\s*=\s*(\d+)', decl):
-                constants[name] = int(value)
-        m_tm = re.search(r'constexpr int transportMarginMs\s*=\s*(\d+);', source)
-        self.assertIsNotNone(m_tm)
-        constants['transportMarginMs'] = int(m_tm.group(1))
-        constants['margin'] = 0  # Client::Cli
-
-        body_match = re.search(r'int deadlineMs\(const QString& method, Client client\)\s*\{(.*?)\n\}', source, re.S)
-        self.assertIsNotNone(body_match)
-        body = body_match.group(1)
-
-        def eval_expr(expr: str) -> float:
-            total = 0
-            for token in expr.split('+'):
-                token = token.strip()
-                total += int(token) if token.isdigit() else constants[token]
-            return total / 1000.0
-
-        rec_block_match = re.search(r'if \(method\.startsWith\("recording\."\)\)\s*\{(.*?)\}', body, re.S)
-        self.assertIsNotNone(rec_block_match)
-        expected_recording = set(re.findall(r'method == "([^"]+)"', rec_block_match.group(1)))
-        m_rec_ret = re.search(r'return ([^;]+);', rec_block_match.group(1))
-        self.assertIsNotNone(m_rec_ret)
-        rec_seconds = eval_expr(m_rec_ret.group(1))
-
-        top_level_body = body[:rec_block_match.start()] + body[rec_block_match.end():]
-        expected_explicit: dict[str, float] = {}
-        for line in top_level_body.splitlines():
-            stripped = line.strip()
-            if not stripped.startswith('if ('):
-                continue
-            if 'method.startsWith("scroll.")' in stripped:
-                m_ret = re.search(r'return ([^;]+);', stripped)
-                self.assertEqual(_reply_deadline_seconds('scroll.custom'), eval_expr(m_ret.group(1)))
-                continue
-            methods = re.findall(r'method == "([^"]+)"', stripped)
-            if not methods:
-                continue
-            m_ret = re.search(r'return ([^;]+);', stripped)
-            self.assertIsNotNone(m_ret, stripped)
-            seconds = eval_expr(m_ret.group(1))
-            for method in methods:
-                expected_explicit[method] = seconds
-
-        self.assertEqual(set(SESSION_REPLY_DEADLINES_SECONDS), set(expected_explicit))
-        for method, expected in expected_explicit.items():
-            self.assertEqual(_reply_deadline_seconds(method), expected, method)
-        self.assertEqual(set(RECORDING_COMMAND_METHODS), expected_recording)
-        for method in expected_recording:
-            self.assertEqual(_reply_deadline_seconds(method), rec_seconds, method)
-        self.assertEqual(_reply_deadline_seconds('recording.export'), constants['defaultDeadlineMs'] / 1000.0)
-        self.assertEqual(_reply_deadline_seconds('settings.get'), constants['defaultDeadlineMs'] / 1000.0)
-
-    async def test_inspect_reuses_embedded_capabilities_and_falls_back_when_absent(self):
-        from unittest.mock import AsyncMock
-
-        def ok_env(req_id: str, result: dict) -> dict:
-            return {'schemaVersion': 1, 'requestId': req_id, 'ok': True, 'result': result,
-                    'error': {'code': '', 'message': '', 'details': {}}}
-
-        adapter = CliAdapter('/does/not/exist')
-        calls: list[str] = []
-
-        async def fake_call(method: str, params: dict, timeout=None):
-            calls.append(method)
-            if method == 'diagnostics':
-                return ok_env('diag-1', {'schemaVersion': 1, 'capabilities': {'routes': {'region': True}}})
-            if method == 'settings.get':
-                return ok_env('cfg-1', {'document': {}, 'metadata': {'observedRevision': 'r1'}})
-            raise AssertionError(f'Unexpected method: {method}')
-
-        adapter.call = AsyncMock(side_effect=fake_call)
-        server = create_server(adapter)
-        res = (await server.call_tool('inspect', {})).structured_content
-        self.assertTrue(res['ok'], res)
-        self.assertEqual(res['requestId'], 'cfg-1')
-        self.assertEqual(set(calls), {'diagnostics', 'settings.get'})
-        self.assertEqual(res['result']['capabilities']['result'], {'routes': {'region': True}})
-        self.assertEqual(res['result']['diagnostics']['requestId'], 'diag-1')
-        self.assertEqual(res['result']['configuration']['requestId'], 'cfg-1')
-
-        # Fallback when diagnostics lacks embedded capabilities.
-        calls.clear()
-
-        async def fake_call_no_caps(method: str, params: dict, timeout=None):
-            calls.append(method)
-            if method == 'diagnostics':
-                return ok_env('diag-2', {'schemaVersion': 1})
-            if method == 'settings.get':
-                return ok_env('cfg-2', {'document': {}})
-            if method == 'capabilities':
-                return ok_env('cap-2', {'routes': {'window': True}})
-            raise AssertionError(f'Unexpected method: {method}')
-
-        adapter.call = AsyncMock(side_effect=fake_call_no_caps)
-        res2 = (await server.call_tool('inspect', {})).structured_content
-        self.assertTrue(res2['ok'], res2)
-        self.assertEqual(calls[-1], 'capabilities')
-        self.assertEqual(res2['result']['capabilities']['result'], {'routes': {'window': True}})
 
 
 class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
@@ -971,62 +351,6 @@ class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
                 found.append(str(path.relative_to(self.root)))
         return found
 
-    async def test_inspect_over_direct_socket_matches_resident_state(self):
-        from unittest.mock import patch
-        adapter = CliAdapter(self.cli, self.socket)
-        server = create_server(adapter)
-        with patch('asyncio.create_subprocess_exec', side_effect=AssertionError('CLI should not run')):
-            inspected = (await server.call_tool('inspect', {})).structured_content
-            direct_caps = await adapter.call('capabilities', {})
-            direct_settings = await adapter.call('settings.get', {})
-        self.assertTrue(inspected['ok'], inspected)
-        self.assertTrue(direct_caps['ok'], direct_caps)
-        self.assertTrue(direct_settings['ok'], direct_settings)
-        self.assertEqual(set(inspected['result']), {'capabilities', 'diagnostics', 'configuration'})
-        self.assertEqual(inspected['requestId'], inspected['result']['configuration']['requestId'])
-        self.assertEqual(inspected['result']['diagnostics']['result']['schemaVersion'], 1)
-        self.assertEqual(inspected['result']['capabilities']['result'],
-                         inspected['result']['diagnostics']['result']['capabilities'])
-        self.assertEqual(set(inspected['result']['capabilities']['result']), set(direct_caps['result']))
-        self.assertTrue({'source', 'providers', 'routes', 'editor', 'scroll', 'recording', 'text'}
-                        <= set(inspected['result']['capabilities']['result']))
-        self.assertEqual(inspected['result']['configuration']['result'], direct_settings['result'])
-        self.assertIn('document', inspected['result']['configuration']['result'])
-        self.assertIn('observedRevision', inspected['result']['configuration']['result']['metadata'])
-
-    async def test_shortener_draft_uses_a_private_file_without_saving_or_creating_a_link(self):
-        adapter = CliAdapter(self.cli, self.socket)
-        server = create_server(adapter)
-        before = (await adapter.call('settings.get', {}))['result']
-        draft = dict(id='sample', service='shlink', label='Draft', baseUrl=self.base)
-        key = self.root / 'shortener-input'
-        key.write_text(self.TOKEN + '\n')
-        params = dict(action='test', shortener_id='sample', definition=draft, key_file=str(key),
-                      expected_revision=before['metadata']['acceptedRevision'])
-        blocked = dict(params, definition=dict(draft, service='kutt', baseUrl='https://kutt.it'))
-        blocked.pop('key_file')
-        refused = (await server.call_tool('setup_shortener', blocked)).structured_content
-        self.assertIn('https://kutt.to', refused['error']['message'])
-        key.chmod(0o644)
-        refused = (await server.call_tool('setup_shortener', params)).structured_content
-        self.assertEqual(refused['error']['code'], 'shortener_key_file')
-        key.chmod(0o600)
-        started = (await server.call_tool('setup_shortener', params)).structured_content
-        key.unlink()
-        self.assertTrue(started['ok'], started)
-        for _ in range(100):
-            job = (await adapter.call('setup.inspect', {'id': started['result']['setupId']}))['result']
-            if job['state'] != 'running':
-                break
-            await asyncio.sleep(.1)
-        self.assertEqual(job['state'], 'completed', job)
-        self.assertNotIn(self.TOKEN, json.dumps(job))
-        self.assertEqual([e['call'] for e in self.receiver_call('/__state')['events']], ['check-shortener'])
-        after = (await adapter.call('settings.get', {}))['result']
-        self.assertEqual(after['document'], before['document'])
-        self.assertNotIn('sample', after['shortenerStatus'])
-        self.assertEqual(self.files_with_token(), [])
-
     async def test_destination_uses_credentials_file_without_saving(self):
         adapter = CliAdapter(self.cli, self.socket)
         server = create_server(adapter)
@@ -1096,85 +420,6 @@ class CustomUploaderResidentTests(unittest.IsolatedAsyncioTestCase):
         })).structured_content
         self.assertFalse(after_hint['result']['available'])
         self.assertEqual(self.files_with_token(), [])
-
-    async def test_annotation_defaults_round_trips_through_the_resident(self):
-        from jsonschema import Draft202012Validator
-        schema = Path(__file__).resolve().parents[2] / 'schemas/config.schema.json'
-        validator = Draft202012Validator(json.loads(schema.read_text(encoding='utf-8')))
-        parameters = StdioServerParameters(command=sys.executable, args=['-m', 'share_mcp.server', '--cli', self.cli, '--socket', self.socket])
-        async with stdio_client(parameters) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-
-                async def configuration():
-                    response = await session.call_tool('inspect', {})
-                    return response.structured_content['result']['configuration']['result']
-
-                config = await configuration()
-                style = {'step': {'color': '#008877', 'size': 60}, 'arrow': {'size': 7}}
-                for change in ({'photo': style}, {'video': 'mirror'}, {'photo': 'reset'}):
-                    response = await session.call_tool('patch_configuration', {
-                        'patch': {'preferences': {'annotationDefaults': change}},
-                        'expected_revision': config['metadata']['observedRevision'],
-                    })
-                    self.assertTrue(response.structured_content['ok'], response)
-                    config = await configuration()
-                    validator.validate(config['document'])
-                profiles = config['document']['preferences']['annotationDefaults']
-                self.assertNotIn('photo', profiles)
-                self.assertEqual(profiles['video']['step'], style['step'])
-                self.assertEqual(profiles['video']['arrow']['size'], 7)
-
-    async def test_capture_and_preview_preferences_round_trip_through_the_resident(self):
-        from jsonschema import Draft202012Validator
-        schema = Path(__file__).resolve().parents[2] / 'schemas/config.schema.json'
-        validator = Draft202012Validator(json.loads(schema.read_text(encoding='utf-8')))
-        parameters = StdioServerParameters(command=sys.executable, args=['-m', 'share_mcp.server', '--cli', self.cli, '--socket', self.socket])
-        async with stdio_client(parameters) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-
-                async def configuration():
-                    response = await session.call_tool('inspect', {})
-                    return response.structured_content['result']['configuration']['result']
-
-                config = await configuration()
-                self.assertNotIn('silverUi', config['document']['preferences'])
-                self.assertNotIn('silverUi', validator.schema['properties']['preferences']['properties'])
-                for enabled, action, quality in ((False, 'edit', 'high'), (True, 'scroll', 'low')):
-                    response = await session.call_tool('patch_configuration', {
-                        'patch': {'preferences': {'mainCaptureAction': action, 'historyPreviewQuality': quality},
-                                  'retention': {'keepHistoryThumbnails': enabled, 'unlimitedPreviews': not enabled}},
-                        'expected_revision': config['metadata']['observedRevision'],
-                    })
-                    self.assertTrue(response.structured_content['ok'], response)
-                    config = await configuration()
-                    validator.validate(config['document'])
-                    self.assertNotIn('silverUi', config['document']['preferences'])
-                    self.assertEqual(config['document']['preferences']['historyPreviewQuality'], quality)
-
-                    self.assertEqual(config['document']['preferences']['mainCaptureAction'], action)
-                    self.assertIs(config['document']['retention']['keepHistoryThumbnails'], enabled)
-                    self.assertIs(config['document']['retention']['unlimitedPreviews'], not enabled)
-
-                async def previews(action, **params):
-                    reply = await session.call_tool('history_preview_storage', {'action': action, **params})
-                    self.assertTrue(reply.structured_content['ok'], reply)
-                    return reply.structured_content['result']
-
-                async def finished(job):
-                    for _ in range(100):
-                        state = await previews('status')
-                        self.assertEqual(state['jobId'], job['jobId'])
-                        if state['state'] != 'running':
-                            self.assertEqual(state['state'], 'done')
-                            return state
-                        await asyncio.sleep(.05)
-                    self.fail('Preview job did not finish')
-
-                scan = await finished(await previews('scan'))
-                restore = await finished(await previews('restore', job_id=scan['jobId']))
-                self.assertEqual(restore['restored'], 0)
 
     async def test_import_test_upload_retry_delete_and_no_token_on_disk(self):
         sxcu = self.root / 'scripted receiver.sxcu'

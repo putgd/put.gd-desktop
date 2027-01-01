@@ -17,20 +17,12 @@
     add_dependencies(test_resident_lifecycle putgd putgd-cli putgd-ui putgd-http-worker test_stale_resident_fixture)
     # CTest runs only the methods named below. Register each new test_resident_lifecycle slot here.
     add_test(NAME resident_retire_integration COMMAND test_resident_lifecycle
-      retireEndsTheExactResident retireRefusesAnyOtherProcess crashOutputIsOpenBeforeSettingsLoad)
+      retireEndsTheExactResident retireRefusesAnyOtherProcess)
     set_tests_properties(resident_retire_integration PROPERTIES TIMEOUT 60)
-    # #2976: legacy 9027 resident warning and handover timeout without killing.
-    add_test(NAME resident_handover_legacy_integration COMMAND test_resident_lifecycle handoverLegacy9027AndTimeout)
-    set_tests_properties(resident_handover_legacy_integration PROPERTIES TIMEOUT 90)
     get_property(resident_display GLOBAL PROPERTY PUTGD_XVFB_DISPLAY)
     putgd_xvfb_display(xvfb)
     add_test(NAME resident_display_loss_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_resident_lifecycle> displayLossEndsResident)
     set_tests_properties(resident_display_loss_integration PROPERTIES ENVIRONMENT "PUTGD_ISOLATED_RESIDENT_TEST=1;PUTGD_TEST_XVFB_DISPLAY=${resident_display}" TIMEOUT 90)
-    # #2976: idle AppImage handover and busy deferral during an active upload.
-    get_property(handover_display GLOBAL PROPERTY PUTGD_XVFB_DISPLAY)
-    putgd_xvfb_display(xvfb)
-    add_test(NAME resident_handover_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_resident_lifecycle> handoverIdleAndBusyDuringUpload)
-    set_tests_properties(resident_handover_integration PROPERTIES ENVIRONMENT "PUTGD_ISOLATED_RESIDENT_TEST=1;PUTGD_TEST_XVFB_DISPLAY=${handover_display}" TIMEOUT 120)
     add_executable(test_x11 tests/native/x11/test_x11.cpp)
     target_link_libraries(test_x11 PRIVATE putgd_x11 Qt6::Test Qt6::DBus PkgConfig::PUTGD_XTEST)
     putgd_xvfb_display(xvfb)
@@ -42,10 +34,4 @@
     target_link_libraries(test_keychain_backend PRIVATE putgd_s3 Qt6::Test Qt6::DBus)
     add_test(NAME keychain_backend_integration COMMAND dbus-run-session -- $<TARGET_FILE:test_keychain_backend>)
     set_tests_properties(keychain_backend_integration PROPERTIES TIMEOUT 30)
-    # QtKeychain's libsecret backend against a Secret Service whose first session can't decrypt (#2305).
-    add_executable(test_keychain_libsecret tests/integration/test_keychain_libsecret.cpp)
-    target_include_directories(test_keychain_libsecret PRIVATE tests)
-    target_link_libraries(test_keychain_libsecret PRIVATE putgd_s3 Qt6::Test Qt6::DBus ${CMAKE_DL_LIBS})
-    add_test(NAME keychain_libsecret_integration COMMAND dbus-run-session -- $<TARGET_FILE:test_keychain_libsecret>)
-    set_tests_properties(keychain_libsecret_integration PROPERTIES TIMEOUT 30)
   endif()

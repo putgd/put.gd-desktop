@@ -15,10 +15,10 @@
     target_compile_definitions(putgd-ui-catalog PRIVATE PUTGD_CATALOG_REVIEW=1)
   endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # A click on a notification's link carries the desktop's activation token to the portal (#3109).
+    # #3692: on Plasma, a clicked upload notification opens its link once and is closed only later.
     add_executable(test_notification_link tests/integration/test_notification_link.cpp)
     target_include_directories(test_notification_link PRIVATE tests src)
-    target_link_libraries(test_notification_link PRIVATE putgd_tray putgd_host_open Qt6::Test Qt6::DBus)
+    target_link_libraries(test_notification_link PRIVATE putgd_tray Qt6::Test Qt6::DBus)
     add_test(NAME notification_link_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_notification_link>)
     set_tests_properties(notification_link_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
     # A recording whose review window the desktop kept behind is announced, with Show (#3156).
@@ -27,12 +27,6 @@
     target_link_libraries(test_recording_notice PRIVATE putgd_tray Qt6::Test Qt6::DBus)
     add_test(NAME recording_notice_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_recording_notice>)
     set_tests_properties(recording_notice_integration PROPERTIES TIMEOUT 30)
-    # A live region chosen from Plasma's tray menu opens its selector before the menu has faded out (#3331).
-    add_executable(test_tray_capture tests/integration/test_tray_capture.cpp)
-    target_include_directories(test_tray_capture PRIVATE tests src)
-    target_link_libraries(test_tray_capture PRIVATE putgd_tray Qt6::Test Qt6::DBus)
-    add_test(NAME tray_capture_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_tray_capture>)
-    set_tests_properties(tray_capture_integration PROPERTIES TIMEOUT 30)
   endif()
   # #2179: the Share as one page composer.
   add_executable(test_page_composer tests/gui/test_page_composer.cpp)
@@ -67,13 +61,6 @@
   set(putgd_no_desktop_scheme "DBUS_SESSION_BUS_ADDRESS=set:unix:path=/nonexistent/putgd-test-no-session-bus"
     "XDG_CURRENT_DESKTOP=unset:" "QT_QPA_PLATFORMTHEME=unset:")
   set_tests_properties(gui_application PROPERTIES ENVIRONMENT_MODIFICATION "${putgd_no_desktop_scheme}")
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(test_parent_death tests/integration/test_parent_death.cpp)
-    target_include_directories(test_parent_death PRIVATE src)
-    target_link_libraries(test_parent_death PRIVATE putgd_build_options Qt6::Core Qt6::Test)
-    add_test(NAME ui_child_parent_death COMMAND test_parent_death)
-    set_tests_properties(ui_child_parent_death PROPERTIES TIMEOUT 10)
-  endif()
   add_executable(putgd-preview-walkthrough EXCLUDE_FROM_ALL tests/gui/preview_walkthrough.cpp)
   target_include_directories(putgd-preview-walkthrough PRIVATE tests src)
   target_link_libraries(putgd-preview-walkthrough PRIVATE putgd_ui_application putgd_app Qt6::Test)

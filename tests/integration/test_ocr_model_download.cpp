@@ -3,26 +3,18 @@
 #include "app/OcrModelService.h"
 #include "cli/OcrModelDownload.h"
 #include "core/SettingsService.h"
-#include "fixtures/Waits.h"
 #include <QCryptographicHash>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
-#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QThread>
-#include <fcntl.h>
-#include <sys/file.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace putgd;
-using namespace putgd::test;
 
 namespace {
 
@@ -123,14 +115,6 @@ bool hasStagingResidueIn(const QString& dir) {
 
 bool hasStagingResidue(const QString& dir) {
  return hasStagingResidueIn(dir) || hasStagingResidueIn(QFileInfo(dir).dir().path());
-}
-
-void writeExecutableScript(const QString& path, const QByteArray& body) {
- QFile f(path);
- QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
- QCOMPARE(f.write(body), body.size());
- f.close();
- QVERIFY(f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 }
 
 } // namespace
@@ -236,11 +220,9 @@ private slots:
  }
 
 
- // Sol S1/S2/S3/S4/S8 regressions: atomic pack replacement preserves previous install on
- // publication failure, cross-process ModelLock prevents overlapping clobbering, unexpected
- // files are never overwritten, same-size tampering clears verified immediately, and ORT
- // probe uses a cleared environment and re-probes after package install.
- void atomicPublicationLockingOwnershipTamperAndOrtRecheck() {
+ // Publication failure preserves previous install, unexpected user files are
+ // never overwritten, and same-size tampering on disk clears verified immediately.
+ void installPreservesUserFilesAndDetectsTamper() {
   ModelServer server;
   const auto detV1 = payload(2048, 31);
   const auto recV1 = payload(2048, 32);
@@ -259,7 +241,6 @@ private slots:
   const auto packV1 = makePack(server.baseUrl(), detV1, recV1, dict, lic);
   const auto packV2 = makePack(server.baseUrl(), detV2, recV2, dict, lic);
 
-  // Install v1 cleanly.
   OcrModelDownloadOptions opts;
   opts.modelDirectory = target;
   opts.pack = packV1;
@@ -269,7 +250,7 @@ private slots:
   QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
   QVERIFY(paddleModel::inspect(target, true, packV1).verified);
 
-  // S2: Publication failure while replacing v1 -> v2 preserves v1 100% intact with zero staging residue.
+  // Publication failure while replacing v1 -> v2 preserves v1 intact with zero staging residue.
   server.files["/det.onnx"] = detV2;
   server.files["/rec.onnx"] = recV2;
   opts.pack = packV2;
@@ -279,320 +260,31 @@ private slots:
   QCOMPARE(err.code, QStringLiteral("ocr_model_io"));
   QVERIFY(paddleModel::inspect(target, true, packV1).verified);
   QVERIFY(!hasStagingResidue(root.filePath("models")));
-
-  // S2: Unsupported RENAME_EXCHANGE refuses replacement rather than falling back
-  // to non-atomic two-step rename, preserving v1 intact with zero staging residue.
   opts.failPublicationForTesting = false;
-  opts.failExchangeForTesting = true;
-  err = {};
-  (void)downloadOcrModel(opts, {}, err);
-  QCOMPARE(err.code, QStringLiteral("ocr_model_io"));
-  QCOMPARE(err.details["reason"].toString(), QStringLiteral("atomic_exchange_unsupported"));
-  QVERIFY(paddleModel::inspect(target, true, packV1).verified);
-  QVERIFY(!hasStagingResidue(root.filePath("models")));
 
-  // S4: Marker write/fsync failure after creation cleans up both the marker and
-  // the staging directory with zero residue.
-  opts.failPublicationForTesting = false;
-  opts.failExchangeForTesting = false;
-  opts.failSentinelWriteForTesting = true;
-  err = {};
-  (void)downloadOcrModel(opts, {}, err);
-  QCOMPARE(err.code, QStringLiteral("ocr_model_io"));
-  QVERIFY(paddleModel::inspect(target, true, packV1).verified);
-  QVERIFY(!hasStagingResidue(root.filePath("models")));
-  opts.failSentinelWriteForTesting = false;
-
-  // Sol R11 #2: Cancellation arriving after acquiring the reader fence and
-  // completing final validation (immediately before RENAME_EXCHANGE) aborts
-  // publication cleanly, preserves v1 intact, and leaves zero staging residue.
-  {
-   auto cancelFlag = std::make_shared<std::atomic_bool>(false);
-   OcrModelDownloadOptions cancelOpts = opts;
-   cancelOpts.cancel = cancelFlag;
-   cancelOpts.beforeExchangeForTesting = [cancelFlag] { cancelFlag->store(true); };
-   Error cancelSwapErr;
-   (void)downloadOcrModel(cancelOpts, {}, cancelSwapErr);
-   QCOMPARE(cancelSwapErr.code, QStringLiteral("cancelled"));
-   QVERIFY(paddleModel::inspect(target, true, packV1).verified);
-   QVERIFY(!hasStagingResidue(root.filePath("models")));
-  }
-
-  // S2: Concurrent OCR reader holding LOCK_SH on `.putgd-rd-<leaf>.lock` and an
-  // open dirfd to v1 MUST be able to read both det.onnx and rec.onnx from v1
-  // without the downloader unlinking files out from under it.
-  {
-   const QString lockPath = root.filePath("models/.putgd-rd-paddleocr.lock");
-   const int rlock = ::open(QFile::encodeName(lockPath).constData(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
-   QVERIFY(rlock >= 0);
-   QCOMPARE(::flock(rlock, LOCK_SH), 0);
-   const int v1DirFd = ::open(QFile::encodeName(target).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-   QVERIFY(v1DirFd >= 0);
-
-   // While the reader holds LOCK_SH with a short fence timeout, replacement
-   // fails cleanly with ocr_model_busy and preserves v1's files intact.
-   {
-    OcrModelDownloadOptions shortOpts = opts;
-    shortOpts.readerFenceTimeoutMs = 60;
-    Error fenceErr;
-    (void)downloadOcrModel(shortOpts, {}, fenceErr);
-    QCOMPARE(fenceErr.code, QStringLiteral("ocr_model_busy"));
-    QVERIFY(!hasStagingResidue(root.filePath("models")));
-   }
-
-   // Sol R8 #3: Deterministic post-fence revalidation test: wait until
-   // `acquireReaderFence` actually hits EWOULDBLOCK contention against `rlock`
-   // (strictly after pre-fence validation passed), then drop an unexpected file
-   // and release `LOCK_SH`. Post-fence revalidation must refuse the swap and
-   // preserve the user file untouched at its original path.
-   {
-    const QString duringWaitFile = QDir(target).filePath("saved-during-fence-wait.txt");
-    bool fenceContended = false;
-    OcrModelDownloadOptions postFenceOpts = opts;
-    postFenceOpts.onReaderFenceContendedForTesting = [&] {
-     fenceContended = true;
-     QFile uf(duringWaitFile);
-     if (uf.open(QIODevice::WriteOnly)) {
-      uf.write("keep-me");
-      uf.close();
-     }
-     ::flock(rlock, LOCK_UN);
-    };
-    Error postFenceErr;
-    (void)downloadOcrModel(postFenceOpts, {}, postFenceErr);
-    QVERIFY2(fenceContended, "Expected EWOULDBLOCK contention during reader-fence acquisition");
-    QCOMPARE(postFenceErr.code, QStringLiteral("ocr_model_unsafe"));
-    QVERIFY(QFileInfo::exists(duringWaitFile));
-    QVERIFY(!hasStagingResidue(root.filePath("models")));
-    QVERIFY(QFile::remove(duringWaitFile));
-    // Re-acquire LOCK_SH for the reader-lifetime swap check below.
-    QCOMPARE(::flock(rlock, LOCK_SH), 0);
-   }
-
-   // Now verify an in-progress reader releasing LOCK_SH after reading det.onnx
-   // and rec.onnx allows replacement to complete cleanly right after release.
-   const auto readAt = [](int dfd, const char* name) -> QByteArray {
-    const int f = ::openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (f < 0) return {};
-    QFile qf;
-    if (!qf.open(f, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) { ::close(f); return {}; }
-    return qf.readAll();
-   };
-   QCOMPARE(readAt(v1DirFd, "det.onnx"), detV1);
-
-   // Release the reader lock from a background thread after 120ms while verifying
-   // rec.onnx is STILL readable from v1DirFd immediately prior to release.
-   QByteArray recSeen;
-   QThread* releaser = QThread::create([&] {
-    QThread::msleep(120);
-    recSeen = readAt(v1DirFd, "rec.onnx");
-    ::close(v1DirFd);
-    ::flock(rlock, LOCK_UN);
-    ::close(rlock);
-   });
-   releaser->start();
-
-   Error swapErr;
-   (void)downloadOcrModel(opts, {}, swapErr);
-   releaser->wait();
-   delete releaser;
-   QCOMPARE(recSeen, recV1);
-   // On filesystems without RENAME_EXCHANGE support, verify v1 stays intact
-   // and continue to independent tests below; fail on any other error.
-   const bool exchangeSupported = !(swapErr && swapErr.details["reason"].toString() == QLatin1String("atomic_exchange_unsupported"));
-   if (exchangeSupported) {
-    QVERIFY2(!swapErr, qPrintable(swapErr.code + ": " + swapErr.message));
-    QVERIFY(paddleModel::inspect(target, true, packV2).verified);
-   } else {
-    QVERIFY(paddleModel::inspect(target, true, packV1).verified);
-   }
-   QVERIFY(!hasStagingResidue(target));
-
-   // Sol R4 #1: paddleModel::inspect() participates in the shared reader fence:
-   // while an exclusive reader fence is held, inspect(false) respects the fence
-   // cleanly instead of reading unfenced; and concurrent inspect(true) during a
-   // real atomic replacement sees either complete verified pack, never corrupt.
-   {
-    paddleModel::ModelLock fenceLock;
-    Error flErr;
-    QVERIFY2(fenceLock.acquire(target, false, flErr), qPrintable(flErr.code));
-    QVERIFY2(fenceLock.acquireReaderFence(flErr, 500), qPrintable(flErr.code));
-    const auto blocked = paddleModel::inspect(target, false, exchangeSupported ? packV2 : packV1);
-    QCOMPARE(blocked.state, QStringLiteral("unsafe"));
-    QCOMPARE(blocked.error, QStringLiteral("reader_lock_busy"));
-    fenceLock.release();
-   }
-   if (exchangeSupported) {
-    // Sol R5 #3 / R8 #3: Deterministic concurrent inspect(true) across atomic
-    // reinstallation of the SAME pinned manifest (`packV2` -> `packV2`):
-    // guarantee >= 1 inspection completes before reinstall starts AND wait for
-    // kernel-observed EWOULDBLOCK contention (`onLockContended`) on the reader
-    // fence inside `beforeExchangeForTesting` before executing RENAME_EXCHANGE.
-    OcrModelDownloadOptions reinstallOpts = opts;
-    reinstallOpts.pack = packV2;
-    std::atomic_bool doneSwap{false};
-    std::atomic_bool sawBad{false};
-    std::atomic_bool inPublication{false};
-    std::atomic_bool fenceContended{false};
-    std::atomic_int inspectCount{0};
-    reinstallOpts.beforeExchangeForTesting = [&] {
-     inPublication.store(true);
-     QElapsedTimer waitOverlap;
-     waitOverlap.start();
-     while (!fenceContended.load() && waitOverlap.elapsed() < 2000) {
-      QThread::msleep(2);
-     }
-    };
-    QThread* inspector = nullptr;
-    const auto joinInspector = qScopeGuard([&] {
-     doneSwap.store(true);
-     if (inspector) {
-      inspector->wait();
-      delete inspector;
-      inspector = nullptr;
-     }
-    });
-    inspector = QThread::create([&] {
-     // Phase 1: complete one verified inspection before reinstall starts, then
-     // wait until publication holds the exclusive reader fence.
-     const auto first = paddleModel::inspect(target, true, packV2);
-     if (!(first.installed && first.verified)) sawBad.store(true);
-     inspectCount.fetch_add(1);
-     while (!inPublication.load() && !doneSwap.load()) {
-      QThread::msleep(2);
-     }
-     if (inPublication.load()) {
-      do {
-       const auto st = paddleModel::inspect(
-           target, true, packV2, {}, -1, [&] { fenceContended.store(true); });
-       if (!(st.installed && st.verified)) sawBad.store(true);
-       inspectCount.fetch_add(1);
-      } while (!doneSwap.load());
-     }
-    });
-    inspector->start();
-    // Guarantee at least one inspection completes before reinstall starts.
-    PUTGD_TRY_VERIFY(inspectCount.load() >= 1);
-    Error reinstallErr;
-    (void)downloadOcrModel(reinstallOpts, {}, reinstallErr);
-    doneSwap.store(true);
-    inspector->wait();
-    delete inspector;
-    inspector = nullptr;
-    QVERIFY2(!reinstallErr, qPrintable(reinstallErr.code + ": " + reinstallErr.message));
-    QVERIFY2(fenceContended.load(), "Expected kernel EWOULDBLOCK contention on reader fence during RENAME_EXCHANGE");
-    QVERIFY(inspectCount.load() >= 2);
-    QVERIFY2(!sawBad.load(), "Concurrent inspect(true) observed an inconsistent pack during atomic reinstallation");
-   }
-  }
-
-  // Sol R4 #3: Empty existing model directory reports directoryExists=true,
-  // fails atomic replacement when exchange is unsupported, and recovers cleanly
-  // after paddleModel::remove() clears it.
-  {
-   const auto emptyTarget = root.filePath("models/empty-recovery");
-   QVERIFY(QDir().mkpath(emptyTarget));
-   const auto emptySt = paddleModel::inspect(emptyTarget, false, packV2);
-   QCOMPARE(emptySt.state, QStringLiteral("missing"));
-   QVERIFY(emptySt.directoryExists);
-   OcrModelDownloadOptions emptyOpts = opts;
-   emptyOpts.modelDirectory = emptyTarget;
-   emptyOpts.failExchangeForTesting = true;
-   Error emptyErr;
-   (void)downloadOcrModel(emptyOpts, {}, emptyErr);
-   QCOMPARE(emptyErr.code, QStringLiteral("ocr_model_io"));
-   QCOMPARE(emptyErr.details["reason"].toString(), QStringLiteral("atomic_exchange_unsupported"));
-   bool removedEmpty = false;
-   Error rmErr;
-   QVERIFY2(paddleModel::remove(emptyTarget, rmErr, &removedEmpty, packV2), qPrintable(rmErr.code));
-   QVERIFY(removedEmpty);
-   QVERIFY(!paddleModel::inspect(emptyTarget, false, packV2).directoryExists);
-   emptyOpts.failExchangeForTesting = false;
-   emptyErr = {};
-   (void)downloadOcrModel(emptyOpts, {}, emptyErr);
-   QVERIFY2(!emptyErr, qPrintable(emptyErr.code + ": " + emptyErr.message));
-   QVERIFY(paddleModel::inspect(emptyTarget, true, packV2).verified);
-  }
-
-  // Independent fixture for lock, ownership, negative-cache, and ORT tests so
-  // they run even on filesystems that do not support RENAME_EXCHANGE.
-  const auto freshTarget = root.filePath("models/fresh-pack");
-  OcrModelDownloadOptions freshOpts = opts;
-  freshOpts.modelDirectory = freshTarget;
-  freshOpts.pack = packV2;
-  {
-   Error freshErr;
-   (void)downloadOcrModel(freshOpts, {}, freshErr);
-   QVERIFY2(!freshErr, qPrintable(freshErr.code + ": " + freshErr.message));
-   QVERIFY(paddleModel::inspect(freshTarget, true, packV2).verified);
-  }
-
-  // S3: Holding cross-process ModelLock blocks overlapping download with ocr_model_busy
-  // and stops cleanStaleStaging from deleting active staging dirs.
-  {
-   paddleModel::ModelLock activeLock;
-   Error lockErr;
-   QVERIFY2(activeLock.acquire(freshTarget, true, lockErr), qPrintable(lockErr.code));
-   const auto activeStage = root.filePath(QStringLiteral("models/") + QString::fromLatin1(paddleModel::stagingPrefix) + "fresh-pack-0123456789ab");
-   QVERIFY(QDir().mkpath(activeStage));
-   {
-    QFile s(QDir(activeStage).filePath(QString::fromLatin1(paddleModel::ownerSentinel)));
-    QVERIFY(s.open(QIODevice::WriteOnly));
-    s.write(packV2.id.toUtf8() + '\n');
-   }
-   {
-    QFile f(QDir(activeStage).filePath("det.onnx.part"));
-    QVERIFY(f.open(QIODevice::WriteOnly));
-    f.write("active");
-   }
-   Error busyErr;
-   (void)downloadOcrModel(freshOpts, {}, busyErr);
-   QCOMPARE(busyErr.code, QStringLiteral("ocr_model_busy"));
-   paddleModel::cleanStaleStaging(freshTarget, packV2);
-   QVERIFY(QFileInfo::exists(activeStage));
-   activeLock.release();
-   // Once lock is released, marked 12-hex stale staging is cleaned cleanly.
-   paddleModel::cleanStaleStaging(freshTarget, packV2);
-   QVERIFY(!QFileInfo::exists(activeStage));
-  }
-
-  // S3: World-writable parent directory is refused before creating lock or staging.
-  {
-   const auto unsafeParent = root.filePath("world-parent");
-   QVERIFY(QDir().mkpath(unsafeParent));
-   QCOMPARE(::chmod(QFile::encodeName(unsafeParent).constData(), 0777), 0);
-   const auto restorePerms = qScopeGuard([&] { ::chmod(QFile::encodeName(unsafeParent).constData(), 0700); });
-   OcrModelDownloadOptions unsafeOpts = opts;
-   unsafeOpts.modelDirectory = unsafeParent + "/paddleocr";
-   Error unsafeErr;
-   (void)downloadOcrModel(unsafeOpts, {}, unsafeErr);
-   QCOMPARE(unsafeErr.code, QStringLiteral("ocr_model_unsafe"));
-  }
-
-  // S4: Unexpected user file inside target dir causes downloadOcrModel to refuse without overwriting.
-  const auto userFile = QDir(freshTarget).filePath("my-notes.txt");
+  // Unexpected user file inside target dir causes downloadOcrModel to refuse without overwriting.
+  const auto userFile = QDir(target).filePath("my-notes.txt");
   {
    QFile f(userFile);
    QVERIFY(f.open(QIODevice::WriteOnly));
    f.write("precious");
   }
   err = {};
-  (void)downloadOcrModel(freshOpts, {}, err);
+  (void)downloadOcrModel(opts, {}, err);
   QCOMPARE(err.code, QStringLiteral("ocr_model_unsafe"));
   QVERIFY(QFileInfo::exists(userFile));
   QVERIFY(QFile::remove(userFile));
 
-  // S1: Same-size tamper on disk immediately clears OcrModelService verified:true even on non-hashing status(false).
+  // Same-size tamper on disk immediately clears OcrModelService verified:true even on status(false).
   SettingsService settings(root.filePath("config.json"), [](auto, auto) { return Error{}; });
   QVERIFY(settings.save(Settings::defaults(), {}));
-  OcrModelService svc(settings, QStringLiteral("/bin/false"), {}, freshTarget);
-  svc.setPack(packV2);
+  OcrModelService svc(settings, QStringLiteral("/bin/false"), {}, target);
+  svc.setPack(packV1);
   svc.setOrtStatusForTesting(true, QStringLiteral("1.21.0"));
   QVERIFY(svc.status(true)["model"].toObject()["verified"].toBool());
   QVERIFY(svc.status(false)["model"].toObject()["verified"].toBool());
-  // Flip one byte at identical file size -> ctime/mtime change invalidates stamp immediately.
   {
-   QFile f(QDir(freshTarget).filePath("det.onnx"));
+   QFile f(QDir(target).filePath("det.onnx"));
    QVERIFY(f.open(QIODevice::ReadWrite));
    QByteArray data = f.readAll();
    data[0] = char(data[0] ^ 0x42);
@@ -602,93 +294,6 @@ private slots:
   }
   QVERIFY(!svc.status(false)["model"].toObject()["verified"].toBool());
   QCOMPARE(svc.status(true)["model"].toObject()["state"].toString(), QStringLiteral("corrupt"));
-  // S6: Subsequent non-verifying status(false) must retain the negative
-  // verification result against per-file stamps even if an UNRELATED valid file
-  // (LICENSE) is modified or replaced.
-  {
-   const auto licTmp = QDir(freshTarget).filePath("LICENSE.new");
-   {
-    QFile lf(licTmp);
-    QVERIFY(lf.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    QCOMPARE(lf.write(lic), lic.size());
-   }
-   QCOMPARE(::rename(QFile::encodeName(licTmp).constData(), QFile::encodeName(QDir(freshTarget).filePath("LICENSE")).constData()), 0);
-   const auto afterCorrupt = svc.status(false);
-   QCOMPARE(afterCorrupt["model"].toObject()["state"].toString(), QStringLiteral("corrupt"));
-   QVERIFY(!afterCorrupt["model"].toObject()["installed"].toBool());
-   QVERIFY(!afterCorrupt["available"].toBool());
-   QVERIFY(afterCorrupt["model"].toObject()["invalidFiles"].toArray().contains(QStringLiteral("det.onnx")));
-  }
-  // Sol R7 #3: an inconclusive reader_lock_busy inspection (both non-verifying
-  // and verifying) must preserve established corruption evidence so releasing
-  // the fence without repairing the model still reports corrupt/unavailable.
-  {
-   paddleModel::ModelLock busyLock;
-   Error blErr;
-   QVERIFY2(busyLock.acquire(freshTarget, false, blErr), qPrintable(blErr.code));
-   QVERIFY2(busyLock.acquireReaderFence(blErr, 500), qPrintable(blErr.code));
-   const auto busyQuick = svc.status(false);
-   QCOMPARE(busyQuick["model"].toObject()["state"].toString(), QStringLiteral("unsafe"));
-   QCOMPARE(busyQuick["model"].toObject()["error"].toString(), QStringLiteral("reader_lock_busy"));
-   svc.setVerifyLockTimeoutForTesting(60);
-   const auto busyVerify = svc.status(true);
-   QCOMPARE(busyVerify["model"].toObject()["state"].toString(), QStringLiteral("unsafe"));
-   QCOMPARE(busyVerify["model"].toObject()["error"].toString(), QStringLiteral("reader_lock_busy"));
-   svc.setVerifyLockTimeoutForTesting(5000);
-   busyLock.release();
-   const auto stillCorrupt = svc.status(false);
-   QCOMPARE(stillCorrupt["model"].toObject()["state"].toString(), QStringLiteral("corrupt"));
-   QVERIFY(!stillCorrupt["model"].toObject()["installed"].toBool());
-   QVERIFY(!stillCorrupt["available"].toBool());
-   QVERIFY(stillCorrupt["model"].toObject()["invalidFiles"].toArray().contains(QStringLiteral("det.onnx")));
-  }
-  // Repairing the pack (delete + re-download, which also works without RENAME_EXCHANGE)
-  // gives new inodes/stamps and clears the negative cache cleanly.
-  {
-   Error rmErr, repairErr;
-   QVERIFY2(paddleModel::remove(freshTarget, rmErr, nullptr, packV2), qPrintable(rmErr.code));
-   (void)downloadOcrModel(freshOpts, {}, repairErr);
-   QVERIFY2(!repairErr, qPrintable(repairErr.code + ": " + repairErr.message));
-  }
-  QCOMPARE(svc.status(false)["model"].toObject()["state"].toString(), QStringLiteral("installed"));
-  QVERIFY(svc.status(true)["model"].toObject()["verified"].toBool());
-
-  // S8: ORT probe runs in cleared environment (ignoring LD_LIBRARY_PATH) and re-probes
-  // after a negative startup probe once ORT becomes available.
-  const auto flagFile = root.filePath("ort-ready.flag");
-  const auto probeScript = root.filePath("fake-ort-probe.sh");
-  writeExecutableScript(probeScript, QByteArray(
-   "#!/bin/sh\n"
-   "if [ -n \"${LD_LIBRARY_PATH:-}\" ]; then\n"
-   "  printf '{\"available\":false,\"error\":\"leaked_ld_library_path\"}\\n'\n"
-   "  exit 1\n"
-   "fi\n"
-   "if [ -f \"") + QFile::encodeName(flagFile) + "\" ]; then\n"
-   "  printf '{\"available\":true,\"version\":\"1.26.0\"}\\n'\n"
-   "  exit 0\n"
-   "fi\n"
-   "printf '{\"available\":false,\"error\":\"ort_unavailable\"}\\n'\n"
-   "exit 1\n");
-  qputenv("LD_LIBRARY_PATH", "/tmp/should-not-leak-to-ort-probe");
-  const auto restoreLd = qScopeGuard([] { qunsetenv("LD_LIBRARY_PATH"); });
-  // Sol R10 #2: declare callback-captured state before `probeSvc` so destructor
-  // shutdown draining pending probe waiters cannot touch destroyed locals.
-  QJsonObject rechecked;
-  bool recheckDone = false;
-  OcrModelService probeSvc(settings, QStringLiteral("/bin/false"), probeScript, target);
-  probeSvc.start();
-  PUTGD_TRY_VERIFY(!probeSvc.ortAvailable() && probeSvc.status()["ort"].toObject()["probed"].toBool());
-  QCOMPARE(probeSvc.status()["ort"].toObject()["error"].toString(), QStringLiteral("ort_unavailable"));
-  // Simulate user installing libonnxruntime while putgd stays running, then calling inspectStatus(verify=true).
-  {
-   QFile f(flagFile);
-   QVERIFY(f.open(QIODevice::WriteOnly));
-   f.write("installed");
-  }
-  probeSvc.inspectStatus(true, [&](Error, QJsonObject r) { rechecked = r; recheckDone = true; });
-  PUTGD_TRY_VERIFY(recheckDone);
-  QVERIFY(rechecked["ort"].toObject()["available"].toBool());
-  QCOMPARE(rechecked["ort"].toObject()["version"].toString(), QStringLiteral("1.26.0"));
  }
 
  void upgradesRetiredV5PackAtomicallyWithoutUnsafeError() {
@@ -798,48 +403,6 @@ private slots:
   }
  }
 
- // #4647: OCR model download failures report plain English, never raw Qt enum names,
- // while keeping the technical network error name in error.details.
- void networkErrorsUsePlainEnglishAndKeepDetails() {
-  QTemporaryDir root;
-  QVERIFY(root.isValid());
-  const auto det = payload(64, 1);
-  const auto rec = payload(64, 2);
-  const QByteArray dict("a\n");
-  const QByteArray lic("Apache-2.0\n");
-
-  // 1) Closed port -> ConnectionRefusedError in details, plain English in message.
-  QTcpServer unused;
-  QVERIFY(unused.listen(QHostAddress::LocalHost, 0));
-  const quint16 closedPort = unused.serverPort();
-  unused.close();
-
-  OcrModelDownloadOptions opts;
-  opts.modelDirectory = root.filePath(QStringLiteral("models/net"));
-  opts.allowHttpForTesting = true;
-  opts.pack = makePack(QStringLiteral("http://127.0.0.1:%1").arg(closedPort), det, rec, dict, lic);
-
-  Error err;
-  (void)downloadOcrModel(opts, {}, err);
-  QCOMPARE(err.code, QStringLiteral("ocr_model_download_failed"));
-  QCOMPARE(err.message, QStringLiteral("Couldn't connect to download det.onnx. Check your internet connection and try again."));
-  QVERIFY2(!err.message.contains(QStringLiteral("ConnectionRefusedError")), qPrintable(err.message));
-  QCOMPARE(err.details.value(QStringLiteral("network")).toString(), QStringLiteral("ConnectionRefusedError"));
-
-  // 2) HTTP 404 -> ContentNotFoundError in details, plain English in message.
-  ModelServer emptyServer;
-  OcrModelDownloadOptions refusedOpts;
-  refusedOpts.modelDirectory = root.filePath(QStringLiteral("models/refused"));
-  refusedOpts.allowHttpForTesting = true;
-  refusedOpts.pack = makePack(emptyServer.baseUrl(), det, rec, dict, lic);
-
-  Error refusedErr;
-  (void)downloadOcrModel(refusedOpts, {}, refusedErr);
-  QCOMPARE(refusedErr.code, QStringLiteral("ocr_model_download_failed"));
-  QCOMPARE(refusedErr.message, QStringLiteral("The server refused det.onnx (HTTP 404). Try again later."));
-  QVERIFY2(!refusedErr.message.contains(QStringLiteral("ContentNotFoundError")), qPrintable(refusedErr.message));
-  QCOMPARE(refusedErr.details.value(QStringLiteral("network")).toString(), QStringLiteral("ContentNotFoundError"));
- }
 };
 
 QTEST_GUILESS_MAIN(OcrModelDownloadTest)

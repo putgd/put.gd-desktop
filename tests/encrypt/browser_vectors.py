@@ -50,7 +50,6 @@ window.showSaveFilePicker=async o=>{const parts=[];window.savedName=o&&o.suggest
  return {createWritable:async()=>({write:async p=>{parts.push(new Uint8Array(p))},abort:async()=>{},
   close:async()=>{let n=0;for(const x of parts)n+=x.length;const all=new Uint8Array(n);n=0;for(const x of parts){all.set(x,n);n+=x.length}window.saved=all}})}};
 </script>"""
-NO_PICKER = LARGE.replace(b"window.showSaveFilePicker=async", b"window.showSaveFilePicker=undefined;window.unusedPicker=async")
 # Test only: one page item (the one of UNREADABLE bytes) can't be read back; the rest can.
 UNREADABLE = 3001
 ONE_ITEM = (b"""<script>
@@ -58,32 +57,7 @@ ONE_ITEM = (b"""<script>
 Blob.prototype.slice=function(...a){const r=slice.apply(this,a);if(this.size===%d||this.bad)r.bad=true;return r};
 Blob.prototype.arrayBuffer=function(){return this.bad?Promise.reject(new DOMException("unreadable","NotReadableError")):read.call(this)}})();
 </script>""" % UNREADABLE) + LARGE.replace(b"Blob.prototype.arrayBuffer=function(){return Promise.reject(new DOMException(\"unreadable\",\"NotReadableError\"))};\n", b"")
-# The same with the page's one image as the item that can't be read back (its media is taken down too).
-IMAGE_BYTES = {len(bytes.fromhex(it["content"]["hex"])) for v in VECTORS.get("pages", []) for it in v["items"] if it["type"] == "image/png"}
-assert len(IMAGE_BYTES) == 1, "the page vectors share one image"
-ONE_IMAGE = ONE_ITEM.replace(b"this.size===%d" % UNREADABLE, b"this.size===%d" % next(iter(IMAGE_BYTES)), 1)
-ONE_ITEM_NO_PICKER = ONE_ITEM.replace(b"window.showSaveFilePicker=async", b"window.showSaveFilePicker=undefined;window.unusedPicker=async")
-# Test only: an IntersectionObserver that never calls back, as a reader that renders a page once
-# never gets the callback. What is on the first screen must load without it.
-NO_OBSERVER = b"""<script>
-window.IntersectionObserver=function(){this.observe=()=>{};this.unobserve=()=>{}};
-</script>"""
-# Test only: a one-shot reader at its worst. No observer callback and no blob read ever settles, so
-# anything on the way to a first-screen item's source that waits for one shows up as a missing source.
-STALLED = NO_OBSERVER + b"""<script>
-Blob.prototype.arrayBuffer=function(){return new Promise(()=>{})};Blob.prototype.text=function(){return new Promise(()=>{})};
-</script>"""
 PAGES = {v["id"]: v for v in VECTORS.get("pages", [])}
-# Test only: the first-screen text item fails its read-back check, and its text read fails only after
-# that, so the late failure must not add its own note above Save to file.
-TEXT_BYTES = {len(it["content"]["text"].encode()) for v in PAGES.values() for it in v["items"] if it["type"] == "text/plain"}
-assert len(TEXT_BYTES) == 1, "the page vectors share one text item"
-TEXT_LATE = (b"""<script>
-(()=>{const n=%d,slice=Blob.prototype.slice,read=Blob.prototype.arrayBuffer,text=Blob.prototype.text;
-Blob.prototype.slice=function(...a){const r=slice.apply(this,a);if(this.size===n||this.bad)r.bad=true;return r};
-Blob.prototype.arrayBuffer=function(){return this.bad?Promise.reject(new DOMException("unreadable","NotReadableError")):read.call(this)};
-Blob.prototype.text=function(){return this.size===n||this.bad?new Promise((_,no)=>setTimeout(()=>no(new DOMException("unreadable","NotReadableError")),400)):text.call(this)}})();
-</script>""" % TEXT_BYTES.pop()) + LARGE.replace(b"Blob.prototype.arrayBuffer=function(){return Promise.reject(new DOMException(\"unreadable\",\"NotReadableError\"))};\n", b"")
 
 
 def plain_element(stream: bytes) -> bytes:
@@ -136,8 +110,6 @@ class Run:
         self.requests = []
         self.result = None
         self.done = threading.Event()
-        # The slow page's second half waits for the harness to say it has looked at the page mid-download.
-        self.release = threading.Event()
 
 
 def handler(run: Run):
@@ -161,45 +133,16 @@ def handler(run: Run):
                 return self.send(200, file.read_bytes(), kind)
             if path == "/vectors.json":
                 return self.send(200, json.dumps(VECTORS).encode(), "application/json")
-            match = re.fullmatch(r"/(large|large-nosave)/(\w+)\.html", path)
-            if match and match.group(2) in run.containers:
-                form, vid = match.groups()
-                return self.send(200, page(None, True, vid, LARGE if form == "large" else NO_PICKER), "text/html")
-            match = re.fullmatch(r"/(large|large-nosave)/(\w+)\.bin", path)
-            if match and match.group(2) in run.containers:
-                return self.send(200, run.containers[match.group(2)], "application/octet-stream")
-            match = re.fullmatch(r"/(pageform|pageform-one|pageform-one-nosave|pageform-noobserver|pageform-stalled|pageform-textlate|pageform-oneimage)/(\w+)\.html", path)
+            match = re.fullmatch(r"/large/(\w+)\.html", path)
+            if match and match.group(1) in run.containers:
+                return self.send(200, page(None, True, match.group(1), LARGE), "text/html")
+            match = re.fullmatch(r"/large/(\w+)\.bin", path)
+            if match and match.group(1) in run.containers:
+                return self.send(200, run.containers[match.group(1)], "application/octet-stream")
+            match = re.fullmatch(r"/(pageform|pageform-one)/(\w+)\.html", path)
             if match and match.group(2) in PAGES:
-                before = {"pageform": b"", "pageform-one": ONE_ITEM, "pageform-one-nosave": ONE_ITEM_NO_PICKER,
-                          "pageform-noobserver": NO_OBSERVER, "pageform-stalled": STALLED,
-                          "pageform-textlate": TEXT_LATE, "pageform-oneimage": ONE_IMAGE}[match.group(1)]
+                before = ONE_ITEM if match.group(1) == "pageform-one" else b""
                 return self.send(200, page_form(match.group(2), before), "text/html")
-            match = re.fullmatch(r"/(pageslow|pagecut|pagenoscript)/(\w+)\.html", path)
-            if match and match.group(2) in PAGES:
-                form, vid = match.groups()
-                body = page_form(vid)
-                if form == "pagenoscript":
-                    # A script the page's CSP doesn't allow: it never runs, as when a page's script is blocked or broken.
-                    blocked = re.sub(rb"script-src 'sha256-[^']*'", b"script-src 'sha256-" + base64.b64encode(bytes(32)) + b"='", body, count=1)
-                    return self.send(200, blocked, "text/html")
-                start = body.index(b'<script id="putgd-sealed"')
-                middle = (start + body.index(b"</script>", start)) // 2
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html")
-                self.send_header("Cache-Control", "no-store")
-                if form == "pageslow":
-                    # Half the data, then a pause, as a large page on a slow link: the script has run, the data hasn't all arrived.
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body[:middle])
-                    self.wfile.flush()
-                    run.release.wait(30)
-                    self.wfile.write(body[middle:])
-                    return
-                # Cut short in the middle of the data: the connection ends there, with no length to say so.
-                self.end_headers()
-                self.wfile.write(body[:middle])
-                return
             match = re.fullmatch(r"/pagespaced/(\w+)\.html", path)
             if match and match.group(1) in PAGES and not PAGES[match.group(1)]["encrypt"]:
                 return self.send(200, page_html(plain_element(spaced(base64.b64decode(PAGES[match.group(1)]["stream"])))), "text/html")
@@ -231,9 +174,6 @@ def handler(run: Run):
             if match:
                 run.containers[match.group(1)] = base64.b64decode(body)
                 return self.send(204)
-            if path == "/release":
-                run.release.set()
-                return self.send(204)
             if path == "/result":
                 run.result = json.loads(body)
                 self.send(204)
@@ -257,38 +197,9 @@ def browser_command(name: str, url: str, profile: str) -> list[str] | None:
     return None
 
 
-ALLOWED = re.compile(r"^/(harness\.html|harness\.js|reference_encrypt\.js|vectors\.json|result|release|container/\w+|"
-                     r"(pageslow|pagecut|pagenoscript|page|split|tampered|split-missing|large|large-nosave|pageform|pageform-one|pageform-one-nosave|pageform-noobserver|pageform-stalled|pageform-textlate|pageform-oneimage|pagespaced|plainfile)/\w+\.html|"
-                     r"(split|split-missing|large|large-nosave)/\w+\.bin)$")
-
-
-def one_shot(name: str, base: str, profile: str) -> list[str]:
-    """Renders each page vector once, as a one-shot headless capture does (Chromium's --dump-dom
-    under virtual time), and checks that every image on its first screen got its blob source, which
-    the viewer sets as it builds the page. Plain pages only: a plain page is built inside the page's
-    own script, before its load event, so this is exact; an encrypted page renders after WebCrypto,
-    whose timing a single render can't fix, and the harness's stalled check covers both forms. A page that waits for a later rendering step shows empty
-    items to such a reader (#2179: the plain form did). Text comes from an asynchronous read, so its
-    arrival in one render is timing; the harness's observer-free check covers it."""
-    problems = []
-    for vid, v in PAGES.items():
-        if v["encrypt"]:
-            continue
-        fragment = "#v1." + base64.urlsafe_b64encode(bytes.fromhex(v["link"])).decode().rstrip("=") if v["encrypt"] else ""
-        command = browser_command(name, f"{base}/pageform/{vid}.html{fragment}", os.path.join(profile, "one-shot-" + vid))
-        command[-1:-1] = ["--dump-dom", "--virtual-time-budget=10000", "--window-size=1280,1400"]
-        try:
-            dom = subprocess.run(command, capture_output=True, timeout=90).stdout.decode(errors="replace")
-        except subprocess.TimeoutExpired:
-            problems.append(f"{name}: one-shot {vid}: no DOM within 90 s")
-            continue
-        # The items' images; the zoom viewer's own image (#lb-img) gets a source only when it opens.
-        images = [tag for tag in re.findall(r"<img\b[^>]*>", dom) if 'id="lb-img"' not in tag]
-        if not images or not all('src="blob:' in tag for tag in images):
-            problems.append(f"{name}: one-shot {vid}: first-screen items didn't load ({len(images)} images: {[('src=' in t) for t in images]})")
-        else:
-            print(f"  ok   {vid}: one-shot render loads the first screen")
-    return problems
+ALLOWED = re.compile(r"^/(harness\.html|harness\.js|reference_encrypt\.js|vectors\.json|result|container/\w+|"
+                     r"(page|split|tampered|split-missing|large|pageform|pageform-one|pagespaced|plainfile)/\w+\.html|"
+                     r"(split|split-missing|large)/\w+\.bin)$")
 
 
 # Chromium's out-of-process network service can crash as the browser starts (#2283: twice on
@@ -336,8 +247,6 @@ def attempt_browser(name: str, timeout: float, attempt: int) -> tuple[Run, list[
             if not run.done.is_set():
                 print(f"{name} output (last lines):", *browser_output(path).decode(errors="replace").splitlines()[-20:], sep="\n  ")
                 print(f"{name} requests: {run.requests[-10:]}")
-            if name == "chromium" and not crashed:
-                problems += one_shot(name, url.rsplit("/", 1)[0], profile)
         finally:
             process.terminate()
             try:

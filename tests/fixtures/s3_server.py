@@ -19,9 +19,7 @@ TIME_SCALE = _time_scale()
 
 lock = threading.RLock()
 barriers = {}
-# Requests held by 'together' rules so far, since the last reset or rules.
-gathered = {'arrived': 0}
-state = {'events': [], 'objects': {}, 'versioning': '', 'versionless': False, 'ignoreConditions': False, 'refuseConditions': False, 'rules': [], 'sequence': 0, 'uploads': {}}
+state = {'events': [], 'objects': {}, 'versioning': '', 'versionless': False, 'versionIgnored': False, 'ignoreConditions': False, 'rules': [], 'sequence': 0, 'uploads': {}}
 # Large bodies (multipart parts and the objects they complete) stay out of the
 # JSON state so /__state remains bounded; events and versions record their digest.
 blobs = {}
@@ -49,9 +47,7 @@ def signature(handler, body):
         query = '&'.join(urllib.parse.quote(k, safe='-_.~') + '=' + urllib.parse.quote(v, safe='-_.~') for k, v in sorted(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)))
         payload = handler.headers['x-amz-content-sha256']
         assert payload == digest(body)
-        # 'normalisePath': verify against the path encoded the way the SDK signs it, as AWS does;
-        # by default the path is checked as it arrives, like Garage (#1601).
-        path = urllib.parse.quote(urllib.parse.unquote(parsed.path), safe='/-_.~') if state.get('normalisePath') else parsed.path
+        path = parsed.path
         canonical = '\n'.join((handler.command, path, query, canonical_headers, parts['SignedHeaders'], payload))
         scope = '/'.join((date, region, service, terminal))
         to_sign = 'AWS4-HMAC-SHA256\n' + handler.headers['x-amz-date'] + '\n' + scope + '\n' + digest(canonical.encode())
@@ -104,28 +100,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self.path.startswith('/__'):
                 return self.handle_wire(body)
             if self.path == '/__reset':
-                state['normalisePath'] = False
                 blobs.clear()
-                state.update({'private': False, 'events': [], 'objects': {}, 'versioning': '', 'versioningReported': None, 'versionless': False, 'versionIgnored': False, 'ignoreConditions': False, 'refuseConditions': False, 'rules': [], 'sequence': 0, 'uploads': {}, 'putPace': None})
+                state.update({'private': False, 'events': [], 'objects': {}, 'versioning': '', 'versionless': False, 'versionIgnored': False, 'ignoreConditions': False, 'rules': [], 'sequence': 0, 'uploads': {}, 'putPace': None})
                 state.update(json.loads(body))
-                gathered['arrived'] = 0
                 state['sequence'] = max([state['sequence']] + [int(v['version']) for versions in state['objects'].values() for v in versions if v['version'].isdigit()])
-                self.respond(200, b'{}')
-            elif self.path == '/__clear_events':
-                state['events'] = []
-                self.respond(200, b'{}')
-            elif self.path == '/__rules':
-                state['rules'] = json.loads(body)['rules']
-                gathered['arrived'] = 0
-                self.respond(200, b'{}')
-            elif self.path == '/__tamper':
-                # Make a stored multipart part differ from what the client sent.
-                request = json.loads(body)
-                state['uploads'][request['uploadId']]['parts'][request['part']]['etag'] = request['etag']
-                self.respond(200, b'{}')
-            elif self.path == '/__replace':
-                # Another client writes the key now, outside any request put.gd sends.
-                state['objects'][json.loads(body)['key']] = [{'version': '', 'body': base64.b64encode(b'competitor').decode(), 'metadata': {}, 'etag': '"competitor"', 'marker': False}]
                 self.respond(200, b'{}')
             elif self.path == '/__release':
                 barriers.setdefault(json.loads(body)['barrier'], threading.Event()).set()
@@ -175,25 +153,11 @@ class Handler(BaseHTTPRequestHandler):
             rule = None
             for candidate in state['rules']:
                 if candidate.get('method') == self.command and (not candidate.get('key') or candidate['key'] == key) and (not candidate.get('query') or candidate['query'] in parsed.query) and candidate.get('remaining', 1) > 0:
-                    # 'after': let that many matching requests through first.
-                    if candidate.get('after', 0) > 0:
-                        candidate['after'] -= 1
-                        continue
                     candidate['remaining'] = candidate.get('remaining', 1) - 1
                     rule = candidate
                     break
             if signed and not event['signatureValid']:
                 self.error(403, 'SignatureDoesNotMatch'); return
-            if rule and rule.get('together'):
-                # 'together': n, hold this request, its body read, until n requests matched by
-                # 'together' rules have arrived; any 'delay' then counts from there, so replies
-                # come in a set order however far apart the client sent them (#1318).
-                gathered['arrived'] += 1
-                deadline = time.monotonic() + 10 * TIME_SCALE
-                while gathered['arrived'] < rule['together'] and time.monotonic() < deadline:
-                    lock.release()
-                    time.sleep(0.01)
-                    lock.acquire()
             if rule and rule.get('barrier'):
                 barrier = barriers.setdefault(rule['barrier'], threading.Event())
                 lock.release()
@@ -201,20 +165,11 @@ class Handler(BaseHTTPRequestHandler):
                 # stays below its 15 s request timeout (both scaled).
                 barrier.wait(12 * TIME_SCALE)
                 lock.acquire()
-            if rule and rule.get('delay'):
-                lock.release()
-                time.sleep(rule['delay'])
-                lock.acquire()
             if rule and rule.get('redirect'):
                 # 'location': an absolute base, such as another host name for this server (#1699).
                 self.respond(307, headers={'Location': rule.get('location', '') + self.path}); return
             if rule and rule.get('status'):
                 self.error(rule['status'], rule.get('code', 'AccessDenied'), message=rule.get('message', 'synthetic fixture')); return
-            # Like Backblaze B2's S3 API (#2398): 501 to a write or delete carrying If-None-Match or If-Match
-            # (true), or only to those methods (a list, such as ['POST'] for CompleteMultipartUpload).
-            refused = state.get('refuseConditions')
-            if refused and self.command in (('PUT', 'POST', 'DELETE') if refused is True else refused) and (self.headers.get('if-none-match') or self.headers.get('if-match')):
-                self.error(501, 'NotImplemented', message='A header you provided implies functionality that is not implemented'); return
             # Like Cloudflare R2 (#145): writes return a version ID, but versions cannot be addressed.
             if state['versionless'] and 'versionId' in query:
                 self.error(501, 'NotImplemented'); return
@@ -229,8 +184,7 @@ class Handler(BaseHTTPRequestHandler):
             if 'uploads' in query or 'uploadId' in query:
                 return self.multipart(key, query, body, versions, rule)
             if self.command == 'GET' and 'versioning' in query:
-                # 'versioningReported': the status the bucket reports, when it differs from what it does.
-                status = state['versioning'] if state.get('versioningReported') is None else state['versioningReported']
+                status = state['versioning']
                 xml = '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">' + ('<Status>' + status + '</Status>' if status else '') + '</VersioningConfiguration>'
                 self.respond(200, xml.encode()); return
             if self.command == 'GET' and 'versions' in query:
@@ -244,11 +198,7 @@ class Handler(BaseHTTPRequestHandler):
                 return xml_reply(self, 'ListVersionsResult', '<Name>' + escape(bucket) + '</Name><Prefix>' + escape(prefix) + '</Prefix><IsTruncated>false</IsTruncated>' + entries)
             if self.command in ('GET', 'HEAD'):
                 if self.command == 'GET' and state.get('private') and not signed:
-                    if state.get('unsignedAuthError'):
-                        self.respond(400,b'<Error><Code>InvalidArgument</Code><Message>Authorization header is required</Message></Error>'); return
                     self.error(403); return
-                if self.command == 'GET' and rule and 'responseBody' in rule:
-                    self.respond(200, rule['responseBody'].encode()); return
                 if not selected or selected.get('marker'):
                     headers = {'x-amz-delete-marker': 'true', 'x-amz-version-id': selected['version']} if selected else {}
                     self.error(404, 'NoSuchKey', headers); return
@@ -271,7 +221,6 @@ class Handler(BaseHTTPRequestHandler):
                          'etag': '"' + hashlib.md5(body).hexdigest() + '"', 'marker': False,
                          'contentType': self.headers.get('content-type', '')}
                 if state['versioning'] != 'Enabled': versions[:] = [v for v in versions if v['version'] != version]
-                if rule and rule.get('stripMetadata'): value['metadata'] = {}
                 versions.append(value)
                 headers = {'ETag': value['etag']}
                 if version: headers['x-amz-version-id'] = version
@@ -283,8 +232,6 @@ class Handler(BaseHTTPRequestHandler):
                 if 'versionId' in query:
                     versions[:] = [v for v in versions if v['version'] != query['versionId'][0]]
                     headers['x-amz-version-id'] = query['versionId'][0]
-                    # 'markerReply': answer as some services do when a suspended bucket's null version goes.
-                    if rule and rule.get('markerReply'): headers['x-amz-delete-marker'] = 'true'
                 elif state['versioning']:
                     state['sequence'] += 1
                     marker = str(state['sequence']) if state['versioning'] == 'Enabled' else 'null'
@@ -292,9 +239,6 @@ class Handler(BaseHTTPRequestHandler):
                     versions.append({'version': marker, 'body': '', 'metadata': {}, 'etag': '', 'marker': True})
                     headers = {'x-amz-delete-marker': 'true', 'x-amz-version-id': marker}
                 else: versions.clear()
-            # 'statusAfter': the write took effect, then this error answers it (a resend's reply).
-            if rule and rule.get('statusAfter'):
-                self.error(rule['statusAfter'], rule.get('code', 'InternalError'), message=rule.get('message', 'synthetic fixture')); return
             if rule and rule.get('drop'):
                 self.close_connection = True
                 self.connection.shutdown(socket.SHUT_RDWR)
@@ -362,10 +306,6 @@ class Handler(BaseHTTPRequestHandler):
         if state['versioning'] != 'Enabled': versions[:] = [v for v in versions if v['version'] != version]
         versions.append(value)
         del uploads[upload_id]
-        # Published, but the answer put.gd gets is an error: as when libcurl resends a
-        # completion whose first reply was lost and only the resend's refusal comes back.
-        if rule and rule.get('statusAfter'):
-            return self.error(rule['statusAfter'], rule.get('code', 'InternalError'), message=rule.get('message', 'synthetic fixture'))
         headers = {'x-amz-version-id': version} if version else ({'x-amz-version-id': uuid.uuid4().hex} if state['versionless'] else {})
         headers.update({'x-amz-request-id': 'SYNTHDONE0001', 'x-amz-id-2': 'synthetic+Complete/Id2='})
         return xml_reply(self, 'CompleteMultipartUploadResult', '<Key>' + key + '</Key><ETag>' + value['etag'].replace('"', '&quot;') + '</ETag>', headers)

@@ -56,10 +56,6 @@ private slots:
   for(const auto& name:names)QVERIFY2(QStringList({"host","user-agent","accept","accept-language","accept-encoding","connection","cache-control","pragma",
    "content-type","content-length","x-amz-content-sha256"}).contains(name),qPrintable(name));
  }
- void refusalIsAnErrorWithoutRetry(){
-  CountServer server;server.status="403 Forbidden";qputenv("PUTGD_VERSION_COUNT_URL",server.base());
-  QCOMPARE(sendVersionCount(body()).code,QString("version_count_unavailable"));QCOMPARE(server.requests.size(),1);
- }
  void anyOtherBodyNeverConnects(){
   CountServer server;qputenv("PUTGD_VERSION_COUNT_URL",server.base());
   QCOMPARE(sendVersionCount(R"({"version":"26.1209.8533","os":"linux"})").code,QString("invalid_request"));

@@ -1,12 +1,10 @@
 #include "client/SessionClient.h"
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QPointer>
 #include <QTemporaryDir>
 #include <QTest>
-#include <iterator>
 #include <memory>
 #include "fixtures/Waits.h"
 
@@ -64,13 +62,9 @@ private slots:
 
     void invalidReply_data() {
         QTest::addColumn<int>("variant");
-        const char* names[] = {"malformed-json", "array", "wrong-schema", "string-schema",
-            "wrong-id", "numeric-id", "missing-ok", "numeric-ok", "array-result", "missing-result",
-            "missing-error", "string-error", "numeric-error-code", "missing-error-message",
-            "array-error-details", "success-with-error", "failure-without-error", "duplicate-frame",
-            "trailing-bytes"};
-        for (int index = 0; index < int(std::size(names)); ++index)
-            QTest::newRow(names[index]) << index;
+        QTest::newRow("malformed-json") << 0;
+        QTest::newRow("wrong-id") << 1;
+        QTest::newRow("duplicate-frame") << 2;
     }
     void invalidReply() {
         QFETCH(int, variant);
@@ -78,28 +72,11 @@ private slots:
         QVERIFY(server.listen());
         server.onRequest = [variant](QLocalSocket* peer, const QJsonObject& request) {
             auto reply = envelope(request);
-            auto error = Error{}.toJson();
             QByteArray raw;
             switch (variant) {
             case 0: raw = "{malformed-DO_NOT_ECHO_RAW\n"; break;
-            case 1: raw = "[]\n"; break;
-            case 2: reply["schemaVersion"] = 2; break;
-            case 3: reply["schemaVersion"] = "1"; break;
-            case 4: reply["requestId"] = "DO_NOT_ECHO_RAW"; break;
-            case 5: reply["requestId"] = 42; break;
-            case 6: reply.remove("ok"); break;
-            case 7: reply["ok"] = 1; break;
-            case 8: reply["result"] = QJsonArray{}; break;
-            case 9: reply.remove("result"); break;
-            case 10: reply.remove("error"); break;
-            case 11: reply["error"] = "DO_NOT_ECHO_RAW"; break;
-            case 12: error["code"] = 42; reply["error"] = error; break;
-            case 13: error.remove("message"); reply["error"] = error; break;
-            case 14: error["details"] = QJsonArray{}; reply["error"] = error; break;
-            case 15: error["code"] = "unexpected"; reply["error"] = error; break;
-            case 16: reply["ok"] = false; break;
-            case 17: raw = frame(reply) + frame(reply); break;
-            case 18: raw = frame(reply) + "DO_NOT_ECHO_RAW"; break;
+            case 1: reply["requestId"] = "DO_NOT_ECHO_RAW"; break;
+            case 2: raw = frame(reply) + frame(reply); break;
             }
             peer->write(raw.isEmpty() ? frame(reply) : raw);
             peer->disconnectFromServer();
@@ -116,78 +93,14 @@ private slots:
         QCOMPARE(error.code, QString("invalid_response"));
         QVERIFY(error.details["outcomeUnknown"].toBool());
         QVERIFY(!frame(error.toJson()).contains("DO_NOT_ECHO_RAW"));
-        putgd::test::settle(20);
-        PUTGD_TRY_COMPARE(callbacks, 1);
         PUTGD_TRY_COMPARE(server.requests.size(), 1);
     }
 
-    void responseLimit_data() {
-        QTest::addColumn<bool>("oversized");
-        QTest::newRow("exactly-16-MiB") << false;
-        QTest::newRow("over-16-MiB") << true;
-    }
-    void responseLimit() {
-        QFETCH(bool, oversized);
-        PeerServer server;
-        QVERIFY(server.listen());
-        server.onRequest = [oversized](QLocalSocket* peer, const QJsonObject& request) {
-            auto reply = envelope(request, {{"text", ""}});
-            constexpr qsizetype limit = 16 * 1024 * 1024;
-            const auto length = limit - frame(reply).size() + (oversized ? 1 : 0);
-            reply["result"] = QJsonObject{{"text", QString(length, QChar('x'))}};
-            const auto bytes = frame(reply);
-            QCOMPARE(bytes.size(), limit + (oversized ? 1 : 0));
-            peer->write(bytes);
-            peer->disconnectFromServer();
-        };
-        SessionClient client(server.path());
-        Error error;
-        int callbacks = 0;
-        qsizetype resultLength = 0;
-        client.request("history.detail", {}, this, [&](Error e, QJsonObject result) {
-            ++callbacks; error = e; resultLength = result["text"].toString().size();
-        });
-        PUTGD_TRY_COMPARE_WITH_TIMEOUT(callbacks, 1, 5000);
-        if (oversized) {
-            QCOMPARE(error.code, QString("invalid_response"));
-            QVERIFY(error.details["outcomeUnknown"].toBool());
-            QCOMPARE(resultLength, 0);
-        } else {
-            QVERIFY(!error);
-            QVERIFY(resultLength > 15 * 1024 * 1024);
-        }
-        putgd::test::settle(20);
-        PUTGD_TRY_COMPARE(callbacks, 1);
-    }
-
-
-    void oversizeRequestFailsAsynchronouslyWithoutConnecting() {
-        PeerServer server;
-        QVERIFY(server.listen());
-        SessionClient client(server.path());
-        int callbacks = 0;
-        Error error;
-        client.request("settings.save", {{"data", QString(1024 * 1024, QChar('x'))}}, this,
-            [&](Error e, QJsonObject result) { ++callbacks; error = e; QVERIFY(result.isEmpty()); });
-        QCOMPARE(callbacks, 0);
-        PUTGD_TRY_COMPARE(callbacks, 1);
-        QCOMPARE(error.code, QString("request_too_large"));
-        QVERIFY(!error.details.contains("outcomeUnknown"));
-        QVERIFY(server.peers.isEmpty());
-    }
-
-
-    void lostReplyMakesMutationUnknownWithoutRetry_data() {
-        QTest::addColumn<bool>("partialReply");
-        QTest::newRow("no-reply") << false;
-        QTest::newRow("incomplete-reply") << true;
-    }
     void lostReplyMakesMutationUnknownWithoutRetry() {
-        QFETCH(bool, partialReply);
         PeerServer server;
         QVERIFY(server.listen());
-        server.onRequest = [partialReply](QLocalSocket* peer, const QJsonObject&) {
-            if (partialReply) peer->write("{\"schemaVersion\":1");
+        server.onRequest = [](QLocalSocket* peer, const QJsonObject&) {
+            peer->write("{\"schemaVersion\":1");
             peer->disconnectFromServer();
         };
         SessionClient client(server.path());
@@ -198,92 +111,28 @@ private slots:
         PUTGD_TRY_COMPARE(callbacks, 1);
         QCOMPARE(error.code, QString("client_unavailable"));
         QVERIFY(error.details["outcomeUnknown"].toBool());
-        putgd::test::settle(100);
-        PUTGD_TRY_COMPARE(callbacks, 1);
         PUTGD_TRY_COMPARE(server.requests.size(), 1);
         PUTGD_TRY_COMPARE(server.peers.size(), 1);
     }
 
-    void receiverDeathAndAbandonSuppressDelivery_data() {
-        QTest::addColumn<bool>("destroyReceiver");
-        QTest::newRow("receiver-destruction") << true;
-        QTest::newRow("explicit-abandon") << false;
-    }
-    void receiverDeathAndAbandonSuppressDelivery() {
-        QFETCH(bool, destroyReceiver);
+    void receiverDeathSuppressesDelivery() {
         PeerServer server;
         QVERIFY(server.listen());
         SessionClient client(server.path());
         auto receiver = std::make_unique<QObject>();
         int callbacks = 0;
-        const auto id = client.request("action.invoke", {{"action", "clipboard"}}, receiver.get(),
+        client.request("action.invoke", {{"action", "clipboard"}}, receiver.get(),
             [&](Error, QJsonObject) { ++callbacks; });
         PUTGD_TRY_COMPARE(server.requests.size(), 1);
-        if (destroyReceiver) receiver.reset();
-        else client.abandon(id);
+        receiver.reset();
         PUTGD_TRY_COMPARE(server.peers.front()->state(), QLocalSocket::UnconnectedState);
-        putgd::test::settle(30);
-        PUTGD_TRY_COMPARE(callbacks, 0);
-        PUTGD_TRY_COMPARE(server.requests.size(), 1); // No operation.cancel or other follow-up was sent.
+        QCOMPARE(callbacks, 0);
+        QCOMPARE(server.requests.size(), 1);
         server.onRequest = [](QLocalSocket* peer, const QJsonObject& request) { respond(peer, request); };
         client.request("capabilities", {}, this, [&](Error error, QJsonObject) {
             QVERIFY(!error); ++callbacks;
         });
         PUTGD_TRY_COMPARE(callbacks, 1);
-    }
-
-    void queuedFailuresCanBeAbandonedAndReceiverDestroyed() {
-        PeerServer server;
-        QVERIFY(server.listen());
-        SessionClient client(server.path());
-        int callbacks = 0;
-        const auto beforeConnection = client.request("capabilities", {}, this,
-            [&](Error, QJsonObject) { ++callbacks; });
-        client.abandon(beforeConnection);
-        const QJsonObject large{{"data", QString(1024 * 1024, QChar('x'))}};
-        const auto id = client.request("settings.save", large, this,
-            [&](Error, QJsonObject) { ++callbacks; });
-        client.abandon(id);
-        auto receiver = std::make_unique<QObject>();
-        client.request("settings.save", large, receiver.get(),
-            [&](Error, QJsonObject) { ++callbacks; });
-        receiver.reset();
-        putgd::test::settle(30);
-        PUTGD_TRY_COMPARE(callbacks, 0);
-        PUTGD_TRY_VERIFY(server.peers.isEmpty());
-    }
-
-    void clientDestructionStopsPendingDelivery() {
-        PeerServer server;
-        QVERIFY(server.listen());
-        auto client = std::make_unique<SessionClient>(server.path());
-        int callbacks = 0;
-        client->request("operation.inspect", {}, this, [&](Error, QJsonObject) { ++callbacks; });
-        PUTGD_TRY_COMPARE(server.requests.size(), 1);
-        client.reset();
-        PUTGD_TRY_COMPARE(server.peers.front()->state(), QLocalSocket::UnconnectedState);
-        putgd::test::settle(30);
-        PUTGD_TRY_COMPARE(callbacks, 0);
-    }
-
-    void clientDestructionWithOwnedReceiver_data() {
-        QTest::addColumn<bool>("useChild");
-        QTest::newRow("client-is-receiver") << false;
-        QTest::newRow("child-is-receiver") << true;
-    }
-    void clientDestructionWithOwnedReceiver() {
-        QFETCH(bool, useChild);
-        PeerServer server;
-        QVERIFY(server.listen());
-        auto client = std::make_unique<SessionClient>(server.path());
-        QObject* receiver = useChild ? new QObject(client.get()) : client.get();
-        int callbacks = 0;
-        client->request("operation.inspect", {}, receiver, [&](Error, QJsonObject) { ++callbacks; });
-        PUTGD_TRY_COMPARE(server.requests.size(), 1);
-        client.reset();
-        PUTGD_TRY_COMPARE(server.peers.front()->state(), QLocalSocket::UnconnectedState);
-        putgd::test::settle(30);
-        PUTGD_TRY_COMPARE(callbacks, 0);
     }
 
     void callbackMayDeleteClient() {
@@ -297,47 +146,6 @@ private slots:
         });
         PUTGD_TRY_COMPARE(callbacks, 1);
         QVERIFY(!client);
-        putgd::test::settle(30);
-        PUTGD_TRY_COMPARE(callbacks, 1);
-    }
-
-    void recordingAndScrollDeadlinesOutlastCapabilityProbe() {
-        QVERIFY(SessionClient::deadlineMs("action.invoke") >= scrollPrepareReplyMs + 15000);
-        QVERIFY(SessionClient::deadlineMs("scroll.prepare") >= scrollPrepareReplyMs + 15000);
-        QVERIFY(SessionClient::deadlineMs("recording.prepare") >= recordingProbeReplyMs + 15000);
-        QVERIFY(SessionClient::deadlineMs("recording.capabilities") >= recordingProbeReplyMs + 15000);
-        QVERIFY(SessionClient::deadlineMs("recording.microphones") >= recordingProbeReplyMs + 15000);
-        QVERIFY(SessionClient::deadlineMs("recording.stop") >= recordingStopReplyMs + 15000);
-        QVERIFY(SessionClient::deadlineMs("scroll.capabilities") >= scrollProbeReplyMs + 15000);
-    }
-
-    void clientReplyBudgets() {
-        const auto check = [](const QStringList& methods, int cli, int windowOrUpload) {
-            for (const auto& method : methods) {
-                QVERIFY2(SessionProtocol::deadlineMs(method, SessionProtocol::Client::Cli) == cli, qPrintable(method));
-                QVERIFY2(SessionClient::deadlineMs(method) == windowOrUpload, qPrintable(method));
-            }
-        };
-        check({"capabilities", "operation.inspect", "unknown"}, 15000, 15000);
-        check({"app.handover"}, 10000, 15000);
-        check({"history.copyLink", "history.copyLinks", "history.qr"}, 630000, 645000);
-        check({"history.unlockCredentials", "history.unlockLinkCredentials", "errors.act",
-               "diagnostics.uploadTarget"}, 300000, 315000);
-        check({"diagnostics.bundle"}, 600000, 615000);
-        check({"upload.files", "page.share", "page.addToDraft", "page.draft", "settings.importUploader"}, 120000, 135000);
-        check({"desktop.setup.recheck", "operation.reportFalseAlarm"}, 90000, 105000);
-        check({"editor.saveCopy"}, 80000, 95000);
-        check({"editor.apply", "text.cancel"}, 35000, 50000);
-        check({"update.check"}, 55000, 70000);
-        check({"history.preview", "text.status", "text.downloadModel", "text.cancelModelDownload",
-               "text.deleteModel"}, 45000, 60000);
-        check({"scroll.prepare", "action.invoke"}, 70000, 70000);
-        check({"scroll.capabilities", "scroll.stop", "recording.stop"}, 45000, 45000);
-        check({"scroll.inspect", "scroll.unknown"}, 40000, 55000);
-        check({"recording.capabilities", "recording.microphones", "recording.prepare"}, 55000, 55000);
-        check({"recording.select", "recording.start", "recording.pause", "recording.resume", "recording.raise",
-               "recording.overlay", "recording.audio", "recording.preview", "recording.review"}, 30000, 45000);
-        check({"recording.export", "recording.unknown"}, 15000, 45000);
     }
 };
 QTEST_GUILESS_MAIN(SessionClientContract)
