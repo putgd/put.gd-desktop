@@ -1377,8 +1377,9 @@ private slots:
             QVERIFY2(sawPass2, "missing GIF pass 2 progress");
         }
 
-        // 3. Cancel during export returns error code "cancelled".
-        {
+        // 3. Cancel during export returns error code "cancelled" and leaves no file, in the
+        // palette pass and with pictures already in the GIF.
+        for (const double at : {0.1, 0.7}) {
             ExportRequest req;
             req.input = cut_;
             req.output = dir_.filePath("progress-cancel.gif");
@@ -1391,8 +1392,9 @@ private slots:
             req.config.fps = 15;
             ExportResult res;
             std::atomic_bool cancelled{false};
-            const auto err = exportClip(req, res, cancelled, [&](double f) { if (f > 0.1) cancelled.store(true); });
+            const auto err = exportClip(req, res, cancelled, [&](double f) { if (f > at) cancelled.store(true); });
             QCOMPARE(err.code, QString("cancelled"));
+            QVERIFY(!QFile::exists(req.output));
         }
     }
 

@@ -1123,6 +1123,13 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
     rc = avformat_write_header(output, &muxOptions);
     av_dict_free(&muxOptions);
     if (rc < 0) return cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_write_the_output_header(), rc));
+    // FFmpeg's GIF muxer holds its last packet and frees it only in the trailer, so a GIF that
+    // fails or is cancelled needs one too. The other muxers free theirs with the context, and
+    // MP4's trailer would first rewrite a file that is about to be removed.
+    struct GifTrailer {
+        AVFormatContext* owed;
+        ~GifTrailer() { if (owed) av_write_trailer(owed); }
+    } gifTrailer{request.config.format == "gif" ? output : nullptr};
 
     PacketPtr packet(av_packet_alloc());
     // The container's clock: GIF counts centiseconds, the others milliseconds or finer.
@@ -1376,6 +1383,7 @@ Error runExport(const ExportRequest& request, ExportResult& result, const std::a
         ioProgress.lastWritten = output->pb->bytes_written;
         ioProgress.finalizing = true;
     }
+    gifTrailer.owed = nullptr;
     rc = av_write_trailer(output);
     ioProgress.finalizing = false;
     if (rc < 0) return cancelOr(fail("recording_export_failed", putgd::strings::record::clip_exporter::cannot_finish_the_output_file(), rc));
