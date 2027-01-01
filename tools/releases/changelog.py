@@ -4,7 +4,8 @@
 The changes are the pull requests merged (by merge commit or squash merge) between
 the previous release and this tag. A nightly is compared with the previous nightly; a stable release
 (or a pre-#373 candidate) with the previous stable, and its documentation, lab
-and test changes are folded into one line. Only published releases count as
+and test changes are folded into one line. A stable release shows CHANGELOG.md's
+curated `[Unreleased]` section instead when it has one. Only published releases count as
 the previous one when their list is available: a stable tag whose acceptance
 failed was never released. Grouping uses the pull request's labels, falling back
 to its title prefix (`feat:`, `fix(s3):`, `docs:` ...).
@@ -364,6 +365,35 @@ def _series(words):
     return words[0] if len(words) == 1 else ', '.join(words[:-1]) + ' and ' + words[-1]
 
 
+# GitHub refuses a release over 125,000 characters; leave room for the installer notes publish.py adds.
+NOTES_LIMIT = 110000
+
+
+def unreleased(root, ref):
+    """The text under CHANGELOG.md's `[Unreleased]` heading at ref, or '' without one."""
+    if not ref or not git(root, 'ls-tree', '--name-only', ref, 'CHANGELOG.md'):
+        return ''
+    match = re.search(r'^## \[Unreleased\]\s*\n(.*?)(?=^## \[|^\[[^\]]+\]: |\Z)',
+                      git(root, 'show', f'{ref}:CHANGELOG.md'), re.M | re.S)
+    return match[1].strip() if match else ''
+
+
+def stable_notes(root, tag, previous, notes, server, repository):
+    """Put the curated CHANGELOG.md section in place of the pull request list, and keep either short enough."""
+    at = notes.rindex('## Downloads and sources')
+    heading, changes = notes[:at].split('\n\n', 1)
+    curated = unreleased(root, tag)
+    # main keeps the last release's section as [Unreleased], so a hotfix has that one again.
+    if curated and curated != unreleased(root, previous):
+        # Links to files in the repository do not work from a release page.
+        changes = re.sub(r'\]\((?![a-z]+:|#)', f']({server}/{repository}/blob/{tag}/', curated)
+    changes = changes.rstrip('\n')
+    if len(changes) > NOTES_LIMIT:
+        changes = (changes[:changes.rindex('\n', 0, NOTES_LIMIT)]
+                   + '\n\nThis list is too long for a release page. The full comparison below has every change.')
+    return f'{heading}\n\n{changes}\n\n{notes[at:]}'
+
+
 def section(root, tag, repository, server='https://github.com', lookup=lookup_pulls, released=None):
     """Return the Markdown changes section for tag, read from root's history.
 
@@ -373,7 +403,8 @@ def section(root, tag, repository, server='https://github.com', lookup=lookup_pu
     pulls = merged_pulls(root, previous, tag)
     metadata = lookup(repository, [number for number, _ in pulls]) if lookup else {}
     fold = parse_tag(tag).channel != 'nightly'
-    return render(tag, previous, entries(pulls, metadata), server, repository, fold=fold)
+    notes = render(tag, previous, entries(pulls, metadata), server, repository, fold=fold)
+    return stable_notes(root, tag, previous, notes, server, repository) if fold else notes
 
 
 def main():

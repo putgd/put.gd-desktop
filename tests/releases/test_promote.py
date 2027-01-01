@@ -91,6 +91,30 @@ class Promotion(unittest.TestCase):
         self.git('checkout', '-q', 'nightly')
         return tag
 
+    def test_stable_notes_fit_a_github_release_and_prefer_the_curated_changelog(self):
+        def stable(text, message):
+            (self.root / 'CHANGELOG.md').write_text(text)
+            self.commit(message, message)
+            tag = 'v' + promote.nightly_version(self.root, 'HEAD')
+            self.git('tag', tag)
+            return tag, promote.changelog.section(self.root, tag, REPO, lookup=None)
+
+        pulls = [(number, 'A synthetic change ' + 'x' * 80) for number in range(1000, 2100)]
+        with patch.object(promote.changelog, 'merged_pulls', return_value=pulls):
+            _, notes = stable('# Changelog\n', 'first')
+            self.assertLess(len(notes), 120000)  # GitHub refuses 125,000; publish.py adds the installer notes
+            self.assertIn('too long for a release page', notes)
+            self.assertIn('## Downloads and sources', notes)
+            curated = ('# Changelog\n\n## [Unreleased]\n\n### Added\n\n- Curated [entry](docs/a.md)\n\n'
+                       '## [26.1]\n\n- Old\n')
+            tag, notes = stable(curated, 'second')
+            self.assertIn(f'### Added\n\n- Curated [entry](https://github.com/{REPO}/blob/{tag}/docs/a.md)\n\n'
+                          '## Downloads and sources\n\nFull comparison:', notes)
+            self.assertNotIn('synthetic change', notes)
+            self.assertNotIn('Old', notes)
+            # A hotfix still carries the section of the release before it.
+            self.assertNotIn('Curated', stable(curated, 'hotfix')[1])
+
     def finalize(self, tag, released=None):
         return promote.finalize(self.root, tag, repository=REPO, today=TODAY, released=released or (lambda r: {tag}),
                                 lookup=lambda repository, numbers: {n: METADATA[n] for n in numbers if n in METADATA})
