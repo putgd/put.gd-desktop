@@ -1275,6 +1275,40 @@ private:
  QString startFailedLanguage_;
 };
 
+// Keep the engine's original word boxes for Quick redact. On the copy, use
+// a second-choice space only between capitals or after the English pronoun I.
+bool restoreSpaces(QList<Word>& words) {
+ QList<Word> split;
+ for (qsizetype i = 0; i < words.size(); ++i) {
+  const auto& word = std::as_const(words)[i];
+  const auto& text = word.text;
+  qsizetype start = 0;
+  const auto appendPart = [&](qsizetype end) {
+   Word part = word;
+   part.text = text.mid(start, end - start);
+   part.symbols = word.symbols.mid(start, end - start);
+   part.rect = word.symbols[start].rect.united(word.symbols[end - 1].rect);
+   split.append(std::move(part));
+   start = end;
+  };
+  if (word.kept && !word.attach && word.symbols.size() == text.size()) {
+   for (qsizetype j = 1; j < text.size(); ++j) {
+    if (!word.symbols[j].spaceBefore) continue;
+    const auto upper = [](QChar c) { return c >= u'A' && c <= u'Z'; };
+    if (!(upper(text[j - 1]) && upper(text[j])) &&
+        !(j == 1 && text[0] == u'I' && text[j] >= u'a' && text[j] <= u'z')) continue;
+    if (split.isEmpty()) split = words.mid(0, i);
+    appendPart(j);
+   }
+  }
+  if (start) appendPart(text.size());
+  else if (!split.isEmpty()) split.append(word);
+ }
+ if (split.isEmpty()) return false;
+ words = std::move(split);
+ return true;
+}
+
 } // namespace
 
 JobResult recognizeImage(const GreyView& image, const JobOptions& options) {
@@ -1431,6 +1465,8 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
      restorePlainLetters(copied.words, image, [&] { return options.budgetMs > 0 && total.elapsed() >= options.budgetMs; }) > 0) {
   result.ordered = copied.words;
  }
+ if (activeBackend->name() == QLatin1String("paddle") && options.languages == QStringList{QStringLiteral("eng")} &&
+     restoreSpaces(copied.words)) result.ordered = copied.words;
  QList<QRect> columns = std::move(backendOut.copyPanels);
  if (options.panels && activeBackend->name() == QLatin1String("paddle") && result.recognition.panels == 1 &&
      !result.recognition.lines.isEmpty() && qint64(image.width) * image.height >= options.limits.largeInputPixels) {

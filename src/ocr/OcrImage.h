@@ -31,6 +31,7 @@ struct Symbol {
  QRect rect;          // source pixels (band pixels inside a BandText)
  float confidence=0;
  int length=0;
+ bool spaceBefore=false; // Paddle saw a possible space before this symbol. Copy text only.
 };
 struct Word {
  QString text;
