@@ -1761,8 +1761,10 @@ When a capture ends and part of the page under the bar was never seen clear, or 
 passing with nothing to prove it was the page, put.gd looks under the bar
 (`ScrollSession::takeBehindBar`, #4421). KWin 6.6 and later leave put.gd's own windows out of
 its stream, so there the last frame already shows the page and nothing is hidden. Everywhere else
-put.gd hides the bar and takes fresh frames until one shows the page there. It uses a frame only
-when all of these hold:
+put.gd hides the bar and takes fresh frames until one shows the page there. Hyprland paints the
+pointer into the frames, and after a click on **Done** the pointer is on the bar. There the bar
+keeps its place, draws nothing and hides the pointer over it (`ScrollBar::setClear`, #4667). put.gd
+uses a frame only when all of these hold:
 
 - Nothing in the bar's rectangle has changed for 100 ms. A window that fades out changes with every
   frame, and its shadow goes with it.
@@ -1770,7 +1772,9 @@ when all of these hold:
 - The rest of the screen, without its side margins, shows the same page at the same place as the
   last placed frame: at least 48 cells show something, and at most one cell differs for every
   20 of them.
-- On Hyprland, which paints the pointer into the frames, the pointer is outside the region.
+- On Hyprland, the pointer was on the bar before and after the frame was taken, or at least 128 pixels
+  away from it both times. At the bar's edge and just beside it, a painted pointer could reach into
+  the picture (`pointerAtBar`). put.gd waits for a pointer that is on its way out.
 
 The frame fills only cells under the bar that no other frame wrote. The columns that stay on the
 screen beside the page (`drawStaticColumns`) take their lower end from it too, because the page's
@@ -1778,7 +1782,8 @@ footer may cross them there. The wait
 ends after 500 ms, or at once on Cancel. A capture whose bar sat outside the region, or that ended
 at the height cap, lost or by itself after the idle limit, does not wait. The other compositors
 that paint the pointer (`image-copy` frames) don't either, because put.gd cannot ask them where
-it is. "Saving…" comes back when writing the image takes longer than another 400 ms.
+it is. With the bar inside the region, the corner under it can be missing there, with the warning.
+"Saving…" comes back when writing the image takes longer than another 400 ms.
 
 Cells still covered get their column's plain colour. The result counts them in `hiddenCells` and
 `hiddenRows`, and `mismatched` is at least 1, so the usual warning says that parts may be missing.
