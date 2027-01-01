@@ -7240,7 +7240,8 @@ void testListRowWithinStep() {
 
 // #4592: a slow desktop shows the list a row further on for longer than the
 // page takes to count as still. The step isn't over then, also where the screen
-// sends only changes. Or the step ends there, its last part two rows high.
+// sends only changes. Where the step ends there, its last part two rows high, the
+// rows may be missing, but not without a word.
 void testListStepInParts() {
   using namespace putgd::record;
   for (const auto& [changesOnly, rests] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {
@@ -7257,7 +7258,9 @@ void testListStepInParts() {
           // A row at once, another one, and the rest late. Were the next step sent
           // before that, its rows would be counted on from there.
           const int64_t since = time - sentAt;
-          if (rests) return since < 40 ? from : since < 100 ? std::max(from, target - 82) : target;
+          // Not the first step, one notch that measures the distance, nor the last one,
+          // which the page's end cuts short.
+          if (rests) return since < 40 ? from : since < 100 && target < page.h - 720 ? std::max(target - 82, (from + target) / 2) : target;
           return std::min(target, from + (since < 40 ? 0 : since < 100 ? 41 : since < 330 ? 82 : 100000));
         }
         int64_t nowMs() override { return time; }
@@ -7298,7 +7301,10 @@ void testListStepInParts() {
       std::vector<uint8_t> image = sim.canvas.image(sim.canvas.top(), sim.canvas.bottom());
       for (size_t i = 0; i < image.size(); i += 4)
         if (i / 4 % 1000 >= 980) std::fill_n(&image[i], 4, 255);  // without the scrollbar
-      check("the whole list is kept in order", session.tracker().height() == sim.page.h && samePage(image, sim.page));
+      const bool whole = session.tracker().height() == sim.page.h && samePage(image, sim.page);
+      const bool warned = session.tracker().totals().mismatched > 0;
+      if (rests) check("a list with missing rows isn't called whole", whole != warned);
+      else check("the whole list is kept in order", whole && !warned);
     }
     check("a frame of the list on its way was seen", passing > 0);
   }
