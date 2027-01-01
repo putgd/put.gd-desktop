@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QSet>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <QTimer>
@@ -29,6 +30,13 @@ public:
  // Remove from History only (#1759): these records leave History; the files and any deletion or
  // sharing in progress for them are untouched. Answers {removed}.
  void forget(const QStringList& ids,JsonReply);
+ // Delete… (#4550): the files put.gd saved for these items go to the desktop's trash, then its working copies,
+ // thumbnails and the History records. prepareLocalDelete lists what would go; deleteLocalConfirmed takes the same
+ // ids and that answer's acknowledgement. Only for items Delete from destination… can't do anything for.
+ void prepareLocalDelete(const QStringList& ids,JsonReply);
+ void deleteLocalConfirmed(const QStringList& ids,const QString& acknowledgement,JsonReply);
+ // The unfinished album (PageService::draftHold): its title, the History items it holds and the operations it pins.
+ void setDraftHold(std::function<QJsonObject()> hold) {draftHold_=std::move(hold);}
  void copyImage(const QString&,JsonReply);
  void unlockLinkCredentials(const QString&,JsonReply);
  // Unlocks the saved credentials of the destination the item was uploaded to.
@@ -97,6 +105,14 @@ private:
  void recordStoppedSharing(QJsonObject,const Error&);
  void runSharing(QJsonObject,std::shared_ptr<std::atomic_bool>);
  void runDelete(QJsonObject,std::shared_ptr<std::atomic_bool>);
+ // What keeps an item from Delete… right now, read on the session thread.
+ struct LocalHolds {
+  QSet<QString> active,running,drafted,pinned;QString album,editing;
+  Error refusal(const QString& id,const QString& name,const QString& operationId,const QJsonArray& files) const;
+ };
+ LocalHolds localHolds() const;
+ QJsonObject prepareLocal(const QStringList&,const LocalHolds&,Error&) const;
+ std::function<QJsonObject()> draftHold_;
  OperationService& operations_;
  QTimer retention_,notification_;
  QHash<QString,std::shared_ptr<std::atomic_bool>> active_;

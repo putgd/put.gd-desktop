@@ -78,6 +78,8 @@ SESSION_REPLY_DEADLINES_SECONDS: dict[str, float] = {
     'history.copyLink': 630.0,
     'history.copyLinks': 630.0,
     'history.qr': 630.0,
+    'history.prepareDelete': 630.0,
+    'history.confirmDelete': 630.0,
     'history.unlockCredentials': 300.0,
     'history.unlockLinkCredentials': 300.0,
     'errors.act': 300.0,
@@ -1284,6 +1286,11 @@ def create_server(adapter: CliAdapter) -> MCPServer:
         return await adapter.call('recording.capabilities', {})
 
     @server.tool(annotations=read)
+    async def list_recovered_recordings() -> Json:
+        """List the recordings put.gd kept since it started because nobody saved, uploaded or discarded them: put.gd quit or stopped, or the recording ended by itself. folder is where they go, files how many files it holds, older ones too; recordings [{id, path, fileName, bytes, created, original, moved}]. original true: the clip as it was captured, so blurs, covers and every other edit from the review are missing; check it before you share it. moved false: put.gd couldn't move it to folder and it is still at path. original missing: an unfinished Save a copy, with its edits. message is what the notice said."""
+        return await adapter.call('recording.recovered', {})
+
+    @server.tool(annotations=read)
     async def list_recording_windows() -> Json:
         """List the windows a window recording can follow on KDE Plasma, GNOME Wayland and Budgie (labwc 0.20+, Magpie on Mir 2.29+): [{identity, title, appId, rect: [x,y,w,h] (empty on Budgie, whose protocols give no geometry), active, minimized}] and activeExcluded (the focused window is put.gd's own, which is never listed or recorded). Pass an identity as prepare_recording target {kind: window, identity}; without one the active window is recorded. recording_unsupported elsewhere (X11 takes an X window ID). Starts nothing and shows no prompt."""
         return await adapter.call('recording.windows', {})
@@ -2145,6 +2152,17 @@ def create_server(adapter: CliAdapter) -> MCPServer:
         if not isinstance(ids, list) or not 1 <= len(ids) <= 1000 or any(not identifier(value, 138) for value in ids):
             return invalid('ids')
         return await adapter.call('history.forget', {'ids': ids})
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
+    async def delete_history_files(ids: list[str], acknowledgement: str | None = None) -> Json:
+        """Delete these History items (1-1000 history IDs) from this computer, as History's Delete… does: for items that were only saved, whose upload failed, or whose host can't delete files. Without acknowledgement nothing is deleted: the reply lists every file with its state (trash: it moves to the desktop's trash; changed, unchecked or in_use: it stays, and may still show what the user wants gone; missing), onlineCopyStays, permanent and an acknowledgement. Show the user that list, then call again with that acknowledgement. Returns {removed, items}. An item delete_history_uploads can still delete online is refused with delete_target_invalid; history_in_album and history_busy say what to finish first."""
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 1000 or any(not identifier(value, 128) for value in ids):
+            return invalid('ids')
+        if acknowledgement is None:
+            return await adapter.call('history.prepareDelete', {'ids': ids}, timeout=645)
+        if not identifier(acknowledgement, 64):
+            return invalid('acknowledgement')
+        return await adapter.call('history.confirmDelete', {'ids': ids, 'acknowledgement': acknowledgement}, timeout=645)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
     async def clear_logs() -> Json:

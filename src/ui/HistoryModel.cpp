@@ -362,6 +362,7 @@ bool HistoryModel::copyLocalResult(const QJsonObject& r){return r["uploadStatus"
 // a target already gone has nothing left to delete.
 // An earlier deletion's saved progress is retried, not replaced (#1763).
 bool HistoryModel::remoteDeletable(const QJsonObject& f){return f["uploadStatus"]=="uploaded"&&!QStringList{"pending","deleting","unknown","changed","hidden_version_retained","removed","already_missing"}.contains(f["remoteStatus"].toString())&&!f["deleteProgress"].toObject().contains("phase");}
+bool HistoryModel::localDeletable(const QList<QJsonObject>& files){return !files.isEmpty()&&std::all_of(files.cbegin(),files.cend(),[](const QJsonObject& f){return f["localDeletable"].toBool();});}
 namespace {
 // The states that outrank an upload's own outcome, first match first: the field, its value, the state's key and words.
 struct RemoteOutcome {const char* field;const char* value;const char* key;QString (*words)();};

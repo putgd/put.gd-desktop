@@ -222,7 +222,9 @@ void RecordSession::endCapture(const QString& reason) {
 RecordSession::~RecordSession() {
     if (exportCancel_) exportCancel_->store(true);
     if (exportThread_) { exportThread_->wait(); delete exportThread_; }
-    if (!residentKeepsWorkingClip_) pipeline_.cancel();
+    // Before the sources it reads from are gone. The clip stays: a helper also ends because put.gd crashed or the
+    // desktop session closed, and only put.gd knows whether it is saved (#4568). A cancel deletes it in cancelLocal().
+    pipeline_.cancel(false);
     delete review_;
     delete bar_;
     delete selection_;
@@ -489,7 +491,7 @@ void RecordSession::cancelLocal() {
 #ifdef PUTGD_RECORD_LAYER_SHELL
     if (kdeSelection_) { kdeSelection_->disconnect(this); kdeSelection_->cancel(); kdeSelection_->deleteLater(); kdeSelection_ = nullptr; }
 #endif
-    if (!residentKeepsWorkingClip_) pipeline_.cancel();
+    pipeline_.cancel(!residentKeepsWorkingClip_);
     releaseAcquisition();
     bounds_.hideAll();
     if (bar_) bar_->hide();

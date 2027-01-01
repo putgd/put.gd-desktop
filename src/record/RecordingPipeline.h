@@ -91,7 +91,8 @@ public:
     // anyway and keeps what was written (#129).
     void stop(std::function<void(Error, qint64 durationUs)>);
     static constexpr int stopDrainMs = 10000;
-    void cancel();
+    // Ends the capture now; the file goes with it unless it is to stay.
+    void cancel(bool removeOutput = true);
     // Replaces the PipeWire source with a new one on the same node, keeping the
     // clip, its clock and its timeline. pipewiresrc before 1.5 drops its
     // possible caps once negotiated, so KWin's renegotiation after a window

@@ -62,6 +62,9 @@ public:HistoryWindow(UiSession&,QWidget* parent=nullptr);void refresh();QJsonObj
  // and history.detail give them): empty when none is. items counts the targets, alsoDeleting the pages in the same
  // deletion; itemNames, parallel to onPages, lets a batch name its one item on a page.
  static QStringList pagesLine(const QList<QJsonArray>& onPages,int items,const QSet<QString>& alsoDeleting={},const QStringList& itemNames={});
+ // Delete…'s confirmation (#4550) for a history.prepareDelete reply: what goes to the trash, what stays and why, and
+ // whether an online copy stays. Delete (historyDeleteLocalConfirm) is its Yes, Cancel the default.
+ static QMessageBox* localDeleteConfirmation(QWidget* parent,const QJsonObject& preparation);
  // Forget key…'s confirmation (#2079): Forget key (historyForgetKeyConfirm) is its Yes, Cancel the default.
  static QMessageBox* forgetKeyConfirmation(QWidget* parent);
 // The active operations History last read (operation.recent); activityChanged follows them.
@@ -132,13 +135,13 @@ private:
  QPushButton* failedShortcut_=nullptr;
  QToolButton* filmButton_=nullptr;
  QLabel* consequence_=nullptr;
- void applyFilters();void showRowMenu(const QModelIndex&,const QPoint&,bool overflow=false,bool collective=false);void primaryAction(const QModelIndex&);void operationAction(const QString&,const QJsonObject& extra={});bool finishShareLink();QStringList finishableIds()const;void copyHistoryLink(const QJsonObject& record,const QString& format=QStringLiteral("link"));void updateActivity();void updateActivityLayout();void exportLocal(bool);void editAgain(const QJsonObject& record);static bool editable(const QJsonObject& record);void saveDiagnostics(const QString& operationId,std::function<void(Error,QJsonObject)> done={});bool diagnosticsAvailable(int row)const;
+ void applyFilters();void checkRecovered();void showRowMenu(const QModelIndex&,const QPoint&,bool overflow=false,bool collective=false);void primaryAction(const QModelIndex&);void operationAction(const QString&,const QJsonObject& extra={});bool finishShareLink();QStringList finishableIds()const;void copyHistoryLink(const QJsonObject& record,const QString& format=QStringLiteral("link"));void updateActivity();void updateActivityLayout();void exportLocal(bool);void editAgain(const QJsonObject& record);static bool editable(const QJsonObject& record);void saveDiagnostics(const QString& operationId,std::function<void(Error,QJsonObject)> done={});bool diagnosticsAvailable(int row)const;
  void changeSharing(const QString&);void startSharing(const QString& action,const QString& historyId);void pollSharing();void selectionChanged();void loadSelectedItem();void resetSelectedItem(const QString& next);void showRowActions(const QModelIndex& index,const QJsonObject& group);void clearSelectedDeletion();void showDetailsText();void prepareDelete();void prepareDelete(const QStringList& ids,int skipped);void pollDeletion();QStringList selectedIds()const;QJsonObject selectedRecord()const;QString destinationLabel(const QJsonObject&)const;
  // #2182: the rows a drag from the History list carries, the pressed row (the current
  // one when pressed is -1) first, and the drag itself.
  QList<QJsonObject> dragRows(int pressed=-1)const;void dragOut(const QModelIndex& pressed);QString dragNotice_;
  // The stored files of the selected rows, and those delete.prepare can take.
- QList<QJsonObject> selectedFiles()const;QStringList deletableIds()const;QStringList selectedLinkIds()const;bool selectionHasLinks()const;void copySelectedLinks(const QString& format=QStringLiteral("link"));
+ QList<QJsonObject> selectedFiles()const;QStringList deletableIds()const;void deleteLocal();QStringList selectedLinkIds()const;bool selectionHasLinks()const;void copySelectedLinks(const QString& format=QStringLiteral("link"));
  // Filters · N, its description and Clear filters follow the applied query.
  void updateFilterSummary();QStringList activeFilters()const;void clearFilters(bool all);
  void updateMultiSummary();void prepareCancelAll();void confirmCancelAll();void cancelUploads(const QStringList& ids);
@@ -183,7 +186,7 @@ private:
  PageAction pageAction()const;void sharePage(std::function<void(Error,QJsonObject)> done={});void updatePageDraft();void updatePageActions();
  void showPageItems(const QJsonObject& detail);void editPage(const QString& historyId);QJsonObject pageShareState()const;
  QPushButton *sharePage_=nullptr,*editAsNew_=nullptr,*showAllPageItems_=nullptr;QLabel* pageReason_=nullptr;QWidget* pageItems_=nullptr;
- QAction *inspectorPage_=nullptr,*forgetKey_=nullptr;QJsonArray pageItemsShown_;bool pageAdding_=false,revokeReading_=false,pageItemsExpanded_=false;QString pageItemsFor_;
+ QAction *inspectorPage_=nullptr,*forgetKey_=nullptr;QJsonArray pageItemsShown_;bool pageAdding_=false,revokeReading_=false,localDeleteAsking_=false,pageItemsExpanded_=false;QString pageItemsFor_;
  // The items the last add left out: their reason shows in the inspector, as it does while a draft exists.
  QSet<QString> pageLeftOut_;QString pageReasonShown_;
  // Runs once the selected file's detail arrives (true) or fails (false).
