@@ -97,6 +97,7 @@ public:
   bool recordingExport=false;
   bool editor=false;
   bool sensitiveCheck=false;
+  bool sensitivePrompt=false;
   bool textRecognition=false;
   bool captureOrSelection=false;
   bool uploading=false;

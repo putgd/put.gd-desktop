@@ -548,6 +548,7 @@ QString OperationService::formatUpdateBusyReason(const UpdateBusyState& state,bo
   return restarting?s::update_busy_recording_restart():s::update_busy_recording_install();
  }
  if(state.editor)return restarting?s::update_busy_editor_restart():s::update_busy_editor_install();
+ if(state.sensitivePrompt)return restarting?s::update_busy_sensitive_prompt_restart():s::update_busy_sensitive_prompt_install();
  if(state.sensitiveCheck)return restarting?s::update_busy_sensitive_check_restart():s::update_busy_sensitive_check_install();
  if(state.textRecognition)return restarting?s::update_busy_text_restart():s::update_busy_text_install();
  if(state.captureOrSelection)return restarting?s::update_busy_capture_restart():s::update_busy_capture_install();
@@ -563,6 +564,8 @@ QString OperationService::updateBusyReason(bool restarting) const {
  state.recordingExport=recording_&&recording_->exporting();
  state.editor=hasActiveEditor();
  state.sensitiveCheck=hasActiveSensitiveCheck();
+ for(auto it=checkOperations_.cbegin();it!=checkOperations_.cend();++it)
+  if(it->phase=="sensitive_text_found"||sensitivePromptWaiting(it.key())){state.sensitivePrompt=true;break;}
  state.textRecognition=text_&&text_->active();
  state.captureOrSelection=hasActiveCaptureOrSelection();
  const auto observations=activeObservations();

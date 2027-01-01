@@ -950,13 +950,21 @@ context = "Refusal for update.install when an image editor window is open. Shown
 text = "An image editor is open. Save, upload or close it before restarting put.gd."
 context = "Refusal for update.restart when an image editor window is open. Shown in Settings, putgd-cli and MCP."
 
+[resident.operation_service.update_busy_sensitive_prompt_install]
+text = "A sensitive text check is waiting for your decision. Finish or cancel it before installing the update."
+context = "Refusal for update.install while a sensitive text prompt is waiting for the user's decision. Shown in Settings, putgd-cli and MCP."
+
+[resident.operation_service.update_busy_sensitive_prompt_restart]
+text = "A sensitive text check is waiting for your decision. Finish or cancel it before restarting put.gd."
+context = "Refusal for update.restart while a sensitive text prompt is waiting for the user's decision. Shown in Settings, putgd-cli and MCP."
+
 [resident.operation_service.update_busy_sensitive_check_install]
-text = "A sensitive text check is open. Finish or cancel it before installing the update."
-context = "Refusal for update.install while a sensitive text check or prompt is active. Shown in Settings, putgd-cli and MCP."
+text = "A sensitive text check is running. Wait for it to finish before installing the update."
+context = "Refusal for update.install while a background sensitive text scan is running. Shown in Settings, putgd-cli and MCP."
 
 [resident.operation_service.update_busy_sensitive_check_restart]
-text = "A sensitive text check is open. Finish or cancel it before restarting put.gd."
-context = "Refusal for update.restart while a sensitive text check or prompt is active. Shown in Settings, putgd-cli and MCP."
+text = "A sensitive text check is running. Wait for it to finish before restarting put.gd."
+context = "Refusal for update.restart while a background sensitive text scan is running. Shown in Settings, putgd-cli and MCP."
 
 [resident.operation_service.update_busy_text_install]
 text = "Text recognition is running. Wait for it to finish before installing the update."

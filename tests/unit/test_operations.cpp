@@ -2622,7 +2622,8 @@ private slots:
   { OperationService::UpdateBusyState s; s.recording = true; s.recordingReview = true; check(s, "recording is open for review", "An upload is running"); }
   { OperationService::UpdateBusyState s; s.recording = true; s.recordingExport = true; check(s, "recording is being exported", "An upload is running"); }
   { OperationService::UpdateBusyState s; s.recording = true; check(s, "recording is running", "An upload is running"); }
-  { OperationService::UpdateBusyState s; s.sensitiveCheck = true; check(s, "sensitive text check is open", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.sensitivePrompt = true; s.sensitiveCheck = true; check(s, "sensitive text check is waiting for your decision", "An upload is running"); }
+  { OperationService::UpdateBusyState s; s.sensitiveCheck = true; check(s, "sensitive text check is running", "An upload is running"); }
   { OperationService::UpdateBusyState s; s.textRecognition = true; check(s, "Text recognition is running", "An upload is running"); }
   { OperationService::UpdateBusyState s; s.captureOrSelection = true; check(s, "capture is in progress", "An upload is running"); }
   { OperationService::UpdateBusyState s; s.uploading = true; check(s, "An upload is running", {}); }
