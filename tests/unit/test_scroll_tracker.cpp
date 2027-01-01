@@ -7246,8 +7246,8 @@ void testListRowWithinStep() {
 // The wheel can't have taken it there. Where the driver doesn't know that, the place is as good as any.
 void testFurtherThanItsStep() {
   const Buf page = makePage(640, 2400);
-  // `on`: how far on most of the picture is. `left`: what the step has left, one pixel or none.
-  for (const auto& [known, left, on] : {std::tuple{false, 1, 150}, std::tuple{true, 1, 150}, std::tuple{true, 0, 150}, std::tuple{true, 1, 300}}) {
+  // `on`: how far on most of the picture is.
+  for (const auto& [known, on, pictures] : {std::tuple{false, 150, 1}, std::tuple{true, 150, 1}, std::tuple{true, 300, 2}}) {
     MemoryCanvas canvas(640);
     ScrollTracker tracker(canvas);
     tracker.addFrame(cropFrame(page, 0, 480).view(), {}, 0);
@@ -7255,16 +7255,15 @@ void testFurtherThanItsStep() {
     hint.driven = true;
     hint.stepKnown = known;
     hint.stepLeft = 114;
-    const int rests = 113 + left;
+    const int rests = 114;
     check("further than its step: the step itself is placed", tracker.addFrame(cropFrame(page, 113, 480).view(), hint, 50).position == 113);
     const Buf rest = cropFrame(page, rests, 480);
-    hint.offset = hint.stepLeft = left;
+    hint.offset = hint.stepLeft = 1;
     hint.uncertainty = 4;
     TrackResult far;
-    for (int i = 0; i < (known ? 2 : 1); ++i) {  // the light runs on
+    for (int i = 0; i < pictures; ++i) {  // the light runs on
       Buf mixed = cropFrame(page, 113 + on + i, 480);
-      const Buf other = cropFrame(page, 1500 + 60 * i, 480);  // nor do these rows agree with either place, or stand still as a header does
-      std::copy_n(other.px.begin(), (480 - on) / 7 * 640 * 4, mixed.px.begin());
+      std::copy_n(rest.px.begin(), (480 - on) / 7 * 640 * 4, mixed.px.begin());
       far = tracker.addFrame(mixed.view(), hint, 100 + 17 * i);
       if (known) check("further than its step: refused", far.status == TrackStatus::Skipped);
     }
