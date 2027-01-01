@@ -1,6 +1,9 @@
 #include "ScrollSession.h"
 #include <algorithm>
 #include <climits>
+#include <QByteArray>
+#include <QDir>
+#include <QFile>
 #include <cstdint>
 #include <cmath>
 #include <cstdlib>
@@ -655,6 +658,27 @@ void ScrollSession::feedTracker(const FrameView& view, int64_t t) {
     hint.openingVideo = !movedYet_ && (!auto_ || hint.videoRowsBefore >= 0) && lostToVideo();
     const TrackResult r = tracker_->addFrame(view, hint, t);
     accountWaited();
+    // debug only (#4644): every frame and its hint, so that the capture can be played back
+    static const int64_t run = clock_.nowMs();
+    static int shots = 0;
+    if (shots < 400) {
+        const QString folder = QStringLiteral("/tmp/putgd-frames/%1").arg(run);
+        QDir().mkpath(folder);
+        QByteArray pixels;
+        pixels.reserve(qsizetype(view.width) * view.height * 4);
+        for (int y = 0; y < view.height; ++y) pixels.append(reinterpret_cast<const char*>(view.data + y * view.stride), qsizetype(view.width) * 4);
+        QFile frame(QStringLiteral("%1/%2.qz").arg(folder).arg(shots, 4, 10, QLatin1Char('0')));
+        if (frame.open(QIODevice::WriteOnly)) frame.write(qCompress(pixels, 1));
+        QFile list(folder + "/frames");
+        if (list.open(QIODevice::WriteOnly | QIODevice::Append))
+            list.write(QStringLiteral("%1 %2 %3 %4 hint %5 %6 %7 %8 %9 %10 %11 %12 %13 %14 %15 %16 %17 %18 %19\n")
+                           .arg(shots).arg(t).arg(view.width).arg(view.height)
+                           .arg(int(hint.known)).arg(hint.offset).arg(hint.uncertainty).arg(hint.notchPixels).arg(hint.sentNotches)
+                           .arg(int(hint.driven)).arg(int(hint.openingVideo)).arg(hint.videoRowsBefore).arg(hint.stepLeft)
+                           .arg(hint.stepMoved).arg(int(hint.provesEnd))
+                           .arg(QLatin1String(toString(r.status))).arg(QLatin1String(toString(r.reason))).arg(r.offset).arg(r.position).toUtf8());
+        ++shots;
+    }
     // A frame that shows nothing of the page: fewer rows with texture than
     // the tracker needs as evidence, outside what it has learned as pinned (a
     // header, a footer), put.gd's bar inside the region and the side margins.
