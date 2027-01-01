@@ -149,7 +149,7 @@ public:
  void selectTool(editor::Tool);
  // Agent commands change the document directly; refresh selection, tiles and controls.
  void documentEdited();
- static QSize initialSize(const QSize& image,const QSize& availableScreen);
+ static QSize initialSize(const QSize& image,const QSize& availableScreen,int minimumWidth=900);
  // Custom colors picked in the editor, most recent first (#rrggbb). The host
  // seeds them from settings and reports them back when the editor closes.
  void setAnnotationDefaults(const QJsonObject& defaults){annotationDefaults_=defaults;}
@@ -298,6 +298,7 @@ private:
  void syncSaved();
  void placeDestination();
  void placeSaveFeedback();
+ int toolbarSingleRowWidth();
  void placeTools();
  void placeDocument();
  void placeProperties();

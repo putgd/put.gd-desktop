@@ -2123,6 +2123,47 @@ private slots:
   QVERIFY(!png150.isEmpty());
   QCOMPARE(png150,png100);
  }
+ // #4621: default editor width holds the entire toolbar on one row at normal and larger text sizes
+ // whenever the screen allows, and still wraps cleanly on a narrow window or small screen.
+ void defaultWidthKeepsToolbarOnOneRowAndWrapsWhenNarrow(){
+  // Small screen cap still stays at 90% of available width.
+  QCOMPARE(EditorWindow::initialSize(QSize(320,200),QSize(800,600),1060).width(),720);
+  QCOMPARE(EditorWindow::initialSize(QSize(320,200),QSize(1920,1080),1060).width(),1060);
+
+  auto verifyOneRow=[](double fontMultiplier){
+   const QFont savedFont=QApplication::font();
+   const auto restore=qScopeGuard([&]{QApplication::setFont(savedFont);Ui::apply(*qApp);});
+   if(fontMultiplier>1.0){
+    QFont larger=savedFont;
+    larger.setPointSizeF((larger.pointSizeF()>0?larger.pointSizeF():10.0)*fontMultiplier);
+    QApplication::setFont(larger);
+    Ui::apply(*qApp);
+   }
+   QImage small(320,200,QImage::Format_RGB32);small.fill(QColor("#20242c"));
+   EditDocument doc(small);
+   EditorWindow window(doc);
+   window.show();
+   QVERIFY(putgd::test::waitForWindowExposed(&window));
+   auto* undo=toolbarButton(window,putgd::strings::editor::editor_window::undo_ctrl_z());
+   auto* redo=toolbarButton(window,putgd::strings::editor::editor_window::redo_ctrl_shift_z());
+   auto* zoom=window.findChild<QToolButton*>("editorZoom");
+   auto* select=toolbarButton(window,putgd::strings::editor::editor_window::select_move());
+   auto* insert=window.findChild<QToolButton*>("editorInsertImage");
+   QVERIFY(undo&&redo&&zoom&&select&&insert);
+   QVERIFY(insert->isVisible());
+   const QSize avail=window.screen()?window.screen()->availableGeometry().size():QSize(1280,800);
+   if(window.width()<int(avail.width()*0.9)){
+    QCOMPARE(undo->mapTo(&window,QPoint(0,0)).y(),select->mapTo(&window,QPoint(0,0)).y());
+    QCOMPARE(zoom->mapTo(&window,QPoint(0,0)).y(),select->mapTo(&window,QPoint(0,0)).y());
+   }
+   // Narrowing the window manually still wraps Undo/Redo/Zoom onto a second row.
+   window.resize(760,620);
+   QApplication::processEvents();
+   QVERIFY(undo->mapTo(&window,QPoint(0,0)).y()>select->mapTo(&window,QPoint(0,0)).y());
+  };
+  verifyOneRow(1.0);
+  verifyOneRow(1.25);
+ }
 };
 QTEST_MAIN(EditorWindowTest)
 #include "test_editor_window.moc"
