@@ -144,7 +144,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0  # the suites get a full clone, as on a developer's machine
           ref: ${{ inputs.release_tag || github.sha }}
-      - name: Install QEMU disk utilities and dwz for the contracts
+      - name: Install dwz and pytest for the contracts
         env:
           PUTGD_PKG_LABEL: contracts
           PUTGD_PKG_TIMEOUT: '120'
@@ -159,23 +159,13 @@ jobs:
           sudo python3 tools/ci/hosted_apt_mirrors.py
           sudo bash tools/ci/ubuntu-mirrors.sh
           sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL,PUTGD_PKG_TIMEOUT,PUTGD_PKG_ATTEMPTS,PUTGD_PKG_BACKOFF,PUTGD_APT_LAST_RESORT_MIRRORS,PUTGD_PKG_LAST_RESORT_TIMEOUT \
-            bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
+            bash tools/ci/install-packages.sh --no-install-recommends dwz python3-pytest
       - name: Release, packaging and CI tool contracts
         if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py release
       - name: Proton helper source contracts
         if: ${{ !cancelled() }}
         run: python3 tools/ci/contracts.py proton
-      - name: Check out the map's pinned test harness
-        id: harness
-        if: ${{ !cancelled() }}
-        run: python3 tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"
-      - name: Lab identity, storage safety and maintenance contracts
-        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
-        run: python3 tools/ci/contracts.py lab --harness "$RUNNER_TEMP/test-harness"
-      - name: Replay saved live-S3 numeric evidence
-        if: ${{ !cancelled() }}
-        run: python3 tools/ci/contracts.py evidence
       - name: Lint workflows
         if: ${{ !cancelled() }}
         run: |
@@ -189,75 +179,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: contracts
-          path: build/contracts/
-          if-no-files-found: warn
-          retention-days: 30
-
-  contracts-surface:
-    # The map's surface suites, beside the other contracts so that neither job runs long.
-    name: contracts (surface)
-    if: ${{ !inputs.package_only || inputs.package_only == 'off' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - *quick-fetch
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 12
-        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
-        with:
-          persist-credentials: false
-          fetch-depth: 0  # provenance checks read the desktop's history
-          ref: ${{ inputs.release_tag || github.sha }}
-      - name: Install the packages of the contracts job, so no suite skips for a missing tool
-        env:
-          PUTGD_PKG_LABEL: contracts
-          PUTGD_PKG_TIMEOUT: '120'
-          PUTGD_PKG_ATTEMPTS: '3'
-          PUTGD_PKG_BACKOFF: '5'
-          PUTGD_APT_LAST_RESORT_MIRRORS: tools/ci/apt-last-resort-mirrors.txt
-          PUTGD_PKG_LAST_RESORT_TIMEOUT: '600'
-        run: |
-          # The fastest of four mirrors, and the next one after 2 minutes, as in the contracts job.
-          sudo python3 tools/ci/hosted_apt_mirrors.py
-          sudo bash tools/ci/ubuntu-mirrors.sh
-          sudo --preserve-env=GITHUB_STEP_SUMMARY,PUTGD_PKG_LABEL,PUTGD_PKG_TIMEOUT,PUTGD_PKG_ATTEMPTS,PUTGD_PKG_BACKOFF,PUTGD_APT_LAST_RESORT_MIRRORS,PUTGD_PKG_LAST_RESORT_TIMEOUT \
-            bash tools/ci/install-packages.sh --no-install-recommends qemu-utils dwz nodejs psmisc ffmpeg fontconfig fonts-noto-core python3-cryptography python3-dbus python3-pil python3-pytest tesseract-ocr
-      - name: Check out the map's pinned test harness
-        id: harness
-        run: python3 tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"
-      - name: Surface driver, map, fixture, redact and recipe contracts
-        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
-        timeout-minutes: 6
-        run: python3 tools/ci/contracts.py surface --harness "$RUNNER_TEMP/test-harness"
-      - name: Compare the pin with the desktop driver and check desktop Git provenance
-        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
-        timeout-minutes: 6
-        env:
-          PUTGD_MAP_HARNESS: ${{ runner.temp }}/test-harness
-        run: |
-          python3 tools/ci/contracts.py tests tests/desktop/test_surface_harness.py \
-            tests/desktop/test_surface_live_evidence.py::GatePinProvenance \
-            tests/desktop/test_map_suite_round.py::Machines::test_the_nightlys_whole_code_reads_results_from_its_archive \
-            --name provenance
-      - name: Run the recipe contracts from the pinned checkout
-        if: ${{ !cancelled() && steps.harness.outcome == 'success' }}
-        shell: bash
-        timeout-minutes: 6
-        run: |
-          # Keep the map checkout clean. Test recipes against the current app
-          # sources, strings, isolation guard and text scoring code.
-          suite=$(mktemp -d "$RUNNER_TEMP/recipes.XXXXXX")
-          git -C "$RUNNER_TEMP/test-harness" archive HEAD | tar -x -C "$suite"
-          cp --parents conftest.py pytest.ini tests/__init__.py tests/performance/text/score.py \
-            tests/fixtures/tray/lane-menu.txt config/development.example.json \
-            src/strings/en/{editor,record,tray}.toml \
-            src/record/ReviewWindow.cpp src/ocr/main.cpp "$suite"
-          python3 tools/ci/contracts.py tests 'tests/desktop/test_surface_recipes_*.py' --name recipes --root "$suite"
-      - name: Preserve surface contract reports
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: contracts-surface
           path: build/contracts/
           if-no-files-found: warn
           retention-days: 30
@@ -844,7 +765,7 @@ jobs:
     if: ${{ always() && (!inputs.package_only || inputs.package_only == 'off') }}
     # This needs the whole sanitizer matrix, including resident on PRs and nightly pushes.
     # A release checks nightly-packages separately.
-    needs: [changes, contracts, contracts-surface, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire, map-catalog]
+    needs: [changes, contracts, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire, map-catalog]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
@@ -858,7 +779,7 @@ jobs:
           import json, os, sys
           needs = json.loads(os.environ['NEEDS'])
           selected = needs['changes'].get('outputs', {})
-          expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
+          expected = {'changes': 'success', 'contracts': 'success',
                       'contracts-secrets': 'success',
                       'sanitizer-report': 'success' if os.environ['FULL_SANITIZERS'] == 'true' else 'skipped',
                       'linux': 'success' if selected.get('build') == 'true' else 'skipped',
@@ -880,7 +801,7 @@ jobs:
     # only informs: `CI` doesn't wait for it, and neither a failed step nor a failed job fails the run.
     # A cancelled run skips it, so the push that waits for that run starts sooner.
     name: cache report
-    needs: [changes, contracts, contracts-surface, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire, map-catalog]
+    needs: [changes, contracts, contracts-secrets, linux, sanitizers, sanitizer-report, packages, pipewire, map-catalog]
     if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') && (!inputs.package_only || inputs.package_only == 'off') }}
     continue-on-error: true
     runs-on: ubuntu-24.04

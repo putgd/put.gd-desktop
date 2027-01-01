@@ -46,7 +46,7 @@ class Workflows(unittest.TestCase):
         for command in ('plan $ONLY_NEW', 'clear "$TAG"'):
             self.assertIn(f'run: python3 -I -B -S tools/ci/redraw.py {command} --output "$GITHUB_OUTPUT"', redraw)
         self.assertNotIn('surface_map/redraw.py', redraw)
-        for name, count in (('ci.yml', 3), ('nightly.yml', 1), ('ui-catalog.yml', 1)):
+        for name, count in (('ci.yml', 1), ('nightly.yml', 1), ('ui-catalog.yml', 1)):
             self.assertEqual(workflow(name).count('tools/maintenance/harness.py "$RUNNER_TEMP/test-harness"'), count)
             self.assertNotIn('surface_map/harness.py', workflow(name))
 
@@ -165,7 +165,7 @@ exit "$STATUS"
                 (True, True, False, False, False, False, False), (False, False, False, True, False, False, False),
                 (True, True, True, True, False, False, False), (True, True, True, True, True, False, False),
                 (False, True, False, False, False, True, False), (False, False, False, False, False, False, True)):
-            expected = {'changes': 'success', 'contracts': 'success', 'contracts-surface': 'success',
+            expected = {'changes': 'success', 'contracts': 'success',
                         'contracts-secrets': 'success',
                         'sanitizer-report': 'success' if full else 'skipped',
                         'linux': 'success' if build else 'skipped',
@@ -307,7 +307,7 @@ exit "$STATUS"
     def test_a_hanging_checkout_is_stopped_once_and_a_slow_one_may_finish(self):
         steps = []
         for name, jobs in {
-                'ci.yml': ('changes', 'contracts', 'contracts-surface', 'contracts-secrets', 'linux', 'sanitizers', 'pipewire', 'nix'),
+                'ci.yml': ('changes', 'contracts', 'contracts-secrets', 'linux', 'sanitizers', 'pipewire', 'nix'),
                 'package.yml': ('native', 'source-build', 'arch', 'arch-install', 'appimage', 'appimage-sources',
                                 'appimage-pipewire', 'sbom', 'collect'),
                 'ci-images.yml': ('plan', 'build'),
@@ -372,7 +372,7 @@ exit "$STATUS"
 
     def test_a_cancelled_run_stops_at_once(self):
         # GitHub waits five minutes for a step that runs after a cancellation, and so does the next push.
-        for name in ('contracts', 'contracts-surface', 'contracts-secrets'):
+        for name in ('contracts', 'contracts-secrets'):
             self.assertNotRegex(job(workflow('ci.yml'), name), r'if: .*always\(\)')
 
     def test_packages_build_every_format_and_collect_only_tagged_runs(self):
@@ -758,7 +758,7 @@ exit "$STATUS"
             with self.subTest(caller=caller):
                 for name in secret_names:
                     self.assertIn(f'{name}: ${{{{ secrets.{name} }}}}', block)
-        for non_package_job in ('changes', 'images', 'contracts', 'contracts-surface', 'contracts-secrets', 'linux', 'sanitizers', 'sanitizer-report', 'stale-caches', 'caches', 'pipewire', 'map-catalog', 'ci', 'cache-report',
+        for non_package_job in ('changes', 'images', 'contracts', 'contracts-secrets', 'linux', 'sanitizers', 'sanitizer-report', 'stale-caches', 'caches', 'pipewire', 'map-catalog', 'ci', 'cache-report',
                                 'branch-images', 'branch-packages', 'branch-catalog'):
             block = job(ci, non_package_job)
             for name in secret_names:

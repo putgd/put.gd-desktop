@@ -6,8 +6,4 @@ if(BUILD_TESTING)
   add_dependencies(test_b2 putgd-b2-worker)
   add_test(NAME b2_integration COMMAND test_b2)
   set_tests_properties(b2_integration PROPERTIES TIMEOUT 180)
-  # Opt-in live acceptance driver; see tests/performance/b2_live_probe.cpp.
-  add_executable(b2_live_probe EXCLUDE_FROM_ALL tests/performance/b2_live_probe.cpp)
-  target_link_libraries(b2_live_probe PRIVATE putgd_b2 putgd_app)
-  add_dependencies(b2_live_probe putgd-b2-worker)
 endif()

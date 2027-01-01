@@ -28,7 +28,7 @@ FRONT_PAGE = (
 )
 CONTRACT_INPUTS = (
     *MAP_TESTS, 'tests/maintenance', 'tools/maintenance', 'conftest.py', 'pytest.ini',
-    'tests/__init__.py', 'tests/performance/text/score.py', 'tools/mcp/uv.lock',
+    'tests/__init__.py', 'tools/mcp/uv.lock',
     'packaging/appimage/host-libraries.json',
     'tests/fixtures/tray/lane-menu.txt', 'config/development.example.json',
     'src/*.cpp', 'src/strings/en/*.toml', 'tools/diagnostics/check_socket_paths.py',

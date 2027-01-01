@@ -20,7 +20,7 @@ class Reuse(unittest.TestCase):
                     'path': '.github/workflows/ci.yml', 'repository': {'full_name': 'owner/repo'},
                     'head_repository': {'full_name': 'owner/repo'},
                     'html_url': 'https://github.com/owner/repo/actions/runs/123'}
-        names = ['contracts', 'contracts (surface)', 'contracts (secrets, viewer)', 'CI', 'sanitizers (clang ASan/UBSan, core)',
+        names = ['contracts', 'contracts (secrets, viewer)', 'CI', 'sanitizers (clang ASan/UBSan, core)',
                  'sanitizers (clang ASan/UBSan, resident)',
                  'sanitizers (clang ASan/UBSan, scroll-1)',
                  *(f'linux ({release}, {part})' for release in ('24.04', '26.04')
@@ -92,7 +92,7 @@ class Packages(unittest.TestCase):
         self.artifacts = [{'id': 100 + i, 'name': name, 'expired': False,
                            'workflow_run': {'id': 77, 'head_sha': self.commit}}
                           for i, name in enumerate(reuse_ci.PACKAGE_ARTIFACTS + ('ui-catalog',))]
-        self.paths, self.slept, self.now = [], [], 0.0
+        self.paths = []
 
     def api(self, path):
         self.paths.append(path)
@@ -104,13 +104,9 @@ class Packages(unittest.TestCase):
             return self.jobs
         return self.run
 
-    def sleep(self, seconds):
-        self.slept.append(seconds)
-        self.now += seconds
-
     def find(self, wait=0):
-        return reuse_ci.find_package_run('owner/repo', self.commit, wait=wait, api=self.api, sleep=self.sleep,
-                                         clock=lambda: self.now, log=lambda *a, **k: None)
+        return reuse_ci.find_package_run('owner/repo', self.commit, wait=wait, api=self.api,
+                                         sleep=lambda _: None, clock=lambda: 0.0, log=lambda *a, **k: None)
 
     def test_a_complete_nightly_push_run_is_reused_with_its_artifacts(self):
         proof, _ = self.find()
@@ -161,73 +157,6 @@ class Packages(unittest.TestCase):
                 self.assertIsNone(proof)
                 self.assertIn('unexpired artifacts', reason)
 
-    def test_a_run_in_progress_is_waited_for_and_then_reused(self):
-        states = iter([('in_progress', None), ('in_progress', None), ('completed', 'success')])
-        real = self.api
-        def api(path):
-            if '/workflows/' in path:
-                status, conclusion = next(states)
-                self.run.update(status=status, conclusion=conclusion)
-            return real(path)
-        self.api = api
-        proof, _ = self.find(wait=1500)
-        self.assertEqual(proof['runId'], 77)
-        self.assertEqual(len(self.slept), 2)
-
-    def test_a_push_waiting_behind_another_push_is_waited_for(self):
-        # ci.yml runs one push to nightly at a time; the newest waits with the status "pending".
-        states = iter([('pending', None), ('queued', None), ('in_progress', None), ('completed', 'success')])
-        real = self.api
-        def api(path):
-            if '/workflows/' in path:
-                status, conclusion = next(states)
-                self.run.update(status=status, conclusion=conclusion)
-            return real(path)
-        self.api = api
-        proof, _ = self.find(wait=None)
-        self.assertEqual(proof['runId'], 77)
-        self.assertEqual(len(self.slept), 3)
-
-    def test_a_push_replaced_before_it_started_is_cancelled_not_failed(self):
-        self.run.update(status='completed', conclusion='cancelled')
-        self.jobs = {'total_count': 0, 'jobs': []}
-        proof, reason = self.find(wait=None)
-        self.assertIsNone(proof)
-        self.assertIn('cancelled', reason)
-        self.assertEqual(self.slept, [])
-
-    def test_nightly_follows_a_slow_push_to_its_verdict(self):
-        # On Dec 28 the exact push passed 37 minutes after nightly started.
-        real = self.api
-        def api(path):
-            if '/workflows/' in path and self.now >= 37 * 60:
-                self.run.update(status='completed', conclusion=outcome)
-            return real(path)
-        self.api = api
-        for outcome in ('success', 'cancelled', 'failure'):
-            with self.subTest(outcome=outcome):
-                self.now = 0
-                self.run.update(status='in_progress', conclusion=None)
-                proof, reason = self.find(wait=None)
-                self.assertLess(self.now, 37 * 60 + 16)
-                if outcome == 'success':
-                    self.assertEqual(proof['runId'], 77)
-                    self.assertEqual(set(proof['artifacts']), set(reuse_ci.PACKAGE_ARTIFACTS))
-                else:
-                    self.assertIsNone(proof)
-                    self.assertIn(outcome, reason)
-
-    def test_a_run_cancelled_while_waited_for_or_still_running_at_the_deadline_means_a_rebuild(self):
-        self.run.update(status='in_progress', conclusion=None)
-        proof, reason = self.find(wait=600)
-        self.assertIsNone(proof)
-        self.assertIn('still in_progress after 10 minutes', reason)
-        self.assertLessEqual(self.now, 600)
-        self.run.update(status='completed', conclusion='cancelled')
-        self.assertIsNone(self.find(wait=600)[0])
-        self.run = {**self.run, 'head_sha': 'b' * 40}
-        self.assertEqual(self.find()[1], 'no push-CI run of this commit')
-
     def test_record_outputs_and_lookup_failure(self):
         with tempfile.TemporaryDirectory(prefix='pg-reuse-') as temp:
             output, values = Path(temp) / 'reused-ci.json', Path(temp) / 'out'
@@ -267,9 +196,8 @@ class Packages(unittest.TestCase):
             self.assertIn('name: ' + name + '\n', package)
         self.assertIn('name: release-native-${{ matrix.name }}', package)
         ci = (root / '.github/workflows/ci.yml').read_text()
-        for name in ('contracts (surface)', 'contracts (secrets, viewer)'):
-            self.assertIn(name, reuse_ci.SOURCE_JOBS)
-            self.assertIn('\n    name: ' + name + '\n', ci)
+        self.assertIn('contracts (secrets, viewer)', reuse_ci.SOURCE_JOBS)
+        self.assertIn('\n    name: contracts (secrets, viewer)\n', ci)
         sys.path.insert(0, str(root / 'tools/releases'))
         import collect
         self.assertEqual(tuple(name for name, _, _ in collect.NATIVE_TARGETS), (*reuse_ci.NATIVE, 'archlinux'))

@@ -1,4 +1,4 @@
-# The UI catalog, the interface benchmarks and the GUI tests.
+# The UI catalog and the GUI tests.
 # Included inside if(BUILD_TESTING) in the top-level CMakeLists.txt.
   # A fixed build identity (tests/gui/catalog_build_identity.cpp) keeps the version in its renders stable.
   add_executable(putgd-ui-catalog tests/gui/ui_catalog.cpp tests/gui/catalog_build_identity.cpp)
@@ -34,18 +34,6 @@
     add_test(NAME tray_capture_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_tray_capture>)
     set_tests_properties(tray_capture_integration PROPERTIES TIMEOUT 30)
   endif()
-  # #237: theme switch timing with History (gallery) and Settings open.
-  add_executable(putgd-bench-theme-switch tests/performance/bench_theme_switch.cpp)
-  target_include_directories(putgd-bench-theme-switch PRIVATE tests src)
-  target_link_libraries(putgd-bench-theme-switch PRIVATE putgd_ui_application putgd_app Qt6::Test)
-  # History gallery responsiveness with an established synthetic history.
-  add_executable(putgd-bench-history-gallery tests/performance/bench_history_gallery.cpp)
-  target_include_directories(putgd-bench-history-gallery PRIVATE tests src)
-  target_link_libraries(putgd-bench-history-gallery PRIVATE putgd_ui_application putgd_app Qt6::Test)
-  # #1064: History list PageDown response over a 10,000-capture history.
-  add_executable(putgd-bench-history-scroll tests/performance/bench_history_scroll.cpp)
-  target_include_directories(putgd-bench-history-scroll PRIVATE tests src)
-  target_link_libraries(putgd-bench-history-scroll PRIVATE putgd_ui_application putgd_app Qt6::Test)
   # #2179: the Share as one page composer.
   add_executable(test_page_composer tests/gui/test_page_composer.cpp)
   target_include_directories(test_page_composer PRIVATE tests src)

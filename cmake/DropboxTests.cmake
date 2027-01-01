@@ -10,10 +10,4 @@ if(BUILD_TESTING)
   add_dependencies(test_dropbox_integration putgd-dropbox-worker)
   add_test(NAME dropbox_integration COMMAND test_dropbox_integration)
   set_tests_properties(dropbox_integration PROPERTIES TIMEOUT 180)
-
-  # Opt-in live Dropbox acceptance probe; reads OAuth client & refresh token paths from env in memory.
-  add_executable(dropbox_live_probe EXCLUDE_FROM_ALL tests/performance/dropbox_live_probe.cpp)
-  target_link_libraries(dropbox_live_probe PRIVATE putgd_dropbox putgd_app Qt6::Network)
-  add_dependencies(dropbox_live_probe putgd-dropbox-worker)
-
 endif()

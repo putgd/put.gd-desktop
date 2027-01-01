@@ -10,10 +10,4 @@ if(BUILD_TESTING)
   add_dependencies(test_gcs putgd-gcs-worker)
   add_test(NAME gcs_integration COMMAND test_gcs)
   set_tests_properties(gcs_integration PROPERTIES TIMEOUT 180)
-
-  # Opt-in live GCS acceptance driver; reads service account JSON from env/file in memory.
-  add_executable(gcs_live_probe EXCLUDE_FROM_ALL tests/performance/gcs_live_probe.cpp)
-  target_link_libraries(gcs_live_probe PRIVATE putgd_gcs putgd_app Qt6::Network)
-  add_dependencies(gcs_live_probe putgd-gcs-worker)
-
 endif()

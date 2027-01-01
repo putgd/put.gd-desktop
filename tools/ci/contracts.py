@@ -34,7 +34,8 @@ from tests import without_desktop  # noqa: E402
 SURFACE = ('tests/desktop/test_surface*.py', 'tests/desktop/test_review_adversarial.py')
 GROUPS = {
     'release': {
-        'globs': ('tests/ci/test_*.py', 'tests/releases/test_*.py', 'tests/unit/test_*.py'),
+        'globs': ('tests/ci/test_*.py', 'tests/releases/test_*.py', 'tests/unit/test_*.py',
+                  'tests/maintenance/test_evidence.py', 'tests/desktop/test_surface_recorded_results.py'),
         'scope': 'Release, packaging and CI tool contracts; no package build or publication',
     },
     'proton': {
