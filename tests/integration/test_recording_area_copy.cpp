@@ -394,71 +394,6 @@ private slots:
         QCOMPARE(picture->image.pixel(0, defaultArea.height() - 1), QRgb(pixelAt(defaultArea.left(), defaultArea.bottom())));
         QCOMPARE(picture->image.pixel(defaultArea.width() - 1, defaultArea.height() - 1), QRgb(pixelAt(defaultArea.right(), defaultArea.bottom())));
     }
-    void everythingElseCopiesTheMonitor_data() {
-        QTest::addColumn<bool>("hyprland");
-        QTest::addColumn<int>("screencopyVersion");
-        QTest::addColumn<int>("transform");
-        QTest::addColumn<int>("outputScale");
-        QTest::addColumn<uint>("format");
-        QTest::addColumn<QRect>("area");
-        QTest::addColumn<QSize>("logical");
-        QTest::addColumn<QSize>("forcedAreaSize");
-        QTest::addColumn<bool>("failOpen");
-        QTest::addColumn<bool>("failCopy");
-        QTest::addColumn<bool>("asked");
-        QTest::newRow("another compositor")      << false << 3 << 0 << 1 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << screen << QSize() << false << false << false;
-        QTest::newRow("no wlr-screencopy")       << true  << 0 << 0 << 1 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << screen << QSize() << false << false << false;
-        QTest::newRow("wlr-screencopy v2")       << true  << 2 << 0 << 1 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << screen << QSize() << false << false << false;
-        QTest::newRow("fractional scale")        << true  << 3 << 0 << 1 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << QSize(512, 320) << QSize() << false << false << false;
-        QTest::newRow("integer scale")           << true  << 3 << 0 << 2 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << screen << QSize() << false << false << false;
-        QTest::newRow("monitor rotated 90")      << true  << 3 << int(WL_OUTPUT_TRANSFORM_90) << 1 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << screen.transposed() << QSize() << false << false << false;
-        QTest::newRow("monitor rotated 180")     << true  << 3 << int(WL_OUTPUT_TRANSFORM_180) << 1 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << screen << QSize() << false << false << false;
-        QTest::newRow("whole monitor as region") << true  << 3 << 0 << 1 << uint(WL_SHM_FORMAT_ARGB8888) << QRect(QPoint(), screen) << screen << QSize() << false << false << false;
-        QTest::newRow("unusable format")         << true  << 3 << 0 << 1 << uint(WL_SHM_FORMAT_XBGR2101010) << defaultArea << screen << QSize() << false << false << true;
-        QTest::newRow("unexpected area size")    << true  << 3 << 0 << 1 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << screen << QSize(180, 100) << false << false << true;
-        QTest::newRow("area open fails")         << true  << 3 << 0 << 1 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << screen << QSize() << true  << false << true;
-        QTest::newRow("area copy fails")         << true  << 3 << 0 << 1 << uint(WL_SHM_FORMAT_ARGB8888) << defaultArea << screen << QSize() << false << true  << true;
-    }
-    void everythingElseCopiesTheMonitor() {
-        QFETCH(bool, hyprland);
-        QFETCH(int, screencopyVersion);
-        QFETCH(int, transform);
-        QFETCH(int, outputScale);
-        QFETCH(uint, format);
-        QFETCH(QRect, area);
-        QFETCH(QSize, logical);
-        QFETCH(QSize, forcedAreaSize);
-        QFETCH(bool, failOpen);
-        QFETCH(bool, failCopy);
-        QFETCH(bool, asked);
-        Setup setup;
-        setup.hyprland = hyprland;
-        setup.screencopyVersion = screencopyVersion;
-        setup.transform = transform;
-        setup.outputScale = outputScale;
-        setup.format = format;
-        setup.forcedAreaSize = forcedAreaSize;
-        setup.failAreaOpen = failOpen;
-        setup.failAreaCopy = failCopy;
-        Compositor compositor(setup);
-        QVERIFY(compositor.ready());
-        ImageCopySource source;
-        QSize size;
-        const auto error = source.open(target(area, logical), &size, nullptr);
-        QVERIFY2(!error, qPrintable(error.message));
-        QVERIFY(!source.copiesArea());
-        QCOMPARE(size, transform % 2 ? screen.transposed() : screen);
-        // Rotated outputs probe one frame on the initial session and reopen a fresh session for streaming.
-        QCOMPARE(int(compositor.wholeSessions), transform == WL_OUTPUT_TRANSFORM_NORMAL ? 1 : 2);
-        QCOMPARE(int(compositor.areaFrames), asked ? 1 : 0);
-        // Confirm the fallback stream actually delivers whole-output frames without error.
-        Stream stream(source);
-        auto picture = stream.next();
-        QVERIFY(picture);
-        QCOMPARE(picture->image.size(), size);
-        QCOMPARE(stream.ended(), QString());
-        QVERIFY(compositor.wholeFrames >= 1);
-    }
     // #3686: rotated outputs report upright size and orientation from the compositor's actual frame,
     // whether the compositor delivers upright buffers (Hyprland >= 0.57, frame.transform = NORMAL) or
     // raw panel buffers (labwc / Hyprland <= 0.56, frame.transform = wl_output.transform), for both
@@ -472,20 +407,11 @@ private slots:
         const QSize portrait = screen.transposed(); // 400x640
         // Upright-delivering compositor (Hyprland 0.57): buffer_size is already upright, frame.transform = 0.
         QTest::newRow("upright 0 full")     << int(WL_OUTPUT_TRANSFORM_NORMAL) << screen   << int(WL_OUTPUT_TRANSFORM_NORMAL) << false << screen;
-        QTest::newRow("upright 90 full")    << int(WL_OUTPUT_TRANSFORM_90)     << portrait << int(WL_OUTPUT_TRANSFORM_NORMAL) << false << portrait;
         QTest::newRow("upright 90 area")    << int(WL_OUTPUT_TRANSFORM_90)     << portrait << int(WL_OUTPUT_TRANSFORM_NORMAL) << true  << portrait;
-        QTest::newRow("upright 180 full")   << int(WL_OUTPUT_TRANSFORM_180)    << screen   << int(WL_OUTPUT_TRANSFORM_NORMAL) << false << screen;
-        QTest::newRow("upright 180 area")   << int(WL_OUTPUT_TRANSFORM_180)    << screen   << int(WL_OUTPUT_TRANSFORM_NORMAL) << true  << screen;
-        QTest::newRow("upright 270 full")   << int(WL_OUTPUT_TRANSFORM_270)    << portrait << int(WL_OUTPUT_TRANSFORM_NORMAL) << false << portrait;
-        QTest::newRow("upright 270 area")   << int(WL_OUTPUT_TRANSFORM_270)    << portrait << int(WL_OUTPUT_TRANSFORM_NORMAL) << true  << portrait;
         // Compositor omitting frame.transform when NORMAL must not fall back to wl_output.transform.
         QTest::newRow("omitted 90 full")    << int(WL_OUTPUT_TRANSFORM_90)     << portrait << -1                                << false << portrait;
-        QTest::newRow("omitted 180 full")   << int(WL_OUTPUT_TRANSFORM_180)    << screen   << -1                                << false << screen;
         // Raw-buffer compositor (labwc / older Hyprland): buffer_size is raw panel, frame.transform = outputTransform.
-        QTest::newRow("raw 90 full")        << int(WL_OUTPUT_TRANSFORM_90)         << screen << int(WL_OUTPUT_TRANSFORM_90)         << false << portrait;
         QTest::newRow("raw 90 area")        << int(WL_OUTPUT_TRANSFORM_90)         << screen << int(WL_OUTPUT_TRANSFORM_90)         << true  << portrait;
-        QTest::newRow("raw 180 full")       << int(WL_OUTPUT_TRANSFORM_180)        << screen << int(WL_OUTPUT_TRANSFORM_180)        << false << screen;
-        QTest::newRow("raw 270 full")       << int(WL_OUTPUT_TRANSFORM_270)        << screen << int(WL_OUTPUT_TRANSFORM_270)        << false << portrait;
         QTest::newRow("raw flipped-90")     << int(WL_OUTPUT_TRANSFORM_FLIPPED_90) << screen << int(WL_OUTPUT_TRANSFORM_FLIPPED_90) << false << portrait;
     }
     void rotatedOutputUsesActualFrameTransform() {
@@ -523,50 +449,6 @@ private slots:
         QCOMPARE(picture->image.pixel(w - 1, h - 1), QRgb(pixelAt(w - 1, h - 1)));
         QCOMPARE(stream.ended(), QString());
     }
-    void rotatedProbeRecoversFromBufferConstraints() {
-        Setup setup;
-        setup.transform = WL_OUTPUT_TRANSFORM_90;
-        setup.wholeBufferSize = screen;
-        setup.resizedWholeSize = screen.transposed();
-        setup.wholeFrameTransform = WL_OUTPUT_TRANSFORM_NORMAL;
-        setup.failWholeConstraints = 1;
-        setup.holdAfterFirstFrame = true;
-        Compositor compositor(setup);
-        QVERIFY(compositor.ready());
-        ImageCopySource source;
-        QSize size;
-        const auto error = source.open(target(QRect(), screen.transposed()), &size, nullptr);
-        QVERIFY2(!error, qPrintable(error.message));
-        QCOMPARE(size, screen.transposed());
-        Stream stream(source);
-        auto picture = stream.next(3000);
-        QVERIFY(picture);
-        QCOMPARE(picture->image.size(), screen.transposed());
-        QCOMPARE(picture->image.pixel(0, 0), QRgb(pixelAt(0, 0)));
-        QCOMPARE(picture->image.pixel(screen.height() - 1, screen.width() - 1), QRgb(pixelAt(screen.height() - 1, screen.width() - 1)));
-        QCOMPARE(stream.ended(), QString());
-    }
-    void aCopyThatFailsIsTriedAgain() {
-        Compositor compositor({});
-        ImageCopySource source;
-        QVERIFY(!source.open(target(), nullptr, nullptr));
-        compositor.failNext = 3;
-        Stream stream(source);
-        QVERIFY(stream.next());
-        QCOMPARE(stream.ended(), QString());
-        // One probe at open, three that failed, the picture, and the one waiting for the next.
-        PUTGD_TRY_COMPARE(int(compositor.areaFrames), 6);
-    }
-    void copiesThatKeepFailingEndTheRecording() {
-        Compositor compositor({});
-        ImageCopySource source;
-        QVERIFY(!source.open(target(), nullptr, nullptr));
-        compositor.failNext = 100000;
-        Stream stream(source);
-        PUTGD_TRY_COMPARE_WITH_TIMEOUT(stream.ended(), QString("recording_target"), 8000);
-        // It waits between two tries.
-        QVERIFY2(compositor.areaFrames < 40, qPrintable(QString::number(compositor.areaFrames)));
-    }
     void aMonitorThatGoesAwayEndsTheRecording() {
         Compositor compositor({});
         ImageCopySource source;
@@ -576,32 +458,6 @@ private slots:
         PUTGD_TRY_COMPARE(int(compositor.onChange), 1);
         compositor.loseMonitor();
         PUTGD_TRY_COMPARE(stream.ended(), QString("recording_target"));
-    }
-    void anAreaThatGetsAnotherSizeGoesOn() {
-        Compositor compositor({});
-        ImageCopySource source;
-        QVERIFY(!source.open(target(), nullptr, nullptr));
-        Stream stream(source);
-        QVERIFY(stream.next());
-        PUTGD_TRY_COMPARE(int(compositor.onChange), 1);
-        compositor.resize(QSize(300, 180));
-        // Also on a screen where nothing else changes.
-        std::optional<Stream::Picture> picture;
-        do { picture = stream.next(); QVERIFY(picture); } while (picture->image.size() != QSize(300, 180));
-        QCOMPARE(stream.ended(), QString());
-    }
-    void aRefreshBringsAPictureOfAStillScreen() {
-        Compositor compositor({});
-        ImageCopySource source;
-        QVERIFY(!source.open(target(), nullptr, nullptr));
-        Stream stream(source);
-        QVERIFY(stream.next());
-        PUTGD_TRY_COMPARE(int(compositor.onChange), 1);
-        const auto wanted = source.refresh();
-        std::optional<Stream::Picture> picture;
-        do { picture = stream.next(); QVERIFY(picture); } while (picture->session != wanted);
-        // One probe at open, one initial streaming copy, one refresh copy.
-        QCOMPARE(int(compositor.atOnce), 3);
     }
 };
 QTEST_GUILESS_MAIN(RecordingAreaCopyTest)

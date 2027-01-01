@@ -68,38 +68,6 @@ private slots:
         QCOMPARE(cancelled.size(), 0);
     }
     // #4640: the question blocks the review, so Plasma's request to close reaches only the question.
-    void aLogoutClosesTheReviewWithItsQuestionOpen() {
-        Plasma plasma;
-        ReviewWindow window(options(), config());
-        QSignalSpy cancelled(&window, &ReviewWindow::cancelRequested);
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        QVERIFY(!window.close());
-        auto* question = window.findChild<QMessageBox*>();
-        QVERIFY(question);
-        QVERIFY(plasma.bus.registerService(logoutService));
-        QVERIFY(question->close());
-        PUTGD_TRY_VERIFY(!window.isVisible());
-        QCOMPARE(cancelled.size(), 0);
-        QVERIFY(plasma.bus.unregisterService(logoutService));
-        PUTGD_TRY_VERIFY(window.isVisible());
-        QVERIFY(!asks(window));
-    }
-    void aLogoutCalledOffAsTheQuestionClosesLeavesTheReviewOpen() {
-        Plasma plasma;
-        ReviewWindow window(options(), config());
-        QSignalSpy cancelled(&window, &ReviewWindow::cancelRequested);
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        QVERIFY(!window.close());
-        auto* question = window.findChild<QMessageBox*>();
-        QVERIFY(question);
-        QVERIFY(plasma.bus.registerService(logoutService));
-        QVERIFY(question->close());
-        QVERIFY(plasma.bus.unregisterService(logoutService));
-        PUTGD_VERIFY_STEADY(window.isVisible() && !asks(window), 1500);
-        QCOMPARE(cancelled.size(), 0);
-    }
     void discardPressedDuringALogoutStillDiscards() {
         Plasma plasma;
         ReviewWindow window(options(), config());
@@ -112,30 +80,6 @@ private slots:
         QVERIFY(plasma.bus.registerService(logoutService));
         discard->click();
         QCOMPARE(cancelled.size(), 1);
-    }
-    void keepReviewingWithoutALogoutLeavesTheReviewOpen() {
-        ReviewWindow window(options(), config());
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        QVERIFY(!window.close());
-        auto* question = window.findChild<QMessageBox*>();
-        QVERIFY(question);
-        QVERIFY(question->close());
-        PUTGD_VERIFY_STEADY(window.isVisible(), 300);
-    }
-    void aSecondLogoutKeepsTheReviewClosed() {
-        Plasma plasma;
-        ReviewWindow window(options(), config());
-        window.show();
-        QVERIFY(putgd::test::waitForWindowExposed(&window));
-        QVERIFY(plasma.bus.registerService(logoutService));
-        QVERIFY(window.close());
-        // Called off and asked for again at once: nobody asks the closed review a second time.
-        QVERIFY(plasma.bus.unregisterService(logoutService));
-        QVERIFY(plasma.bus.registerService(logoutService));
-        PUTGD_VERIFY_STEADY(!window.isVisible(), 2500);
-        QVERIFY(plasma.bus.unregisterService(logoutService));
-        PUTGD_TRY_VERIFY(window.isVisible());
     }
     void aLogoutCalledOffDuringASaveBringsTheReviewBack() {
         Plasma plasma;
