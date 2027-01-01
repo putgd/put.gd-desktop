@@ -147,6 +147,7 @@ ExtraAuthMode parseExtraAuth(const QString&);
 // Kerberos/GSSAPI sign-in, or unrecognized setup returns ExtraAuthMode::None (keep max 1
 // connection). When GSSAPIAuthentication is enabled (Debian/Ubuntu/Fedora default), unencrypted
 // local keys require `ssh -v` stderr to prove `publickey` succeeded before pooling extra workers.
+// With an agent running, that output must also show that only key files were accepted (#4616).
 ExtraAuthMode classifyPoolAuth(const Resolved&, const QStringList& keyFiles, bool hadPassword, bool hadPassphrase,
                                const QStringList& asked, const QString& passphraseKey, const QByteArray& sshStderr = {});
 // The options every SFTP connection runs with, then the destination and the subsystem. With

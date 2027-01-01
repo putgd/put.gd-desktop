@@ -751,7 +751,7 @@ private:
  bool imagePagesPending_=false;
  quint64 imagePageReleaseCount_=0;
  qint64 lastImagePageReleaseUsec_=0,lastImagePageReleaseBytes_=0;
- int running_=0,storageRequests_=0;
+ int running_=0,runningHere_=0,storageRequests_=0; // runningHere_: those of running_ that upload nothing
  quint64 invocation_=0;
  QString selectingId_;
  // At most one editor session exists; it holds no pixels on the session thread.

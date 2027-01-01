@@ -582,6 +582,8 @@ private slots:
             "    if cfg.get('partialAuth'):\n"
             "        sys.stderr.write('Authenticated using \"publickey\" with partial success.\\r\\n')\n"
             "    auth_method = cfg.get('authMethod')\n"
+            "    if cfg.get('acceptedKey') and 'IdentityAgent=none' not in cli_opts:\n"
+            "        sys.stderr.write('debug1: Server accepts key: ' + str(cfg['acceptedKey']) + '\\r\\n')\n"
             "    if auth_method != 'omit':\n"
             "        if not auth_method:\n"
             "            auth_method = 'password' if cfg.get('askPassword') else 'publickey'\n"
@@ -1088,6 +1090,98 @@ private slots:
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
     }
 
+    // #4616: a deletion, its check and Test upload don't wait for a big upload that holds the only
+    // connection. They share one more sign-in, and only while an upload runs.
+    void deletionAndTestDontWaitBehindAnUpload() {
+        CredentialStore store;
+        Credentials creds;
+        creds.values = {{sftp::passwordKey(), QString()}, {sftp::passphraseKey(), QString()}};
+        store.setSession(QStringLiteral("sftp-sess"), creds);
+        const auto dest = destination();
+        const auto restore = qScopeGuard([this] {
+            setShimMode(QStringLiteral("normal"));
+            serverCtrl({{"write_delay_s", 0.0}, {"max_conns", 0}});
+        });
+        const auto accept = [](const QJsonObject&, std::function<void(Error)> ack) { ack({}); };
+        // Only the agent holds the key, so there is one connection for uploads.
+        setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{}}});
+        serverCtrl({{"reset", true}, {"clear_files", true}, {"folder_exists", true}, {"drop_after_writes", 0}, {"write_delay_s", 0.0}, {"limits_mode", "normal"}, {"max_conns", 0}});
+        const auto removal = [&](SftpProvider& provider, const StorageReceipt& receipt) {
+            DeleteRequest request;
+            request.receipt = receipt;
+            request.cancellation = std::make_shared<std::atomic_bool>(false);
+            DeleteResult out;
+            provider.remove(request, accept, [&](DeleteResult r) { out = r; });
+            return out;
+        };
+        {
+            SftpProvider provider(store, knownHosts_);
+            std::vector<StorageReceipt> old;
+            for (int i = 0; i < 4; ++i) {
+                const auto up = upload(provider, dest, artifact(QStringLiteral("old-%1.txt").arg(i), QByteArray("old-") + QByteArray::number(i)));
+                QVERIFY2(up.status == QLatin1String("uploaded"), qPrintable(up.error.code + ": " + up.error.message));
+                old.push_back(up.receipt);
+            }
+            // Without an upload under way, deletions take turns on the one connection.
+            serverCtrl({{"reset", true}});
+            {
+                DeleteResult a, b;
+                std::thread first([&] { a = removal(provider, old[0]); }), second([&] { b = removal(provider, old[1]); });
+                first.join();
+                second.join();
+                QCOMPARE(a.status, QString("removed"));
+                QCOMPARE(b.status, QString("removed"));
+                QVERIFY(serverState()["conns"].toInt() <= 1);
+                QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+            }
+            serverCtrl({{"reset", true}, {"write_delay_s", 6.0}});
+            UploadResult big;
+            const auto bigArtifact = artifact(QStringLiteral("big.txt"), "the big one");
+            std::atomic_bool done{false};
+            std::thread holder([&] { big = upload(provider, dest, bigArtifact); done = true; });
+            const auto joined = qScopeGuard([&] { if (holder.joinable()) holder.join(); });
+            PUTGD_TRY_VERIFY_WITH_TIMEOUT(serverState()["active_writes"].toInt() >= 1, 5000);
+            StatResult seen;
+            provider.stat(old[2], [&](StatResult r) { seen = r; });
+            QCOMPARE(seen.status, QString("own"));
+            QCOMPARE(removal(provider, old[2]).status, QString("removed"));
+            QCOMPARE(removal(provider, old[3]).status, QString("removed"));
+            QVERIFY(!done);
+            // The upload took the open connection; one more beside it, however many requests came.
+            QCOMPARE(serverState()["conns"].toInt(), 1);
+            serverCtrl({{"write_delay_s", 0.0}});
+            Error failed;
+            provider.testDestination(dest, accept, [&](QJsonObject, Error e) { failed = e; });
+            QVERIFY2(!failed, qPrintable(failed.code + ": " + failed.message));
+            QVERIFY(!done);
+            holder.join();
+            QVERIFY2(big.status == QLatin1String("uploaded"), qPrintable(big.error.code + ": " + big.error.message));
+            QCOMPARE(serverState()["files"].toObject()["/srv/shots/big.txt"].toString(), QString("the big one"));
+            QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // A server that takes one connection only: the deletion waits its turn and still succeeds.
+        serverCtrl({{"reset", true}, {"clear_files", true}, {"write_delay_s", 0.0}});
+        {
+            SftpProvider provider(store, knownHosts_);
+            const auto up = upload(provider, dest, artifact(QStringLiteral("only.txt"), "only"));
+            QCOMPARE(up.status, QString("uploaded"));
+            serverCtrl({{"max_conns", 1}, {"write_delay_s", 1.5}});
+            UploadResult big;
+            const auto bigArtifact = artifact(QStringLiteral("big-2.txt"), "the second big one");
+            std::thread holder([&] { big = upload(provider, dest, bigArtifact); });
+            const auto joined = qScopeGuard([&] { if (holder.joinable()) holder.join(); });
+            PUTGD_TRY_VERIFY_WITH_TIMEOUT(serverState()["active_writes"].toInt() >= 1, 5000);
+            const auto gone = removal(provider, up.receipt);
+            holder.join();
+            QVERIFY2(gone.status == QLatin1String("removed"), qPrintable(gone.status + " " + gone.error.code + ": " + gone.error.message));
+            QCOMPARE(big.status, QString("uploaded"));
+            QCOMPARE(serverState()["refused_conns"].toInt(), 1);
+        }
+        PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+    }
+
     void cancelKillAndShutdownWakePoolWaiters() {
         CredentialStore store;
         Credentials creds;
@@ -1250,6 +1344,41 @@ private slots:
             QCOMPARE(provider.diagnostics()["idleSessions"].toInt(), 1);
         }
         PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+
+        // 2b. #4616: the same, with ssh saying the agent signed: 1 connection. 2c. With ssh saying it read
+        //     the key file itself, the agent (often an empty one) changes nothing: uploads overlap, and
+        //     the further connections never see the agent.
+        for (const bool agentSigns : {true, false}) {
+            setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{plainKey_}},
+                           {"acceptedKey", plainKey_ + QStringLiteral(" ED25519 SHA256:c3ludGhldGlj explicit") + (agentSigns ? QStringLiteral(" agent") : QString())}});
+            serverCtrl({{"reset", true}, {"write_delay_s", 0.25}});
+            clearShimLog();
+            {
+                SftpProvider provider(store, knownHosts_);
+                auto dest = destination();
+                dest.settings["keyFile"] = plainKey_;
+                std::vector<std::thread> threads;
+                std::vector<UploadResult> results(4);
+                std::vector<Artifact> arts;
+                for (int i = 0; i < 4; ++i) arts.push_back(artifact(QStringLiteral("signer-%1-%2.txt").arg(int(agentSigns)).arg(i), QByteArray("signer-") + QByteArray::number(i)));
+                for (int i = 0; i < 4; ++i) threads.emplace_back([&, i] { results[i] = upload(provider, dest, arts[i]); });
+                for (auto& t : threads) t.join();
+                for (int i = 0; i < 4; ++i)
+                    QVERIFY2(results[i].status == QLatin1String("uploaded"), qPrintable(results[i].error.code + ": " + results[i].error.message));
+                const auto st = serverState();
+                if (agentSigns) {
+                    QCOMPARE(st["conns"].toInt(), 1);
+                    QCOMPARE(st["peak_writes"].toInt(), 1);
+                } else {
+                    QVERIFY2(st["conns"].toInt() >= 2 && st["conns"].toInt() <= 4, qPrintable(QString::number(st["conns"].toInt())));
+                    QVERIFY(st["peak_writes"].toInt() >= 2);
+                    int withAgent = 0;
+                    for (const auto& entry : readShimLog()) withAgent += entry["hasAuthSock"].toBool() || !entry["opts"].toArray().contains(QStringLiteral("IdentityAgent=none"));
+                    QCOMPARE(withAgent, 1);
+                }
+            }
+            PUTGD_TRY_VERIFY_WITH_TIMEOUT(test::childProcesses("putgd-sftp-worker").isEmpty(), 5000);
+        }
 
         // 3. Encrypted key file without stored passphrase (unlocked in agent): strictly 1 worker.
         setShimConfig({{"mode", QStringLiteral("normal")}, {"identityAgent", agentSock_}, {"identityFiles", QJsonArray{encKey_}}});

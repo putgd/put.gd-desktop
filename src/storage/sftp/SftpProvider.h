@@ -30,6 +30,8 @@ class HelperProcess;
 // back to 1 warm worker if a server refuses extra concurrent SSH sessions or rejects the locked
 // non-interactive mode.
 // Lowered caps expire after a bounded cooldown and re-probe serialized before raising again.
+// A deletion, its check, Test upload and Create folder never wait behind an upload: with every
+// connection taken, one of them at a time signs in on its own, as all of them once did (#4616).
 // Calls block the calling worker thread.
 class SftpProvider final : public StorageProvider {
 public:
@@ -69,6 +71,8 @@ private:
     struct Session;
     struct KeyState {
         int active = 0;
+        int uploading = 0;   // how many of `active` are uploads
+        bool aside = false;  // one request that doesn't wait for uploads has its own connection
         bool probing = false;
         bool probed = false;
         int maxConcurrent = 1;
