@@ -303,6 +303,29 @@ private slots:
    operations.shutdown();
   }
  }
+ // #4568: an unsaved recording's notice says where it is and that the review's edits aren't in it.
+ void keptRecordingsAreAnnouncedAsOriginals(){
+  auto bus=QDBusConnection::connectToBus(QDBusConnection::SessionBus,"desktop-kept");
+  Notifications desktop;QList<QUrl> openedFolders;host::setTestOpener([&](const QUrl& url){openedFolders.append(url);});
+  const auto leave=qScopeGuard([&]{host::setTestOpener({});bus.unregisterService("org.freedesktop.Notifications");bus.unregisterObject("/org/freedesktop/Notifications");QDBusConnection::disconnectFromBus("desktop-kept");});
+  QVERIFY(bus.registerVirtualObject("/org/freedesktop/Notifications",&desktop)&&bus.registerService("org.freedesktop.Notifications"));
+  for(const bool blocked:{false,true}){
+   desktop.shown.clear();openedFolders.clear();
+   QTemporaryDir dir;QVERIFY(dir.isValid());const QString dataRoot=dir.filePath("data"),own=dataRoot+"/recording/one",folder=dataRoot+"/recovered-recordings";
+   QVERIFY(QDir().mkpath(own));{QFile clip(own+"/working.mkv");QVERIFY(clip.open(QIODevice::WriteOnly));clip.write("headers \x1f\x43\xb6\x75 pictures");}
+   if(blocked){QFile block(folder);QVERIFY(block.open(QIODevice::WriteOnly));}
+   ProviderRegistry registry;SettingsService settings(dir.filePath("config.json"),[&registry](auto id,auto value){return registry.validate(id,value);});Source source;
+   QVERIFY(settings.save(configuration(dir.path(),true),{}));
+   OperationService operations(dataRoot,settings,registry,source);TrayController tray(operations,[](const QString&,const QString&){},[]{});
+   PUTGD_TRY_COMPARE(desktop.shown.size(),1);const auto notice=desktop.shown.first();
+   QCOMPARE(notice.title,QString("Recording kept"));QVERIFY2(notice.message.contains(blocked?own+"/recording.mkv":folder),qPrintable(notice.message));
+   QVERIFY2(notice.message.contains("blurs, covers and other edits from the review aren't in it"),qPrintable(notice.message));QCOMPARE(notice.message.contains("couldn't move it"),blocked);
+   PUTGD_TRY_VERIFY(tray.openNotificationIds().contains(notice.id));
+   auto action=QDBusMessage::createSignal("/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked");action<<notice.id<<QString::fromLatin1(TrayController::showRecoveredRecordingKey);QVERIFY(bus.send(action));
+   PUTGD_TRY_COMPARE(openedFolders.size(),1);QCOMPARE(openedFolders.first(),QUrl::fromLocalFile(blocked?own:folder));
+   operations.shutdown();
+  }
+ }
 };
 QTEST_GUILESS_MAIN(RecordingNoticeTest)
 #include "test_recording_notice.moc"
