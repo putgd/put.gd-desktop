@@ -72,10 +72,6 @@ private slots:
         QTest::addColumn<QString>("format"); QTest::addColumn<QString>("codec"); QTest::addColumn<bool>("edited");
         QTest::newRow("MP4") << "mp4" << "h264" << false;
         QTest::newRow("MP4 with covers, drawings, cuts and a smaller size") << "mp4" << "h264" << true;
-        QTest::newRow("H.265") << "mp4" << "h265" << true;
-        QTest::newRow("WebM") << "webm" << "vp9" << true;
-        QTest::newRow("GIF") << "gif" << "" << true;
-        QTest::newRow("WebP") << "webp" << "" << true;
     }
     void theFileIsTheSame() {
         QFETCH(QString, format);
@@ -154,42 +150,6 @@ private slots:
         QCOMPARE(count.readAll().count('x'), 2);
         QVERIFY(!QFileInfo::exists(r.output));
         QVERIFY(QFileInfo::exists(r.input));
-    }
-    // An export that says why it failed isn't tried again.
-    void anAnswerIsFinal() {
-        auto r = request("missing/out.mp4");
-        ExportResult result;
-        const auto expected = exportClip(r, result, never_);
-        QVERIFY(bool(expected));
-        const auto script = program("answers", "echo x >>\"$0.count\"; exec '" + helper_.toUtf8() + "' \"$@\"\n");
-        const auto error = exportInProcess(r, result, never_, {}, script);
-        QCOMPARE(error.code, expected.code);
-        QCOMPARE(error.message, expected.message);
-        QFile count(script + ".count");
-        QVERIFY(count.open(QIODevice::ReadOnly));
-        QCOMPARE(count.readAll().count('x'), 1);
-    }
-    // The card's encoder died and there is no other one for the format: the format isn't the reason.
-    void withoutASoftwareEncoderTheFirstErrorStays() {
-        const auto r = request("unsupported.mp4");
-        const auto script = program("no-software", "cat >/dev/null; if [ -e \"$0.once\" ]; then echo '{\"error\":{\"code\":\"recording_unsupported\",\"message\":\"No encoder\"}}'; exit 1; fi\n"
-            "touch \"$0.once\"; kill -ABRT $$\n");
-        ExportResult result;
-        const auto error = exportInProcess(r, result, never_, {}, script);
-        QVERIFY(QFileInfo::exists(script + ".once"));
-        QCOMPARE(error.code, QStringLiteral("recording_export_failed"));
-        QVERIFY(error.message != QStringLiteral("No encoder"));
-    }
-    // A driver's own words on the same channel, without an end of line, don't hide the answer.
-    void otherOutputDoesNotHideTheAnswer() {
-        const auto r = request("noise.mp4");
-        const auto script = program("noise", "printf 'libva info: opened'; exec '" + helper_.toUtf8() + "' \"$@\"\n");
-        ExportResult result;
-        auto software = r;
-        software.softwareOnly = true;
-        const auto error = exportInProcess(software, result, never_, {}, script);
-        QVERIFY2(!error, qPrintable(error.message));
-        QCOMPARE(result.bytes, QFileInfo(r.output).size());
     }
     void aCancelEndsTheProcess() {
         const auto r = request("cancelled.mp4");

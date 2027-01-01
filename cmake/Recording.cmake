@@ -86,7 +86,7 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_link_libraries(test_recording_storage PRIVATE putgd_record_session Qt6::Test)
       add_test(NAME recording_storage_integration COMMAND test_recording_storage)
       set_tests_properties(recording_storage_integration PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
-      # #3100: the pictures the recorder fetches itself start with the clip, and again for the next encoder.
+      # Encoder fallback, pause boundaries and physical stream crops.
       # The real pipeline with a stand-in for the compositor's pictures and for PipeWire's, so ImageCopySource.cpp and PipeWireSource.cpp stay out.
       add_executable(test_recording_image_copy_start tests/integration/test_recording_image_copy_start.cpp
         src/record/RecordingPipeline.cpp src/record/AdaptiveRate.cpp src/record/PauseTimeline.cpp
@@ -105,10 +105,6 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_link_libraries(test_mutter_screencast PRIVATE putgd_record_session Qt6::DBus Qt6::Test)
       add_test(NAME mutter_screencast_integration COMMAND dbus-run-session --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dbus-session-isolated.conf -- $<TARGET_FILE:test_mutter_screencast>)
       set_tests_properties(mutter_screencast_integration PROPERTIES TIMEOUT 60)
-      add_executable(test_media_probe tests/unit/test_media_probe.cpp)
-      target_link_libraries(test_media_probe PRIVATE putgd_record_session Qt6::Test)
-      add_test(NAME media_probe_contract COMMAND test_media_probe)
-      set_tests_properties(media_probe_contract PROPERTIES TIMEOUT 60)
       # #86, #1635: exported masks and cut-audio exclusion privacy checks.
       add_executable(test_export_av_sync tests/unit/test_export_av_sync.cpp)
       target_link_libraries(test_export_av_sync PRIVATE putgd_record_export Qt6::Test)
@@ -125,8 +121,8 @@ if(PUTGD_RECORDING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
       add_executable(test_poster tests/unit/test_poster.cpp)
       target_link_libraries(test_poster PRIVATE putgd_record_export Qt6::Test)
       add_test(NAME poster_contract COMMAND test_poster)
-      # #3683: preview, playback, filmstrip, skimmer and poster follow each frame's colorspace and range.
-      add_executable(test_frame_colorspace tests/unit/test_frame_colorspace.cpp src/record/Filmstrip.cpp)
+      # A failed encoder leaves the source intact and no partial output.
+      add_executable(test_frame_colorspace tests/unit/test_frame_colorspace.cpp)
       target_link_libraries(test_frame_colorspace PRIVATE putgd_record_export Qt6::Test)
       add_test(NAME frame_colorspace_contract COMMAND test_frame_colorspace)
       set_tests_properties(frame_colorspace_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

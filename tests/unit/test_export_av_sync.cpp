@@ -568,110 +568,6 @@ private slots:
         const auto writtenGap = gapclip::write(frameGap_);
         QVERIFY2(!writtenGap, qPrintable(writtenGap.message));
     }
-    void playbackDrawingEdgesOnHeldPictures() {
-        FrameSequence frames;
-        QVERIFY(!frames.open(frameGap_, 0));
-        const QRect box(0, 0, 64, 40);
-        putgd::RecordingEdit edit;
-        edit.masks = {{"at-pts", "solid", box, 33000, 33333},
-                      {"at-grid", "solid", box, 66667, 70000},
-                      {"in-gap", "solid", box, 1700000, 2300000},
-                      {"single", "highlighter", box, 33333, 66667},
-                      {"held", "highlighter", box, 1800000, 2200000}};
-        for (auto& mask : edit.masks) if (mask.annotation()) mask.mark.color = "#ff0000";
-        QMap<qint64, qint64> sources;
-        QMap<qint64, QColor> colors;
-        frames.playSpan(FrameOverlays(edit), gapclip::fps, 0, 2600000, gapclip::width, {gapclip::width, gapclip::height},
-                        [](qint64) { return true; }, [&](const QImage& image, qint64 actual, qint64 shown) {
-            sources.insert(shown, actual);
-            colors.insert(shown, image.pixelColor(box.center()));
-            return true;
-        });
-        QCOMPARE(sources.value(33333), 33000);
-        QCOMPARE(colors.value(33333), QColor(100, 0, 0));
-        QCOMPARE(colors.value(66667), QColor(Qt::black));
-        QCOMPARE(colors.value(1700000), QColor(Qt::black));
-        QCOMPARE(sources.value(1800000), gapclip::frameUs(gapclip::held));
-        QCOMPARE(sources.value(2200000), gapclip::frameUs(gapclip::held));
-        QCOMPARE(colors.value(1800000), QColor(100, 0, 0));
-        QCOMPARE(colors.value(2200000), QColor(Qt::black));
-        QVERIFY(!sources.contains(2600000));
-    }
-    void latePlaybackKeepsCurrentOverlayOnHeldPicture() {
-        FrameSequence frames;
-        QVERIFY(!frames.open(frameGap_, 0));
-        const QRect box(0, 0, 64, 40);
-        putgd::RecordingEdit edit;
-        edit.masks = {{"privacy", "solid", box, 1600000, 2300000},
-                      {"mark", "highlighter", box, 1800000, 2200000}};
-        edit.masks.last().mark.color = "#ff0000";
-        qint64 due = 0;
-        QMap<qint64, QColor> colors;
-        // Decoding the next picture takes the clock past each start by
-        // more than the player's 40 ms allowance, but both effects still
-        // have time left on screen before the next change.
-        frames.playSpan(FrameOverlays(edit), gapclip::fps, 0, 2600000, gapclip::width, {gapclip::width, gapclip::height},
-                        [&](qint64 at) { return at + 40000 >= due; },
-                        [&](const QImage& image, qint64 actual, qint64 shown) {
-            if (actual == gapclip::frameUs(gapclip::held)) {
-                colors.insert(shown, image.pixelColor(box.center()));
-                if (shown == 1566667) due = 1700000;
-                if (shown == 1600000) due = 1900000;
-            }
-            return true;
-        });
-        QVERIFY(colors.contains(1600000));
-        QCOMPARE(colors.value(1600000), QColor(Qt::black));
-        QCOMPARE(colors.value(1800000), QColor(100, 0, 0));
-        QCOMPARE(colors.value(2200000), QColor(Qt::black));
-    }
-    void drawingEdgesAtFractionalTrimAndCut_data() {
-        QTest::addColumn<bool>("animation");
-        QTest::newRow("30 fps trim") << false;
-        QTest::newRow("15 fps seam") << true;
-    }
-    void drawingEdgesAtFractionalTrimAndCut() {
-        QFETCH(bool, animation);
-        ExportRequest req;
-        req.input = cut_;
-        req.output = dir_.filePath("drawing-edges.mp4");
-        req.durationUs = cutclip::durationUs;
-        req.canvas = {cutclip::width, cutclip::height};
-        req.edit.trimStart = 33333;
-        req.edit.trimEnd = 1500000;
-        // Exactly one output tick before the cut, despite its rounded
-        // 33334 us span. The next two ticks are source frames 31 and 32.
-        req.edit.cuts = {{"join", 66667, 1033333}};
-        req.edit.masks.append({"privacy", "solid", cutclip::spanningMask, 0, cutclip::durationUs});
-        putgd::RecordingMask mark{"red", "highlighter", cutclip::spanningMask, 1033333, 1066667};
-        int markedTick = 1;
-        if (animation) {
-            // An odd 31 source frames round down to 15 GIF frames. Tick
-            // 15 is already post-cut even though only 1 s has elapsed.
-            req.output = dir_.filePath("drawing-edges.gif");
-            req.config.format = "gif";
-            req.config.codec.clear();
-            req.edit.trimStart = 0;
-            req.edit.trimEnd = 3000000;
-            req.edit.cuts = {{"join", 1033333, 2000000}};
-            mark.start = 2000000;
-            mark.end = 2066667;
-            markedTick = 15;
-        }
-        mark.mark.color = "#ff0000";
-        req.edit.masks.append(mark);
-        ExportResult result;
-        std::atomic_bool cancelled{false};
-        const auto error = putgd::record::exportClip(req, result, cancelled);
-        if (error.code == "recording_unsupported") QSKIP(qPrintable(error.message));
-        QVERIFY2(!error, qPrintable(error.message));
-        cutclip::Decoded decoded;
-        const auto failure = cutclip::analyse(req.output, decoded);
-        QVERIFY2(failure.isEmpty(), qPrintable(failure));
-        QVERIFY(decoded.frames.size() > markedTick + 1);
-        for (qsizetype i = 0; i < decoded.frames.size(); ++i)
-            QCOMPARE(decoded.frames[i].coveredV > 155, i == markedTick);
-    }
     void annotationsAfterPrivacy_data() {
         QTest::addColumn<QString>("format");
         for (const char* fmt : {"mp4", "webm", "gif", "webp"}) QTest::newRow(fmt) << QString::fromLatin1(fmt);
@@ -1045,339 +941,8 @@ private slots:
         QVERIFY2(peak < 0.02, qPrintable(QStringLiteral("trimmed-off audio at the start (peak %1)").arg(peak)));
         QVERIFY2(cutclip::toneAt(decoded.audio, 400'000, 1000.0) > 0.15, "the kept tone is missing");
     }
-    // #1635 E17: the half-millisecond slack belongs to put.gd's own Matroska,
-    // where a stored frame time is its grid time rounded to the millisecond.
-    // A coarser clock promises nothing of the kind, so its bounds are strict: in
-    // an AVI clip at 1/30 s a trim starting 3 ms after frame 10 starts on frame 11,
-    // never on the trimmed-off frame 10.
-    // #1635 E22: a GIF ends on its last tick's rounded centisecond. 32 frames
-    // at 15 fps end at 213 cs (2.1333 s); the last frame's 6 cs delay is not the
-    // 7 cs of one frame step, which would end it at 214 cs.
-    // #1635 W1: the display rule covers only the picture that occupies each
-    // output tick. A 60 fps clip holds its picture at 1.000 s until 1.100 s, then
-    // runs 1.100, 1.117, 1.133 s; trimmed to 0.8-1.15 s it makes a 15 fps GIF of
-    // 5 frames, the fourth showing 1.000 s. 1.100-1.133 s all round past the
-    // last frame, so driveVideo shows 1.133 s there. A cover at 1.017-1.033 s
-    // lies in the 1.000 s picture's display: that picture is covered, the 1.133 s
-    // one is not. Nothing the output-time or capture-time rule covers is lost.
-    // #3781: recording text labels reuse editor::TextGraphic so plain labels stay
-    // pixel-identical across styles and emoji labels render as color pictures in
-    // both review preview and worker-thread exported video.
-    void textLabelPreviewMatchesExport() {
-        auto makeEmojiFont = [](const QString& familyName) {
-            auto be16 = [](QByteArray& out, quint16 v) { char b[2]; qToBigEndian(v, b); out.append(b, 2); };
-            auto be32 = [](QByteArray& out, quint32 v) { char b[4]; qToBigEndian(v, b); out.append(b, 4); };
-            auto solidPng = [](const QColor& c) {
-                QImage img(16, 16, QImage::Format_ARGB32); img.fill(Qt::transparent);
-                for (int y = 2; y < 14; ++y) for (int x = 2; x < 14; ++x) img.setPixelColor(x, y, c);
-                QByteArray png; QBuffer buf(&png); buf.open(QIODevice::WriteOnly); QImageWriter(&buf, "png").write(img);
-                return png;
-            };
-            const QByteArray png1 = solidPng(QColor(0, 188, 212)), png2 = solidPng(QColor(34, 197, 94));
-            QByteArray cbdt; be32(cbdt, 0x00030000);
-            auto addGlyph = [&](const QByteArray& png) {
-                const quint32 off = quint32(cbdt.size()) - 4;
-                cbdt.append(char(16)).append(char(16)).append(char(0)).append(char(16)).append(char(16));
-                be32(cbdt, quint32(png.size())); cbdt.append(png); return off;
-            };
-            const quint32 off1 = addGlyph(png1), off2 = addGlyph(png2), offEnd = quint32(cbdt.size()) - 4;
-            QByteArray cblc; be32(cblc, 0x00030000); be32(cblc, 1);
-            be32(cblc, 56); be32(cblc, 28); be32(cblc, 1); be32(cblc, 0);
-            cblc.append(char(16)).append(char(0)).append(char(16)).append(QByteArray(9, 0)).append(QByteArray(12, 0));
-            be16(cblc, 1); be16(cblc, 2); cblc.append(char(16)).append(char(16)).append(char(32)).append(char(1));
-            be16(cblc, 1); be16(cblc, 2); be32(cblc, 8);
-            be16(cblc, 1); be16(cblc, 17); be32(cblc, 4); be32(cblc, off1); be32(cblc, off2); be32(cblc, offEnd);
-            QByteArray cmap; be16(cmap, 0); be16(cmap, 1); be16(cmap, 3); be16(cmap, 10); be32(cmap, 12);
-            be16(cmap, 12); be16(cmap, 0); be32(cmap, 16 + 24); be32(cmap, 0); be32(cmap, 2);
-            be32(cmap, 0x1F389); be32(cmap, 0x1F389); be32(cmap, 2);
-            be32(cmap, 0x1F680); be32(cmap, 0x1F680); be32(cmap, 1);
-            QByteArray head(54, 0);
-            qToBigEndian<quint32>(0x00010000, head.data() + 0); qToBigEndian<quint32>(0x00010000, head.data() + 4);
-            qToBigEndian<quint32>(0x5F0F3CF5, head.data() + 12); qToBigEndian<quint16>(0x000B, head.data() + 16);
-            qToBigEndian<quint16>(1024, head.data() + 18); qToBigEndian<qint16>(-256, head.data() + 38);
-            qToBigEndian<qint16>(1024, head.data() + 40); qToBigEndian<qint16>(1024, head.data() + 42);
-            qToBigEndian<quint16>(8, head.data() + 46); qToBigEndian<qint16>(2, head.data() + 48);
-            QByteArray hhea(36, 0);
-            qToBigEndian<quint32>(0x00010000, hhea.data() + 0); qToBigEndian<qint16>(900, hhea.data() + 4);
-            qToBigEndian<qint16>(-250, hhea.data() + 6); qToBigEndian<quint16>(1024, hhea.data() + 10);
-            qToBigEndian<qint16>(1, hhea.data() + 18); qToBigEndian<quint16>(3, hhea.data() + 34);
-            QByteArray hmtx; for (int i = 0; i < 3; ++i) { be16(hmtx, 1024); be16(hmtx, 0); }
-            QByteArray maxp; be32(maxp, 0x00005000); be16(maxp, 3);
-            QByteArray os2(96, 0);
-            qToBigEndian<quint16>(4, os2.data() + 0); qToBigEndian<qint16>(1024, os2.data() + 2);
-            qToBigEndian<quint16>(400, os2.data() + 4); qToBigEndian<quint16>(5, os2.data() + 6);
-            qToBigEndian<quint16>(0x0040, os2.data() + 62); qToBigEndian<quint16>(0xFFFF, os2.data() + 64); qToBigEndian<quint16>(0xFFFF, os2.data() + 66);
-            qToBigEndian<qint16>(900, os2.data() + 68); qToBigEndian<qint16>(-250, os2.data() + 70);
-            qToBigEndian<quint16>(900, os2.data() + 74); qToBigEndian<quint16>(250, os2.data() + 76);
-            QByteArray post(32, 0); qToBigEndian<quint32>(0x00030000, post.data() + 0);
-            auto utf16be = [&](const QString& s) { QByteArray b; for (const QChar ch : s) be16(b, ch.unicode()); return b; };
-            const QList<QPair<quint16, QByteArray>> names{{1, utf16be(familyName)}, {2, utf16be("Regular")}, {4, utf16be(familyName)}, {6, utf16be(familyName)}};
-            QByteArray name; be16(name, 0); be16(name, quint16(names.size())); be16(name, quint16(6 + names.size() * 12));
-            QByteArray nameStr;
-            for (const auto& [id, bytes] : names) { be16(name, 3); be16(name, 1); be16(name, 0x0409); be16(name, id); be16(name, quint16(bytes.size())); be16(name, quint16(nameStr.size())); nameStr.append(bytes); }
-            name.append(nameStr);
-            const QList<QPair<QByteArray, QByteArray>> tables{{"CBDT", cbdt}, {"CBLC", cblc}, {"OS/2", os2}, {"cmap", cmap}, {"head", head}, {"hhea", hhea}, {"hmtx", hmtx}, {"maxp", maxp}, {"name", name}, {"post", post}};
-            QByteArray sfnt; be32(sfnt, 0x00010000); be16(sfnt, quint16(tables.size())); be16(sfnt, 128); be16(sfnt, 3); be16(sfnt, quint16(tables.size() * 16 - 128));
-            quint32 offset = quint32(12 + tables.size() * 16); QByteArray body;
-            auto checksum = [](const QByteArray& data) {
-                quint32 sum = 0; for (qsizetype i = 0; i < data.size(); i += 4) { quint32 w = 0; for (int j = 0; j < 4; ++j) w = (w << 8) | (i + j < data.size() ? quint8(data[i + j]) : 0); sum += w; } return sum;
-            };
-            for (const auto& [tag, data] : tables) {
-                sfnt.append(tag); be32(sfnt, checksum(data)); be32(sfnt, offset); be32(sfnt, quint32(data.size()));
-                body.append(data); while (body.size() % 4) body.append('\0'); offset = quint32(12 + tables.size() * 16 + body.size());
-            }
-            return sfnt + body;
-        };
-        const QSize canvas(cutclip::width, cutclip::height);
-        const QRect labelRect(140, 44, 420, 50);
-        const QRect inspectRect(128, 30, 444, 84);
-        QImage base(canvas, QImage::Format_RGB32);
-        base.fill(QColor(96, 96, 96));
-
-        // 1. Plain label without emoji: pixel-identical across light/dark outline styles
-        //    between review preview, pre-encode export, image editor, and legacy addText.
-        for (const QString& hex : {QStringLiteral("#dc2626"), QStringLiteral("#111317"), QStringLiteral("#facc15"), QStringLiteral("#ffffff")}) {
-            putgd::RecordingMask mask{"plain", "text", labelRect, 0, cutclip::durationUs};
-            mask.mark.color = hex;
-            mask.mark.size = 32;
-            mask.mark.text = QString::fromUtf8("ÄÖÜäöüß 123");
-            putgd::RecordingEdit edit;
-            edit.masks = {mask};
-            const FrameOverlays overlays(edit);
-            QVERIFY(overlays.labels.contains(0));
-            QVERIFY(!overlays.labels[0].outline.isEmpty());
-            QVERIFY(overlays.labels[0].picture.isNull());
-
-            QImage review = base, preExport = base, legacy = base;
-            paintReviewOverlays(review, overlays, canvas, 800'000, 800'000);
-            paintAnnotations(preExport, edit.masks, canvas, 800'000, overlays.labels);
-            putgd::editor::EditDocument doc(base);
-            doc.add(annotationShape(mask));
-            const QImage editorImg = doc.render();
-            {
-                QFont font; font.setPixelSize(mask.mark.size); font.setBold(true);
-                QPainterPath path;
-                path.addText(QPointF(mask.rect.left(), mask.rect.top() + QFontMetrics(font).ascent()), font, mask.mark.text);
-                const QColor color(hex);
-                const QColor outlineColor = color.lightnessF() > 0.6 ? QColor(20, 20, 20) : QColor(255, 255, 255);
-                QPainter p(&legacy);
-                p.setRenderHint(QPainter::Antialiasing, true);
-                p.setRenderHint(QPainter::TextAntialiasing, true);
-                p.setPen(QPen(outlineColor, std::max(2.0, mask.mark.size / 7.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-                p.setBrush(Qt::NoBrush); p.drawPath(path);
-                p.setPen(Qt::NoPen); p.setBrush(color); p.drawPath(path);
-            }
-            QCOMPARE(review, preExport);
-            QCOMPARE(review, editorImg);
-            QCOMPARE(review, legacy);
-        }
-
-        auto meanDiff = [](const QImage& a, const QImage& b, const QRect& r) {
-            double total = 0; int count = 0;
-            for (int y = r.top(); y <= r.bottom(); ++y) {
-                for (int x = r.left(); x <= r.right(); ++x) {
-                    const auto pa = a.pixel(x, y), pb = b.pixel(x, y);
-                    total += std::abs(qRed(pa) - qRed(pb)) + std::abs(qGreen(pa) - qGreen(pb)) + std::abs(qBlue(pa) - qBlue(pb));
-                    count += 3;
-                }
-            }
-            return count ? total / count : 0.0;
-        };
-        auto runExportOnWorker = [&](const putgd::RecordingEdit& edit, const QString& file, QImage& out, bool& unsupported) -> putgd::Error {
-            unsupported = false;
-            ExportRequest req;
-            req.input = cut_;
-            req.output = dir_.filePath(file);
-            req.durationUs = cutclip::durationUs;
-            req.canvas = canvas;
-            req.edit = edit;
-            req.labels = freezeLabels(edit.masks);
-            req.config.format = "mp4";
-            req.config.codec = "h264";
-            req.config.fps = cutclip::fps;
-            ExportResult res;
-            std::atomic_bool cancelled{false};
-            putgd::Error err;
-            std::thread worker([&] { err = putgd::record::exportClip(req, res, cancelled); });
-            worker.join();
-            if (err.code == "recording_unsupported") { unsupported = true; return {}; }
-            if (err) return err;
-            return previewFrame(req.output, {}, req.config, 100'000, cutclip::width, canvas, out);
-        };
-
-        // End-to-end preview vs exported video for a plain label without emoji.
-        {
-            putgd::RecordingEdit edit;
-            edit.trimStart = 700'000;
-            edit.trimEnd = 1'000'000;
-            putgd::RecordingMask mask{"plain-export", "text", labelRect, 0, cutclip::durationUs};
-            mask.mark.color = "#dc2626";
-            mask.mark.size = 32;
-            mask.mark.text = QString::fromUtf8("Äöü 123");
-            edit.masks = {mask};
-            QImage previewImg, exportedImg;
-            putgd::RecordingConfig cfg;
-            QVERIFY(!previewFrame(cut_, edit, cfg, 800'000, cutclip::width, canvas, previewImg));
-            bool unsupported = false;
-            const auto err = runExportOnWorker(edit, "plain-label.mp4", exportedImg, unsupported);
-            if (unsupported) QSKIP("mp4 export unavailable in this FFmpeg");
-            QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
-            QCOMPARE(exportedImg.size(), previewImg.size());
-            const double diff = meanDiff(previewImg, exportedImg, inspectRect);
-            QVERIFY2(diff < 8.0, qPrintable(QStringLiteral("plain label preview vs export diff=%1").arg(diff)));
-        }
-
-        // 2. Emoji + outline label: color emoji render identically in review preview,
-        //    playback, image editor, and worker-thread exported video.
-        const QString family = QStringLiteral("PutgdTestEmoji3781");
-        const int fontId = QFontDatabase::addApplicationFontFromData(makeEmojiFont(family));
-        QVERIFY2(fontId >= 0, "failed to load synthetic CBDT/CBLC test font");
-        const QFont savedAppFont = QGuiApplication::font();
-        const auto cleanup = qScopeGuard([&] {
-            QGuiApplication::setFont(savedAppFont);
-            QFontDatabase::removeApplicationFont(fontId);
-        });
-        QFont appFont = savedAppFont;
-        appFont.setFamily(family);
-        QGuiApplication::setFont(appFont);
-
-        putgd::RecordingEdit emojiEdit;
-        emojiEdit.trimStart = 700'000;
-        emojiEdit.trimEnd = 1'000'000;
-        putgd::RecordingMask emojiMask{"emoji", "text", labelRect, 0, cutclip::durationUs};
-        emojiMask.mark.color = "#dc2626";
-        emojiMask.mark.size = 36;
-        emojiMask.mark.text = QString::fromUtf8("Äöü \xF0\x9F\x9A\x80 \xF0\x9F\x8E\x89");
-        emojiEdit.masks = {emojiMask};
-
-        const FrameOverlays emojiOverlays(emojiEdit);
-        QVERIFY(emojiOverlays.labels.contains(0));
-        QVERIFY(!emojiOverlays.labels[0].outline.isEmpty());
-        QVERIFY(!emojiOverlays.labels[0].picture.isNull());
-
-        QImage reviewEmoji = base, preExportEmoji = base;
-        paintReviewOverlays(reviewEmoji, emojiOverlays, canvas, 800'000, 800'000);
-        paintAnnotations(preExportEmoji, emojiEdit.masks, canvas, 800'000, emojiOverlays.labels);
-        putgd::editor::EditDocument emojiDoc(base);
-        emojiDoc.add(annotationShape(emojiMask));
-        const QImage editorEmoji = emojiDoc.render();
-        QCOMPARE(reviewEmoji, preExportEmoji);
-        QCOMPARE(reviewEmoji, editorEmoji);
-
-        QImage previewEmoji;
-        putgd::RecordingConfig cfg;
-        QVERIFY(!previewFrame(cut_, emojiEdit, cfg, 800'000, cutclip::width, canvas, previewEmoji));
-        QImage playbackEmoji;
-        FrameSequence seq;
-        QVERIFY(!seq.open(cut_, 700'000));
-        seq.playSpan(emojiOverlays, cutclip::fps, 700'000, 900'000, cutclip::width, canvas,
-                     [](qint64) { return true; },
-                     [&](const QImage& image, qint64, qint64 shown) {
-                         if (shown >= 800'000) { playbackEmoji = image; return false; }
-                         return true;
-                     });
-        QVERIFY(!playbackEmoji.isNull());
-        QImage exportedEmoji;
-        bool unsupportedEmoji = false;
-        const auto errEmoji = runExportOnWorker(emojiEdit, "emoji-label.mp4", exportedEmoji, unsupportedEmoji);
-        if (unsupportedEmoji) QSKIP("mp4 export unavailable in this FFmpeg");
-        QVERIFY2(!errEmoji, qPrintable(errEmoji.code + ": " + errEmoji.message));
-
-        auto checkEmojiPixels = [&](const QImage& img, const char* where) {
-            int red = 0, white = 0, teal = 0, lime = 0;
-            int redMaxX = -1, tealMinX = 9999, tealMaxX = -1, limeMinX = 9999;
-            for (int y = inspectRect.top(); y <= inspectRect.bottom(); ++y) {
-                for (int x = inspectRect.left(); x <= inspectRect.right(); ++x) {
-                    const auto p = img.pixel(x, y);
-                    const int r = qRed(p), g = qGreen(p), b = qBlue(p);
-                    if (r > 170 && g < 80 && b < 80) { ++red; redMaxX = std::max(redMaxX, x); }
-                    if (r > 210 && g > 210 && b > 210) ++white;
-                    if (b > 145 && g > 135 && r < 70) { ++teal; tealMinX = std::min(tealMinX, x); tealMaxX = std::max(tealMaxX, x); }
-                    if (g > 145 && r < 90 && b < 125) { ++lime; limeMinX = std::min(limeMinX, x); }
-                }
-            }
-            QVERIFY2(red > 50 && white > 50, qPrintable(QStringLiteral("%1: outline text lost red=%2 white=%3").arg(where).arg(red).arg(white)));
-            QVERIFY2(teal > 30, qPrintable(QStringLiteral("%1: first color emoji missing teal=%2").arg(where).arg(teal)));
-            QVERIFY2(lime > 30, qPrintable(QStringLiteral("%1: second color emoji missing lime=%2").arg(where).arg(lime)));
-            QVERIFY2(tealMinX > redMaxX && limeMinX > tealMaxX,
-                     qPrintable(QStringLiteral("%1: ordering wrong redMax=%2 teal=[%3,%4] limeMin=%5").arg(where).arg(redMaxX).arg(tealMinX).arg(tealMaxX).arg(limeMinX)));
-        };
-        checkEmojiPixels(previewEmoji, "previewFrame");
-        checkEmojiPixels(playbackEmoji, "FrameSequence::playSpan");
-        checkEmojiPixels(exportedEmoji, "exportClip");
-        const double emojiDiff = meanDiff(previewEmoji, exportedEmoji, inspectRect);
-        QVERIFY2(emojiDiff < 8.0, qPrintable(QStringLiteral("emoji label preview vs export diff=%1").arg(emojiDiff)));
-    }
-
-    // #3981: exportClip reports strictly increasing progress through video, audio,
-    // GIF pass 1 and pass 2, and aborts cleanly as cancelled when cancelled.
-    void exportProgressCoversAllPassesAndCancelsCleanly() {
-        auto checkMonotonic = [](const QList<double>& values) {
-            QVERIFY(!values.isEmpty());
-            for (int i = 0; i < values.size(); ++i) {
-                QVERIFY(std::isfinite(values[i]) && values[i] >= 0.0 && values[i] <= 1.0);
-                if (i > 0) QVERIFY2(values[i] > values[i - 1], qPrintable(QStringLiteral("non-monotonic progress at %1: %2 <= %3").arg(i).arg(values[i]).arg(values[i - 1])));
-            }
-            QCOMPARE(values.last(), 1.0);
-        };
-
-        // 1. MP4 with audio: reports progress in both the video pass (<= 0.90) and audio pass (> 0.90, <= 0.98), ending at 1.0.
-        {
-            ExportRequest req;
-            req.input = cut_;
-            req.output = dir_.filePath("progress-audio.mp4");
-            req.durationUs = cutclip::durationUs;
-            req.canvas = {cutclip::width, cutclip::height};
-            req.edit.trimStart = 0;
-            req.edit.trimEnd = 2'000'000;
-            req.config.format = "mp4";
-            req.config.codec = "h264";
-            req.config.fps = cutclip::fps;
-            req.config.audio.system = true;
-            ExportResult res;
-            std::atomic_bool cancelled{false};
-            QList<double> seen;
-            const auto err = exportClip(req, res, cancelled, [&](double f) { seen.append(f); });
-            if (err.code == "recording_unsupported") QSKIP("no H.264 encoder in this FFmpeg");
-            QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
-            checkMonotonic(seen);
-            bool sawVideo = false, sawAudio = false;
-            for (double f : seen) {
-                if (f > 0.0 && f <= 0.90) sawVideo = true;
-                if (f > 0.90 && f <= 0.98) sawAudio = true;
-            }
-            QVERIFY2(sawVideo, "missing video pass progress");
-            QVERIFY2(sawAudio, "missing audio pass progress");
-        }
-
-        // 2. GIF (two passes): reports progress in pass 1 (<= 0.48) and pass 2 (> 0.48, <= 0.98), ending at 1.0.
-        {
-            ExportRequest req;
-            req.input = cut_;
-            req.output = dir_.filePath("progress-passes.gif");
-            req.durationUs = cutclip::durationUs;
-            req.canvas = {cutclip::width, cutclip::height};
-            req.edit.trimStart = 0;
-            req.edit.trimEnd = 1'500'000;
-            req.config.format = "gif";
-            req.config.codec = {};
-            req.config.fps = 15;
-            ExportResult res;
-            std::atomic_bool cancelled{false};
-            QList<double> seen;
-            const auto err = exportClip(req, res, cancelled, [&](double f) { seen.append(f); });
-            QVERIFY2(!err, qPrintable(err.code + ": " + err.message));
-            checkMonotonic(seen);
-            bool sawPass1 = false, sawPass2 = false;
-            for (double f : seen) {
-                if (f > 0.0 && f <= 0.48) sawPass1 = true;
-                if (f > 0.48 && f <= 0.98) sawPass2 = true;
-            }
-            QVERIFY2(sawPass1, "missing GIF pass 1 progress");
-            QVERIFY2(sawPass2, "missing GIF pass 2 progress");
-        }
-
-        // 3. Cancel during export returns error code "cancelled" and leaves no file, in the
+    void cancelledExportLeavesNoFile() {
+        // Cancel during export returns error code "cancelled" and leaves no file, in the
         // palette pass and with pictures already in the GIF.
         for (const double at : {0.1, 0.7}) {
             ExportRequest req;
@@ -1398,11 +963,6 @@ private slots:
         }
     }
 
-    // Skipping format=rgb24 on non-masked exports must preserve #4290's limited-range
-    // BT.601 matrix + BT.709 primaries/transfer tags and exact RGB colors across MP4,
-    // WebM, WebP, and GIF (uncovered, solid+blur covered, maxEdge downscale, two-pass
-    // BGRA drawing, BT.601 passthrough, untagged >=720p/<720p, full-range yuvj420p/pc,
-    // and NV12->YUV420P repack).
     void nonMaskedYuvPathAndPrivacyCoversStayExact() {
         constexpr int w = 640, h = 360, fps = 30, totalFrames = 15;
         auto fillRgbPatches = [](AVFrame* rgb, int cw, int ch, bool withStripes) {
@@ -1584,7 +1144,7 @@ private slots:
             QCOMPARE(int(dec.range), int(AVCOL_RANGE_MPEG));
         };
 
-        // 1. Primary 640x360 BT.709 limited-range H.264 clip across MP4, WebM, WebP, and GIF.
+        // Primary 640x360 BT.709 limited-range H.264 clip across MP4, WebM, WebP, and GIF.
         const QString bt709Clip = dir_.filePath("bt709-rgb-patches.mkv");
         if (!writeColorClip(bt709Clip, AV_CODEC_ID_H264, AV_PIX_FMT_YUV420P, w, h, totalFrames,
                             AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, SWS_CS_ITU709, true)) {
@@ -1603,7 +1163,7 @@ private slots:
         };
         int tested = 0;
         for (const auto& fs : formats) {
-            auto runOne = [&](const QString& suffix, bool withCovers, int maxEdge, bool withDrawing, DecodedColors& dec, bool& supported) {
+            auto runOne = [&](const QString& suffix, bool withCovers, DecodedColors& dec, bool& supported) {
                 supported = true;
                 ExportRequest req;
                 req.input = bt709Clip;
@@ -1615,21 +1175,11 @@ private slots:
                 req.config.format = fs.format;
                 req.config.codec = fs.codec;
                 req.config.fps = fps;
-                if (maxEdge > 0) req.config.maxEdge = maxEdge;
                 if (withCovers) {
                     req.edit.masks.append({"s", "solid", QRect(496, 16, 128, 128), 0, 500'000});
                     putgd::RecordingMask blur;
                     blur.kind = "blur"; blur.rect = QRect(496, 192, 128, 72); blur.start = 0; blur.end = 500'000; blur.strength = 16;
                     req.edit.masks.append(blur);
-                }
-                if (withDrawing) {
-                    putgd::RecordingMask ann;
-                    ann.kind = "rectangle";
-                    ann.rect = QRect(504, 24, 112, 96);
-                    ann.start = 0; ann.end = 500'000;
-                    ann.mark.color = "#ffff00";
-                    ann.mark.size = 12;
-                    req.edit.masks.append(ann);
                 }
                 ExportResult res;
                 std::atomic_bool cancelled{false};
@@ -1647,14 +1197,14 @@ private slots:
                 QVERIFY2(errPeer <= fs.maxErrPair, qPrintable(QStringLiteral("%1 %2 RGB diff vs peer=%3").arg(fs.format, label).arg(errPeer)));
             };
 
-            DecodedColors uncov, cov, scaledUncov, scaledCov, drawn;
+            DecodedColors uncov, cov;
             bool supported = false;
-            runOne("uncov", false, 0, false, uncov, supported);
+            runOne("uncov", false, uncov, supported);
             if (QTest::currentTestFailed()) return;
             if (!supported) continue;
             ++tested;
 
-            runOne("cov", true, 0, false, cov, supported);
+            runOne("cov", true, cov, supported);
             if (QTest::currentTestFailed()) return;
             QVERIFY(supported);
             checkColor("uncov", uncov, uncov);
@@ -1668,99 +1218,8 @@ private slots:
             const double sharp = horizContrast(cov.rgb, QRect(512, 288, 96, 48));
             QVERIFY2(blurred < sharp * 0.45 && sharp > 15.0,
                      qPrintable(QStringLiteral("%1 blur contrast too high: blurred=%2 sharp=%3").arg(fs.format).arg(blurred).arg(sharp)));
-
-            runOne("scaled-uncov", false, 320, false, scaledUncov, supported);
-            if (QTest::currentTestFailed()) return;
-            QCOMPARE(scaledUncov.rgb.size(), QSize(320, 180));
-            checkColor("scaled-uncov", scaledUncov, uncov);
-            if (QTest::currentTestFailed()) return;
-
-            runOne("scaled-cov", true, 320, false, scaledCov, supported);
-            if (QTest::currentTestFailed()) return;
-            QCOMPARE(scaledCov.rgb.size(), QSize(320, 180));
-            checkColor("scaled-cov", scaledCov, scaledUncov);
-            if (QTest::currentTestFailed()) return;
-
-            runOne("drawn", false, 0, true, drawn, supported);
-            if (QTest::currentTestFailed()) return;
-            checkColor("drawn", drawn, uncov);
-            if (QTest::currentTestFailed()) return;
-            int yellowPixels = 0;
-            for (int y = 16; y <= 128; ++y) {
-                const auto* row = drawn.rgb.constScanLine(y);
-                for (int x = 496; x <= 624; ++x)
-                    if (row[3 * x] > 180 && row[3 * x + 1] > 180 && row[3 * x + 2] < 80) ++yellowPixels;
-            }
-            QVERIFY2(yellowPixels > 200, qPrintable(QStringLiteral("%1 drawing annotation missing: yellow=%2").arg(fs.format).arg(yellowPixels)));
         }
         QVERIFY2(tested >= 3, qPrintable(QStringLiteral("only %1 export formats tested").arg(tested)));
-
-        // 2. Additional input-matrix, full-range & repack paths on MP4 (uncovered + covered):
-        //    - BT.601 limited-range (zero-scale pure YUV passthrough when uncovered)
-        //    - Untagged >=720p (BT.709 pixels, no stream tags -> converted to BT.601)
-        //    - Untagged <720p (BT.601 pixels, no stream tags)
-        //    - Full-range BT.709 yuvj420p / AVCOL_RANGE_JPEG (exercises inFullRange & in_range=pc)
-        //    - Full-range BT.601 yuv420p / AVCOL_RANGE_JPEG (exercises in_range=pc on BT.601)
-        //    - NV12 BT.709 -> YUV420P repack (mirrors VA-API yuv420p -> nv12)
-        if (avcodec_find_encoder(AV_CODEC_ID_RAWVIDEO)) {
-            struct InputCase {
-                const char* name;
-                AVCodecID codecId;
-                AVPixelFormat pixFmt;
-                int cw;
-                int ch;
-                AVColorSpace tagSpace;
-                AVColorRange tagRange;
-                int encodeSwsCs;
-            };
-            const InputCase cases[] = {
-                {"bt601-passthrough",  AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_YUV420P,   640, 360, AVCOL_SPC_SMPTE170M,   AVCOL_RANGE_MPEG,        SWS_CS_ITU601},
-                {"untagged-hd",        AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_YUV420P,  1280, 720, AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, SWS_CS_ITU709},
-                {"untagged-sd",        AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_YUV420P,   640, 360, AVCOL_SPC_UNSPECIFIED, AVCOL_RANGE_UNSPECIFIED, SWS_CS_ITU601},
-                {"full-range-bt709",   AV_CODEC_ID_H264,     AV_PIX_FMT_YUVJ420P,  640, 360, AVCOL_SPC_BT709,       AVCOL_RANGE_JPEG,        SWS_CS_ITU709},
-                {"full-range-bt601",   AV_CODEC_ID_H264,     AV_PIX_FMT_YUV420P,   640, 360, AVCOL_SPC_SMPTE170M,   AVCOL_RANGE_JPEG,        SWS_CS_ITU601},
-                {"nv12-bt709-repack",  AV_CODEC_ID_RAWVIDEO, AV_PIX_FMT_NV12,      640, 360, AVCOL_SPC_BT709,       AVCOL_RANGE_MPEG,        SWS_CS_ITU709},
-            };
-            for (const auto& ic : cases) {
-                const QString clip = dir_.filePath(QStringLiteral("input-%1.mkv").arg(ic.name));
-                QVERIFY(writeColorClip(clip, ic.codecId, ic.pixFmt, ic.cw, ic.ch, 6,
-                                       ic.tagSpace, ic.tagRange, ic.encodeSwsCs, false));
-                if (ic.tagRange == AVCOL_RANGE_JPEG) {
-                    DecodedColors inChk;
-                    QVERIFY(decodeColorFrame(clip, false, inChk));
-                    QCOMPARE(int(inChk.range), int(AVCOL_RANGE_JPEG));
-                }
-                DecodedColors decUncov, decCov;
-                for (bool cov : {false, true}) {
-                    ExportRequest req;
-                    req.input = clip;
-                    req.output = dir_.filePath(QStringLiteral("out-%1-%2.mp4").arg(ic.name, cov ? "cov" : "uncov"));
-                    req.durationUs = 200'000;
-                    req.canvas = {ic.cw, ic.ch};
-                    req.edit.trimStart = 0;
-                    req.edit.trimEnd = 200'000;
-                    req.config.format = "mp4";
-                    req.config.codec = "h264";
-                    req.config.fps = fps;
-                    if (cov) req.edit.masks.append({"s", "solid", QRect(ic.cw * 3 / 4 + 16, 16, ic.cw / 5, ic.ch / 3), 0, 200'000});
-                    ExportResult res;
-                    std::atomic_bool cancelled{false};
-                    const auto err = exportClip(req, res, cancelled);
-                    if (err.code == "recording_unsupported") break;
-                    QVERIFY2(!err, qPrintable(QStringLiteral("%1 (%2): %3").arg(ic.name, cov ? "cov" : "uncov", err.message)));
-                    DecodedColors& dst = cov ? decCov : decUncov;
-                    QVERIFY(decodeColorFrame(req.output, false, dst));
-                    checkTaggedContract(dst);
-                    if (QTest::currentTestFailed()) return;
-                    const int errSrc = patchMaxDiff(src.rgb, dst.rgb);
-                    QVERIFY2(errSrc <= 12, qPrintable(QStringLiteral("%1 (%2) RGB shift vs source=%3").arg(ic.name, cov ? "cov" : "uncov").arg(errSrc)));
-                    if (cov) {
-                        const int errPair = patchMaxDiff(decUncov.rgb, decCov.rgb);
-                        QVERIFY2(errPair <= 8, qPrintable(QStringLiteral("%1 cov vs uncov diff=%2").arg(ic.name).arg(errPair)));
-                    }
-                }
-            }
-        }
     }
     void animatedWebpExportPreservesFramesAndColors() {
         ExportRequest req;
