@@ -30,6 +30,7 @@ CONTRACT_PREFIXES = ('tools/lab/', 'tools/maintenance/', 'tools/mcp/', 'tools/gi
                      'tests/ci/', 'tests/releases/', 'tests/maintenance/')
 CONTRACT_SUFFIXES = {'tests/desktop': ('.py', '.yaml'), 'tests/performance': ('.py',)}
 # The MCP helper needs no compiling, but its tests run against the built app in the linux job.
+# It stays in CONTRACT_PREFIXES too: the sanitizer, scroll, package and Nix jobs don't read it.
 MCP_PREFIX = 'tools/mcp/'
 # Dependency-bot settings and the contracts job's secret-scan allowlist.
 CONTRACT_FILES = frozenset({'.github/renovate.json', '.github/dependabot.yml', '.gitleaks.toml'})

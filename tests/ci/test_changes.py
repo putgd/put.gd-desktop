@@ -39,6 +39,15 @@ class Selection(unittest.TestCase):
         self.assertSelects(['tools/mcp/share_mcp/server.py'], True, False)
         self.assertSelects(['tools/mcp/uv.lock', 'docs/automation/mcp.md'], True, False)
         self.assertSelects(['tests/integration/test_mcp.py'], True, False)
+        # No other job reads it, so it adds nothing to them.
+        helper = 'tools/mcp/share_mcp/server.py'
+        alone = changes.select_pr([helper], 'nightly')
+        self.assertEqual((alone['sanitizers'], alone['pipewire'], alone['scroll']), (False, False, False))
+        self.assertTrue(changes.nix_eval_only([helper]))
+        plugin = 'src/filemanager/kio-plugin.cpp'
+        self.assertEqual(changes.select_pr([helper, plugin], 'nightly')['defer'],
+                         changes.select_pr([plugin], 'nightly')['defer'])
+        self.assertIn('sources', changes.select_pr([plugin], 'nightly')['defer'])
 
     def test_published_nixos_modules_select_the_flake_build(self):
         for name in ('appimage.nix', 'appimage-run.nix', 'autostart.nix'):

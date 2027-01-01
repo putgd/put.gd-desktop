@@ -475,10 +475,15 @@ jobs:
           tar -xzf "$archive" -C /usr/local/bin --strip-components=1
           mcp_tmp="$(mktemp -d /tmp/pgmcp.XXXXXX)"
           chown putgd-ci:putgd-ci "$mcp_tmp"
-          # tools/mcp/uv.lock names every library and its hash.
-          runuser -u putgd-ci -- env HOME="$mcp_tmp" TMPDIR="$mcp_tmp" UV_PROJECT_ENVIRONMENT="$mcp_tmp/venv" PYTHONDONTWRITEBYTECODE=1 \
+          # uv.lock names every library and its hash, but not the tools that would package the helper itself.
+          # So only ready-made libraries are installed, and the helper is read from its folder.
+          runuser -u putgd-ci -- env HOME="$mcp_tmp" TMPDIR="$mcp_tmp" UV_PROJECT_ENVIRONMENT="$mcp_tmp/venv" \
+            uv sync --project tools/mcp --locked --no-python-downloads --no-install-project --no-build
+          site="$(runuser -u putgd-ci -- "$mcp_tmp/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')"
+          echo "$PWD/tools/mcp" > "$site/putgd-mcp.pth"
+          runuser -u putgd-ci -- env HOME="$mcp_tmp" TMPDIR="$mcp_tmp" PYTHONDONTWRITEBYTECODE=1 \
             PUTGD_APP="$PWD/build/dev/putgd" PUTGD_CLI="$PWD/build/dev/putgd-cli" \
-            uv run --project tools/mcp --locked --no-python-downloads python -m unittest discover -s tests/integration -p test_mcp.py -v
+            "$mcp_tmp/venv/bin/python" -m unittest discover -s tests/integration -p test_mcp.py -v
       - name: Keep only this build's compiler cache entries
         if: matrix.part == 'build'
         # Entries this build neither hit nor stored would only grow the saved cache.
