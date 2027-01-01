@@ -89,6 +89,7 @@ bool validFileName(const QString& name) {
 
 struct Transfer {
  int status = 0;
+ QNetworkReply::NetworkError error = QNetworkReply::NoError;
  QString network;
  bool tooLarge = false;
  bool timedOut = false;
@@ -349,6 +350,7 @@ QJsonObject downloadOcrModel(const OcrModelDownloadOptions& options,
 
   transfer.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
   if (transfer.network.isEmpty() && reply->error() != QNetworkReply::NoError) {
+   transfer.error = reply->error();
    transfer.network = networkErrorText(*reply);
   }
   transfer.ok = !transfer.tooLarge && !transfer.timedOut && !transfer.cancelled && !transfer.writeError &&
@@ -385,12 +387,28 @@ QJsonObject downloadOcrModel(const OcrModelDownloadOptions& options,
   }
   if (!transfer.ok) {
    cleanupStage();
-   const QString message = !transfer.network.isEmpty() ? putgd::strings::cli::ocr_model_download::download_failed(spec.fileName, transfer.network)
-                           : transfer.status ? putgd::strings::cli::ocr_model_download::download_failed_http(spec.fileName, transfer.status)
-                                             : putgd::strings::cli::ocr_model_download::download_failed_network(spec.fileName);
+   QString message;
+   switch (classifyNetworkError(transfer.error, transfer.status)) {
+   case NetworkFailureKind::NoConnection:
+    message = putgd::strings::cli::ocr_model_download::download_no_connection(spec.fileName);
+    break;
+   case NetworkFailureKind::NoAnswer:
+    message = putgd::strings::cli::ocr_model_download::download_no_answer(spec.fileName);
+    break;
+   case NetworkFailureKind::Refused:
+    message = transfer.status >= 400
+                  ? putgd::strings::cli::ocr_model_download::download_refused_http(spec.fileName, transfer.status)
+                  : putgd::strings::cli::ocr_model_download::download_refused(spec.fileName);
+    break;
+   case NetworkFailureKind::Other:
+    message = putgd::strings::cli::ocr_model_download::download_failed_generic(spec.fileName);
+    break;
+   }
    error = {QStringLiteral("ocr_model_download_failed"),
             message,
-            {{QStringLiteral("file"), spec.fileName}, {QStringLiteral("httpStatus"), transfer.status ? QJsonValue(transfer.status) : QJsonValue()}}};
+            {{QStringLiteral("file"), spec.fileName},
+             {QStringLiteral("httpStatus"), transfer.status ? QJsonValue(transfer.status) : QJsonValue()},
+             {QStringLiteral("network"), transfer.network.isEmpty() ? QJsonValue() : QJsonValue(transfer.network)}}};
    return {};
   }
   if (transfer.bytes != spec.bytes) {

@@ -59,6 +59,37 @@ QString networkErrorText(const QNetworkReply& reply) {
  const char* name=QMetaEnum::fromType<QNetworkReply::NetworkError>().valueToKey(code);
  return name?QString::fromLatin1(name):QString("NetworkError %1").arg(int(code));
 }
+NetworkFailureKind classifyNetworkError(QNetworkReply::NetworkError code,int httpStatus) {
+ if(httpStatus>=400)return NetworkFailureKind::Refused;
+ switch(code){
+ case QNetworkReply::ConnectionRefusedError:
+ case QNetworkReply::HostNotFoundError:
+ case QNetworkReply::TemporaryNetworkFailureError:
+ case QNetworkReply::NetworkSessionFailedError:
+ case QNetworkReply::ProxyConnectionRefusedError:
+ case QNetworkReply::ProxyNotFoundError:
+  return NetworkFailureKind::NoConnection;
+ case QNetworkReply::TimeoutError:
+ case QNetworkReply::RemoteHostClosedError:
+ case QNetworkReply::ProxyTimeoutError:
+ case QNetworkReply::ProxyConnectionClosedError:
+  return NetworkFailureKind::NoAnswer;
+ case QNetworkReply::ContentAccessDenied:
+ case QNetworkReply::ContentOperationNotPermittedError:
+ case QNetworkReply::ContentNotFoundError:
+ case QNetworkReply::AuthenticationRequiredError:
+ case QNetworkReply::ContentGoneError:
+ case QNetworkReply::InternalServerError:
+ case QNetworkReply::OperationNotImplementedError:
+ case QNetworkReply::ServiceUnavailableError:
+ case QNetworkReply::UnknownContentError:
+ case QNetworkReply::UnknownServerError:
+ case QNetworkReply::ProxyAuthenticationRequiredError:
+  return NetworkFailureKind::Refused;
+ default:
+  return NetworkFailureKind::Other;
+ }
+}
 QJsonObject fetchUpdate(const update::Build& build,const QString& requested,Error& error) {
  // How this installation updates: the system's updater while the package's
  // repository file is in use, else a download. Re-read it for this check even
