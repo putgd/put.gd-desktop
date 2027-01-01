@@ -92,6 +92,138 @@ QJsonObject originalNames(const QString& root, const QString& policy = "rename")
  doc["naming"] = naming;
  return doc;
 }
+struct SessionTrackingDeleteProvider final : public StorageProvider {
+ int concurrency = 4;
+ bool enforceSingleThreadSession = false;
+ mutable QMutex mutex;
+ QHash<QString, StorageReceipt> objects;
+ QStringList events;
+ std::atomic_int sessionsOpened{0}, sessionsOpen{0}, maxConcurrentSessions{0}, collisions{0};
+ std::atomic_int statCalls{0}, removeCalls{0}, requestsWithoutSession{0}, requestsOffSessionThread{0};
+ std::atomic<std::thread::id> sessionThread{};
+ std::function<void(const DeleteRequest&, DurableCheckpoint, std::function<void(DeleteResult)>)> onRemove;
+ std::function<void(const StorageReceipt&, std::shared_ptr<std::atomic_bool>, std::function<void(StatResult)>)> onStatForRemoval;
+
+ static QHash<const SessionTrackingDeleteProvider*, std::weak_ptr<void>>& threadSessions() {
+  thread_local QHash<const SessionTrackingDeleteProvider*, std::weak_ptr<void>> active;
+  return active;
+ }
+ int maximumConcurrentRequests(const Destination&) const override { return concurrency; }
+ ProviderCapabilities capabilities(const Destination&) const override {
+  return {true, true, true, true, true, true, true, 255, QStringLiteral("Remove only the recorded synthetic file")};
+ }
+ QString serializationKey(const Destination& d, const QJsonObject& ref, const QString& name) const override {
+  return d.profileId + QLatin1Char(':') + (ref.isEmpty() ? name : ref["fileId"].toString());
+ }
+ Error validateSettings(const QJsonObject&) const override { return {}; }
+ void checkName(const Destination&, const QString&, std::function<void(NameCheck)> cb, std::shared_ptr<std::atomic_bool> = {}) override {
+  cb({"absent", {}, {}, {}});
+ }
+ void upload(const UploadRequest&, std::function<void(UploadResult)> cb) override {
+  cb({"failed", {}, {"unsupported", "Not used in delete session tests", {}}});
+ }
+ void reconcile(const UploadRequest&, std::function<void(StatResult)> cb) override {
+  cb({"missing", {}, {}});
+ }
+ std::shared_ptr<void> openSession(const Destination& destination) override {
+  if (enforceSingleThreadSession && threadSessions().value(this).lock()) {
+   ++collisions;
+   return {};
+  }
+  ++sessionsOpened;
+  const int cur = ++sessionsOpen;
+  int prev = maxConcurrentSessions.load();
+  while (cur > prev && !maxConcurrentSessions.compare_exchange_weak(prev, cur)) {}
+  sessionThread.store(std::this_thread::get_id());
+  const QString profileId = destination.profileId;
+  const QString credRef = destination.credentialReference["reference"].toString();
+  {
+   QMutexLocker lock(&mutex);
+   events.append(QStringLiteral("open:%1:%2").arg(profileId, credRef));
+  }
+  auto handle = std::shared_ptr<void>(new char(0), [this, profileId, credRef](void* p) {
+   delete static_cast<char*>(p);
+   --sessionsOpen;
+   QMutexLocker lock(&mutex);
+   events.append(QStringLiteral("close:%1:%2").arg(profileId, credRef));
+  });
+  if (enforceSingleThreadSession) threadSessions().insert(this, handle);
+  return handle;
+ }
+ void recordSessionUse(const QString& kind, const StorageReceipt& receipt) {
+  const int open = sessionsOpen.load();
+  if (open <= 0) ++requestsWithoutSession;
+  if (concurrency <= 1 && sessionThread.load() != std::this_thread::get_id()) ++requestsOffSessionThread;
+  QMutexLocker lock(&mutex);
+  events.append(QStringLiteral("%1:%2:%3:%4:open=%5")
+                    .arg(kind, receipt.objectReference["fileId"].toString(), receipt.destination.profileId,
+                         receipt.destination.credentialReference["reference"].toString())
+                    .arg(open));
+ }
+ void stat(const StorageReceipt& receipt, std::function<void(StatResult)> cb) override {
+  statForRemoval(receipt, {}, std::move(cb));
+ }
+ void statForRemoval(const StorageReceipt& receipt, std::shared_ptr<std::atomic_bool> kill, std::function<void(StatResult)> cb) override {
+  ++statCalls;
+  recordSessionUse(QStringLiteral("stat"), receipt);
+  if (onStatForRemoval) { onStatForRemoval(receipt, std::move(kill), std::move(cb)); return; }
+  QMutexLocker lock(&mutex);
+  const auto id = receipt.objectReference["fileId"].toString();
+  if (!objects.contains(id)) { lock.unlock(); cb({"missing", {}, {}}); return; }
+  auto stored = objects.value(id);
+  stored.destination = receipt.destination;
+  const QString status = stored.publicationId == receipt.publicationId ? QStringLiteral("own") : QStringLiteral("foreign");
+  lock.unlock();
+  cb({status, stored, {}});
+ }
+ void remove(const DeleteRequest& request, DurableCheckpoint checkpoint, std::function<void(DeleteResult)> cb) override {
+  ++removeCalls;
+  recordSessionUse(QStringLiteral("remove"), request.receipt);
+  if (onRemove) { onRemove(request, std::move(checkpoint), std::move(cb)); return; }
+  const QJsonObject progress{{"schemaVersion", 1}, {"phase", "delete_intent"}, {"target", request.receipt.toJson()}};
+  checkpoint(progress, [this, request, progress, cb = std::move(cb)](Error e) mutable {
+   if (e) { cb({"failed", {}, e}); return; }
+   {
+    QMutexLocker lock(&mutex);
+    objects.remove(request.receipt.objectReference["fileId"].toString());
+   }
+   cb({"removed", {{"schemaVersion", 1}, {"phase", "done"}}, {}});
+  });
+ }
+};
+QJsonObject syntheticProfile(const QString& id, const QString& provider, const QJsonObject& settings, const QString& credRef) {
+ return {{"id", id}, {"label", QStringLiteral("Synthetic ") + id}, {"provider", provider},
+         {"settings", settings}, {"credentials", QJsonObject{{"mode", "keychain"}, {"reference", credRef}}}};
+}
+Error seedUploadedItem(HistoryStore& store, const Settings& snapshot, SessionTrackingDeleteProvider& provider,
+                       const QString& opId, const QString& historyId, const QString& providerId,
+                       const QString& profileId, const QJsonObject& destSettings, const QString& credRef) {
+ StorageReceipt receipt;
+ receipt.destination = {providerId, profileId, QStringLiteral("rev-1"), destSettings,
+                        QJsonObject{{"mode", "keychain"}, {"reference", credRef}}};
+ receipt.objectReference = {{"format", 1}, {"fileId", historyId + QStringLiteral("-obj")}};
+ receipt.publicationId = QStringLiteral("pub-") + historyId;
+ receipt.concurrencyToken = QStringLiteral("tok-") + historyId;
+ receipt.directUrl = QStringLiteral("https://example.invalid/") + historyId;
+ Operation op;
+ op.id = opId;
+ op.created = QStringLiteral("2026-12-01T00:00:00.000Z");
+ op.restore(OperationState::Completed);
+ op.settings = snapshot;
+ op.destination = receipt.destination;
+ OperationItem item;
+ item.artifact.id = historyId;
+ item.artifact.name = historyId + QStringLiteral(".txt");
+ item.artifact.mime = QStringLiteral("text/plain");
+ item.artifact.category = QStringLiteral("text");
+ item.uploadStatus = QStringLiteral("uploaded");
+ item.receipt = receipt;
+ op.items = {item};
+ if (auto err = store.saveOperation(op)) return err;
+ QMutexLocker lock(&provider.mutex);
+ provider.objects.insert(receipt.objectReference["fileId"].toString(), receipt);
+ return {};
+}
 }
 class OperationsTest:public QObject {
  Q_OBJECT
@@ -2728,6 +2860,614 @@ private slots:
   QCOMPARE(provider->totalShares.load(), 4);
   QCOMPARE(provider->maxActiveShares.load(), 1);
   ops.shutdown();
+ }
+
+ // Commit A test #5: worker dies / returns uncertain failure mid-batch -> affected item
+ // is recorded unknown (never removed without confirmation) with exact error & checkpoint,
+ // remaining items continue cleanly, and session closes at end.
+ void deleteBatchSessionSurvivesMidBatchWorkerFailureWithoutFalseRemoved() {
+  QTemporaryDir d;
+  ProviderRegistry registry;
+  auto provider = std::make_shared<SessionTrackingDeleteProvider>();
+  provider->concurrency = 4;
+  registry.add("s3", provider);
+
+  const QJsonObject place{{"endpoint", "https://s3.example.invalid"}, {"addressing", "path"}, {"bucket", "shots"}};
+  SettingsService settings(d.filePath("config.json"), [](const QString&, const QJsonObject&) { return Error{}; });
+  auto cfg = configuration(d.path(), true);
+  cfg["profiles"] = QJsonArray{syntheticProfile("s3-main", "s3", place, "ref-main")};
+  QVERIFY(settings.save(cfg, {}));
+
+  Source source;
+  OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  HistoryService history(ops);
+  HistoryStore store(ops.databasePath());
+
+  QStringList ids;
+  for (int i = 0; i < 5; ++i) {
+   const QString id = QStringLiteral("wfail-%1").arg(i);
+   ids.append(id);
+   QVERIFY(!seedUploadedItem(store, settings.snapshot(), *provider, QStringLiteral("op-%1").arg(id), id, "s3", "s3-main", place, "ref-main"));
+  }
+
+  provider->onRemove = [&](const DeleteRequest& req, DurableCheckpoint checkpoint, std::function<void(DeleteResult)> cb) {
+   const QString fileId = req.receipt.objectReference["fileId"].toString();
+   if (fileId == QLatin1String("wfail-1-obj")) {
+    // Worker acknowledges its destructive intent, then dies mid-request (uncertain outcome).
+    const QJsonObject intent{{"schemaVersion", 1}, {"phase", "delete_intent"}, {"target", req.receipt.toJson()}};
+    checkpoint(intent, [cb = std::move(cb)](Error e) mutable {
+     if (e) { cb({"failed", {}, e}); return; }
+     cb({"unknown", {}, {"s3_transport_unknown", "Synthetic worker exited mid-request", {}}});
+    });
+    return;
+   }
+   if (fileId == QLatin1String("wfail-2-obj")) {
+    // Definite pre-mutation failure on a subsequent item preserves its exact error message.
+    cb({"failed", req.progress, {"s3_failed", "Synthetic delete refusal", {}}});
+    return;
+   }
+   const QJsonObject intent{{"schemaVersion", 1}, {"phase", "delete_intent"}, {"target", req.receipt.toJson()}};
+   checkpoint(intent, [provider, fileId, cb = std::move(cb)](Error e) mutable {
+    if (e) { cb({"failed", {}, e}); return; }
+    { QMutexLocker lock(&provider->mutex); provider->objects.remove(fileId); }
+    cb({"removed", {{"schemaVersion", 1}, {"phase", "done"}}, {}});
+   });
+  };
+
+  QJsonObject preview;
+  history.prepareDelete(ids, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); preview = r; });
+  PUTGD_TRY_VERIFY(!preview.isEmpty());
+
+  QJsonObject finished;
+  connect(&history, &HistoryService::deletionFinished, this, [&](const QJsonObject& doc) { finished = doc; });
+  QString delId;
+  history.deleteConfirmed(ids, preview["acknowledgement"].toString(), [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); delId = r["deleteOperationId"].toString(); });
+  PUTGD_TRY_VERIFY(!delId.isEmpty());
+  PUTGD_TRY_VERIFY(!finished.isEmpty());
+
+  QCOMPARE(finished["state"].toString(), QString("completed"));
+  QCOMPARE(provider->sessionsOpened.load(), 1);
+  QCOMPARE(provider->sessionsOpen.load(), 0);
+  QCOMPARE(provider->requestsWithoutSession.load(), 0);
+
+  QCOMPARE(store.detail("wfail-0")["remoteStatus"].toString(), QString("removed"));
+  const auto item1 = store.detail("wfail-1");
+  QCOMPARE(item1["remoteStatus"].toString(), QString("unknown"));
+  QCOMPARE(item1["remoteError"].toObject()["code"].toString(), QString("s3_transport_unknown"));
+  QCOMPARE(item1["remoteError"].toObject()["message"].toString(), QString("Synthetic worker exited mid-request"));
+  QCOMPARE(item1["deleteProgress"].toObject()["phase"].toString(), QString("delete_intent"));
+  const auto item2 = store.detail("wfail-2");
+  QCOMPARE(item2["remoteStatus"].toString(), QString("failed"));
+  QCOMPARE(item2["remoteError"].toObject()["code"].toString(), QString("s3_failed"));
+  QCOMPARE(item2["remoteError"].toObject()["message"].toString(), QString("Synthetic delete refusal"));
+  QCOMPARE(store.detail("wfail-3")["remoteStatus"].toString(), QString("removed"));
+  QCOMPARE(store.detail("wfail-4")["remoteStatus"].toString(), QString("removed"));
+  {
+   QMutexLocker lock(&provider->mutex);
+   QVERIFY(!provider->objects.contains("wfail-0-obj"));
+   QVERIFY(provider->objects.contains("wfail-1-obj"));
+   QVERIFY(provider->objects.contains("wfail-2-obj"));
+   QVERIFY(!provider->objects.contains("wfail-3-obj"));
+   QVERIFY(!provider->objects.contains("wfail-4-obj"));
+  }
+ }
+
+ // Commit A test #6: two-destination batch reuse, mid-batch credential change (same profileId
+ // and re-added replacement profileId), and mid-batch destination removal from Settings.
+ void deleteBatchSessionHandlesTwoDestinationsCredentialChangeAndRemoval() {
+  // (a) Interleaved two-destination batch across two S3 profiles plus a second provider.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto s3 = std::make_shared<SessionTrackingDeleteProvider>();
+   s3->concurrency = 4;
+   auto b2 = std::make_shared<SessionTrackingDeleteProvider>();
+   b2->concurrency = 8;
+   registry.add("s3", s3);
+   registry.add("backblaze-b2", b2);
+
+   const QJsonObject placeA{{"endpoint", "https://a.s3.example.invalid"}, {"addressing", "path"}, {"bucket", "bucket-a"}};
+   const QJsonObject placeB{{"endpoint", "https://b.s3.example.invalid"}, {"addressing", "path"}, {"bucket", "bucket-b"}};
+   const QJsonObject placeB2{{"apiUrl", "https://b2.example.invalid"}, {"bucket", "bucket-b2"}};
+   SettingsService settings(d.filePath("config.json"), [](const QString&, const QJsonObject&) { return Error{}; });
+   auto cfg = configuration(d.path(), true);
+   cfg["profiles"] = QJsonArray{
+       syntheticProfile("s3-a", "s3", placeA, "ref-a"),
+       syntheticProfile("s3-b", "s3", placeB, "ref-b"),
+       syntheticProfile("b2-a", "backblaze-b2", placeB2, "ref-b2")};
+   QVERIFY(settings.save(cfg, {}));
+
+   Source source;
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   HistoryService history(ops);
+   HistoryStore store(ops.databasePath());
+
+   QVERIFY(!seedUploadedItem(store, settings.snapshot(), *s3, "op-m0", "m0", "s3", "s3-a", placeA, "ref-a"));
+   QVERIFY(!seedUploadedItem(store, settings.snapshot(), *s3, "op-m1", "m1", "s3", "s3-b", placeB, "ref-b"));
+   QVERIFY(!seedUploadedItem(store, settings.snapshot(), *b2, "op-m2", "m2", "backblaze-b2", "b2-a", placeB2, "ref-b2"));
+   QVERIFY(!seedUploadedItem(store, settings.snapshot(), *s3, "op-m3", "m3", "s3", "s3-a", placeA, "ref-a"));
+   QVERIFY(!seedUploadedItem(store, settings.snapshot(), *s3, "op-m4", "m4", "s3", "s3-b", placeB, "ref-b"));
+   const QStringList ids{"m0", "m1", "m2", "m3", "m4"};
+
+   QJsonObject preview;
+   history.prepareDelete(ids, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); preview = r; });
+   PUTGD_TRY_VERIFY(!preview.isEmpty());
+   QJsonObject finished;
+   connect(&history, &HistoryService::deletionFinished, this, [&](const QJsonObject& doc) { finished = doc; });
+   history.deleteConfirmed(ids, preview["acknowledgement"].toString(), [](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code)); });
+   PUTGD_TRY_VERIFY(!finished.isEmpty());
+
+   QCOMPARE(finished["state"].toString(), QString("completed"));
+   QCOMPARE(s3->sessionsOpened.load(), 2);
+   QCOMPARE(s3->sessionsOpen.load(), 0);
+   QCOMPARE(s3->requestsWithoutSession.load(), 0);
+   QCOMPARE(b2->sessionsOpened.load(), 1);
+   QCOMPARE(b2->sessionsOpen.load(), 0);
+   QCOMPARE(b2->requestsWithoutSession.load(), 0);
+   for (const auto& id : ids) QCOMPARE(store.detail(id)["remoteStatus"].toString(), QString("removed"));
+  }
+
+  // (b1) Mid-batch credential reference change on the same profileId closes old session before opening new one.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<SessionTrackingDeleteProvider>();
+   provider->concurrency = 4;
+   registry.add("s3", provider);
+
+   const QJsonObject place{{"endpoint", "https://s3.example.invalid"}, {"addressing", "path"}, {"bucket", "shots"}};
+   SettingsService settings(d.filePath("config.json"), [](const QString&, const QJsonObject&) { return Error{}; });
+   auto cfg = configuration(d.path(), true);
+   cfg["profiles"] = QJsonArray{syntheticProfile("s3-a", "s3", place, "ref-old")};
+   QVERIFY(settings.save(cfg, {}));
+
+   std::atomic_bool enteredFirst{false}, releaseFirst{false};
+   Source source;
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   HistoryService history(ops);
+   HistoryStore store(ops.databasePath());
+   QScopeGuard ungate([&] { releaseFirst.store(true); });
+
+   const QStringList ids{"cred-0", "cred-1", "cred-2"};
+   for (const auto& id : ids)
+    QVERIFY(!seedUploadedItem(store, settings.snapshot(), *provider, "op-" + id, id, "s3", "s3-a", place, "ref-old"));
+
+   provider->onRemove = [&](const DeleteRequest& req, DurableCheckpoint checkpoint, std::function<void(DeleteResult)> cb) {
+    const QString fileId = req.receipt.objectReference["fileId"].toString();
+    if (fileId == QLatin1String("cred-0-obj")) {
+     enteredFirst.store(true);
+     while (!releaseFirst.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const QJsonObject intent{{"schemaVersion", 1}, {"phase", "delete_intent"}, {"target", req.receipt.toJson()}};
+    checkpoint(intent, [provider, fileId, cb = std::move(cb)](Error e) mutable {
+     if (e) { cb({"failed", {}, e}); return; }
+     { QMutexLocker lock(&provider->mutex); provider->objects.remove(fileId); }
+     cb({"removed", {{"schemaVersion", 1}, {"phase", "done"}}, {}});
+    });
+   };
+
+   QJsonObject preview;
+   history.prepareDelete(ids, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); preview = r; });
+   PUTGD_TRY_VERIFY(!preview.isEmpty());
+   QJsonObject finished;
+   connect(&history, &HistoryService::deletionFinished, this, [&](const QJsonObject& doc) { finished = doc; });
+   history.deleteConfirmed(ids, preview["acknowledgement"].toString(), [](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code)); });
+
+   PUTGD_TRY_VERIFY(enteredFirst.load());
+   QCOMPARE(provider->sessionsOpen.load(), 1);
+   auto updated = configuration(d.path(), true);
+   updated["profiles"] = QJsonArray{syntheticProfile("s3-a", "s3", place, "ref-new")};
+   QVERIFY(settings.save(updated, settings.revision()));
+   releaseFirst.store(true);
+   PUTGD_TRY_VERIFY(!finished.isEmpty());
+
+   QCOMPARE(provider->sessionsOpened.load(), 2);
+   QCOMPARE(provider->maxConcurrentSessions.load(), 1);
+   QCOMPARE(provider->sessionsOpen.load(), 0);
+   QCOMPARE(provider->requestsWithoutSession.load(), 0);
+   for (const auto& id : ids) QCOMPARE(store.detail(id)["remoteStatus"].toString(), QString("removed"));
+  }
+
+  // (b2) Mid-batch profile replaced by a re-added profile for the same place with new credentials:
+  // old profile session closes BEFORE new profile session opens; zero credential bleed.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<SessionTrackingDeleteProvider>();
+   provider->concurrency = 4;
+   registry.add("s3", provider);
+
+   const QJsonObject place{{"endpoint", "https://s3.example.invalid"}, {"addressing", "path"}, {"bucket", "shots"}};
+   SettingsService settings(d.filePath("config.json"), [](const QString&, const QJsonObject&) { return Error{}; });
+   auto cfg = configuration(d.path(), true);
+   cfg["profiles"] = QJsonArray{syntheticProfile("s3-a", "s3", place, "ref-1")};
+   QVERIFY(settings.save(cfg, {}));
+
+   std::atomic_bool enteredFirst{false}, releaseFirst{false};
+   QStringList seenRemoveCreds;
+   Source source;
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   HistoryService history(ops);
+   HistoryStore store(ops.databasePath());
+   QScopeGuard ungate([&] { releaseFirst.store(true); });
+
+   const QStringList ids{"readd-0", "readd-1", "readd-2"};
+   for (const auto& id : ids)
+    QVERIFY(!seedUploadedItem(store, settings.snapshot(), *provider, "op-" + id, id, "s3", "s3-a", place, "ref-1"));
+
+   provider->onRemove = [&](const DeleteRequest& req, DurableCheckpoint checkpoint, std::function<void(DeleteResult)> cb) {
+    const QString fileId = req.receipt.objectReference["fileId"].toString();
+    {
+     QMutexLocker lock(&provider->mutex);
+     seenRemoveCreds.append(req.receipt.destination.profileId + QLatin1Char(':') + req.receipt.destination.credentialReference["reference"].toString());
+    }
+    if (fileId == QLatin1String("readd-0-obj")) {
+     enteredFirst.store(true);
+     while (!releaseFirst.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const QJsonObject intent{{"schemaVersion", 1}, {"phase", "delete_intent"}, {"target", req.receipt.toJson()}};
+    checkpoint(intent, [provider, fileId, cb = std::move(cb)](Error e) mutable {
+     if (e) { cb({"failed", {}, e}); return; }
+     { QMutexLocker lock(&provider->mutex); provider->objects.remove(fileId); }
+     cb({"removed", {{"schemaVersion", 1}, {"phase", "done"}}, {}});
+    });
+   };
+
+   QJsonObject preview;
+   history.prepareDelete(ids, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); preview = r; });
+   PUTGD_TRY_VERIFY(!preview.isEmpty());
+   QJsonObject finished;
+   connect(&history, &HistoryService::deletionFinished, this, [&](const QJsonObject& doc) { finished = doc; });
+   history.deleteConfirmed(ids, preview["acknowledgement"].toString(), [](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code)); });
+
+   PUTGD_TRY_VERIFY(enteredFirst.load());
+   auto updated = configuration(d.path(), true);
+   updated["profiles"] = QJsonArray{syntheticProfile("s3-a2", "s3", place, "ref-2")};
+   QVERIFY(settings.save(updated, settings.revision()));
+   releaseFirst.store(true);
+   PUTGD_TRY_VERIFY(!finished.isEmpty());
+
+   QCOMPARE(provider->sessionsOpened.load(), 2);
+   QCOMPARE(provider->maxConcurrentSessions.load(), 1);
+   QCOMPARE(provider->sessionsOpen.load(), 0);
+   QCOMPARE(provider->requestsWithoutSession.load(), 0);
+   QCOMPARE(seenRemoveCreds, QStringList({"s3-a:ref-1", "s3-a2:ref-2", "s3-a2:ref-2"}));
+   QStringList lifecycle;
+   {
+    QMutexLocker lock(&provider->mutex);
+    for (const auto& ev : provider->events)
+     if (ev.startsWith("open:") || ev.startsWith("close:")) lifecycle.append(ev);
+   }
+   QCOMPARE(lifecycle, QStringList({"open:s3-a:ref-1", "close:s3-a:ref-1", "open:s3-a2:ref-2", "close:s3-a2:ref-2"}));
+   for (const auto& id : ids) QCOMPARE(store.detail(id)["remoteStatus"].toString(), QString("removed"));
+  }
+
+  // (c) Mid-batch destination removal from Settings closes the held session immediately and
+  // fails remaining items with destination_removed.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<SessionTrackingDeleteProvider>();
+   provider->concurrency = 4;
+   registry.add("s3", provider);
+
+   const QJsonObject place{{"endpoint", "https://s3.example.invalid"}, {"addressing", "path"}, {"bucket", "shots"}};
+   SettingsService settings(d.filePath("config.json"), [](const QString&, const QJsonObject&) { return Error{}; });
+   auto cfg = configuration(d.path(), true);
+   cfg["profiles"] = QJsonArray{syntheticProfile("s3-a", "s3", place, "ref-1")};
+   QVERIFY(settings.save(cfg, {}));
+
+   std::atomic_bool enteredFirst{false}, releaseFirst{false};
+   Source source;
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   HistoryService history(ops);
+   HistoryStore store(ops.databasePath());
+   QScopeGuard ungate([&] { releaseFirst.store(true); });
+
+   const QStringList ids{"rem-0", "rem-1", "rem-2"};
+   for (const auto& id : ids)
+    QVERIFY(!seedUploadedItem(store, settings.snapshot(), *provider, "op-" + id, id, "s3", "s3-a", place, "ref-1"));
+
+   provider->onRemove = [&](const DeleteRequest& req, DurableCheckpoint checkpoint, std::function<void(DeleteResult)> cb) {
+    const QString fileId = req.receipt.objectReference["fileId"].toString();
+    if (fileId == QLatin1String("rem-0-obj")) {
+     enteredFirst.store(true);
+     while (!releaseFirst.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const QJsonObject intent{{"schemaVersion", 1}, {"phase", "delete_intent"}, {"target", req.receipt.toJson()}};
+    checkpoint(intent, [provider, fileId, cb = std::move(cb)](Error e) mutable {
+     if (e) { cb({"failed", {}, e}); return; }
+     { QMutexLocker lock(&provider->mutex); provider->objects.remove(fileId); }
+     cb({"removed", {{"schemaVersion", 1}, {"phase", "done"}}, {}});
+    });
+   };
+
+   QJsonObject preview;
+   history.prepareDelete(ids, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); preview = r; });
+   PUTGD_TRY_VERIFY(!preview.isEmpty());
+   QJsonObject finished;
+   connect(&history, &HistoryService::deletionFinished, this, [&](const QJsonObject& doc) { finished = doc; });
+   history.deleteConfirmed(ids, preview["acknowledgement"].toString(), [](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code)); });
+
+   PUTGD_TRY_VERIFY(enteredFirst.load());
+   QCOMPARE(provider->sessionsOpen.load(), 1);
+   QVERIFY(settings.save(configuration(d.path(), true), settings.revision()));
+   releaseFirst.store(true);
+   PUTGD_TRY_VERIFY(!finished.isEmpty());
+
+   QCOMPARE(provider->sessionsOpened.load(), 1);
+   QCOMPARE(provider->sessionsOpen.load(), 0);
+   QCOMPARE(provider->removeCalls.load(), 1);
+   QCOMPARE(store.detail("rem-0")["remoteStatus"].toString(), QString("removed"));
+   QCOMPARE(store.detail("rem-1")["remoteStatus"].toString(), QString("failed"));
+   QCOMPARE(store.detail("rem-1")["remoteError"].toObject()["code"].toString(), QString("destination_removed"));
+   QCOMPARE(store.detail("rem-2")["remoteStatus"].toString(), QString("failed"));
+   QCOMPARE(store.detail("rem-2")["remoteError"].toObject()["code"].toString(), QString("destination_removed"));
+  }
+ }
+
+ // Commit A test #7: cancel mid-batch and quit (stopDeletions) mid-batch both release all
+ // openSession() handles immediately on exit and leave unfinished items in expected states.
+ void deleteBatchSessionClosesOnCancelAndQuitMidBatch() {
+  const QJsonObject place{{"endpoint", "https://s3.example.invalid"}, {"addressing", "path"}, {"bucket", "shots"}};
+
+  // (a) Cancel mid-batch.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<SessionTrackingDeleteProvider>();
+   provider->concurrency = 4;
+   registry.add("s3", provider);
+
+   SettingsService settings(d.filePath("config.json"), [](const QString&, const QJsonObject&) { return Error{}; });
+   auto cfg = configuration(d.path(), true);
+   cfg["profiles"] = QJsonArray{syntheticProfile("s3-a", "s3", place, "ref-1")};
+   QVERIFY(settings.save(cfg, {}));
+
+   std::atomic_bool enteredFirst{false}, releaseFirst{false};
+   Source source;
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   HistoryService history(ops);
+   HistoryStore store(ops.databasePath());
+   QScopeGuard ungate([&] { releaseFirst.store(true); });
+
+   const QStringList ids{"can-0", "can-1", "can-2", "can-3"};
+   for (const auto& id : ids)
+    QVERIFY(!seedUploadedItem(store, settings.snapshot(), *provider, "op-" + id, id, "s3", "s3-a", place, "ref-1"));
+
+   provider->onRemove = [&](const DeleteRequest& req, DurableCheckpoint checkpoint, std::function<void(DeleteResult)> cb) {
+    const QString fileId = req.receipt.objectReference["fileId"].toString();
+    const QJsonObject intent{{"schemaVersion", 1}, {"phase", "delete_intent"}, {"target", req.receipt.toJson()}};
+    checkpoint(intent, [&, provider, fileId, cb = std::move(cb)](Error e) mutable {
+     if (e) { cb({"failed", {}, e}); return; }
+     if (fileId == QLatin1String("can-0-obj")) {
+      enteredFirst.store(true);
+      while (!releaseFirst.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+     }
+     { QMutexLocker lock(&provider->mutex); provider->objects.remove(fileId); }
+     cb({"removed", {{"schemaVersion", 1}, {"phase", "done"}}, {}});
+    });
+   };
+
+   QJsonObject preview;
+   history.prepareDelete(ids, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); preview = r; });
+   PUTGD_TRY_VERIFY(!preview.isEmpty());
+   QJsonObject finished;
+   connect(&history, &HistoryService::deletionFinished, this, [&](const QJsonObject& doc) { finished = doc; });
+   QString delId;
+   history.deleteConfirmed(ids, preview["acknowledgement"].toString(), [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); delId = r["deleteOperationId"].toString(); });
+   PUTGD_TRY_VERIFY(!delId.isEmpty());
+
+   PUTGD_TRY_VERIFY(enteredFirst.load());
+   QCOMPARE(provider->sessionsOpen.load(), 1);
+   bool cancelled = false;
+   history.cancelDelete(delId, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); cancelled = r["cancellationRequested"].toBool(); });
+   QVERIFY(cancelled);
+   releaseFirst.store(true);
+   PUTGD_TRY_VERIFY(!finished.isEmpty());
+
+   QCOMPARE(finished["state"].toString(), QString("cancelled"));
+   QVERIFY(finished["cancelled"].toBool());
+   QCOMPARE(provider->sessionsOpened.load(), 1);
+   QCOMPARE(provider->sessionsOpen.load(), 0);
+   QCOMPARE(provider->removeCalls.load(), 1);
+   QCOMPARE(store.detail("can-0")["remoteStatus"].toString(), QString("removed"));
+   for (const auto& id : QStringList{"can-1", "can-2", "can-3"})
+    QCOMPARE(store.detail(id)["remoteStatus"].toString(), QString("pending"));
+  }
+
+  // (b) Quit mid-batch via stopDeletions() between items and mid-flight after checkpoint.
+  {
+   QTemporaryDir d;
+   ProviderRegistry registry;
+   auto provider = std::make_shared<SessionTrackingDeleteProvider>();
+   provider->concurrency = 4;
+   registry.add("s3", provider);
+
+   SettingsService settings(d.filePath("config.json"), [](const QString&, const QJsonObject&) { return Error{}; });
+   auto cfg = configuration(d.path(), true);
+   cfg["profiles"] = QJsonArray{syntheticProfile("s3-a", "s3", place, "ref-1")};
+   QVERIFY(settings.save(cfg, {}));
+
+   std::atomic_bool enteredSecond{false};
+   Source source;
+   OperationService ops(d.filePath("data"), settings, registry, source);
+   PUTGD_TRY_VERIFY(ops.ready());
+   HistoryService history(ops);
+   HistoryStore store(ops.databasePath());
+   QScopeGuard stopOnExit([&] { history.stopDeletions(); });
+
+   const QStringList ids{"quit-0", "quit-1", "quit-2"};
+   for (const auto& id : ids)
+    QVERIFY(!seedUploadedItem(store, settings.snapshot(), *provider, "op-" + id, id, "s3", "s3-a", place, "ref-1"));
+
+   provider->onRemove = [&](const DeleteRequest& req, DurableCheckpoint checkpoint, std::function<void(DeleteResult)> cb) {
+    const QString fileId = req.receipt.objectReference["fileId"].toString();
+    const QJsonObject intent{{"schemaVersion", 1}, {"phase", "delete_intent"}, {"target", req.receipt.toJson()}};
+    checkpoint(intent, [&, provider, fileId, kill = req.kill, cb = std::move(cb)](Error e) mutable {
+     if (e) { cb({"failed", {}, e}); return; }
+     if (fileId == QLatin1String("quit-1-obj")) {
+      enteredSecond.store(true);
+      while (!kill || !kill->load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      cb({"unknown", {}, {"s3_transport_unknown", "Killed at quit", {}}});
+      return;
+     }
+     { QMutexLocker lock(&provider->mutex); provider->objects.remove(fileId); }
+     cb({"removed", {{"schemaVersion", 1}, {"phase", "done"}}, {}});
+    });
+   };
+
+   QJsonObject preview;
+   history.prepareDelete(ids, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); preview = r; });
+   PUTGD_TRY_VERIFY(!preview.isEmpty());
+   QString delId;
+   history.deleteConfirmed(ids, preview["acknowledgement"].toString(), [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); delId = r["deleteOperationId"].toString(); });
+   PUTGD_TRY_VERIFY(!delId.isEmpty());
+
+   PUTGD_TRY_VERIFY(enteredSecond.load());
+   QCOMPARE(provider->sessionsOpen.load(), 1);
+   history.stopDeletions();
+   PUTGD_TRY_VERIFY(!history.active());
+
+   QCOMPARE(provider->sessionsOpened.load(), 1);
+   QCOMPARE(provider->sessionsOpen.load(), 0);
+   QCOMPARE(store.deletion(delId)["state"].toString(), QString("running"));
+   QCOMPARE(store.detail("quit-0")["remoteStatus"].toString(), QString("removed"));
+   QCOMPARE(store.detail("quit-1")["remoteStatus"].toString(), QString("unknown"));
+   QCOMPARE(store.detail("quit-1")["deleteProgress"].toObject()["phase"].toString(), QString("delete_intent"));
+   QCOMPARE(store.detail("quit-2")["remoteStatus"].toString(), QString("pending"));
+
+   HistoryStore recovered(ops.databasePath());
+   Error recErr;
+   recovered.recover(&recErr);
+   QVERIFY(!recErr);
+   const auto afterRecover = recovered.deletion(delId);
+   QCOMPARE(afterRecover["state"].toString(), QString("interrupted"));
+   QCOMPARE(afterRecover["items"].toArray()[0].toObject()["status"].toString(), QString("removed"));
+   QCOMPARE(afterRecover["items"].toArray()[1].toObject()["status"].toString(), QString("unknown"));
+   QCOMPARE(afterRecover["items"].toArray()[2].toObject()["status"].toString(), QString("pending"));
+  }
+ }
+
+ // Commit A test #8: stand-in provider coverage for S3, Google Drive, Dropbox, and Proton
+ // (including Proton's maximumConcurrentRequests == 1 single-thread-session alternating-account rotation).
+ void deleteBatchSessionReusesAcrossProviderStandInsAndRotatesSerialAccounts() {
+  QTemporaryDir d;
+  ProviderRegistry registry;
+  auto s3 = std::make_shared<SessionTrackingDeleteProvider>();
+  s3->concurrency = 4;
+  auto gdrive = std::make_shared<SessionTrackingDeleteProvider>();
+  gdrive->concurrency = 4;
+  auto dropbox = std::make_shared<SessionTrackingDeleteProvider>();
+  dropbox->concurrency = 4;
+  auto proton = std::make_shared<SessionTrackingDeleteProvider>();
+  proton->concurrency = 1;
+  proton->enforceSingleThreadSession = true;
+
+  registry.add("s3", s3);
+  registry.add("google-drive", gdrive);
+  registry.add("dropbox", dropbox);
+  registry.add("proton-drive", proton);
+
+  const QJsonObject s3Place{{"endpoint", "https://s3.example.invalid"}, {"addressing", "path"}, {"bucket", "shots"}};
+  const QJsonObject gdPlace{{"apiUrl", "https://gd.example.invalid"}, {"accountId", "gd-acct-1"}, {"folderId", "gd-folder-1"}};
+  const QJsonObject dbxPlace{{"apiUrl", "https://dbx.example.invalid"}, {"accountId", "dbx-acct-1"}, {"folderPath", "/shots"}};
+  const QJsonObject protonPlace1{{"accountRootUid", "root-1"}, {"folderUid", "folder-1"}};
+  const QJsonObject protonPlace2{{"accountRootUid", "root-2"}, {"folderUid", "folder-2"}};
+
+  SettingsService settings(d.filePath("config.json"), [](const QString&, const QJsonObject&) { return Error{}; });
+  auto cfg = configuration(d.path(), true);
+  cfg["profiles"] = QJsonArray{
+      syntheticProfile("s3-1", "s3", s3Place, "s3-ref"),
+      syntheticProfile("gd-1", "google-drive", gdPlace, "gd-ref"),
+      syntheticProfile("dbx-1", "dropbox", dbxPlace, "dbx-ref"),
+      syntheticProfile("proton-1", "proton-drive", protonPlace1, "proton-ref-1"),
+      syntheticProfile("proton-2", "proton-drive", protonPlace2, "proton-ref-2")};
+  QVERIFY(settings.save(cfg, {}));
+
+  Source source;
+  OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  HistoryService history(ops);
+  HistoryStore store(ops.databasePath());
+
+  auto runBatch = [&](const QStringList& ids) {
+   QJsonObject preview;
+   history.prepareDelete(ids, [&](Error e, QJsonObject r) { QVERIFY2(!e, qPrintable(e.code)); preview = r; });
+   PUTGD_TRY_VERIFY(!preview.isEmpty());
+   QJsonObject finished;
+   auto conn = connect(&history, &HistoryService::deletionFinished, this, [&](const QJsonObject& doc) { finished = doc; });
+   history.deleteConfirmed(ids, preview["acknowledgement"].toString(), [](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code)); });
+   PUTGD_TRY_VERIFY(!finished.isEmpty());
+   disconnect(conn);
+   QCOMPARE(finished["state"].toString(), QString("completed"));
+   for (const auto& id : ids) QCOMPARE(store.detail(id)["remoteStatus"].toString(), QString("removed"));
+  };
+
+  // Multi-item batch reuse for S3, Google Drive, and Dropbox stand-ins.
+  struct ParallelSpec { const char* providerId; const char* profileId; const QJsonObject* place; const char* ref; SessionTrackingDeleteProvider* p; };
+  for (const auto& spec : {
+           ParallelSpec{"s3", "s3-1", &s3Place, "s3-ref", s3.get()},
+           ParallelSpec{"google-drive", "gd-1", &gdPlace, "gd-ref", gdrive.get()},
+           ParallelSpec{"dropbox", "dbx-1", &dbxPlace, "dbx-ref", dropbox.get()}}) {
+   QStringList ids;
+   for (int i = 0; i < 3; ++i) {
+    const QString id = QString::fromLatin1(spec.profileId) + QLatin1Char('-') + QString::number(i);
+    ids.append(id);
+    QVERIFY(!seedUploadedItem(store, settings.snapshot(), *spec.p, "op-" + id, id, QString::fromLatin1(spec.providerId), QString::fromLatin1(spec.profileId), *spec.place, QString::fromLatin1(spec.ref)));
+   }
+   runBatch(ids);
+   QCOMPARE(spec.p->sessionsOpened.load(), 1);
+   QCOMPARE(spec.p->sessionsOpen.load(), 0);
+   QCOMPARE(spec.p->requestsWithoutSession.load(), 0);
+  }
+
+  // Single-account Proton stand-in batch reuses one thread-local session across all 3 items.
+  QStringList protonSingle;
+  for (int i = 0; i < 3; ++i) {
+   const QString id = QStringLiteral("p1-single-%1").arg(i);
+   protonSingle.append(id);
+   QVERIFY(!seedUploadedItem(store, settings.snapshot(), *proton, "op-" + id, id, "proton-drive", "proton-1", protonPlace1, "proton-ref-1"));
+  }
+  runBatch(protonSingle);
+  QCOMPARE(proton->sessionsOpened.load(), 1);
+  QCOMPARE(proton->sessionsOpen.load(), 0);
+  QCOMPARE(proton->collisions.load(), 0);
+  QCOMPARE(proton->requestsWithoutSession.load(), 0);
+  QCOMPARE(proton->requestsOffSessionThread.load(), 0);
+
+  // Alternating-account Proton stand-in batch closes account 1 BEFORE opening account 2 (zero thread_local collision).
+  proton->sessionsOpened.store(0);
+  proton->maxConcurrentSessions.store(0);
+  { QMutexLocker lock(&proton->mutex); proton->events.clear(); }
+  QVERIFY(!seedUploadedItem(store, settings.snapshot(), *proton, "op-pa0", "pa0", "proton-drive", "proton-1", protonPlace1, "proton-ref-1"));
+  QVERIFY(!seedUploadedItem(store, settings.snapshot(), *proton, "op-pa1", "pa1", "proton-drive", "proton-2", protonPlace2, "proton-ref-2"));
+  QVERIFY(!seedUploadedItem(store, settings.snapshot(), *proton, "op-pa2", "pa2", "proton-drive", "proton-1", protonPlace1, "proton-ref-1"));
+  QVERIFY(!seedUploadedItem(store, settings.snapshot(), *proton, "op-pa3", "pa3", "proton-drive", "proton-2", protonPlace2, "proton-ref-2"));
+  runBatch({"pa0", "pa1", "pa2", "pa3"});
+  QCOMPARE(proton->sessionsOpened.load(), 4);
+  QCOMPARE(proton->maxConcurrentSessions.load(), 1);
+  QCOMPARE(proton->collisions.load(), 0);
+  QCOMPARE(proton->sessionsOpen.load(), 0);
+  QCOMPARE(proton->requestsWithoutSession.load(), 0);
+  QCOMPARE(proton->requestsOffSessionThread.load(), 0);
+  QStringList protonLifecycle;
+  {
+   QMutexLocker lock(&proton->mutex);
+   for (const auto& ev : proton->events)
+    if (ev.startsWith("open:") || ev.startsWith("close:")) protonLifecycle.append(ev);
+  }
+  QCOMPARE(protonLifecycle, QStringList({
+      "open:proton-1:proton-ref-1", "close:proton-1:proton-ref-1",
+      "open:proton-2:proton-ref-2", "close:proton-2:proton-ref-2",
+      "open:proton-1:proton-ref-1", "close:proton-1:proton-ref-1",
+      "open:proton-2:proton-ref-2", "close:proton-2:proton-ref-2"}));
  }
 };
 QTEST_GUILESS_MAIN(OperationsTest)
