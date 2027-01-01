@@ -885,6 +885,28 @@ void HistoryService::runDelete(QJsonObject doc,std::shared_ptr<std::atomic_bool>
   // A run starts atomically with Remove from History only (#1759): records removed from History
   // only are left out of it (listed in "forgotten"), and every other unfinished target is retained.
   const auto path=operations_.databasePath();HistoryStore store(path);doc["state"]="running";if((error=store.startDeletion(doc)))return doc;committed();
+  struct DeleteSessions {
+   QHash<QString,std::pair<QByteArray,std::shared_ptr<void>>> held;
+   static QString keyFor(const QString& providerId,const QString& profileId) {return providerId+QChar('\n')+profileId;}
+   void drop(const QString& providerId,const QString& profileId) {held.remove(keyFor(providerId,profileId));}
+   void dropRemoved(const QString& providerId,const QJsonArray& profiles) {
+    QSet<QString> live;
+    for(const auto& entry:profiles)if(const auto p=entry.toObject();p["provider"].toString()==providerId)live.insert(p["id"].toString());
+    const auto prefix=providerId+QChar('\n');
+    for(auto it=held.begin();it!=held.end();)if(it.key().startsWith(prefix)&&!live.contains(it.key().mid(prefix.size())))it=held.erase(it);else ++it;
+   }
+   void keep(StorageProvider& provider,const Destination& destination,const QJsonObject& servingCredentials={}) {
+    const auto key=keyFor(destination.providerId,destination.profileId);
+    const auto identity=QJsonDocument(QJsonObject{{"destination",destination.toJson()},{"credentials",servingCredentials}}).toJson(QJsonDocument::Compact);
+    if(const auto found=held.constFind(key);found!=held.cend()&&found->first==identity)return;
+    held.remove(key);
+    if(provider.maximumConcurrentRequests(destination)<=1){
+     const auto prefix=destination.providerId+QChar('\n');
+     for(auto it=held.begin();it!=held.end();)if(it.key().startsWith(prefix))it=held.erase(it);else ++it;
+    }
+    if(auto session=provider.openSession(destination))held.insert(key,{identity,std::move(session)});
+   }
+  } sessions;
   auto items=doc["items"].toArray();
   for(int index=0;index<items.size();++index) {
    // An item a newer deletion of the same file took over (#1773) is that deletion's to finish.
@@ -895,11 +917,12 @@ void HistoryService::runDelete(QJsonObject doc,std::shared_ptr<std::atomic_bool>
    auto receipt=StorageReceipt::fromJson(item["receipt"].toObject());auto provider=operations_.providers().find(receipt.destination.providerId);
    Error e;QString outcome;QJsonObject progress=item["progress"].toObject();
    // #1759: the destination serving this receipt now, read for each item, since Settings can change mid-batch.
-   const auto current=servingProfileForReceipt(receipt,currentProfiles());
+   const auto initialProfiles=currentProfiles();
+   const auto current=servingProfileForReceipt(receipt,initialProfiles);
    if(!provider) {e={"provider_unavailable",putgd::strings::resident::failure::destination_access(),{}};outcome="failed";}
    // Removed from Settings (#1759): said plainly, not as credentials not loaded. An earlier outcome that still
    // needs reconciling (unknown, a version left) and its checkpoint are kept; only a pending item becomes failed.
-   else if(current.isEmpty()) {e=destinationRemovedError(item["historyId"].toString());outcome=status=="pending"?QStringLiteral("failed"):status;}
+   else if(current.isEmpty()) {sessions.dropRemoved(receipt.destination.providerId,initialProfiles);e=destinationRemovedError(item["historyId"].toString());outcome=status=="pending"?QStringLiteral("failed"):status;}
    else if(!provider->receiptCapabilities(receipt).safeRemoval()) {e={"unsupported_capability",putgd::strings::resident::history_service::destination_cant_safely_file(),{}};outcome="failed";}
    else {
     // Another job on the same object (a link refresh, a sharing change) may hold it on
@@ -920,7 +943,7 @@ void HistoryService::runDelete(QJsonObject doc,std::shared_ptr<std::atomic_bool>
      for(const auto& entry:profiles)if(entry.toObject()["id"].toString()==bound&&!Settings::profileForDestination(place,QJsonArray{entry}).isEmpty())serving=entry.toObject();
     }
     if(serving.isEmpty())serving=servingProfileForReceipt(receipt,profiles);
-    if(serving.isEmpty()){e=destinationRemovedError(item["historyId"].toString());outcome=status=="pending"?QStringLiteral("failed"):status;}
+    if(serving.isEmpty()){sessions.dropRemoved(receipt.destination.providerId,profiles);e=destinationRemovedError(item["historyId"].toString());outcome=status=="pending"?QStringLiteral("failed"):status;}
     // A worker's checkpoint is bound to the destination it went through, and records the credentials it used
     // (drivers treat a different target as a changed object): another destination added back, or other
     // credentials on it, can't finish that attempt. Retry through the same one goes on.
@@ -931,11 +954,14 @@ void HistoryService::runDelete(QJsonObject doc,std::shared_ptr<std::atomic_bool>
      // serve by its ID after being edited). A version can stay behind a missing current object, so neither
      // an outcome that says so nor a checkpoint naming a delete marker (S3's markerVersionId, which a Quit
      // can leave on an unknown item) is asked.
+     if(serving["id"].toString()!=receipt.destination.profileId)sessions.drop(receipt.destination.providerId,receipt.destination.profileId);
+     if(serving["id"].toString()!=bound)sessions.drop(receipt.destination.providerId,bound);
      const bool credentials=serving["id"].toString()==bound;
      const auto place=receiptDestinationForLookup(receipt,true);
      StatResult found{"",{},{}};
      if(!Settings::profileForDestination(place,QJsonArray{serving}).isEmpty()&&status!="hidden_version_retained"&&status!="version_retained"&&!progress.contains("markerVersionId")){
       auto check=receipt;check.destination.profileId=serving["id"].toString();check.destination.credentialReference=serving["credentials"].toObject();
+      sessions.keep(*provider,check.destination,serving["credentials"].toObject());
       found=awaitProvider<StatResult>([&](auto cb){provider->statForRemoval(check,quitting,cb);});
       if(found.status=="unknown"&&quitting->load())return doc;
      }
@@ -951,8 +977,10 @@ void HistoryService::runDelete(QJsonObject doc,std::shared_ptr<std::atomic_bool>
     // A destination added back for the same place under another ID deletes with its own credentials;
     // the journal keeps the recorded receipt and names the destination used (deletingProfileId).
     if(serving["id"].toString()!=receipt.destination.profileId){
+     sessions.drop(receipt.destination.providerId,receipt.destination.profileId);
      receipt.destination.profileId=serving["id"].toString();receipt.destination.credentialReference=serving["credentials"].toObject();
     }
+    sessions.keep(*provider,receipt.destination,serving["credentials"].toObject());
     // A "target" recorded for another binding sent nothing: this attempt records its own.
     if(!checkpointed&&progress.contains("target")&&progress["target"].toObject()!=receipt.toJson())progress.remove("target");
     const bool driverReconciles=provider->reconcilesDeleteProgress() && progress.contains("phase");
@@ -1080,6 +1108,7 @@ void HistoryService::runDelete(QJsonObject doc,std::shared_ptr<std::atomic_bool>
    item=items[index].toObject();item["status"]=outcome;item["progress"]=progress;item["error"]=e.toJson();items[index]=item;doc["items"]=items;if((error=store.saveDeletion(doc)))return doc;committed();
    items=doc["items"].toArray();
   }
+  sessions.held.clear();
   // Quit: the deletion stays running in its journal; the next start marks it interrupted.
   if(quitting->load())return doc;
   doc["state"]=cancelled->load()?"cancelled":"completed";doc["items"]=items;error=store.saveDeletion(doc);if(!error)committed();return doc;

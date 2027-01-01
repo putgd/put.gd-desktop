@@ -129,6 +129,51 @@ int countQueryIndexes(const QString& path,const QString& connName) {
  QSqlDatabase::removeDatabase(connName);
  return count;
 }
+struct DeletionTablesSnapshot { QJsonArray deletions, targets, itemState, history; };
+bool snapshotDeletionTables(const QString& path, DeletionTablesSnapshot& out) {
+ out = {}; bool ok = true;
+ const QString conn = QStringLiteral("snap-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+ {
+  auto db = QSqlDatabase::addDatabase("QSQLITE", conn); db.setDatabaseName(path);
+  if (!db.open()) ok = false;
+  else {
+   QSqlQuery q(db);
+   auto json = [](const QVariant& v) { return QJsonDocument::fromJson(v.toByteArray()).object(); };
+   if (!q.exec("SELECT id, data FROM deletions ORDER BY id")) ok = false;
+   while (ok && q.next()) out.deletions.append(QJsonObject{{"id", q.value(0).toString()}, {"data", json(q.value(1))}});
+   if (ok && !q.exec("SELECT deletion_id, history_id, active FROM deletion_targets ORDER BY deletion_id, history_id")) ok = false;
+   while (ok && q.next()) out.targets.append(QJsonObject{{"deletion_id", q.value(0).toString()}, {"history_id", q.value(1).toString()}, {"active", q.value(2).toInt()}});
+   if (ok && !q.exec("SELECT id, operation_id, remote_status, data, publication_identity, upload_status FROM item_state ORDER BY id")) ok = false;
+   while (ok && q.next()) out.itemState.append(QJsonObject{{"id", q.value(0).toString()}, {"operation_id", q.value(1).toString()}, {"remote_status", q.value(2).toString()}, {"data", json(q.value(3))}, {"publication_identity", q.value(4).toString()}, {"upload_status", q.value(5).toString()}});
+   if (ok && !q.exec("SELECT id, operation_id, item_id, created, name, mime, category, profile_id, upload_status, local_status, remote_status, data FROM history ORDER BY id")) ok = false;
+   while (ok && q.next()) out.history.append(QJsonObject{{"id", q.value(0).toString()}, {"operation_id", q.value(1).toString()}, {"item_id", q.value(2).toString()}, {"created", q.value(3).toString()}, {"name", q.value(4).toString()}, {"mime", q.value(5).toString()}, {"category", q.value(6).toString()}, {"profile_id", q.value(7).toString()}, {"upload_status", q.value(8).toString()}, {"local_status", q.value(9).toString()}, {"remote_status", q.value(10).toString()}, {"data", json(q.value(11))}});
+   db.close();
+  }
+ }
+ QSqlDatabase::removeDatabase(conn); return ok;
+}
+StorageReceipt syntheticReceiptForHistory(const QString& id) {
+ StorageReceipt r;
+ r.destination = {"s3", "prof-1", "rev-1", {{"bucket", "shots"}, {"endpoint", "https://s3.example.invalid"}, {"addressing", "path"}}, {{"mode", "keychain"}, {"reference", "ref-1"}}};
+ r.objectReference = {{"key", id}}; r.publicationId = "pub-" + id; r.concurrencyToken = "tok-" + id; r.directUrl = "https://cdn.example.invalid/" + id;
+ return r;
+}
+Error seedUploadedBatch(HistoryStore& store, const Settings& settings, const QStringList& ids) {
+ for (qsizetype i = 0; i < ids.size(); ++i) {
+  const auto& id = ids[i];
+  Operation op; op.id = "op-" + id; op.created = QStringLiteral("2026-12-20T00:00:%1.000Z").arg(i % 60, 2, 10, QChar('0'));
+  op.restore(OperationState::Completed); op.settings = settings; op.destination.providerId = "s3"; op.destination.profileId = "prof-1";
+  OperationItem item; item.artifact.id = id; item.artifact.name = id + ".png"; item.artifact.mime = "image/png";
+  item.artifact.category = "images"; item.uploadStatus = "uploaded"; item.remoteStatus = "present"; item.receipt = syntheticReceiptForHistory(id);
+  op.items = {item}; if (auto err = store.saveOperation(op)) return err;
+ }
+ return {};
+}
+QJsonObject buildPendingDeletionDoc(const QString& deletionId, const QStringList& ids) {
+ QJsonArray items;
+ for (const auto& id : ids) items.append(QJsonObject{{"historyId", id}, {"status", "pending"}, {"receipt", syntheticReceiptForHistory(id).toJson()}, {"progress", QJsonObject{{"schemaVersion", 1}}}});
+ return {{"id", deletionId}, {"state", "accepted"}, {"items", items}, {"cancelled", false}};
+}
 }
 class HistoryTest:public QObject {
  Q_OBJECT
@@ -2821,6 +2866,126 @@ private slots:
    QCOMPARE(err.code, QString("history_io"));
    QVERIFY(found.isEmpty());
   }
+ }
+
+ // Stop after every step (accepted, running, deleting, object_intent, done, removed, completed),
+ // restart with a fresh HistoryStore, recover(), resume via startDeletion(), and verify all 4 tables.
+ void incrementalWriteDeletionSurvivesRestartAtEveryStep() {
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  const QStringList ids{"k0", "k1"};
+  const int lastStep = 2 + 4 * int(ids.size());
+
+  for (int stopAt = 0; stopAt <= lastStep; ++stopAt) {
+   QTemporaryDir d; const QString path = d.filePath("history.sqlite"); QJsonObject expected;
+   {
+    HistoryStore store(path); QVERIFY(!store.error()); QVERIFY(!seedUploadedBatch(store, settings, ids));
+    QJsonObject doc = buildPendingDeletionDoc("del-step", ids); QVERIFY(!store.saveDeletion(doc, true));
+    int step = 0;
+    if (stopAt > 0) {
+     doc["state"] = "running"; QVERIFY(!store.startDeletion(doc)); ++step;
+     for (int i = 0; i < int(ids.size()) && step < stopAt; ++i) {
+      auto saveItem = [&](const QString& status, const QJsonObject& progress) {
+       auto items = doc["items"].toArray(); auto it = items[i].toObject();
+       it["status"] = status; it["progress"] = progress; items[i] = it; doc["items"] = items;
+       QVERIFY(!store.saveDeletion(doc));
+      };
+      saveItem("deleting", {{"schemaVersion", 1}}); if (++step == stopAt) break;
+      saveItem("deleting", {{"schemaVersion", 1}, {"phase", "object_intent"}, {"seq", i}}); if (++step == stopAt) break;
+      saveItem("deleting", {{"schemaVersion", 1}, {"phase", "done"}, {"seq", i}}); if (++step == stopAt) break;
+      saveItem("removed", {{"schemaVersion", 1}, {"phase", "done"}, {"seq", i}}); if (++step == stopAt) break;
+     }
+     if (step < stopAt) { doc["state"] = "completed"; QVERIFY(!store.saveDeletion(doc)); }
+    }
+    expected = doc;
+   }
+   HistoryStore reopened(path); QVERIFY(!reopened.error());
+   Error err; reopened.recover(&err); QVERIFY2(!err, qPrintable(err.code));
+   const bool wasDone = stopAt == lastStep;
+   const QString wantState = wasDone ? QString("completed") : QString("interrupted");
+   const QJsonObject rec = reopened.deletion("del-step", &err); QVERIFY(!err);
+   QCOMPARE(rec["state"].toString(), wantState);
+   auto verifyFourTables = [&](const QString& state, const QStringList& statuses) {
+    DeletionTablesSnapshot snap; QVERIFY(snapshotDeletionTables(path, snap));
+    QCOMPARE(snap.deletions.size(), qsizetype(1)); QCOMPARE(snap.targets.size(), ids.size());
+    QCOMPARE(snap.itemState.size(), ids.size()); QCOMPARE(snap.history.size(), ids.size());
+    QCOMPARE(snap.deletions[0].toObject()["data"].toObject()["state"].toString(), state);
+    for (int i = 0; i < int(ids.size()); ++i) {
+     QCOMPARE(snap.targets[i].toObject()["active"].toInt(), statuses[i] == "removed" ? 0 : 1);
+     QCOMPARE(snap.itemState[i].toObject()["remote_status"].toString(), statuses[i]);
+     QCOMPARE(snap.history[i].toObject()["remote_status"].toString(), statuses[i]);
+    }
+   };
+   QStringList wantStatuses;
+   for (int i = 0; i < int(ids.size()); ++i) {
+    const auto exp = expected["items"].toArray()[i].toObject();
+    const QString st = exp["status"].toString() == "deleting" ? QString("unknown") : exp["status"].toString();
+    wantStatuses.append(st);
+    QCOMPARE(rec["items"].toArray()[i].toObject()["status"].toString(), st);
+    QCOMPARE(rec["items"].toArray()[i].toObject()["progress"].toObject(), exp["progress"].toObject());
+   }
+   verifyFourTables(wantState, wantStatuses);
+   if (!wasDone) {
+    QJsonObject resumed = rec; resumed["state"] = "running"; QVERIFY(!reopened.startDeletion(resumed));
+    auto items = resumed["items"].toArray();
+    for (int i = 0; i < int(items.size()); ++i) {
+     auto it = items[i].toObject(); if (it["status"].toString() == "removed") continue;
+     it["status"] = "removed"; it["progress"] = QJsonObject{{"schemaVersion", 1}, {"phase", "done"}, {"seq", i}};
+     items[i] = it; resumed["items"] = items; QVERIFY(!reopened.saveDeletion(resumed));
+    }
+    resumed["state"] = "completed"; QVERIFY(!reopened.saveDeletion(resumed));
+    verifyFourTables(QString("completed"), QStringList{"removed", "removed"});
+   }
+  }
+ }
+
+ // A newer deletion claims an item (claim=true, rowid > self): hasNewer disables incremental skip,
+ // marks the taken-over item taken_over, and finishes remaining items identically to full rewrite.
+ void incrementalWriteDeletionHandlesMidBatchTakeoverIdenticallyToFullRewrite() {
+  const auto settings = Settings::fromValidated(Settings::defaults());
+  const QStringList ids{"t0", "t1", "t2"};
+  const QString sentinel = QStringLiteral("zzz-ref-newer");
+  auto run = [&](bool forceFull, const QString& dbPath) {
+   HistoryStore store(dbPath); QVERIFY(!store.error()); QVERIFY(!seedUploadedBatch(store, settings, ids));
+   QJsonObject del1 = buildPendingDeletionDoc("del-1", ids); QVERIFY(!store.saveDeletion(del1, true));
+   if (forceFull) QVERIFY(!store.saveDeletion(QJsonObject{{"id", sentinel}, {"state", "completed"}, {"items", QJsonArray{}}}));
+   del1["state"] = "running"; QVERIFY(!store.startDeletion(del1));
+   auto stepItem = [&](int idx, const QString& status, const QJsonObject& progress) {
+    auto items = del1["items"].toArray(); auto it = items[idx].toObject();
+    it["status"] = status; it["progress"] = progress; items[idx] = it; del1["items"] = items;
+    QVERIFY(!store.saveDeletion(del1));
+   };
+   stepItem(0, "deleting", {{"schemaVersion", 1}}); stepItem(0, "failed", {{"schemaVersion", 1}});
+   stepItem(1, "deleting", {{"schemaVersion", 1}, {"phase", "object_intent"}});
+   stepItem(1, "unknown", {{"schemaVersion", 1}, {"phase", "object_intent"}});
+   del1["state"] = "completed"; QVERIFY(!store.saveDeletion(del1));
+   auto del2 = buildPendingDeletionDoc("del-2", {"t0"}); QVERIFY(!store.saveDeletion(del2, true));
+   del1["state"] = "running"; QVERIFY(!store.startDeletion(del1));
+   QCOMPARE(del1["items"].toArray()[0].toObject()["status"].toString(), QString("taken_over"));
+   QCOMPARE(del1["items"].toArray()[0].toObject()["takenOverBy"].toString(), QString("del-2"));
+   QCOMPARE(store.detail("t0")["deleteOperationId"].toString(), QString("del-2"));
+   QCOMPARE(store.detail("t0")["remoteStatus"].toString(), QString("pending"));
+   stepItem(1, "deleting", {{"schemaVersion", 1}, {"phase", "object_intent"}});
+   stepItem(1, "removed", {{"schemaVersion", 1}, {"phase", "done"}});
+   auto del3 = buildPendingDeletionDoc("del-3", {"t1"}); QVERIFY(!store.saveDeletion(del3, true));
+   stepItem(2, "deleting", {{"schemaVersion", 1}});
+   QCOMPARE(del1["items"].toArray()[1].toObject()["takenOverBy"].toString(), QString("del-3"));
+   QCOMPARE(store.detail("t1")["deleteOperationId"].toString(), QString("del-3"));
+   QCOMPARE(store.detail("t1")["remoteStatus"].toString(), QString("pending"));
+   stepItem(2, "deleting", {{"schemaVersion", 1}, {"phase", "object_intent"}});
+   stepItem(2, "removed", {{"schemaVersion", 1}, {"phase", "done"}});
+   del1["state"] = "completed"; QVERIFY(!store.saveDeletion(del1));
+   QCOMPARE(store.detail("t2")["remoteStatus"].toString(), QString("removed"));
+  };
+  QTemporaryDir d; const QString incPath = d.filePath("takeover-inc.sqlite"), refPath = d.filePath("takeover-ref.sqlite");
+  run(false, incPath); run(true, refPath);
+  DeletionTablesSnapshot incSnap, refSnap;
+  QVERIFY(snapshotDeletionTables(incPath, incSnap)); QVERIFY(snapshotDeletionTables(refPath, refSnap));
+  QCOMPARE(incSnap.deletions.size(), qsizetype(3)); QCOMPARE(incSnap.targets.size(), qsizetype(5));
+  QCOMPARE(incSnap.itemState.size(), qsizetype(3)); QCOMPARE(incSnap.history.size(), qsizetype(3));
+  QCOMPARE(refSnap.deletions.size(), qsizetype(4)); QCOMPARE(refSnap.deletions.last().toObject()["id"].toString(), sentinel);
+  refSnap.deletions.removeLast();
+  QCOMPARE(incSnap.deletions, refSnap.deletions); QCOMPARE(incSnap.targets, refSnap.targets);
+  QCOMPARE(incSnap.itemState, refSnap.itemState); QCOMPARE(incSnap.history, refSnap.history);
  }
 };
 QTEST_GUILESS_MAIN(HistoryTest)
