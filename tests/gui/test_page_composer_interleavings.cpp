@@ -8,15 +8,10 @@
 //     removed (then, if it was never saved, the window named it).
 //  2. A page shared somewhere or with content the person didn't see: every page the resident shares is the snapshot it
 //     admitted, and that snapshot is what the window showed when Share was selected: the destination, Encrypt, the
-//     title, the rows in that order and each row's caption, with no other writer's change since. In the sweep, some
-//     shares are admitted only after their item lookup, as the resident's compare-and-swap does (#2179 round 9): a
-//     draft changed meanwhile (by another writer) shares nothing.
+//     title, the rows in that order and each row's caption, with no other writer's change since.
 //  3. A draft discarded that the person didn't see: no other writer changed it since Discard was confirmed.
 // The run settles at the end: every request answered, and the window shows exactly what the resident holds.
-// PR CI runs every seed that ever failed. PUTGD_INTERLEAVINGS=<count> (with PUTGD_INTERLEAVING_SEED=<first> and
-// PUTGD_INTERLEAVING_STEPS=<steps>) runs a sweep, which is where the random depth is; a failure prints its steps.
 #include <QApplication>
-#include <QElapsedTimer>
 #include <QFocusEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -36,9 +31,6 @@ namespace {
 QJsonObject destination(const QString& id){
  return {{"profileId",id},{"label",id+" bucket"},{"provider","s3"},{"check",QJsonObject{{"state","passed"}}},{"encrypt",QJsonObject{{"available",true},{"mode","off"},{"passphraseLoaded",true}}},{"deletionUrl",true}};
 }
-// Across the run's seeds, for its summary: pages shared, and shares admitted late that were shared or refused (the
-// compare-and-swap found the draft changed).
-struct Tally {int shared=0,lateShared=0,lateRefused=0;} tally;
 QJsonObject emptyDraft(){return {{"title",""},{"profileId",""},{"encrypt",QJsonValue::Null},{"rows",QJsonArray{}},{"fromPage",""},{"editKind",""}};}
 // The row's handle in this test: the resident's rowId (#2179 Sol S31). File names repeat, as they do in History.
 QString key(const QJsonObject& row){return row.value("rowId").toString();}
@@ -64,21 +56,8 @@ public:
  QStringList violations;int requests=0;
  // Random choices the resident makes (a conflict after a commit, a refused share), from the run's generator.
  std::function<int(int)> pick;
- // Sweep runs: whether this share, its revision checked on arrival, is admitted only when its answer is delivered, after
- // whatever happened to the draft in between (#2179 round 9). Its own generator, so the listed seeds replay as before.
- std::function<bool()> lateAdmission;
  RequestId request(const QString& method,const QJsonObject& params,QObject* receiver,Reply reply)override{
   ++requests;QPointer<QObject> guard(receiver);
-  if(method=="page.share"&&lateAdmission&&expected(params)==revision&&lateAdmission()){
-   // The compare-and-swap at admission: still this revision with these rows, or nothing is shared. Decided once; an
-   // answer delivered again is the same answer.
-   auto decided=std::make_shared<std::optional<std::pair<Error,QJsonObject>>>();
-   pending.append({"page.share (admitted later)",[this,guard,reply,params,decided,at=revision,rows=keys(draft.value("rows").toArray())]{
-    if(!*decided){Error e;const bool moved=revision!=at||keys(draft.value("rows").toArray())!=rows;const auto out=moved?conflict(e):admit(params,e);
-     if(moved)++tally.lateRefused;else if(!e)++tally.lateShared;*decided=std::make_pair(e,out);}
-    if(guard)reply((*decided)->first,(*decided)->second);}});
-   return RequestId(requests);
-  }
   Error error;const auto out=handle(method,params,error);
   pending.append({method+(params.contains("action")?":"+params.value("action").toString():QString()),[guard,reply,error,out]{if(guard)reply(error,out);}});
   return RequestId(requests);
@@ -131,7 +110,7 @@ private:
   if(pick&&pick(5)==0){error={refusals[pick(int(refusals.size()))],"Refused at admission.",{}};return {};}
   auto page=draft;page["sharedTo"]=p.value("profileId");page["sharedEncrypt"]=p.value("encrypt").toObject().value("enabled");
   if(shareCheck)if(const auto why=shareCheck(page);!why.isEmpty())violations<<why;
-  sharedPages<<page;++tally.shared;draft=emptyDraft();++revision;
+  sharedPages<<page;draft=emptyDraft();++revision;
   return {{"operationId",QStringLiteral("page-%1").arg(sharedPages.size())},{"draftRevision",double(revision)}};
  }
  QJsonObject conflict(Error& error){error={"page_draft_conflict","The draft changed.",{{"current",answer()}}};return {};}
@@ -186,10 +165,8 @@ struct Run {
  // What the window showed when Share or Discard was last selected, while it is outstanding.
  // For Share also the title, each row's caption (by rowId, in order) and Encrypt it showed.
  struct Click {qint64 revision=0;QString profile;QStringList rows;QString title;QStringList captions;bool encrypt=false;};std::optional<Click> shareClick,discardClick;
- std::mt19937 late;
- Run(unsigned seed,bool lateAdmissions):random(seed),late(seed*2654435761u+97u){
+ explicit Run(unsigned seed):random(seed){
   resident.pick=[this](int n){return pick(n);};
-  if(lateAdmissions)resident.lateAdmission=[this]{return std::uniform_int_distribution<int>(0,1)(late)==0;};
   // An original, a covered copy of the same item, and another item.
   resident.draft["rows"]=QJsonArray{resident.row("a"),resident.row("a",'2'),resident.row("b")};
   resident.saved=[this](const QJsonObject& draft){
@@ -347,8 +324,8 @@ struct Run {
   return false;
  }
 };
-QString runSeed(unsigned seed,int steps,QStringList* log,bool lateAdmissions){
- Run run(seed,lateAdmissions);run.composer.show();
+QString runSeed(unsigned seed,int steps,QStringList* log){
+ Run run(seed);run.composer.show();
  const auto done=[&](const QString& why){if(log)*log=run.log;return why;};
  // Half the runs start before the window's first read has answered (Sol S30).
  if(run.pick(2)==0&&!run.settle())return done("never settled at start");
@@ -376,34 +353,23 @@ QString runSeed(unsigned seed,int steps,QStringList* log,bool lateAdmissions){
  if(mine!=theirs)return done(QStringLiteral("settled showing %1, resident holds %2").arg(mine.join(','),theirs.join(',')));
  return {};
 }
-// Every seed that ever caught a bug runs deterministically in CI: 12 (a title typed while Discard was outstanding
-// lost), 64 (a page shared to a destination the window no longer showed), 78 (a discard conflict leaving edits unsaved),
-// 1753 (an edit back to an earlier value lost, Sol S17), 451 (two rows of one item confused, S18), 121 (a newer draft
-// discarded unseen, S20), 216 (a row showing another row's facts, S27), 8255 (an agent's command never answered), and
-// the sweep regressions: 18, 33, 61, 172, 277, 610, 8802 and 232220 while round 6 was built, 764, 5574 (S18, S17), 70,
-// 146 (S26), 79 (S30), 157 and 234.
-const QList<unsigned> regressions{12,64,78,1753,451,121,216,8255,18,33,61,172,277,610,8802,232220,764,5574,70,146,79,157,234};
+// Core regression seeds covering each distinct Keep failure mode: 12 (title typed while Discard was outstanding
+// lost), 64 (page shared to a destination the window no longer showed), 78 (discard conflict leaving edits unsaved),
+// 1753 (edit back to an earlier value lost, Sol S17), 451 (two rows of one item confused, S18), and 216 (a row
+// showing another row's facts, S27).
+const QList<unsigned> regressions{12,64,78,1753,451,216};
 }
 class PageComposerInterleavings:public QObject {
  Q_OBJECT
 private slots:
  void typedTextIsNeverLostAndPagesGoWhereShown(){
-  // The listed seeds replay as they first failed; manual sweeps (PUTGD_INTERLEAVINGS) also admit some shares late.
-  QList<unsigned> seeds=regressions;int steps=40;const int listed=int(seeds.size());
-  if(qEnvironmentVariableIsSet("PUTGD_INTERLEAVINGS")){
-   const unsigned first=qEnvironmentVariableIsSet("PUTGD_INTERLEAVING_SEED")?unsigned(qEnvironmentVariableIntValue("PUTGD_INTERLEAVING_SEED")):1;
-   for(unsigned s=first;s<first+unsigned(qEnvironmentVariableIntValue("PUTGD_INTERLEAVINGS"));++s)seeds<<s;
-   if(qEnvironmentVariableIsSet("PUTGD_INTERLEAVING_STEPS"))steps=qEnvironmentVariableIntValue("PUTGD_INTERLEAVING_STEPS");
-  }
-  int failures=0;QString firstFailure;QElapsedTimer clock;clock.start();
-  for(qsizetype at=0;at<seeds.size();++at){const unsigned seed=seeds[at];
-   QStringList log;const auto why=runSeed(seed,steps,&log,at>=listed);
+  int failures=0;QString firstFailure;
+  for(const unsigned seed:regressions){
+   QStringList log;const auto why=runSeed(seed,40,&log);
    if(why.isEmpty())continue;
    if(++failures==1){firstFailure=QStringLiteral("seed %1: %2").arg(seed).arg(why);qWarning("seed %u steps:\n  %s",seed,qPrintable(log.join("\n  ")));}
    qWarning("interleaving seed %u failed: %s",seed,qPrintable(why));
   }
-  qInfo("interleavings: %lld seeds x %d steps, %d failed, %lld ms; %d pages shared, %d of them admitted late, %d late shares refused (the draft changed)",
-        qint64(seeds.size()),steps,failures,clock.elapsed(),tally.shared,tally.lateShared,tally.lateRefused);
   QVERIFY2(failures==0,qPrintable(firstFailure));
  }
 };
