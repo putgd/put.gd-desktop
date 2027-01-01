@@ -40,9 +40,13 @@
           CCACHE_DIR = "/tmp/putgd-ccache";
           CCACHE_MAXSIZE = "500M";
           CCACHE_COMPRESSIONLEVEL = "6";
+          # The default seed includes the output hash and changes on every commit.
+          NIX_OUTPATH_USED_AS_RANDOM_SEED = "putgdcheck";
           preBuild = ''
             # The compiler wrapper also takes flags from the Nix environment.
-            export CCACHE_NAMESPACE=$(printf '%s\n' "$CXX" "$NIX_CFLAGS_COMPILE" | sha256sum | cut -d' ' -f1)
+            CCACHE_NAMESPACE=$(printf '%s\n' "$NIX_CC" "$NIX_CFLAGS_COMPILE" \
+              "$NIX_HARDENING_ENABLE" "''${NIX_CXXSTDLIB_COMPILE:-}" | sha256sum | cut -d' ' -f1)
+            export CCACHE_NAMESPACE
             ${launcher} --zero-stats
             started=$(date +%s)
           '';
