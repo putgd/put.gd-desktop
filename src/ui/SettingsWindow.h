@@ -35,6 +35,18 @@ public:
  bool flushAutosave();
  bool flushForClose();
  Error actionSaveError()const;bool hasCredentialInputs()const;
+ // Unsaved state that must stop an action, plus where to take the user so they can finish or undo it (#4673).
+ struct ActionBlock {
+  Error error;
+  QString tab;        // "destinations" or "settings"
+  QString page;       // Settings page key when tab == "settings"
+  QString profileId;  // Destination ID when tab == "destinations"
+  QString field;      // Relative destination field (or "credentials"/"passphrase"), or Settings configPath
+  QString buttonText;
+  explicit operator bool()const{return bool(error);}
+ };
+ ActionBlock actionBlock(const QString& action,bool screen)const;
+ bool openActionBlock(const ActionBlock& block);
  QString autosaveText()const;
  // A conflict or a refused save: edits wait in this window, not in the file.
  bool changesUnsaved()const{return conflict_||autosaveBlocked_;}
@@ -201,6 +213,7 @@ private:
  void ensureCatboxPanel();
  void ensureImgurPanel();
  void ensureOtherUploadsCard();
+ bool hasTypedCredentials(QString* profileId=nullptr,bool* passphrase=nullptr)const;
  void ensureProtonPanel();
  void insertCredentialRow(QWidget* made,int& at);
  void populateGeneral();

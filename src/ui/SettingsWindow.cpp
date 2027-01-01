@@ -6097,19 +6097,159 @@ Error SettingsWindow::actionSaveError()const{
  const auto message=status_->property("feedbackTone")=="error"&&!status_->text().isEmpty()?status_->text():putgd::strings::settings::settings_window::some_changes_aren_t_saved();
  return {"settings_not_saved",message,{}};
 }
-bool SettingsWindow::hasCredentialInputs()const{
- if((access_&&!access_->text().isEmpty())||(secret_&&!savedSecretShown_&&!secret_->text().isEmpty())||(token_&&!token_->text().isEmpty())||(protonPassword_&&!protonPassword_->text().isEmpty())||(uploader_&&!uploader_->typedSecrets().isEmpty())||(sftpPanel_&&sftpPanel_->hasTypedSecrets())||(gcsPanel_&&gcsPanel_->hasTypedSecrets())||(gdrivePanel_&&gdrivePanel_->hasTypedSecrets())||(dropboxPanel_&&dropboxPanel_->hasTypedSecrets())||(catboxPanel_&&catboxPanel_->hasTypedSecrets()))return true;
- for(int index=0;index<credentialDrafts_.size();++index){
-  const auto& destination=credentialDrafts_[index];
-  for(auto it=destination.cbegin();it!=destination.cend();++it){
-   if(destinationsBuilt_&&index==profileIndex_&&it.key()==providerType_->currentData().toString())continue;
-   const auto& inputs=it.value();
-   if(!inputs.empty())return true;
+namespace {
+QSet<QString> savedActionDestinations(const QJsonObject& saved,const QString& action){
+ QSet<QString> used;
+ if(action.isEmpty())return used;
+ QString profileId;
+ if(action==Settings::uploadFilesActionName()||action==Settings::uploadEncryptedActionName()){
+  const auto defaults=saved["captureDefaults"].toObject();
+  if(defaults["destination"].toString()=="upload")profileId=defaults["profileId"].toString();
+  else if(const auto profiles=saved["profiles"].toArray();profiles.size()==1)profileId=profiles.first().toObject()["id"].toString();
+ }else if(Settings::presentationOrder().contains(action)||action==Settings::recordingActionName()||action==Settings::repeatActionName()||action==Settings::scrollEditActionName()||action==Settings::regionEncryptedActionName()){
+  const auto route=Settings::effectiveAction(saved,action);
+  if(route["destination"].toString()=="upload")profileId=route["profileId"].toString();
+ }
+ const auto profiles=saved["profiles"].toArray();
+ while(!profileId.isEmpty()&&!used.contains(profileId)){
+  used.insert(profileId);QString next;
+  for(const auto& v:profiles)if(v.toObject()["id"].toString()==profileId){next=v.toObject()["otherUploads"].toString();break;}
+  profileId=next;
+ }
+ return used;
+}
+QString firstJsonDiffPath(const QJsonValue& now,const QJsonValue& before,const QString& prefix){
+ if(now==before)return {};
+ if(now.isObject()&&before.isObject()){
+  const auto a=now.toObject(),b=before.toObject();
+  auto keys=a.keys();for(const auto& k:b.keys())if(!a.contains(k))keys.append(k);
+  for(const auto& k:std::as_const(keys))if(const auto hit=firstJsonDiffPath(a.value(k),b.value(k),prefix.isEmpty()?k:prefix+"/"+k);!hit.isEmpty())return hit;
+  return {};
+ }
+ return prefix;
+}
+}
+SettingsWindow::ActionBlock SettingsWindow::actionBlock(const QString& action,bool screen)const{
+ const auto draft=candidate(),saved=acceptedDocument();
+ const auto labelOf=[&](const QString& id){
+  for(const auto& arr:{draft["profiles"].toArray(),saved["profiles"].toArray()})
+   for(const auto& v:arr)if(v.toObject()["id"].toString()==id)if(const auto l=v.toObject()["label"].toString();!l.isEmpty())return l;
+  if(const auto p=provisionalProfile_["profile"].toObject();p["id"].toString()==id&&!p["label"].toString().isEmpty())return p["label"].toString();
+  return id.isEmpty()?putgd::strings::settings::settings_window::destinations():id;
+ };
+ // Screen captures close the main window, which clears typed secrets. Stop before losing them (#4673).
+ if(screen){
+  QString credId;bool passphrase=false;
+  if(hasTypedCredentials(&credId,&passphrase)){
+   const auto name=labelOf(credId),field=passphrase?QStringLiteral("passphrase"):QStringLiteral("credentials");
+   const auto msg=passphrase?putgd::strings::settings::settings_window::unsaved_passphrase_in_destination(name):putgd::strings::settings::settings_window::unsaved_credentials_in_destination(name);
+   return {{"credentials_not_stored",msg,{{"tab","destinations"},{"profileId",credId},{"field",field}}},QStringLiteral("destinations"),{},credId,field,putgd::strings::settings::settings_window::open_unfinished_destination(name)};
   }
  }
+ if(!conflict_&&!autosaveBlocked_&&!dirty_)return {};
+ QString nonProfilePath,nonProfileReason;
+ for(auto it=notSaved_.cbegin();it!=notSaved_.cend();++it)if(it.key().startsWith('|')){nonProfilePath=it.key().mid(1);nonProfileReason=it.value();break;}
+ if(nonProfilePath.isEmpty()){
+  auto keys=draft.keys();for(const auto& k:saved.keys())if(!draft.contains(k))keys.append(k);
+  for(const auto& k:std::as_const(keys))if(k!="profiles")if(const auto hit=firstJsonDiffPath(draft.value(k),saved.value(k),"/"+k);!hit.isEmpty()){nonProfilePath=hit;break;}
+ }
+ QHash<QString,QJsonObject> savedMap,draftMap;QStringList savedOrder,draftOrder;
+ for(const auto& v:saved["profiles"].toArray()){const auto o=v.toObject();savedMap.insert(o["id"].toString(),o);savedOrder.append(o["id"].toString());}
+ for(const auto& v:draft["profiles"].toArray()){const auto o=v.toObject();draftMap.insert(o["id"].toString(),o);draftOrder.append(o["id"].toString());}
+ QStringList kept,was;for(const auto& id:draftOrder)if(savedMap.contains(id))kept.append(id);for(const auto& id:savedOrder)if(draftMap.contains(id))was.append(id);
+ const bool orderChanged=reorderPending_||kept!=was;
+ QSet<QString> unsavedProfiles;
+ for(auto it=notSaved_.cbegin();it!=notSaved_.cend();++it)if(const auto id=it.key().section('|',0,0);!id.isEmpty())unsavedProfiles.insert(id);
+ for(const auto& id:draftOrder)if(!savedMap.contains(id)||savedMap.value(id)!=draftMap.value(id))unsavedProfiles.insert(id);
+ for(const auto& id:savedOrder)if(!draftMap.contains(id))unsavedProfiles.insert(id);
+ const auto used=savedActionDestinations(saved,action);
+ const bool savedValid=!saved.isEmpty()&&settings_.metadata()["validation"].toObject().value("ok").toBool(false);
+ // Only go ahead when saved settings are valid and every unsaved change belongs to destination(s) this action does not use.
+ if(!conflict_&&!autosaveBlocked_&&savedValid&&nonProfilePath.isEmpty()&&!orderChanged&&!unsavedProfiles.isEmpty()&&
+    std::none_of(unsavedProfiles.cbegin(),unsavedProfiles.cend(),[&](const QString& id){return used.contains(id);}))return {};
+ // Stop: name the specific destination or Settings page and point to its unfinished field.
+ QString destId;
+ for(const auto& id:draftOrder)if(unsavedProfiles.contains(id)&&used.contains(id)){destId=id;break;}
+ if(destId.isEmpty())for(const auto& id:savedOrder)if(unsavedProfiles.contains(id)&&used.contains(id)){destId=id;break;}
+ if(destId.isEmpty()&&nonProfilePath.isEmpty()&&!unsavedProfiles.isEmpty()){
+  for(const auto& id:draftOrder)if(unsavedProfiles.contains(id)){destId=id;break;}
+  if(destId.isEmpty())for(const auto& id:savedOrder)if(unsavedProfiles.contains(id)){destId=id;break;}
+ }
+ if(!destId.isEmpty()){
+  QString field,reason;
+  for(auto it=notSaved_.cbegin();it!=notSaved_.cend();++it)if(it.key().section('|',0,0)==destId){const auto g=it.key().section('|',1);field=(g=="*")?QString():g.section('+',0,0);reason=it.value();break;}
+  if(field.isEmpty()&&draftMap.contains(destId)&&savedMap.contains(destId))field=firstJsonDiffPath(draftMap.value(destId),savedMap.value(destId),{});
+  const auto name=labelOf(destId),msg=(conflict_||autosaveBlocked_)?actionSaveError().message:(reason.isEmpty()?putgd::strings::settings::settings_window::unsaved_destination_blocks_generic(name):putgd::strings::settings::settings_window::unsaved_destination_blocks_action(name,reason));
+  return {{"settings_not_saved",msg,{{"tab","destinations"},{"profileId",destId},{"field",field}}},QStringLiteral("destinations"),{},destId,field,putgd::strings::settings::settings_window::open_unfinished_destination(name)};
+ }
+ if(!nonProfilePath.isEmpty()&&nonProfilePath.startsWith('/')){
+  const auto page=settingPage(nonProfilePath),pName=pageName(page);
+  const auto msg=(conflict_||autosaveBlocked_)?actionSaveError().message:(nonProfileReason.isEmpty()?putgd::strings::settings::settings_window::unsaved_setting_blocks_generic(pName):putgd::strings::settings::settings_window::unsaved_setting_blocks_action(pName,nonProfileReason));
+  return {{"settings_not_saved",msg,{{"tab","settings"},{"page",page},{"field",nonProfilePath}}},QStringLiteral("settings"),page,{},nonProfilePath,putgd::strings::settings::settings_window::open_unfinished_setting(pName)};
+ }
+ const auto page=currentPage(),pName=pageName(page);
+ if(orderChanged||(destinationsBuilt_&&destinationPage_&&destinationPage_->isVisible())){
+  const auto id=destinationsBuilt_&&profileId_?profileId_->text():QString(),name=id.isEmpty()?putgd::strings::settings::settings_window::destinations():labelOf(id);
+  return {{"settings_not_saved",actionSaveError().message,{{"tab","destinations"},{"profileId",id}}},QStringLiteral("destinations"),{},id,{},putgd::strings::settings::settings_window::open_unfinished_destination(name)};
+ }
+ return {{"settings_not_saved",actionSaveError().message,{{"tab","settings"},{"page",page}}},QStringLiteral("settings"),page,{},{},putgd::strings::settings::settings_window::open_unfinished_setting(pName)};
+}
+bool SettingsWindow::openActionBlock(const ActionBlock& block){
+ if(block.tab=="destinations"){
+  ensureDestinations();
+  if(!block.profileId.isEmpty())selectDestination(block.profileId);
+  if(block.field=="passphrase")return showEncryptedLinks(block.profileId,QStringLiteral("passphrase"));
+  if(block.field=="otherUploads")return showOtherUploads(block.profileId);
+  QWidget* target=nullptr;
+  if(block.field=="credentials"){
+   if(access_&&access_->isVisibleTo(destinationPage_)&&access_->text().isEmpty())target=access_;
+   else if(secret_&&secret_->isVisibleTo(destinationPage_))target=secret_;
+   else if(auto* store=findControl<QPushButton*>("storeCredentials");store&&store->isVisibleTo(destinationPage_))target=store;
+  }else if(block.field=="label"){
+   target=profileLabel_;
+  }else if(!block.field.isEmpty()){
+   const auto full="/profiles/{profile}/"+block.field;
+   for(auto* w:destinationPage_->findChildren<QWidget*>())if(w->property("configPath").toString()==full&&!(qobject_cast<QLineEdit*>(w)&&qobject_cast<QComboBox*>(w->parentWidget()))){target=w;break;}
+   if(target&&connectionPanel_&&connectionPanel_->isAncestorOf(target))if(auto* adv=findControl<QToolButton*>("advancedSettings"))adv->setChecked(true);
+  }
+  if(!target&&s3_.value("bucket")&&s3_["bucket"]->isVisibleTo(destinationPage_)&&s3_["bucket"]->text().trimmed().isEmpty())target=s3_["bucket"];
+  if(!target)target=profileLabel_;
+  if(target){
+   QTimer::singleShot(0,this,[this,target=QPointer<QWidget>(target)]{
+    if(!target)return;
+    if(auto* scroll=findControl<QScrollArea*>("destinationScroll")){if(auto* l=scroll->widget()->layout())l->activate();scroll->ensureWidgetVisible(target,24,24);}
+    target->setFocus(Qt::TabFocusReason);target->setAttribute(Qt::WA_KeyboardFocusChange);target->update();
+   });
+  }
+  return true;
+ }
+ const auto page=pageKeys().contains(block.page)?block.page:currentPage();
+ showPage(page);
+ if(block.field.startsWith("/actions/")&&!block.field.endsWith("/shortcut")){showCaptureSettings({block.field.section('/',2,2)});return true;}
+ if(block.field.startsWith("/captureDefaults")){showCaptureSettings({});return true;}
+ if(!block.field.isEmpty())if(auto* scroll=qobject_cast<QScrollArea*>(tabs_->currentWidget())){
+  QWidget* target=nullptr;
+  for(auto prefix=block.field;!prefix.isEmpty()&&!target;prefix=prefix.left(qMax(0,int(prefix.lastIndexOf('/')))))
+   for(auto* w:scroll->widget()->findChildren<QWidget*>())if(w->property("configPath").toString()==prefix&&!(qobject_cast<QLineEdit*>(w)&&qobject_cast<QComboBox*>(w->parentWidget()))){target=w;break;}
+  if(target)revealAndFocus(target);
+ }
+ return true;
+}
+bool SettingsWindow::hasTypedCredentials(QString* profileId,bool* passphrase)const{
+ if(profileId)profileId->clear();
+ if(passphrase)*passphrase=false;
+ if(destinationsBuilt_&&((access_&&!access_->text().isEmpty())||(secret_&&!savedSecretShown_&&!secret_->text().isEmpty())||(token_&&!token_->text().isEmpty())||(protonPassword_&&!protonPassword_->text().isEmpty())||(uploader_&&!uploader_->typedSecrets().isEmpty())||(sftpPanel_&&sftpPanel_->hasTypedSecrets())||(gcsPanel_&&gcsPanel_->hasTypedSecrets())||(gdrivePanel_&&gdrivePanel_->hasTypedSecrets())||(dropboxPanel_&&dropboxPanel_->hasTypedSecrets())||(catboxPanel_&&catboxPanel_->hasTypedSecrets()))){if(profileId)*profileId=profileId_->text();return true;}
+ if(passphrase&&encryptPanel_&&encryptPanel_->hasTypedPassphrase()){*passphrase=true;if(profileId)*profileId=profileId_->text();return true;}
+ const auto profiles=draft_["profiles"].toArray();
+ for(int i=0;i<credentialDrafts_.size();++i)
+  for(auto it=credentialDrafts_[i].cbegin();it!=credentialDrafts_[i].cend();++it)
+   if(!(destinationsBuilt_&&i==profileIndex_&&it.key()==providerType_->currentData().toString())&&!it.value().empty()){if(profileId&&i<profiles.size())*profileId=profiles[i].toObject()["id"].toString();return true;}
  for(const auto& inputs:provisionalCredentials_)
-  if(!inputs.empty())return true;
+  if(!inputs.empty()){if(profileId)*profileId=provisionalProfile_["profile"].toObject()["id"].toString();return true;}
  return false;
+}
+bool SettingsWindow::hasCredentialInputs()const{
+ return hasTypedCredentials();
 }
 bool SettingsWindow::hasRetainedDrafts()const{
  if(!provisionalProfile_.isEmpty()||hasCredentialInputs())return true;
@@ -7034,6 +7174,17 @@ void SettingsWindow::showErrorLog(const QJsonObject& target){
 // The redaction boxes report how many lines they hold, never their text.
 void SettingsWindow::settingsPageCommand(const QJsonObject& params,std::function<void(Error,QJsonObject)> reply){
  const auto action=params["action"].toString(),key=params.contains("page")?params["page"].toString():currentPage();
+ if(action=="unsaved"){
+  const auto forAction=params["forAction"].toString();
+  const bool screen=params.value("screen").toBool(forAction!="clipboard"&&forAction!=Settings::uploadFilesActionName()&&forAction!=Settings::uploadEncryptedActionName());
+  const auto block=actionBlock(forAction,screen);
+  const bool wantOpen=params["open"].toBool();
+  const bool opened=block&&wantOpen&&openActionBlock(block);
+  QJsonObject out{{"blocked",bool(block)}};
+  if(wantOpen)out["opened"]=opened;
+  if(block){out["code"]=block.error.code;out["message"]=block.error.message;out["tab"]=block.tab;if(!block.page.isEmpty())out["page"]=block.page;if(!block.profileId.isEmpty())out["profileId"]=block.profileId;if(!block.field.isEmpty())out["field"]=block.field;out["buttonText"]=block.buttonText;}
+  reply({},out);return;
+ }
  if(!pageKeys().contains(key)||(action!="inspect"&&action!="show")||(action=="show"&&!params.contains("page"))){reply({"invalid_request",putgd::strings::settings::settings_window::action_is_inspect_show_page(),{}},{});return;}
  ensurePage(key);
  if(action=="show")showPage(key);

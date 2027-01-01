@@ -237,6 +237,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     adapter.call.reset_mock()
                     await server.call_tool(f'drive_{provider}_destination', {'action': 'set', 'field': field + suffix, 'value': '12'})
                     adapter.call.assert_awaited_once_with(f'ui.{provider}Destination', {'action': 'set', 'field': field + 'Ms', 'value': '12'})
+        adapter.call.reset_mock()
+        await server.call_tool('drive_settings_page', {'action': 'unsaved', 'for_action': 'region', 'screen': True, 'open': True})
+        adapter.call.assert_awaited_once_with('ui.settingsPage', {'action': 'unsaved', 'forAction': 'region', 'screen': True, 'open': True})
 
     async def test_invalid_input_never_spawns_cli(self):
         # What an agent must never get through: an action outside the list, a secret
@@ -366,6 +369,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ('drive_settings_page', {'action': 'show'}),
             ('drive_settings_page', {'action': 'inspect', 'page': 'Save & share'}),
             ('drive_settings_page', {'action': 'select', 'page': 'Output'}),
+            ('drive_settings_page', {'action': 'unsaved', 'page': 'General'}),
+            ('drive_settings_page', {'action': 'inspect', 'open': True}),
             ('drive_hotkeys', {'action': 'set', 'hotkey_action': 'album', 'shortcut': ''}),
             ('drive_hotkeys', {'action': 'set', 'hotkey_action': 'album', 'shortcut': '\U0001f600' * 65}),
             ('drive_hotkeys', {'action': 'inspect', 'hotkey_action': None}),

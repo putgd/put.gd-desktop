@@ -2890,13 +2890,32 @@ def create_server(adapter: CliAdapter) -> MCPServer:
         return await adapter.call('ui.errorLog', params)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
-    async def drive_settings_page(action: str, page: str | None = None) -> Json:
-        """Show or read a page of the open Settings window by its key (#2151; open Settings first: show_window settings). Keys: General, Capture (region selection, capture delay, scrolling capture, screen recording, capture style), Output (shown as Save & share: Capture output, Local copies, File names), Text (shown as Text & redaction: Text recognition, My redaction list, Sensitive text), Shorteners (shared link services), Shortcuts (shown as Hotkeys), Advanced, Errors (Error log; drive it with drive_error_log). action: show (page required) selects the page as its rail row does; inspect reads the page shown, or the one page names, without changing anything. Returns page, name, current, pages (page, name, current) and cards (title, description, rows). Each visible row has label, kind (choice, number, text, lines, check, disclosure, menu or note), control (its object name), enabled, and value (choice, number, text), checked (check), open (disclosure) or lines (the count of lines in a redaction box; its text is never returned), plus visible notes (text, tone warning or error, name) and buttons (name, text, enabled). Change values with settings.patch."""
-        if action not in {'inspect', 'show'}:
+    async def drive_settings_page(action: str, page: str | None = None, for_action: str | None = None, screen: bool | None = None, open: bool | None = None) -> Json:
+        """Show or read a page of the open Settings window by its key (#2151; open Settings first: show_window settings), or inspect/open what unsaved Settings or Destination change would hold back an action (#4673). Keys: General, Capture (region selection, capture delay, scrolling capture, screen recording, capture style), Output (shown as Save & share: Capture output, Local copies, File names), Text (shown as Text & redaction: Text recognition, My redaction list, Sensitive text), Shorteners (shared link services), Shortcuts (shown as Hotkeys), Advanced, Errors (Error log; drive it with drive_error_log). action: show (page required) selects the page as its rail row does; inspect reads the page shown, or the one page names, without changing anything; unsaved checks whether unsaved changes block for_action (optional action name, screen boolean, open boolean to open the unfinished destination or Settings page at that field). Returns page, name, current, pages (page, name, current) and cards (title, description, rows) for show/inspect, or blocked, code, message, tab, page, profileId, field, buttonText and opened for unsaved. Change values with settings.patch."""
+        if action not in {'inspect', 'show', 'unsaved'}:
+            return invalid('action')
+        if action == 'unsaved':
+            if page is not None:
+                return invalid('page')
+            if for_action is not None and (not isinstance(for_action, str) or len(for_action) > 64):
+                return invalid('for_action')
+            if screen is not None and type(screen) is not bool:
+                return invalid('screen')
+            if open is not None and type(open) is not bool:
+                return invalid('open')
+            params: Json = {'action': action}
+            if for_action is not None:
+                params['forAction'] = for_action
+            if screen is not None:
+                params['screen'] = screen
+            if open is not None:
+                params['open'] = open
+            return await adapter.call('ui.settingsPage', params)
+        if for_action is not None or screen is not None or open is not None:
             return invalid('action')
         if action == 'show' and page is None or page is not None and page not in SETTINGS_PAGES:
             return invalid('page')
-        params: Json = {'action': action}
+        params = {'action': action}
         if page is not None:
             params['page'] = page
         return await adapter.call('ui.settingsPage', params)
