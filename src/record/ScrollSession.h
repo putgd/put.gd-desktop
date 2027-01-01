@@ -375,6 +375,7 @@ private:
     void sentOwn(int notches);
     void followOwn(const scroll::TrackResult&);
     void checkOwnWay();
+    void compareFromHere();
     void finishTracker(bool mayEndHere);
     void takeScreenAtDone();
     void takeBehindBar();
@@ -436,6 +437,7 @@ private:
         int step = 0;                          // the last turn of the wheel, and where the page was before it
         long long from = 0;
         bool unplaced = false, lost = false;   // a frame of this step, or of one since `base`, was not placed
+        bool still = false, fromRest = false;  // the last frame showed the page at rest, and the one before the step did
         double notch = 0, sample = 0;          // the distance two such steps agreed on, and the last one's
         long long base = 0, baseTurned = 0;    // where the page was after the last step of a whole distance
         std::optional<long long> end;          // where the page must end if the wheel only ran on there
