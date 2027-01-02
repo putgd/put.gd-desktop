@@ -1,13 +1,9 @@
 name: Check every sanitizer test report
-description: Verify the sanitizer shards reported the full preset once and optionally keep the tracking issue current
+description: Verify the sanitizer shards reported the full preset exactly once
 inputs:
   suite-result:
     description: Result of the sanitizer matrix, including skipped when a prerequisite fails
     required: true
-  commit:
-    description: Full source commit SHA tested by the sanitizer suite
-    required: false
-    default: ''
   report-issue:
     description: Open, comment on, or close the nightly sanitizer tracking issue
     required: false
@@ -26,23 +22,29 @@ runs:
         pattern: ctest-clang-asan-all-*
         path: build/reports
     - name: Check that every sanitizer test was reported once
+      id: check
       if: ${{ !cancelled() }}
       shell: bash
       env:
         SUITE_RESULT: ${{ inputs.suite-result }}
-        COMMIT: ${{ inputs.commit || github.sha }}
-        REPORT_ISSUE: ${{ inputs.report-issue }}
-        GH_TOKEN: ${{ inputs.token }}
       run: |
-        args=(
-          tools/ci/sanitizer_report.py build/reports
-          --shards 5
-          --suite-result "$SUITE_RESULT"
-          --commit "$COMMIT"
-          --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          --summary "$GITHUB_STEP_SUMMARY"
-        )
-        if [[ "$REPORT_ISSUE" == true ]]; then
-          args+=(--report-issue)
-        fi
-        python3 "${args[@]}"
+        test "$SUITE_RESULT" = success
+        python3 - <<'PY'
+        import json
+        from pathlib import Path
+        from tools.ci.ctest_run import check_coverage
+
+        root = Path('build/reports')
+        preset = json.loads((root / 'ctest-clang-asan-all-build/clang-asan/preset.json').read_text())
+        check_coverage([test['name'] for test in preset['tests']],
+                       [root / f'ctest-clang-asan-all-{i}/clang-asan/ctest-results.xml' for i in range(1, 6)])
+        PY
+    - name: Update the nightly sanitizer tracking issue
+      if: ${{ !cancelled() && inputs.report-issue == 'true' }}
+      shell: bash
+      env:
+        CHECK_OUTCOME: ${{ steps.check.outcome }}
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+      run: python3 tools/ci/sanitizer_report.py build/reports --outcome "$CHECK_OUTCOME" --run-url "$RUN_URL"

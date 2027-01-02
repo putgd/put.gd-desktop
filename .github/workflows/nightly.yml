@@ -291,11 +291,9 @@ jobs:
           sparse-checkout: |
             .github/actions/sanitizers/report
             tools/ci
-            tools/releases
       - uses: ./.github/actions/sanitizers/report
         with:
           suite-result: ${{ needs.sanitizers.result }}
-          commit: ${{ needs.plan.outputs.source_sha || github.sha }}
           report-issue: ${{ github.ref == 'refs/heads/nightly' && 'true' || 'false' }}
           token: ${{ github.token }}
 
