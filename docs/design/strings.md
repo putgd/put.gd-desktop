@@ -245,9 +245,7 @@ Values that aren't text, such as `arch_libcrypto`, are also edited in the templa
 ### Checking a change
 
 CMake runs the generator and the compiler checks the C++ accessors.
-The release contracts run [the message composition guard](../../tests/ci/test_message_composition.py).
-It checks for the punctuation, case changes and searches for English advice that
-used to alter messages. `tools/strings/legacy-surgery.tsv` now lists only matches on
+`tools/strings/legacy-surgery.tsv` lists remaining matches on
 data such as DNS names, decimal points, OCR input and widget identifiers. Each row
 gives the path, SHA-1 of the matched code, a reason starting with `not prose:` and an
 optional occurrence count.

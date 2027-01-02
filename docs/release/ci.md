@@ -58,7 +58,7 @@ and the same six sanitizer jobs and coverage report as the nightly
 ([below](#every-test-under-the-sanitizers-nightly)).
 The nightly caller sets `reuse_source_ci: true`: `tools/ci/reuse_ci.py` looks for
 a successful `ci.yml` push run on `nightly` at the exact commit. It requires
-the three contracts jobs, all ten Linux jobs, all seven sanitizer test jobs and `CI` to
+both contracts jobs, all ten Linux jobs, all three sanitizer test jobs and `CI` to
 have succeeded in that run's successful attempt. Only then are source builds
 and sanitizers skipped. Contracts, tagged packages, AppImage checks, source
 delivery and scans still run. Missing, cancelled, incomplete, unrelated or
@@ -83,8 +83,8 @@ verified public nightly. Otherwise `nightly-publish.yml` takes the
 `nightly-publication` lock. Its own `plan` checks again, reserves the installer
 and source tags in one atomic push and runs `tools/ci/reuse_ci.py packages`. It
 accepts only a `ci.yml` run of this repository with event `push`, branch
-`nightly` and exactly this commit, whose successful attempt passed the three contracts jobs,
-all ten Linux jobs, all seven sanitizer test jobs, the five native package builds, `source-build`, `arch`,
+`nightly` and exactly this commit, whose successful attempt passed both contracts jobs,
+all ten Linux jobs, all three sanitizer test jobs, the five native package builds, `source-build`, `arch`,
 `arch-install`, `appimage`, `appimage-sources`, `appimage-pipewire`, `sbom` and
 `CI` (`collect` runs only in tagged builds). Each package, SBOM and source
 artifact must exist once, unexpired, in that run, and `plan` records their IDs.
@@ -162,7 +162,7 @@ or `tools/proton/` selects package builds.
 A pull request selects the union of its rows, so a documentation edit pushed to a
 code pull request re-runs that pull request's whole build. Keep documentation in
 its own pull request (see `AGENTS.md`): a documentation-only pull request runs
-only the three contracts jobs. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
+only the two contracts jobs. Into `main`, `docs/release/build.md` and `docs/user/proton-drive.md` still
 select packages, because the source archive carries them.
 
 The **sanitizers** jobs run for changes to `src/core/`, `src/app/`, `src/ipc/`
@@ -172,15 +172,15 @@ and non-Python files under `tests/unit/`, `tests/integration/`, `tests/fixtures/
 `CMakeLists.txt`, `CMakePresets.json` and `.github/workflows/ci.yml`, and for the
 session code in `src/record/` that the scroll tracker's test compiles.
 
-On a pull request into `nightly`, the five scroll jobs among them run only when the
+On a pull request into `nightly`, the scroll job (`scroll-1`) runs only when the
 change can affect `test_scroll_tracker`. `SCROLL_FILES` and `SCROLL_PREFIXES` in
 `tools/ci/changes.py` name what it is built from: its sources, everything they
 include, its recorded data and the string library. CMake files, CI helpers
 (except those that select only contracts), the sanitizer action, `tests/sanitizer/`,
-the CI images and unknown files select the scroll jobs too. A test works the list out
+the CI images and unknown files select the scroll job too. A test works the list out
 again from CMake and the sources. It fails when a file is missing
 from the list or no longer used, and when it can't follow a source or an include.
-Every push to `nightly` still runs all five.
+Every push to `nightly` still runs it.
 
 The **pipewire** check runs whenever packages are selected or a change touches
 `src/record/` or `tests/native/pipewire/`. Only this check reads the PipeWire test
@@ -190,23 +190,11 @@ scripts, so edits to those scripts alone skip `linux`.
 ## Jobs
 
 **contracts** uses `tools/ci/contracts.py` on a plain `ubuntu-24.04` runner
-for four groups:
+for two groups:
 
-- `release`: `tests/ci`, `tests/releases` and the Python suites in `tests/unit`.
-  `tests/ci/test_layers.py` runs `tools/ci/check_layers.py` to flag unapproved
-  includes between modules under `src/`, cycles in the allowed dependencies,
-  and rules or file-specific exceptions that no file uses.
+- `release`: `tests/ci`, `tests/releases`, the Python suites in `tests/unit`,
+  and the remaining privacy/safety checks under `tests/desktop` and `tests/maintenance`.
 - `proton`: the helper source and redistribution suites in `tools/proton`.
-- `lab`: the desktop and maintenance Python suites except the
-  `surface` group below. QEMU disk utilities are installed so overlay tests run.
-- `evidence`: the saved historical live-S3 numeric replay, which is historical
-  validation rather than a fresh cloud or desktop run.
-
-**contracts (surface)** runs beside it with the same packages. It runs the `surface` group
-(the map's surface driver, map, fixture, redact and recipe suites, and its adversarial
-review), compares the pinned harness with the desktop driver, checks desktop Git
-provenance, and runs the recipe tests against the current app sources. Documentation
-pull requests run it too, because every change runs all three contracts jobs.
 
 **contracts (secrets, viewer)** scans every commit of every branch and tag for leaked secrets.
 Then it checks the pinned encrypted-link viewer and runs its vectors in Firefox and Chromium.
@@ -214,16 +202,13 @@ It installs no packages, because the runner has all it needs.
 
 `contracts.py` gives each suite its own process and runs one per processor at a time, the
 largest files first. `contracts.py tests TEST... --name NAME` does the same for named test
-files and patterns; the provenance checks and the recipe tests use it. Don't use pytest-xdist:
+files and patterns. Don't use pytest-xdist:
 its workers sometimes run a test outside the main thread, where the test can't set a signal,
-and a test that then fails now and then can pass any number of repeat runs. A contract keeps it
-out of the workflows. For a new way of running tests side by side, repeat every step of the
-changed jobs at least ten times before merging.
+and a test that then fails now and then can pass any number of repeat runs. For a new way of
+running tests side by side, repeat every step of the changed jobs at least ten times before merging.
 
-Each group writes a JSON report and log to its job's artifact, `contracts` or
-`contracts-surface`. The scan's report, without the values it found, is in `contracts-secrets`.
-In `contracts-surface`, every suite also writes a JUnit file, under `surface-tests/`,
-`provenance-tests/` or `recipes-tests/`. A failing
+Each group writes a JSON report and log to the `contracts` artifact. The scan's report,
+without the values it found, is in `contracts-secrets`. A failing
 suite's output, with its failing cases and tracebacks, is also printed in the
 job log. **contracts** also runs `actionlint` 1.7.12, pinned by SHA-256, on every workflow.
 
@@ -277,21 +262,20 @@ runs all cases in one process. The contract in `tests/ci/test_release_channels.p
 compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
 
-A push to `nightly` runs seven sanitizer test jobs, and all must pass. A pull request
-that selects sanitizers runs the same seven, or, into `nightly`, only `core` and
+A push to `nightly` runs three sanitizer test jobs, and all must pass. A pull request
+that selects sanitizers runs the same three, or, into `nightly`, only `core` and
 `resident` when it [can't affect the scroll tracker](#job-selection). `resident` runs the contract
 labelled `asan-resident` (`storage_locations_integration`). `core` runs every contract
 outside the resident and scroll groups. Both jobs take their build targets from the selected CTest commands.
 Ninja builds their dependencies, including the app programs the tests start. A planned
-rehearsal uses the same seven jobs and still builds every target in `core`. Other manual
+rehearsal uses the same three jobs and still builds every target in `core`. Other manual
 and tagged contract runs build every target in `core` and include the resident test
 there.
 
-The five jobs named
-`sanitizers (clang ASan/UBSan, scroll-1)` through `scroll-5` each build
-`test_scroll_tracker` and its dependencies and run one column of the group
-list in `cmake/TestsScroll.cmake`. Each group gets exactly one label in
-rotation. A new unlabelled contract stays in the core job. Each job fails
+The job named
+`sanitizers (clang ASan/UBSan, scroll-1)` builds
+`test_scroll_tracker` and its dependencies and runs the scroll group
+list in `cmake/TestsScroll.cmake`. A new unlabelled contract stays in the core job. Each job fails
 if it selects no tests. A failure leaves the other jobs running so their
 reports are still available.
 
@@ -747,8 +731,8 @@ job took 520 s with warm caches, 347 s of it testing 170 tests at `--parallel 4`
 - **`side_by_side.py`** runs independent commands of one step together and stops the others
   when one fails. It passes on the step's own environment. Python would otherwise set
   `LC_CTYPE`, and ccache would then find nothing that was compiled without it.
-- **Three contracts jobs.** Python suites that previously ran in eight jobs run once, in two
-  jobs, so that neither runs long. The browsers and the secret scan have the third.
+- **Two contracts jobs.** Python suites run once in `contracts`, while the browsers
+  and the secret scan run beside them in `contracts (secrets, viewer)`.
 
 Cache hits are dependency reuse, never application acceptance evidence.
 Application binaries, build identities, test results, credentials and desktop runs
@@ -853,9 +837,8 @@ registered tests, environment/version identity, JUnit and LastTest.log for each
 attempt. Preserve failures before retrying; never fix a long path by weakening
 socket checks or silently excluding a test.
 
-In a Kubernetes job, run `python3 tools/ci/contracts.py GROUP` for `release`,
-`proton` or `evidence`. For `lab` and `surface`, follow the
-[pinned harness commands](../testing/README.md#pinned-contracts). Reports land
+In a Kubernetes job, run `python3 tools/ci/contracts.py GROUP` for `release`
+or `proton`. Reports land
 in `build/contracts`. Download the per-job artifacts for hosted failures,
 and compare full commit/build identity and test names first. A workflow
 scheduling or cache change requires hosted validation of both Linux
@@ -997,7 +980,7 @@ run side by side:
 The parts are named `NAME_part_a`, `NAME_part_b` and so on, up to nine. They take turns through the
 program's test functions, so a new function lands in one of them by itself.
 Started by hand, the program runs everything. `PUTGD_TEST_PART=2/3` runs only the second
-of three parts. `gui_settings_destination_drafts` is the example to copy.
+of three parts.
 
 To change the number of jobs, edit the `part` list and the `/4` of the `--shard` option in
 `ci.yml`, `LINUX_JOBS` in `tools/ci/reuse_ci.py` and the same list in
@@ -1047,8 +1030,7 @@ waits for something that will happen. Product timing contracts are not
 budgets and never scale. The B2 and S3 fixture servers scale their own
 barriers the same way.
 
-`tools/ci/check_test_waits.py` (run by `tests/ci/test_wait_lint.py` in the
-`contracts` job's `release` group) rejects `QTest::qWait`, `qWaitFor`, `QTRY_*`,
+`tools/ci/check_test_waits.py` can be run directly to check for `QTest::qWait`, `qWaitFor`, `QTRY_*`,
 `QSignalSpy::wait`, `qWaitForWindowExposed/Active`, and a `settle()` followed
 directly by a plain `QVERIFY`/`QCOMPARE` (a sleep standing in for a wait).
 Exceptions go in `tools/ci/test-waits-allowlist.json` with a reason and an
@@ -1175,8 +1157,8 @@ which the nightly and release callers grant. Only `arch-install` still runs in p
 | `appimage` | Ubuntu 24.04 | `packages / appimage` |
 | `pipewire` | Ubuntu 26.04 | `packages / appimage-pipewire`, `pipewire` |
 
-Every base is pinned by digest, and the native bases are the same digests as
-`package.yml`'s matrix (`tests/ci/test_ci_images.py`). `tools/ci/images/Dockerfile`
+Every base is pinned by digest, and the native bases match the digests in
+`package.yml`'s matrix. `tools/ci/images/Dockerfile`
 copies the profile's inputs in and runs `tools/ci/images/provision.sh PROFILE`,
 which ranks the Ubuntu mirrors, installs the profile's packages through
 `tools/ci/install-packages.sh`, restores the base's own apt sources and empties the
@@ -1240,7 +1222,7 @@ and the paths under it).
 ## Package installs
 
 `tools/ci/install-packages.sh` (dnf or apt-get; Arch uses pacman directly) installs the profiles'
-packages at image build time. `contracts`, `contracts (surface)`, `appimage-sources`, `sbom` and the nightly's `publish`
+packages at image build time. `contracts`, `appimage-sources`, `sbom` and the nightly's `publish`
 still call it directly on the hosted runner for their few packages. It works in three
 layers:
 
@@ -1329,13 +1311,12 @@ run time and above its worst bounded install path (four stopped attempts plus
 | `packages / appimage-sources` | 3–4 | 45 |
 | `packages / source-build` | 3–4 with a warm compiler cache, up to 20 after a change to many source files | 90 |
 | `packages / collect` | 5–8 | 75 |
-| `contracts` | 3–5 | 75 |
-| `contracts (surface)` | 3–4 | 30 |
+| `contracts` | 1–2 | 75 |
 | `contracts (secrets, viewer)` | 1–2 | 45 |
 | `linux` (2 releases, 5 jobs each) | 3–5, or 8–13 when a widely used header changed since `nightly` last saved its compiler cache | 60 |
 | `sanitizer-build.yml` `build` | 5–6 with a full compiler cache, 13–18 after a change to many source files; more when QtCore is rebuilt | 90 |
 | `sanitizers`, `core` and `resident` | 2–7, by how much must be compiled again | 90 |
-| `sanitizers`, `scroll-1` to `scroll-5` | 3–5 | 90 |
+| `sanitizers`, `scroll-1` | 3–5 | 90 |
 | nightly `sanitizers`, `all-build` and `all-1` through `all-5` | 14–16 for the full build and first group with 70–74% compiler cache hits in [the daily trial](https://github.com/putgd/put.gd-desktop/actions/runs/52452950171) | 60 |
 | `sanitizer-report`, `cache report` | under 1 | 20 |
 | `pipewire`, `packages / appimage-pipewire` | 1–2 | 30 |

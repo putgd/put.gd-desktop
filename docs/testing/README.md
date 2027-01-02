@@ -26,18 +26,10 @@ set `APP` to the absolute path of the matching app checkout and run the drivers
 from the harness root. For ThreadSanitizer, copy the app’s
 `tests/sanitizer/tsan.supp` to the same path in the private harness copy.
 
-## Pinned contracts
+## Harness contracts
 
-Run these commands from the app root in the job. Each group stages a separate
-copy of the pinned harness with inputs from the app’s current Git commit.
-Leave `$work/pin` untouched. Even ignored files there fail verification.
-
-```sh
-work=$(mktemp -d /tmp/pg.XXXXXX) &&
-python3 tools/maintenance/harness.py "$work/pin" &&
-python3 tools/ci/contracts.py lab --harness "$work/pin" &&
-python3 tools/ci/contracts.py surface --harness "$work/pin"
-```
-
-For an offline job, add `--local "$HARNESS"` after `"$work/pin"` on the `harness.py` line,
-where `HARNESS` points to a local repository containing the pinned commit.
+Desktop driver, map and surface contracts run from a private checkout of
+[putgd/test-harness](https://github.com/putgd/test-harness) (see its
+[testing guide](https://github.com/putgd/test-harness/blob/trunk/docs/testing/testing.md))
+in a disposable Kubernetes job. This repository's `tools/ci/contracts.py` runs
+only the `release` and `proton` groups.

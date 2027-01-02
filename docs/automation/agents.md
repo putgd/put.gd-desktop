@@ -36,7 +36,7 @@ from passing tests.
 | Optional stdio MCP | `tools/mcp/` | `tests/integration/test_mcp.py`, [MCP](mcp.md) |
 | Screen recording, helper supervisor and private review | `src/core/RecordingModel.*`, `src/app/RecordingService.*`, `src/app/RecordingBackend.h`, `src/app/RecordingHelperBackend.*`, `src/record/` | `tests/integration/test_recording_service.cpp`, `tests/integration/test_recording_storage.cpp`, `tests/gui/test_review_window_actions.cpp`, [recording](../design/recording.md) |
 | Scrolling capture, its helper session, tracker and recovery note | `src/core/ScrollTracker.*`, `src/core/UnevenLines.*`, `src/core/SideStep.*`, `src/core/MovingScreen.*`, `src/record/Scroll*`, `src/record/FrameTap.*`, `src/record/X11ScrollInjector.*`, `src/record/KdeFakeInput.*`, `src/platform/wayland/VirtualPointer.*`, `src/app/ScrollBackend.h`, `src/app/ScrollCaptureService.*`, `src/app/ScrollHelperBackend.*` | `tests/unit/test_scroll_tracker.cpp`, `tests/integration/test_scroll_capture_service.cpp`, `tests/integration/test_scroll_capture_x11.cpp`, [scrolling capture](../design/scroll-capture.md), [its suites](https://github.com/putgd/test-harness/blob/trunk/docs/testing/testing.md#scrolling-capture-suites) |
-| Interface strings: the English catalog, its generator, `en.cat` lookup, list helper and migration tools | `src/strings/en/`, `src/core/Strings.*`, `src/core/StringsList.*`, `cmake/Strings.cmake`, `tools/strings/`, `packaging/install.sh.in` | `tests/ci/test_message_composition.py`, `tests/integration/test_pages.cpp`, [interface strings](../design/strings.md) |
+| Interface strings: the English catalog, its generator, `en.cat` lookup, list helper and migration tools | `src/strings/en/`, `src/core/Strings.*`, `src/core/StringsList.*`, `cmake/Strings.cmake`, `tools/strings/`, `packaging/install.sh.in` | `tests/integration/test_pages.cpp`, [interface strings](../design/strings.md) |
 | Edit & upload editor and agent editing | `src/editor/`, `src/ui/EditorWindow.*`, `src/ui/ImageEditor.*`, `src/core/EditorJob.*`, `src/core/SanitizedPng.*` | `tests/unit/test_editor.cpp`, `tests/gui/test_editor_window.cpp`, `tests/integration/test_editor_job.cpp`, [image editor](../design/image-editor.md) |
 | File-manager “Upload with put.gd” | `src/app/FileManagerIntegration.*`, `src/app/file-manager-script.sh`, `src/app/file-manager-launcher.sh`, `src/filemanager/` | `tests/unit/test_file_manager_integration.cpp`, `tests/unit/test_file_manager_launcher.py`, [file-manager upload](../design/file-manager-upload.md) |
 | Core listener/native tray and ephemeral capture | `src/platform/NativeSession.h`, `src/ui/NativeTray.*`, `src/platform/x11/`, `src/capture/` | `tests/integration/`, [architecture](../design/architecture.md), [desktop gates](https://github.com/putgd/test-harness/blob/trunk/docs/testing/README.md) |
@@ -188,7 +188,7 @@ branch. Hotfixes target `main` and merge back to `nightly` through a pull reques
 The `CI` summary is the only required check; a cancelled or skipped-by-failure job
 is not a pass. Documentation changes go in a separate docs-only pull request,
 linked to their code pull request and merged after it. Docs-only CI runs
-the three contracts jobs; `docs/release/build.md` and `docs/user/proton-drive.md` are package inputs and
+both contracts jobs; `docs/release/build.md` and `docs/user/proton-drive.md` are package inputs and
 select package builds in pull requests into `main`. Markdown under `packaging/` or `tools/proton/` also selects package builds.
 
 Promotion uses `tools/releases/promote.py --open` to open a
