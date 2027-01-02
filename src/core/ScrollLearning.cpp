@@ -103,13 +103,18 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     // Where neither frame shows where the page moved this row, a cell that
     // looks the same at the same place is a coincidence, not evidence.
     if (!fwd && !back) continue;
-    const bool middle = onPage(y) && !onPage(y + d) && !onPage(y - d);
+    const bool page = onPage(y);
+    const bool middle = page && !onPage(y + d) && !onPage(y - d);
+    // An on-page row whose moved counterpart falls on pinned chrome outside the
+    // page must not compare against that chrome as if it were the page (#4674).
+    const bool useFwd = fwd && (!page || middle || onPage(y + d));
+    const bool useBack = back && (!page || middle || onPage(y - d));
     if (middle && apart[0].empty()) apart.fill(Votes(blocks, 0));
     const size_t base = size_t(std::min(y / R, blockRowCount_ - 1)) * C;
     const auto exclAt = [&](int yy) { return &exclLane16_[size_t(std::min(yy / R, blockRowCount_ - 1)) * C]; };
-    votes(cur.cellRow(y), ref.cellRow(y), cur.cellTexRow(y), ref.cellTexRow(y), fwd ? ref.cellRow(y + d) : nullptr,
-          back ? cur.cellRow(y - d) : nullptr, fwd ? exclAt(y + d) : nullptr, back ? exclAt(y - d) : nullptr, C, tol, tol / 8,
-          bgCellStart, &(middle ? apart[0] : stay)[base], &(middle ? apart[1] : stayFlat)[base],
+    votes(cur.cellRow(y), ref.cellRow(y), cur.cellTexRow(y), ref.cellTexRow(y), useFwd ? ref.cellRow(y + d) : nullptr,
+          useBack ? cur.cellRow(y - d) : nullptr, useFwd ? exclAt(y + d) : nullptr, useBack ? exclAt(y - d) : nullptr, C, tol,
+          tol / 8, bgCellStart, &(middle ? apart[0] : stay)[base], &(middle ? apart[1] : stayFlat)[base],
           &(middle ? apart[2] : move)[base], &(middle ? apart[3] : astray)[base]);
   }
   // They count in the columns whose other rows do not show text moving with
