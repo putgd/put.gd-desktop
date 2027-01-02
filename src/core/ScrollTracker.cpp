@@ -3200,15 +3200,17 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         if (mayPass && hint.settledStep) passingSettled_ = true;
         const bool onItsWay = mayPass && frameAt_ - passingAt_ < kStepPassesMs;
         if (onItsWay) return noMovement(false, true);
-        // A driven step that still owes movement must not silently replace the
-        // reference at the old position (#4784): skip it so the tracker keeps
-        // the last proved reference and the owed hint for the next frame or
-        // step instead of swallowing the step or warning.
-        if (hint.driven && !hint.provesEnd && hint.stepLeft > 4 && hint.stepMoved == 0)
-          return skip(SkipReason::Ambiguous);
+        // After the passing window expires, a driven first step with no still
+        // page lines beside the moving part must not silently replace the
+        // reference at the old position (#4784): skip it so the retry step gets
+        // another chance without warning. If the retry step still cannot place
+        // it, fall through with a mismatch warning so loss is never silent.
+        const bool holdSkip = mayPass && hint.driven && !hint.provesEnd && hint.stepLeft > 4 &&
+                              hint.stepMoved == 0 && !besideStillLines(c);
+        if (holdSkip && !hint.stillRetry) return skip(SkipReason::Ambiguous);
         // Where the step has moved the page before, or was held until settled,
         // the missed movement may have been whole rows of the list. Only the page would tell.
-        if (mayPass && (hint.stepMoved > 0 || passingSettled_)) ++totals_.mismatched;
+        if (mayPass && (hint.stepMoved > 0 || passingSettled_ || holdSkip)) ++totals_.mismatched;
         return noMovement(true, false);
       }
       // Placed only where the margins agree, too, and nothing else fits as well.

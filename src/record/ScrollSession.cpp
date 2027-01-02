@@ -762,7 +762,8 @@ void ScrollSession::releaseHeld(bool settled) {
     }
     const FrameView held{holdPixels_.data(), holdW_, holdH_, std::ptrdiff_t(holdW_) * 4};
     settledHint_ = settled;
-    holdFullHint_ = settled || (holdChanged_ && holdChangedAt_ - holdFirstChangeAt_ >= 300);
+    holdFullHint_ = settled || (holdChanged_ && holdChangedAt_ - holdFirstChangeAt_ >= 300 &&
+                                holdChangedAt_ - stepSentAt_ >= std::max(opts_.animationMs, animationMs_));
     if (!settled && holdChanged_) holdUnsettledStep_ = true;
     feedTracker(held, holdFrameT_);
     settledHint_ = false;
@@ -789,6 +790,7 @@ void ScrollSession::feedTracker(const FrameView& view, int64_t t) {
     TrackerHint hint = hintFor(t);
     hint.driven = auto_ && phase_ != Phase::Off;
     hint.provesEnd = provesEnd_ && auto_ && (phase_ == Phase::Step || phase_ == Phase::Settle);
+    hint.stillRetry = stillSteps_ > 0;
     const TrackResult r = tracker_->addFrame(view, hint, t);
     accountWaited();
     // A frame that shows nothing of the page: fewer rows with texture than

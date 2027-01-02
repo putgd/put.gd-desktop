@@ -254,6 +254,8 @@ struct TrackerHint {
   bool provesEnd = false;
   // This frame is a held auto-scroll step's settled end (#4624).
   bool settledStep = false;
+  // This step is a retry after a still step (#4784).
+  bool stillRetry = false;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty
