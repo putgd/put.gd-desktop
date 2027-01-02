@@ -1591,8 +1591,65 @@ void testRedraw() {
   testUnevenLines();
 }
 
+void testFloatingBarNotJoinedToHeader() {
+  // Narrow top-left header label + bottom-left floating bar separated by
+  // scrolling page rows must not merge into one top-anchored group (#4484).
+  const int w = 640, h = 320, pageH = 1600;
+  const Buf page = makePage(w, pageH);
+  auto drawOverlay = [&](std::vector<uint8_t>& px, int yBase, bool drawHdr, bool drawPill) {
+    if (drawHdr) {
+      for (int y = 0; y < 24; ++y)
+        for (int x = 16; x < 96; ++x) {
+          uint8_t* q = &px[(size_t(yBase + y) * size_t(w) + size_t(x)) * 4];
+          const uint8_t v = ((x / 4 + y / 4) & 1) ? 45 : 220;
+          q[0] = q[1] = q[2] = v;
+          q[3] = 255;
+        }
+    }
+    if (drawPill) {
+      for (int y = h - 32; y < h; ++y)
+        for (int x = 0; x < 160; ++x) {
+          uint8_t* q = &px[(size_t(yBase + y) * size_t(w) + size_t(x)) * 4];
+          const bool text = y >= h - 22 && y < h - 10 && x >= 12 && x < 144 && ((x / 4 + y / 3) & 1);
+          const uint8_t v = text ? 40 : 210;
+          q[0] = q[1] = q[2] = v;
+          q[3] = 255;
+        }
+    }
+  };
+  MemoryCanvas canvas(w);
+  ScrollTracker tracker(canvas);
+  for (int i = 0, pos = 0; pos <= pageH - h; ++i, pos += 80) {
+    Buf f = cropFrame(page, pos, h);
+    drawOverlay(f.px, 0, true, true);
+    const TrackResult r = tracker.addFrame(f.view(), {}, static_cast<long long>(i) * 50);
+    check("floating bar step placed", r.status == TrackStatus::Placed);
+  }
+  const TrackTotals totals = tracker.finish();
+  const std::vector<uint8_t> out = canvas.image(totals.top, totals.bottom);
+  check("floating bar capture has no unfilled holes", totals.filledCells == 0);
+  int topPillDiff = 0;
+  for (int y = h - 32; y < h; ++y)
+    for (int x = 0; x < 160; ++x) {
+      const size_t idx = (size_t(y) * size_t(w) + size_t(x)) * 4;
+      topPillDiff += std::memcmp(&out[idx], &page.px[idx], 3) != 0;
+    }
+  check("bottom-left floating bar is not stamped over first-screen page rows", topPillDiff == 0);
+  std::vector<uint8_t> wantBot(size_t(w) * size_t(h) * 4, 0);
+  drawOverlay(wantBot, 0, false, true);
+  int botPillDiff = 0;
+  for (int y = h - 32; y < h; ++y)
+    for (int x = 0; x < 160; ++x) {
+      const size_t outIdx = (size_t(pageH - h + y) * size_t(w) + size_t(x)) * 4;
+      const size_t refIdx = (size_t(y) * size_t(w) + size_t(x)) * 4;
+      botPillDiff += std::memcmp(&out[outIdx], &wantBot[refIdx], 3) != 0;
+    }
+  check("bottom-left floating bar is drawn once at the bottom", botPillDiff == 0);
+}
+
 void testEnd() {
   testEndsWhereThePageIs();
+  testFloatingBarNotJoinedToHeader();
   session_end::testPageUnderBar();
   session_end::testSheetThatFitsEveryFourthNotch();
   session_end::testHeldSmoothGlideLearns();

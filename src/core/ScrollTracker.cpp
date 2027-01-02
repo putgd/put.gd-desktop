@@ -4335,8 +4335,24 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
           (lower.splitOff || wl >= 2 * wu + 16 || (lower.pieceOf >= 0 && upper.r0 < parts[size_t(lower.pieceOf)].r0));
       // Items of a side bar's list are one thing however far apart (the
       // items between them may not have been learned): narrow parts, under a
-      // third of the width, with their left or right edges aligned.
-      const bool list = std::max(wu, wl) * 3 < C && (std::abs(A.c0 - Bp.c0) <= 2 || std::abs(A.c1 - Bp.c1) <= 2);
+      // third of the width, with their left or right edges aligned, and no
+      // scrolling page moving through the gap between them (#4484).
+      const auto pageBetween = [&] {
+        const int cLo = std::max(A.c0, Bp.c0), cHi = std::min(A.c1, Bp.c1);
+        if (cLo > cHi) return false;
+        int lo = cLo > 0 ? cLo + 1 : cLo, hi = cHi + 1 < C ? cHi - 1 : cHi;
+        if (lo > hi) lo = cLo, hi = cHi;
+        int movedRows = 0;
+        for (int r = upper.r1 + 1; r < lower.r0; ++r)
+          for (int c = lo; c <= hi; ++c)
+            if (pageMoved_[size_t(r) * C + size_t(c)]) {
+              if (++movedRows >= 3) return true;
+              break;
+            }
+        return false;
+      };
+      const bool list = std::max(wu, wl) * 3 < C && (std::abs(A.c0 - Bp.c0) <= 2 || std::abs(A.c1 - Bp.c1) <= 2) &&
+                        !(gap > R / 4 && pageBetween());
       if (footer[a] == footer[b] && overlap * 2 >= narrower && (gap <= R / 4 || list) && !apart)
         group[size_t(find(int(a)))] = find(int(b));
     }
