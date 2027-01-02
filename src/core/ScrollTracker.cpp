@@ -3200,17 +3200,19 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         if (mayPass && hint.settledStep) passingSettled_ = true;
         const bool onItsWay = mayPass && frameAt_ - passingAt_ < kStepPassesMs;
         if (onItsWay) return noMovement(false, true);
-        // After the passing window expires, a driven first step with no still
-        // page lines beside the moving part must not silently replace the
-        // reference at the old position (#4784): skip it so the retry step gets
-        // another chance without warning. If the retry step still cannot place
-        // it, fall through with a mismatch warning so loss is never silent.
-        const bool holdSkip = mayPass && hint.driven && hint.known && !hint.provesEnd && hint.stepLeft > 4 &&
-                              hint.stepMoved == 0 && !besideStillLines(c);
+        // After the passing window expires, a driven first step with a known
+        // hint must not silently replace the reference at the old position
+        // (#4784): skip it so the retry step gets another chance without
+        // warning (including under a newly snapped sticky header taller than
+        // besideStillLines's 192 px threshold). If the retry step still cannot
+        // place it, fall through to noMovement(true, false) with a mismatch
+        // warning unless page lines stand still beside a moving box.
+        const bool holdSkip = mayPass && hint.driven && hint.known && !hint.provesEnd &&
+                              hint.stepLeft > 4 && hint.stepMoved == 0;
         if (holdSkip && !hint.stillRetry) return skip(SkipReason::Ambiguous);
         // Where the step has moved the page before, or was held until settled,
         // the missed movement may have been whole rows of the list. Only the page would tell.
-        if (mayPass && (hint.stepMoved > 0 || passingSettled_ || holdSkip)) ++totals_.mismatched;
+        if (mayPass && (hint.stepMoved > 0 || passingSettled_ || (holdSkip && !besideStillLines(c)))) ++totals_.mismatched;
         return noMovement(true, false);
       }
       // Placed only where the margins agree, too, and nothing else fits as well.
