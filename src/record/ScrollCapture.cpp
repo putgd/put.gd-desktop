@@ -860,7 +860,8 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
     job_->shellPointer = shellPointer_ && surfaceMode() == SurfaceMode::Compositor;
     job_->wantAuto.store(autoAtStart_);
     job_->insideBar = barInside_ ? insideBar_ : QRect();
-    const auto [marginLo, marginHi] = insideMarginSpan();
+    const bool needsInsideMargin = barInside_ || (!barOutside_ && shellBar_.isEmpty());
+    const auto [marginLo, marginHi] = needsInsideMargin ? insideMarginSpan() : std::pair{0, 0};
     job_->insideMarginLo = marginLo;
     job_->insideMarginHi = marginHi;
     job_->insideEdgeInset = surfaceMode() == SurfaceMode::X11

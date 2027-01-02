@@ -1680,6 +1680,47 @@ void testInsideMarginAvoidsCenteredBoxes() {
           end == SessionEnd::PageEnd && p.startSteps == 1 && p.centreSteps > 0 &&
           p.at == p.page.h - height && st.bottom - st.top == p.page.h);
   }
+  // 5) Narrow left-aligned text page (content only in x=0..85, completely left of
+  // band 4 at x=86, solid white across centre and right): step 1 in the right margin
+  // moves the real page and must NOT be misclassified as a right pane or drop top rows.
+  {
+    Page p;
+    p.page = makePage(320, 1400);
+    // Keep high-contrast content strictly left of band 4 (x=86) and blank x=86..320.
+    for (int y = 0; y < p.page.h; ++y) {
+      std::memset(&p.page.px[(size_t(y) * 320 + 86) * 4], 0xff, (320 - 86) * 4);
+      for (int x = 0; x < 86; ++x) {
+        const uint32_t h = uint32_t(y / 4) * 2654435761u ^ uint32_t(x / 4) * 2246822519u;
+        const bool dark = ((h >> 16) & 1) == 0;
+        uint8_t* dst = &p.page.px[(size_t(y) * 320 + size_t(x)) * 4];
+        dst[0] = dark ? uint8_t(30 + (h & 47)) : uint8_t(210 + (h & 31));
+        dst[1] = dark ? uint8_t(40 + ((h >> 8) & 47)) : uint8_t(215 + ((h >> 8) & 31));
+        dst[2] = dark ? uint8_t(50 + ((h >> 12) & 47)) : uint8_t(220 + ((h >> 12) & 31));
+        dst[3] = 255;
+      }
+    }
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {240, height - 30};
+    opts.insideMarginLo = 0;
+    opts.insideMarginHi = 320;
+    int startSteps = 0, centreSteps = 0;
+    opts.onStep = [&](int, RunPoint pt) {
+      if (pt.x == 320 - 1 - insideEdgeInsetPx) ++startSteps;
+      else if (pt.x == 160) ++centreSteps;
+    };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    const auto st = session.stats();
+    const auto out = p.canvas.image(st.top, st.bottom);
+    bool rgbMatch = out.size() == p.page.px.size();
+    for (size_t i = 0; rgbMatch && i < out.size(); i += 4)
+      rgbMatch = out[i] == p.page.px[i] && out[i + 1] == p.page.px[i + 1] && out[i + 2] == p.page.px[i + 2];
+    check("narrow left-aligned page keeps top rows and stays in right margin",
+          end == SessionEnd::PageEnd && startSteps > 1 && centreSteps == 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h && rgbMatch);
+  }
 }
 
 }  // namespace session_end
