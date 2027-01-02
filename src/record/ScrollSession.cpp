@@ -755,15 +755,18 @@ void ScrollSession::observeHeld(const FrameView& view, int64_t t) {
 void ScrollSession::releaseHeld(bool settled) {
     holdingStep_ = false;
     holdWheelAt_ = -1;
-    if (!settled) tracker_->clearHeld();
+    if (!settled && !holdChanged_) tracker_->clearHeld();
     if (holdPixels_.empty()) {
         tracker_->clearHeld();
         return;
     }
     const FrameView held{holdPixels_.data(), holdW_, holdH_, std::ptrdiff_t(holdW_) * 4};
     settledHint_ = settled;
+    holdFullHint_ = settled || (holdChanged_ && holdChangedAt_ - holdFirstChangeAt_ >= 300);
+    if (!settled && holdChanged_) holdUnsettledStep_ = true;
     feedTracker(held, holdFrameT_);
     settledHint_ = false;
+    holdFullHint_ = false;
     if (settled && stepFirstMoveAt_ >= 0) {
         stepFirstMoveAt_ = std::max(holdFirstChangeAt_, stepSentAt_);
         lastMoveAt_ = std::max(holdChangedAt_, stepFirstMoveAt_);
@@ -852,7 +855,7 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
         return hint;
     }
     double share = 0;
-    if (settledHint_) {
+    if (settledHint_ || holdFullHint_) {
         share = pending_;
     } else if (pending_ != 0 && stepSentAt_ >= 0) {
         const int64_t sent = stepSentAt_ - answerLateMs_;  // the page went on during a late answer
@@ -1130,6 +1133,8 @@ void ScrollSession::startAuto() {
     pending_ = 0;
     holdingStep_ = false;
     settledHint_ = false;
+    holdFullHint_ = false;
+    holdUnsettledStep_ = false;
     holdChanged_ = false;
     heldContinuous_ = false;
     holdStillChangeRun_ = 0;
@@ -1435,6 +1440,7 @@ void ScrollSession::autoTick() {
                        tracker_->state() == TrackState::Following &&
                        stillSteps_ == 0 && !afterProof_ && !provesEnd_ && restedBefore_ &&
                        opts_.nextAtShare <= 0;
+        holdUnsettledStep_ = false;
         if (holdingStep_) {
             holdChanged_ = false;
             holdWheelAt_ = -1;
@@ -1672,13 +1678,15 @@ void ScrollSession::settled(int64_t now) {
         // 540 px for a notch of 180, and every later step was one notch).
         if (stats_.pxPerNotch <= 0 || (sample >= 0.7 * stats_.pxPerNotch && sample <= 1.5 * stats_.pxPerNotch)) stats_.pxPerNotch = sample;
         // How long the step took. Not where one movement was seen, after a late
-        // pointer answer: the page may have been at rest long before.
-        if (lastMoveAt_ >= 0 && (answerLateMs_ == 0 || lastMoveAt_ > stepFirstMoveAt_)) {
+        // pointer answer: the page may have been at rest long before, nor when
+        // an unsettled held step was released at the 300 ms hold limit (#4784).
+        if (!holdUnsettledStep_ && lastMoveAt_ >= 0 && (answerLateMs_ == 0 || lastMoveAt_ > stepFirstMoveAt_)) {
             animationMs_ = std::clamp(std::max(int(0.7 * animationMs_), int(lastMoveAt_ - stepSentAt_ + answerLateMs_)), 120, 1500);
             if (stepFirstMoveAt_ >= 0)
                 holdAnimMs_ = std::clamp(std::max(int(0.7 * holdAnimMs_), int(lastMoveAt_ - stepFirstMoveAt_)), 0, 250);
         }
     }
+    holdUnsettledStep_ = false;
     fitsAfter_ = std::clamp(unfitSteps_, fitsAfter_, 6);
     unfitSteps_ = 0;
     stillSteps_ = 0;
@@ -2280,6 +2288,8 @@ void ScrollSession::resetTracker() {
     chainHinted_ = true;
     holdingStep_ = false;
     settledHint_ = false;
+    holdFullHint_ = false;
+    holdUnsettledStep_ = false;
     holdChanged_ = false;
     heldContinuous_ = false;
     holdStillChangeRun_ = 0;
