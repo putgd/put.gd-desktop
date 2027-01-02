@@ -123,6 +123,23 @@ def check(profile):
         time.sleep(0.2)
 
 
+def browser():
+    profile = pathlib.Path('/tmp/mock-firefox')
+    profile.mkdir(exist_ok=True)
+    (profile / 'user.js').write_text(''.join(f'user_pref("{name}", {value});\n' for name, value in {
+        'browser.aboutwelcome.enabled': 'false', 'browser.preonboarding.enabled': 'false', 'datareporting.policy.dataSubmissionEnabled': 'false',
+        'browser.startup.homepage_override.mstone': '"ignore"', 'browser.shell.checkDefaultBrowser': 'false',
+        'termsofuse.bypassNotification': 'true', 'browser.toolbars.bookmarks.visibility': '"never"'}.items()))
+    subprocess.Popen(['firefox', '--profile', str(profile), '--new-window', f'http://127.0.0.1:{PORT}/'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(7)
+
+
+def settings():
+    cli('ui.show', view='settings')
+    time.sleep(2)
+    cli('ui.settingsPage', action='show', page='Shortcuts')
+
+
 def main():
     for place in PLACES:
         (STORE / place).mkdir(parents=True, exist_ok=True)
@@ -147,18 +164,10 @@ def main():
             {'id': 'extra2', 'action': 'region', 'output': 'copy', 'profileId': None, 'encrypt': False, 'shortcut': 'Ctrl+Alt+3'}]})
     check('mock-pictures')
     check('mock-files')
-    if os.environ.get('MOCK_BROWSER', '1') == '1':
-        profile = pathlib.Path('/tmp/mock-firefox')
-        profile.mkdir(exist_ok=True)
-        (profile / 'user.js').write_text(''.join(f'user_pref("{name}", {value});\n' for name, value in {
-            'browser.aboutwelcome.enabled': 'false', 'browser.preonboarding.enabled': 'false', 'datareporting.policy.dataSubmissionEnabled': 'false',
-            'browser.startup.homepage_override.mstone': '"ignore"', 'browser.shell.checkDefaultBrowser': 'false',
-            'termsofuse.bypassNotification': 'true', 'browser.toolbars.bookmarks.visibility': '"never"'}.items()))
-        subprocess.Popen(['firefox', '--profile', str(profile), '--new-window', f'http://127.0.0.1:{PORT}/'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(6)
-    cli('ui.show', view='settings')
-    time.sleep(1.5)
-    cli('ui.settingsPage', action='show', page='Shortcuts')
+    # The last window to open is on top on Plasma. GNOME leaves it behind the first one.
+    gnome = 'GNOME' in os.environ.get('XDG_CURRENT_DESKTOP', '')
+    for step in (settings, browser) if gnome else (browser, settings):
+        step()
     pathlib.Path('/tmp/mock-ready').touch()
     print('ready', flush=True)
     end = time.monotonic() + HOLD * 60
