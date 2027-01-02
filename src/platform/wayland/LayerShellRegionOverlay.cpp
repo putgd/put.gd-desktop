@@ -37,6 +37,13 @@ constexpr int inputFocusWaitMs=1500;
 // Overlays that drew frames without pills meanwhile; GUI thread only.
 QList<QPointer<LayerShellRegionOverlay>> fontWaiters;
 bool pillsReady(){return pillFonts.load()!=1;}
+#ifdef PUTGD_NATIVE_REGION
+bool kdeSession(){
+ for(const auto& desktop:qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(':',Qt::SkipEmptyParts))
+  if(desktop.compare("KDE",Qt::CaseInsensitive)==0)return true;
+ return false;
+}
+#endif
 }
 class LayerShellRegionOverlay::Surface final:public QWidget {
 public:
@@ -50,7 +57,12 @@ public:
 #ifdef PUTGD_NATIVE_REGION
   // An individual layer role is applied before show; ordinary app windows keep
   // their normal xdg-shell integration. Never mutate QT_WAYLAND_SHELL_INTEGRATION.
-  winId();auto* layer=LayerShellQt::Window::get(windowHandle());layer->setScope("putgd-region-selector");layer->setLayer(LayerShellQt::Window::LayerOverlay);
+  // KWin maps unknown scopes to WindowType::Normal and animates closing them
+  // (scale, fade, glide), which ScreenShot2 renders (#4697). Its "utility"
+  // scope maps to WindowType::Utility, skipped by built-in close animations.
+  winId();auto* layer=LayerShellQt::Window::get(windowHandle());
+  layer->setScope(kdeSession()?QStringLiteral("utility"):QStringLiteral("putgd-region-selector"));
+  layer->setLayer(LayerShellQt::Window::LayerOverlay);
   const auto anchors=LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop)
    |LayerShellQt::Window::AnchorBottom|LayerShellQt::Window::AnchorLeft
    |LayerShellQt::Window::AnchorRight;
@@ -261,7 +273,8 @@ void LayerShellRegionOverlay::pointerEntered(int screen){
 }
 void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;if(tool_.active()){tool_.press(p);repaint();return;}inputReceived();screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
 void LayerShellRegionOverlay::move(QPointF p){if(tool_.active()&&!finished_){if(tool_.move(p))repaint();return;}if(!dragging_||finished_)return;const auto endpoint=waylandRegionEdge(p);selection_=QRectF(anchor_,endpoint).normalized();++stats_.moves;for(auto* surface:surfaces_)surface->updateSelection();}
-void LayerShellRegionOverlay::release(QPointF p){if(tool_.active()&&!finished_){if(tool_.release(p)){accept();}else repaint();return;}if(!dragging_||finished_)return;move(p);
+void LayerShellRegionOverlay::release(QPointF p){if(tool_.active()&&!finished_){if(tool_.release(p)){accept();}else repaint();return;}if(!dragging_||finished_)return;
+ selection_=QRectF(anchor_,waylandRegionEdge(p)).normalized();
  // A recording takes 4 px as put.gd's own picker does: less is a slip of the hand. A still image can be one pixel.
  const int smallest=recording_?4:1;if(selection_.width()<smallest||selection_.height()<smallest){cancel();return;}accept();
 }
