@@ -141,7 +141,7 @@ private:
  // one when pressed is -1) first, and the drag itself.
  QList<QJsonObject> dragRows(int pressed=-1)const;void dragOut(const QModelIndex& pressed);QString dragNotice_;
  // The stored files of the selected rows, and those delete.prepare can take.
- QList<QJsonObject> selectedFiles()const;QStringList deletableIds()const;void deleteLocal();QStringList selectedLinkIds()const;bool selectionHasLinks()const;void copySelectedLinks(const QString& format=QStringLiteral("link"));
+ QList<QJsonObject> selectedFiles()const;QStringList deletableIds()const;void deleteSelection();void deleteLocal();QStringList selectedLinkIds()const;bool selectionHasLinks()const;void copySelectedLinks(const QString& format=QStringLiteral("link"));
  // Filters · N, its description and Clear filters follow the applied query.
  void updateFilterSummary();QStringList activeFilters()const;void clearFilters(bool all);
  void updateMultiSummary();void prepareCancelAll();void confirmCancelAll();void cancelUploads(const QStringList& ids);
@@ -186,7 +186,7 @@ private:
  PageAction pageAction()const;void sharePage(std::function<void(Error,QJsonObject)> done={});void updatePageDraft();void updatePageActions();
  void showPageItems(const QJsonObject& detail);void editPage(const QString& historyId);QJsonObject pageShareState()const;
  QPushButton *sharePage_=nullptr,*editAsNew_=nullptr,*showAllPageItems_=nullptr;QLabel* pageReason_=nullptr;QWidget* pageItems_=nullptr;
- QAction *inspectorPage_=nullptr,*forgetKey_=nullptr;QJsonArray pageItemsShown_;bool pageAdding_=false,revokeReading_=false,localDeleteAsking_=false,pageItemsExpanded_=false;QString pageItemsFor_;
+ QAction *inspectorPage_=nullptr,*forgetKey_=nullptr;QJsonArray pageItemsShown_;bool pageAdding_=false,revokeReading_=false,localDeleteAsking_=false,remoteDeleteAsking_=false,pageItemsExpanded_=false;QString pageItemsFor_;
  // The items the last add left out: their reason shows in the inspector, as it does while a draft exists.
  QSet<QString> pageLeftOut_;QString pageReasonShown_;
  // Runs once the selected file's detail arrives (true) or fails (false).

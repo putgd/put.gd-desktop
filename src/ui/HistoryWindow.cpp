@@ -1369,8 +1369,8 @@ HistoryWindow::HistoryWindow(UiSession& session,QWidget* parent):RetainedWindow(
  searchTimer_=new QTimer(this);searchTimer_->setSingleShot(true);searchTimer_->setInterval(250);connect(searchTimer_,&QTimer::timeout,this,&HistoryWindow::applyFilters);connect(search,&QLineEdit::textChanged,this,[this]{searchTimer_->start();});search->installEventFilter(this);connect(search,&QLineEdit::returnPressed,this,&HistoryWindow::applyFilters);for(const auto& key:keys)connect(findChild<QLineEdit*>("historyFilter"+key),&QLineEdit::textChanged,this,[this]{searchTimer_->start();});
  static const bool accessibilityInstalled=[] {QAccessible::installFactory(historyAccessibility);return true;}();Q_UNUSED(accessibilityInstalled);
  model_=new HistoryModel(session,this);table_=new HistoryList(this);table_->setObjectName("historyList");table_->setAccessibleName(strings::history::window::history_items_upload_activity());table_->setAccessibleDescription(strings::history::window::keyboard_hint());table_->setModel(model_);table_->setFrameShape(QFrame::NoFrame);Ui::transparentView(table_);table_->setMouseTracking(true);table_->setSelectionMode(QAbstractItemView::ExtendedSelection);table_->setResizeMode(QListView::Adjust);table_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);table_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);table_->setSpacing(0);table_->setContextMenuPolicy(Qt::CustomContextMenu);auto* delegate=new HistoryDelegate(table_);table_->setItemDelegate(delegate);static_cast<HistoryList*>(table_)->columns=[delegate]{return delegate->galleryColumns();};static_cast<HistoryList*>(table_)->dragOut=[this](const QModelIndex& pressed){dragOut(pressed);};static_cast<HistoryList*>(table_)->actionPressed=[delegate]{return delegate->actionPressed();};delegate->galleryRun=[list=static_cast<HistoryList*>(table_)](int row){return list->run(row);};delegate->covered=[list=static_cast<HistoryList*>(table_)]{return list->coveredHeight();};delegate->primary=[this](const QModelIndex& i){primaryAction(i);};if(auto* accessible=dynamic_cast<AccessibleHistoryList*>(QAccessible::queryAccessibleInterface(table_)))accessible->primaryAction=delegate->primary;delegate->menu=[this](const QModelIndex& i,const QPoint& p){showRowMenu(i,p,true);};delegate->inspectorBeside=[this]{return !compact_&&inspectorScroll_&&!inspectorScroll_->isHidden();};auto* openDetails=new QAction(this);openDetails->setShortcuts({QKeySequence(Qt::Key_Return),QKeySequence(Qt::Key_Enter)});openDetails->setShortcutContext(Qt::WidgetShortcut);table_->addAction(openDetails);connect(openDetails,&QAction::triggered,this,[this]{if(!table_->selectionModel()->selectedRows().isEmpty())openSelectedDetails();});connect(table_,&QListView::clicked,this,[this]{if(grid_->isChecked()&&QApplication::keyboardModifiers()==Qt::NoModifier&&table_->selectionModel()->selectedRows().size()==1)openSelectedDetails();});connect(table_,&QListView::doubleClicked,this,[this]{if(!table_->selectionModel()->selectedRows().isEmpty())openSelectedDetails();});connect(table_,&QWidget::customContextMenuRequested,this,[this](const QPoint& p){const auto i=table_->indexAt(p);if(i.isValid())showRowMenu(i,table_->viewport()->mapToGlobal(p));});auto* rowMenu=new QAction(this);rowMenu->setShortcuts({QKeySequence(Qt::Key_Menu),QKeySequence(Qt::SHIFT|Qt::Key_F10)});rowMenu->setShortcutContext(Qt::WidgetShortcut);table_->addAction(rowMenu);connect(rowMenu,&QAction::triggered,this,[this]{const auto i=table_->currentIndex();if(i.isValid())showRowMenu(i,table_->viewport()->mapToGlobal(table_->visualRect(i).center()));});
- // #4550: Delete on the list or the filmstrip, never while a name is typed in the search field.
- auto* remove=new QAction(this);remove->setObjectName("historyDeleteKey");remove->setShortcut(QKeySequence(Qt::Key_Delete));remove->setShortcutContext(Qt::WidgetShortcut);table_->addAction(remove);connect(remove,&QAction::triggered,this,&HistoryWindow::deleteLocal);
+ // #4550, #4676: Delete on the list or the filmstrip, never while a name is typed in the search field.
+ auto* remove=new QAction(this);remove->setObjectName("historyDeleteKey");remove->setShortcut(QKeySequence(Qt::Key_Delete));remove->setShortcutContext(Qt::WidgetShortcut);table_->addAction(remove);connect(remove,&QAction::triggered,this,&HistoryWindow::deleteSelection);
  // #4523: the ages go on while the window is open. Half a minute is as late as they get.
  timesTimer_=new QTimer(this);timesTimer_->setObjectName("historyTimes");timesTimer_->setInterval(30000);connect(timesTimer_,&QTimer::timeout,this,[this]{model_->updateTimes();table_->viewport()->update();});
  // Empty history and no matching items say different things (applyFilters).
@@ -2895,6 +2895,18 @@ void HistoryWindow::prepareDelete(){
   changeShortLink(file["id"].toString(),true);
  }else if(!file.isEmpty())prepareDelete({file["id"].toString()},0);
 }
+// #4676: Delete key on the list or filmstrip opens the same confirmation as Delete / Delete from destination… for the selection.
+void HistoryWindow::deleteSelection(){
+ if(model_->busy()||localDeleteAsking_||remoteDeleteAsking_)return;
+ const auto rows=table_->selectionModel()->selectedRows();const auto files=selectedFiles();
+ if(std::any_of(rows.cbegin(),rows.cend(),[](const QModelIndex& row){return row.data(HistoryModel::ActiveRole).toBool();})){notice(strings::history::local_delete::active(rows.size()));return;}
+ if(files.isEmpty())return;
+ if(!HistoryModel::localDeletable(files)){
+  const auto ids=deletableIds();
+  if(!ids.isEmpty()){prepareDelete(ids,int(files.size())-int(ids.size()));return;}
+ }
+ deleteLocal();
+}
 // Delete… (#4550), from a menu or the Delete key. A row that is still running, or an item the resident refuses, says why.
 void HistoryWindow::deleteLocal(){
  if(model_->busy()||localDeleteAsking_)return;
@@ -2948,10 +2960,12 @@ QMessageBox* HistoryWindow::localDeleteConfirmation(QWidget* parent,const QJsonO
 // Exact IDs go to delete.prepare; the confirmation shows its targets and
 // confirms with that preparation's own acknowledgement.
 void HistoryWindow::prepareDelete(const QStringList& ids,int skipped){
- if(ids.isEmpty())return;QHash<QString,QString> names;QSet<QString> pages;for(int row=0;row<model_->rowCount();++row)for(const auto& v:model_->record(row)["records"].toArray())if(ids.contains(v.toObject()["id"].toString())){names[v.toObject()["id"].toString()]=v.toObject()["name"].toString();if(HistoryModel::isPage(v.toObject()))pages.insert(v.toObject()["id"].toString());}
+ if(ids.isEmpty()||remoteDeleteAsking_)return;
+ remoteDeleteAsking_=true;
+ QHash<QString,QString> names;QSet<QString> pages;for(int row=0;row<model_->rowCount();++row)for(const auto& v:model_->record(row)["records"].toArray())if(ids.contains(v.toObject()["id"].toString())){names[v.toObject()["id"].toString()]=v.toObject()["name"].toString();if(HistoryModel::isPage(v.toObject()))pages.insert(v.toObject()["id"].toString());}
  session_.request("delete.prepare",{{"ids",QJsonArray::fromStringList(ids)}},this,[g=QPointer<HistoryWindow>(this),ids,names,skipped,pages](Error e,QJsonObject preview){
-  if(!g)return;if(e){const auto name=names.value(e.details["historyId"].toString());g->showError(name.isEmpty()?e.message:strings::history::window::named_failure(name,e.message),errorTarget(e,e.details["historyId"].toString(),"deletion"));return;}
-  g->deletionNames_=names;QPointer<QDialog> dialog=deletionConfirmation(g,preview,names,g->session_.document()["profiles"].toArray(),skipped,pages);const int result=dialog->exec();if(!g)return;const auto forgetIds=dialog?dialog->property("forgetIds").toJsonArray():QJsonArray{};delete dialog.data();
+  if(!g)return;if(e){g->remoteDeleteAsking_=false;const auto name=names.value(e.details["historyId"].toString());g->showError(name.isEmpty()?e.message:strings::history::window::named_failure(name,e.message),errorTarget(e,e.details["historyId"].toString(),"deletion"));return;}
+  g->deletionNames_=names;QPointer<QDialog> dialog=deletionConfirmation(g,preview,names,g->session_.document()["profiles"].toArray(),skipped,pages);const int result=dialog->exec();if(!g)return;g->remoteDeleteAsking_=false;const auto forgetIds=dialog?dialog->property("forgetIds").toJsonArray():QJsonArray{};delete dialog.data();
   // #1759: Remove from History only, for files whose destination was removed.
   if(result==forgetResult){g->session_.request("history.forget",{{"ids",forgetIds}},g,[g,count=forgetIds.size()](Error e,QJsonObject r){if(!g)return;if(e)g->notify(e);else if(r["removed"].toInt()==count)Ui::feedback(g->status_,strings::history::window::forgot(count));else g->notice(strings::history::window::forgot_some(r["removed"].toInt(),count));g->refresh();});return;}
   const bool accepted=result==QDialog::Accepted;if(!accepted)return;
