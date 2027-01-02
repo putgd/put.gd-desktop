@@ -1723,6 +1723,72 @@ void testInsideMarginAvoidsCenteredBoxes() {
   }
 }
 
+// #4782: outside-bar captures starting in the left margin skip a scrollable left sidebar
+// and jump straight to centre, while keeping narrow left-aligned pages (even with a fixed
+// top header) and sidebar-only selections in the left margin with zero dropped top rows.
+void testOutsideMarginSidePane() {
+  // 1) Left TOC sidebar (25%) + right article: bar outside left -> jumps to centre, captures article.
+  {
+    struct LeftSidebarPage : Page {
+      Buf sidebar = makePage(80, 1400);
+      RunPoint pointer{};
+      int sideAt = 0, startSteps = 0, centreSteps = 0;
+      bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
+      bool scroll(int n) override {
+        if (pointer.x < 80) sideAt = std::clamp(sideAt + 80 * n, 0, sidebar.h - height);
+        else at = std::clamp(at + 80 * n, 0, page.h - height);
+        return true;
+      }
+      LeftSidebarPage() {
+        page = makePage(320, 1400);
+        drawOver = [&] {
+          for (int y = 0; y < height; ++y)
+            std::memcpy(&shot.px[size_t(y) * 320 * 4], &sidebar.px[size_t(sideAt + y) * 80 * 4], 80 * 4);
+        };
+      }
+    };
+    LeftSidebarPage p;
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {16, height + 24};  // bar outside below, left-aligned -> entryPoint x=5
+    opts.onStep = [&](int, RunPoint pt) {
+      if (pt.x == edgeInsetPx) ++p.startSteps;
+      else if (pt.x == 160) ++p.centreSteps;
+    };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    const auto st = session.stats();
+    check("outside-bar left sidebar leaves margin after one step and captures article",
+          end == SessionEnd::PageEnd && p.startSteps == 1 && p.centreSteps > 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+  // 2) Narrow left-aligned article (x=0..85) with blank right + fixed 40 px textured top header:
+  // stationary texture outside middle 60% must not trigger sidePaneStep_.
+  {
+    Page p;
+    p.page = makePage(320, 1400);
+    for (int y = 0; y < p.page.h; ++y) std::memset(&p.page.px[(size_t(y) * 320 + 86) * 4], 0xff, (320 - 86) * 4);
+    Buf header = makePage(320, 40);
+    p.drawOver = [&] { std::memcpy(p.shot.px.data(), header.px.data(), header.px.size()); };
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {16, height + 24};
+    int startSteps = 0, centreSteps = 0;
+    opts.onStep = [&](int, RunPoint pt) {
+      if (pt.x == edgeInsetPx) ++startSteps;
+      else if (pt.x == 160) ++centreSteps;
+    };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    const auto st = session.stats();
+    check("outside-bar narrow left-aligned page with header stays in left margin",
+          end == SessionEnd::PageEnd && startSteps > 1 && centreSteps == 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+}
+
 }  // namespace session_end
 
 void testMovingScreenOpeningVideo() {
@@ -1844,6 +1910,7 @@ void testEnd() {
   session_end::testSheetThatFitsEveryFourthNotch();
   session_end::testHeldSmoothGlideLearns();
   session_end::testInsideMarginAvoidsCenteredBoxes();
+  session_end::testOutsideMarginSidePane();
 }
 
 struct Group {

@@ -103,20 +103,35 @@ int differingRows(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b
     }
     return n;
 }
-// Rows where the horizontal bands left of a right-hand pane (bands 0..9, ~4%..62%
-// of the frame width) differ: distinguishes moving the main page (including a narrow
-// left-aligned page) from scrolling only a right-hand side pane on step 1 (#4556).
-int mainBandsDifferingRows(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
-    if (a.size() != b.size() || a.size() % kToTopBands != 0) return INT_MAX;
-    const size_t rows = a.size() / kToTopBands;
-    int n = 0;
+struct MarginStepMeasure { int totalDiff = 0, oppDiff = 0, oppTextured = 0; };
+// Measure step 1 from a side margin: total differing rows, differing rows in the
+// opposite 10 bands ([bandLo, bandHi)), and distinct stationary textured rows in
+// their middle 60% (ignoring blank space and repeating grids, #4556, #4650, #4782).
+MarginStepMeasure measureMarginStep(const std::vector<uint64_t>& cur, const std::vector<uint64_t>& base, int bandLo, int bandHi) {
+    if (cur.size() != base.size() || cur.size() % kToTopBands != 0) return {INT_MAX, INT_MAX, 0};
+    const size_t rows = cur.size() / kToTopBands, yLo = rows / 5, yHi = rows - rows / 5;
+    MarginStepMeasure m;
+    std::vector<uint64_t> patterns;
     for (size_t y = 0; y < rows; ++y) {
-        const size_t base = y * kToTopBands;
-        for (int k = 0; k < 10; ++k) {
-            if (a[base + size_t(k)] != b[base + size_t(k)]) { ++n; break; }
+        const size_t row = y * kToTopBands;
+        bool any = false, opp = false, tex = false;
+        uint64_t rh = 1469598103934665603ull;
+        for (int b = 0; b < kToTopBands; ++b) {
+            const bool d = cur[row + size_t(b)] != base[row + size_t(b)];
+            any |= d;
+            if (b >= bandLo && b < bandHi) {
+                opp |= d;
+                rh = (rh ^ base[row + size_t(b)]) * 1099511628211ull;
+                tex |= y > 0 && y >= yLo && y < yHi && !d && base[row + size_t(b)] != base[(y - 1) * kToTopBands + size_t(b)];
+            }
         }
+        m.totalDiff += any;
+        m.oppDiff += opp;
+        if (!opp && tex) patterns.push_back(rh);
     }
-    return n;
+    std::sort(patterns.begin(), patterns.end());
+    m.oppTextured = int(std::unique(patterns.begin(), patterns.end()) - patterns.begin());
+    return m;
 }
 // Rows where at least one band settled to a new static picture (cur == prev &&
 // cur != check) (#2510).
@@ -691,25 +706,31 @@ void ScrollSession::feed(const RunFrame& frame) {
         // The page as it was, perhaps with a tooltip under the resting pointer.
         if (phase_ == Phase::Prove || (!first && changedAt_ < 0)) return;
     }
+    // First step in a margin (#4556, #4782): snapshot the starting frame before
+    // Settle, and if step 1 moves only a side pane while textured content in the
+    // opposite 10 bands stands still, ignore that frame so stillStep() jumps
+    // straight to the centre and re-anchors with zero side-pane rows stitched.
+    if (!movedDown_) {
+        if (phase_ != Phase::Settle) {
+            digestRows(view, marginDigest_);
+        } else if (auto_ && wheelAt_ == 0 && inMargin() && !marginDigest_.empty() && tracker_->totals().placed > 0) {
+            digestRows(view, scratchDigest_);
+            const bool leftMargin = !startedInInsideMargin() && wheelPoint().x < frameW_ / 2;
+            const auto m = measureMarginStep(scratchDigest_, marginDigest_, leftMargin ? 6 : 0, leftMargin ? kToTopBands : 10);
+            if (m.totalDiff > samePictureRows) {
+                const bool sidePane = m.oppDiff <= samePictureRows && m.oppTextured >= opts_.tracker.minEvidenceRows;
+                if (opts_.onMarginStep && (!sidePane || !sidePaneStep_))
+                    opts_.onMarginStep(leftMargin, m.totalDiff, m.oppDiff, m.oppTextured, sidePane);
+                if (sidePane) {
+                    sidePaneStep_ = true;
+                    return;
+                }
+            }
+        }
+    }
     if (holdingStep_ && holdWheelAt_ >= 0) {
         observeHeld(view, frame.timestampMs);
         return;
-    }
-    // First step in an inside margin (#4556): snapshot the starting frame before
-    // Settle, and if step 1 moves only a right-hand side pane (bands 0..9 left of
-    // it unchanged), ignore that frame so stillStep() jumps straight to the centre
-    // and re-anchors with zero side-pane rows stitched into the image.
-    if (!movedDown_ && startedInInsideMargin()) {
-        if (phase_ != Phase::Settle) {
-            digestRows(view, marginDigest_);
-        } else if (auto_ && wheelAt_ == 0 && !marginDigest_.empty() && tracker_->totals().placed > 0) {
-            digestRows(view, scratchDigest_);
-            if (differingRows(scratchDigest_, marginDigest_) > samePictureRows &&
-                mainBandsDifferingRows(scratchDigest_, marginDigest_) <= samePictureRows) {
-                sidePaneStep_ = true;
-                return;
-            }
-        }
     }
     feedTracker(view, frame.timestampMs);
 }
@@ -968,6 +989,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                         missedStep_ = missedStep_ || stillSince_;
                         stillSince_ = false;
                         movedDown_ = true;
+                        sidePaneStep_ = false;
                     }
                     // The page went up while auto-scroll turns it down: the user scrolled.
                     // A person's wheel takes the page up over several frames and by a
@@ -1124,7 +1146,7 @@ void ScrollSession::startAuto() {
     triesHere_ = 0;
     proofs_ = 0;
     if (provesEnd_) wheelAt_ = centreIndex();
-    answered_ = afterProof_ = stillSince_ = provesEnd_ = cutShort_ = false;
+    answered_ = afterProof_ = stillSince_ = provesEnd_ = cutShort_ = sidePaneStep_ = false;
     owed_ = asked_ = 0;
     stepSentAt_ = -1;
     pending_ = 0;
@@ -1723,9 +1745,9 @@ void ScrollSession::stillStep(int64_t now) {
     unfitSteps_ = lastProvedStill_ ? 0 : unfitSteps_ + 1;
     if (!movedDown_) {
         // Nothing has scrolled under the wheel yet: two single notches at each of its points,
-        // except an inside-margin start (whole screen, #4556): if the first notch moves nothing
-        // (wallpaper, WM gap, or a left sidebar), go straight to the centre right away.
-        const int limit = wheelAt_ == 0 && startedInInsideMargin() ? 1 : 2;
+        // except when step 1 in a margin moved only a side pane (#4556, #4782) or an inside
+        // margin moved nothing (wallpaper / WM gap), jumping straight to the centre right away.
+        const int limit = wheelAt_ == 0 && (startedInInsideMargin() || sidePaneStep_) ? 1 : 2;
         if (++triesHere_ >= limit) {
             triesHere_ = 0;
             if (++wheelAt_ >= centreIndex() + 3) {
@@ -1733,13 +1755,15 @@ void ScrollSession::stillStep(int64_t now) {
                 handBack(HandBack::NoMovement);
                 return;
             }
-            // Step 1 in an inside margin moved only a side pane (#4556): re-anchor the
+            // Step 1 in a margin moved only a side pane (#4556, #4782): re-anchor the
             // tracker on the current screen so the shifted side pane is never stitched
             // as vertical movement before the centre step turns the main page.
             if (std::exchange(sidePaneStep_, false) && tracker_->totals().placed <= 1) {
                 canvas_.clear();
                 tracker_ = std::make_unique<scroll::ScrollTracker>(canvas_, opts_.tracker);
                 if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);
+                opening_ = {};
+                ownWay_ = {};
                 if (const auto fresh = source_.freshFrame(2000)) feedTracker(fresh->view, fresh->timestampMs);
             }
         }
@@ -2225,7 +2249,9 @@ void ScrollSession::endToTop(bool proved, const std::string& gaveUp) {
 void ScrollSession::beginImage() {
     landing_ = false;
     if (lastPixels_.empty()) return;
-    feedTracker(FrameView{lastPixels_.data(), lastPixelsW_, lastPixelsH_, std::ptrdiff_t(lastPixelsW_) * 4}, clock_.nowMs());
+    const FrameView view{lastPixels_.data(), lastPixelsW_, lastPixelsH_, std::ptrdiff_t(lastPixelsW_) * 4};
+    if (!movedDown_) digestRows(view, marginDigest_);
+    feedTracker(view, clock_.nowMs());
 }
 
 void ScrollSession::observeLanding(const FrameView& view, int64_t t) {
@@ -2274,6 +2300,7 @@ void ScrollSession::resetTracker() {
     ownWay_ = {};
     // Known to move the page under the wheel only where a step of the way did.
     movedDown_ = toTopMoved_ && !digest_.empty();
+    sidePaneStep_ = false;
     pending_ = 0;
     emitted_ = 0;
     attributed_ = 0;
