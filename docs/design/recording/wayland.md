@@ -154,8 +154,8 @@ demarshalling; the PipeWire paths are exercised on the Fedora GNOME and Debian
 KDE desktops and `wlr-capture` on the Fedora 45 and Ubuntu Budgie 26.04 goldens.
 
 The helper connects to the session daemon's socket itself each time it opens
-a native node's `pipewiresrc` (at start, when the unthrottled request is
-retried with the plain one, and when a window's source is reopened), passes the connection as the
+a native node's `pipewiresrc` (at start, when the `max-framerate` request is
+retried without it, and when a window's source is reopened), passes the connection as the
 element's `fd` and closes its own copy once the element has opened (#1994).
 Given no `fd`, `pipewiresrc` connects on its own, and when that fails because
 PipeWire stopped or is restarting, its plugin destroys the PipeWire context
@@ -369,18 +369,19 @@ single torn frames under load (#4710, PR #4746). When `kdeScreencast.kwinVersion
 parses as KWin 6.8 or later, `pwrate` therefore asks for
 `video/x-raw,max-framerate=<fps>/1` instead of `0/1`, pacing `VsyncSource` at
 the recording rate without the #981 48 fps drop; unknown or unreadable KWin
-versions and KWin 6.7 or earlier keep `0/1`. This pacing can be removed once
-supported distributions ship PipeWire with `e5d3471d`. When a display runs
-slower than the requested recording rate (for example 50 Hz or 59.94 Hz at
-60 fps), KWin refuses the link before any frame is encoded and
+versions and KWin 6.7 or earlier keep `0/1`. At 60 fps under heavy CPU load a
+few torn frames can still occur until PipeWire has `e5d3471d`. This pacing can
+be removed once supported distributions ship PipeWire with `e5d3471d`. When a
+display runs slower than the requested recording rate (for example 50 Hz or
+59.94 Hz at 60 fps), KWin refuses the link before any frame is encoded and
 `RecordingPipeline::launchAny()` / `relaunchFallback()` retries without the
 filter so recording still starts. If a window recording on KWin 6.8+ moves to
 a slower display and fails renegotiation, `reopenSource()` relaxes `pwrate` to
-plain `video/x-raw` before relinking so the clip continues (older KWin keeps
-`0/1` on reopen). A monitor or region recording on KWin 6.8+ does not reopen
-the source: it ends early, keeping the clip recorded so far (`stopReason: error`),
-when its display switches to another size and a refresh rate below the
-recording rate.
+plain `video/x-raw` before relinking so the clip can continue (not yet tested
+live; older KWin keeps `0/1` on reopen). A monitor or region recording on KWin
+6.8+ does not reopen the source: it ends early, keeping the clip recorded so far
+(`stopReason: error`), when its display switches to another size and a refresh
+rate below the recording rate.
 
 ### Wayland selection, bounds and bar
 
