@@ -152,7 +152,10 @@ TrackResult ScrollTracker::addFrame(const FrameView& frame, TrackerHint hint, lo
     hintKnown_ = false;
   }
   const TrackResult r = place(frame, hint, atMs, !pagesBlank && !hint.known && !hint.driven && atMs >= 0);
-  if (!r.passing) passingAt_ = -1;
+  if (!r.passing) {
+    passingAt_ = -1;
+    passingSettled_ = false;
+  }
   if (r.reason == SkipReason::HalfDrawn) {
     waiting_.resize(size_t(width_) * height_ * 4);
     for (int y = 0; y < height_; ++y) std::memcpy(&waiting_[size_t(y) * width_ * 4], frame.row(y), size_t(width_) * 4);

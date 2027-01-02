@@ -256,6 +256,8 @@ struct TrackerHint {
   // The page stood still twice and the driver now turns the wheel in the middle
   // of the area, where a box that scrolls by itself may take it (#4526).
   bool provesEnd = false;
+  // This frame is a held auto-scroll step's settled end (#4624).
+  bool settledStep = false;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty
@@ -391,6 +393,12 @@ class ScrollTracker {
   void forgetHints();
   // Would a wheel step of this size look exactly like standing still?
   bool repeatsAt(int rows) const;
+  // Remember up to four intermediate frames while auto-scroll holds a step
+  // until rest: only their signatures (no raw pixels) are kept, and once the
+  // settled frame places at `d > 0`, unambiguous intermediate steps in (0, d)
+  // feed learn() without writing any pixels to the canvas (#4624).
+  void noteHeld(const FrameView& frame);
+  void clearHeld();
   // A rectangle of the frame that is not the application (put.gd's own bar
   // drawn inside the region). Its cells never vote, never count as evidence
   // or contradiction, are never composed and never drawn as a pinned part:
@@ -428,6 +436,8 @@ class ScrollTracker {
   TrackTotals finish(const FrameView* screen = nullptr, bool here = false);
 
   TrackState state() const { return state_; }
+  // True while a late-loading placeholder region is still pending (#4624).
+  bool hasLate() const { return !late_.empty(); }
   // A fixed-height pan can match once. Only a growing strip keeps its top rows.
   int growingPageRows() const { return videoEdge_.moves >= 2 ? videoEdge_.lastSeen : 0; }
   const TrackTotals& totals() const { return totals_; }
@@ -711,6 +721,8 @@ class ScrollTracker {
     const std::array<std::vector<uint16_t>, 4>& apart;
   };
   void learn(const Signature& cur, const Signature& ref, int d);
+  void learnHeld(const Signature& cur, const Signature& ref, int d,
+                 const std::vector<std::unique_ptr<Signature>>& held);
   void learnGround(const Signature& cur, const Signature& ref, int d, const PinVotes& evidence);
   void finishPinMask(const Signature& cur, const Signature& ref, int d, const PinVotes& evidence, std::vector<uint8_t>& weak);
   void closeMask();
@@ -742,6 +754,9 @@ class ScrollTracker {
     // Per block: the serial of the copy that kept a weakHold_ side-column cell
     // so finish() still drops it if weakHold_ later clears (e.g. scrolling back).
     std::vector<uint32_t> weak;
+    // Per block: the serial of the bottom copy that kept an unblocked
+    // side-column cell solely to fill uncovered footer holes (#4624, #4427).
+    std::vector<uint32_t> side;
     std::vector<uint8_t> excl;
   };
   // Static columns: a column of the screen that never shows the page (a side
@@ -981,6 +996,8 @@ class ScrollTracker {
   // The time of this frame and of the last one placed or taken as still (-1: none).
   long long frameAt_ = -1, settledAt_ = -1;
   long long passingAt_ = -1;  // the first of the last frames in a row that are `passing` (-1: none)
+  bool passingSettled_ = false;  // a held settled step started the current `passing` stretch (#4624)
+  std::vector<std::unique_ptr<Signature>> heldSigs_;  // at most 4 intermediate signatures for learnHeld()
   // The skip run lasted long enough to be Lost (lostAfterSkips, lostAfterMs).
   bool skipRunLost() const;
   TrackResult place(const FrameView&, TrackerHint, long long atMs, bool mayWait);

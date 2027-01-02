@@ -373,6 +373,7 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
   copy.tag.resize(size_t(R) * C, 0);
   copy.beyond.resize(size_t(R) * C, 0);
   copy.weak.resize(size_t(R) * C, 0);
+  copy.side.resize(size_t(R) * C, 0);
   ++copy.serial;
   copy.pos = pos;
   copy.bgCell = activeBgCell_;
@@ -504,6 +505,30 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
         std::memcpy(&copy.px[(size_t(y) * width_ + x0) * 4], f.row(y) + size_t(x0) * 4, size_t(x1 - x0) * 4);
       c = e;
     }
+  // On the bottom screen, also keep unblocked side-column cells separately in
+  // copy.side so finish() can close empty holes beside blocked blocks only
+  // where #4427 proved a footer uncovered the side column (#4624).
+  if (bottomSide) {
+    for (int r = std::max(0, fromRow) / BR; r < R; ++r)
+      for (int c = 0; c < C;) {
+        const size_t bi = size_t(r) * C + size_t(c);
+        if (!sideColumn_[size_t(c)] || excl_[bi] || ghost_[bi] || copy.tag[bi] == copy.serial) {
+          ++c;
+          continue;
+        }
+        int e = c;
+        while (e < C) {
+          const size_t ei = size_t(r) * C + size_t(e);
+          if (!sideColumn_[size_t(e)] || excl_[ei] || ghost_[ei] || copy.tag[ei] == copy.serial) break;
+          copy.side[ei] = copy.serial;
+          ++e;
+        }
+        const int x0 = c * P, x1 = std::min(width_, e * P);
+        for (int y = r * BR; y < std::min(height_, (r + 1) * BR); ++y)
+          std::memcpy(&copy.px[(size_t(y) * width_ + x0) * 4], f.row(y) + size_t(x0) * 4, size_t(x1 - x0) * 4);
+        c = e;
+      }
+  }
 }
 
 // Hold changing side parts before their blocks finish pinning. Motion used
@@ -1765,7 +1790,96 @@ void ScrollTracker::forgetHints() {
   hintKnown_ = true;
 }
 
+void ScrollTracker::noteHeld(const FrameView& frame) {
+  constexpr size_t kMaxHeldLearn = 4;
+  if (finished_ || !hasFrame_ || state_ != TrackState::Following || !frame.data ||
+      frame.width != width_ || frame.height != height_ || heldSigs_.size() >= kMaxHeldLearn)
+    return;
+  auto sig = std::make_unique<Signature>();
+  computeSignature(frame, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, *sig);
+  heldSigs_.push_back(std::move(sig));
+}
+
+void ScrollTracker::clearHeld() {
+  std::vector<std::unique_ptr<Signature>>{}.swap(heldSigs_);
+}
+
+void ScrollTracker::learnHeld(const Signature& cur, const Signature& ref, int d,
+                              const std::vector<std::unique_ptr<Signature>>& held) {
+  const int minStep = opts_.learnMinStep;
+  const int searchMax = std::min(d, height_ - sliverRows(opts_, height_));
+  const int maxD = std::min(d - minStep, searchMax);
+  const Signature* prevSig = &ref;
+  int prevD = 0;
+  const long long savedPos = lastPos_;
+  if (maxD >= minStep) {
+    Tally bt, ct;
+    for (const auto& sp : held) {
+      if (!sp || sp->h != height_ || sp->cells != cells_ || sp->bands != cur.bands) continue;
+      const Signature& s = *sp;
+      const int lo = prevD + minStep;
+      if (lo > maxD) break;
+      // Search [0, searchMax] so offsets outside [lo, maxD] (e.g. a 1-3 px
+      // glide start or near-settled frame) compete against look-alike shifts.
+      int bestAt = -1, secondAt = -1;
+      double bestCoarse = 0.0, secondCoarse = 0.0;
+      for (int k = 0; k <= searchMax; k += 2) {
+        const double sh = coarseShare(s, ref, k, std::max(0.50, secondCoarse), bandIncl_);
+        if (sh <= secondCoarse) continue;
+        if (bestAt < 0 || std::abs(k - bestAt) < kSamePlaceRows) {
+          if (sh > bestCoarse) {
+            bestCoarse = sh;
+            bestAt = k;
+          }
+        } else if (sh > bestCoarse) {
+          secondCoarse = bestCoarse;
+          secondAt = bestAt;
+          bestCoarse = sh;
+          bestAt = k;
+        } else {
+          secondCoarse = sh;
+          secondAt = k;
+        }
+      }
+      if (bestAt < 0) continue;
+      auto scorePeak = [&](int center, Candidate& out) {
+        double bestB = -1.0;
+        int at = center;
+        for (int k = std::max(0, center - 1); k <= std::min(searchMax, center + 1); ++k) {
+          bandTally(s, ref, k, bt);
+          if (bt.share() > bestB) {
+            bestB = bt.share();
+            at = k;
+          }
+        }
+        bandTally(s, ref, at, bt);
+        cellTally(s, ref, at, ct);
+        out = Candidate{};
+        out.d = at;
+        judge(out, bt, ct, 0, height_ - at);
+      };
+      Candidate c1;
+      scorePeak(bestAt, c1);
+      if (c1.d < lo || c1.d > maxD || !c1.accepted ||
+          c1.cellsKept < opts_.acceptCellsStrong || c1.bandsKept < opts_.acceptBands) continue;
+      if (secondAt >= 0) {
+        Candidate c2;
+        scorePeak(secondAt, c2);
+        if (c2.accepted && c1.cells <= c2.cells + opts_.tieCells) continue;
+      }
+      lastPos_ = savedPos + prevD;
+      learn(s, *prevSig, c1.d - prevD);
+      prevSig = &s;
+      prevD = c1.d;
+    }
+  }
+  lastPos_ = savedPos + prevD;
+  learn(cur, *prevSig, d - prevD);
+  lastPos_ = savedPos;
+}
+
 TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long long atMs, bool mayWait) {
+  auto heldSigs = std::exchange(heldSigs_, {});
   FrameView frame = seen;
   TrackResult r;
   const bool hadRecovery = pendingRecovery_;
@@ -2799,8 +2913,9 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // Either way the frame was taken as still although the page moved just as far
   // as the wheel asked (#3063). The frame's first rows find the exact step in
   // the reference. It needs the proof of a boxed match: side margins included,
-  // and evidence across the page. Only where most of the frame looks still:
-  // elsewhere a weak pick is refused, not taken for a page at rest.
+  // and either evidence across the page or a settled full step that matches
+  // across the whole overlap without repeating at that step. Only where most of
+  // the frame looks still: elsewhere a weak pick is refused, not taken for a page at rest.
   if (hinted && !wholeMove && share >= opts_.stillFallback && share < kWholeCells &&
       (pick < 0 || wholeCells(cur, ref, cands[size_t(pick)].d) < kWholeShare)) {
     int step = 1;
@@ -2818,7 +2933,9 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         judge(c, bands, cells, 0, height_ - step);
         cands.push_back(std::move(c));
       }
-      if (cands[exact].rows >= opts_.minEvidenceRows && spansPage(cands[exact])) {
+      if (cands[exact].rows >= opts_.minEvidenceRows &&
+          (spansPage(cands[exact]) ||
+           (hint.settledStep && matches(0, step, height_ - step, true, true) && !cachedRepeats(step, true)))) {
         pick = int(exact);
         byExp = false;
         why = SkipReason::None;
@@ -3020,8 +3137,9 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // rows on, looked boxed. Taken as still, it became the reference and those
       // rows were missing in the image (#4465). The wheel step says how far the
       // page can have gone. The page around a pane that scrolls inside it disagrees.
-      if (!owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() || !matches(0, c.d, height_ - c.d, true) ||
-          !(spansPage(c, true) || exactStep(c.d))) {
+      const bool stepOk = owedStep(c) || (hinted && c.d > 0 && fitsStep(c.d));
+      if (!stepOk || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() ||
+          !matches(0, c.d, height_ - c.d, true) || !(spansPage(c, true) || exactStep(c.d))) {
         // A list narrower than the page, moved on by whole rows while auto-scroll's step
         // is under way, looks like a box, too: GitHub's list of files lost a row each time
         // such a frame became the reference (#4592). The next frames are matched against
@@ -3029,13 +3147,14 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         // scroll by itself is still then.
         // Rows that are nearly all alike look still, too: not where the move
         // agrees everywhere and standing still does not.
-        const bool mayPass = owedStep(c) && frameAt_ >= 0 &&
+        const bool mayPass = (owedStep(c) || ((hint.settledStep || passingSettled_) && stepOk)) && frameAt_ >= 0 &&
                              (!still || (share < 1.0 && c.cells >= 1.0 && c.bands >= 1.0 && changedInMostRows()));
         if (mayPass && (passingAt_ < 0 || frameAt_ < passingAt_)) passingAt_ = frameAt_;
+        if (mayPass && hint.settledStep) passingSettled_ = true;
         const bool onItsWay = mayPass && frameAt_ - passingAt_ < kStepPassesMs;
-        // Where the step has moved the page before, the last part of it may have been
-        // whole rows of the list, which are missing then. Only the page would tell.
-        if (mayPass && !onItsWay && hint.stepMoved > 0) ++totals_.mismatched;
+        // Where the step has moved the page before, or was held until settled,
+        // the missed movement may have been whole rows of the list. Only the page would tell.
+        if (mayPass && !onItsWay && (hint.stepMoved > 0 || passingSettled_)) ++totals_.mismatched;
         return noMovement(!onItsWay, onItsWay);
       }
       // Placed only where the margins agree, too, and nothing else fits as well.
@@ -3737,7 +3856,10 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   if (!viewMoved_ && !r.onHint && std::abs(d) >= 16) frame = alignStrip(frame, cur, ref, d, aligned);
   stripAligned_ = !aligned.empty();
   if (shift_ && stripAligned_) straight_.swap(aligned);
-  learn(cur, ref, d);
+  if (hint.settledStep && !viewMoved_ && !r.onHint && d >= 2 * opts_.learnMinStep && !heldSigs.empty())
+    learnHeld(cur, ref, d, heldSigs);
+  else
+    learn(cur, ref, d);
   returningTopRows_ = viewMoved_ ? 0 : returningTopBarRows(cur, pos);
   const bool exact = body.step && body.step == d && !viewMoved_ && !r.onHint;
   if (exact) {
@@ -3853,6 +3975,7 @@ void ScrollTracker::cutTo(long long end, const std::vector<uint64_t>& blocked) {
 }
 
 TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
+  clearHeld();
   if (finished_) return totals_;
   placeWaiting(waitingSince_);
   finished_ = true;
@@ -4661,13 +4784,15 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
         // heading only that screen showed clear.
         auto hole = [&](int cc) {
           const int l = owner[size_t(r) * C + cc];
-          const bool held = copy->tag[size_t(r) * C + cc] == copy->serial ||
-                            (beyondRow && copy->beyond[size_t(r) * C + cc] == copy->serial &&
-                             !(hasDyn_ && store_->isDyn(p, bandOfCell[size_t(cc)])));
+          const size_t bi = size_t(r) * C + size_t(cc);
           const bool uncovered =
               !topSide && ((coveredRow[size_t(cc)] >= 0 && r > coveredRow[size_t(cc)]) ||
                            (l >= 0 && coveredBelow[size_t(find(l))] >= 0 && r > coveredBelow[size_t(find(l))]));
-          const size_t bi = size_t(r) * C + size_t(cc);
+          const bool sideFill =
+              !topSide && uncovered && copy->side.size() == size_t(R) * C && copy->side[bi] == copy->serial;
+          const bool held = copy->tag[bi] == copy->serial || sideFill ||
+                            (beyondRow && copy->beyond[bi] == copy->serial &&
+                             !(hasDyn_ && store_->isDyn(p, bandOfCell[size_t(cc)])));
           const bool weak = weakHold_[bi] || (copy->weak.size() == size_t(R) * C && copy->weak[bi] == copy->serial);
           const bool dropWeak = !topSide && weak && !isBottomBarBorder(r, cc) && !uncovered;
           if (!held || dropWeak || (l >= 0 && bool(topAnchored[size_t(l)]) != topSide && !uncovered) ||
