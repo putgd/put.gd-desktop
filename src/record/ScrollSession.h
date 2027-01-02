@@ -481,6 +481,8 @@ private:
     // per-frame streaming if content keeps changing past 300 ms.
     bool holdingStep_ = false;
     bool settledHint_ = false;
+    bool holdFullHint_ = false;
+    bool holdUnsettledStep_ = false;
     bool holdChanged_ = false;
     bool heldContinuous_ = false;
     int holdStillChangeRun_ = 0;

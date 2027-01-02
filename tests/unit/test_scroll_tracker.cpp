@@ -1723,6 +1723,99 @@ void testInsideMarginAvoidsCenteredBoxes() {
   }
 }
 
+// #4784: releasing a held step after 300 ms of live updates must keep the full
+// step hint without stretching the next step's timing, and a driven step over a
+// sticky-header repeating table must never be silently swallowed as NoMovement.
+void testHeldReleaseDoesNotSilentlyDropStep() {
+  constexpr int stepPx = 108, rowH = 27, headerH = 160;
+  struct TablePage : Page {
+    int target = 0, pulse = 0;
+    bool scroll(int n) override {
+      target = std::clamp(target + stepPx * n, 0, page.h - height);
+      return true;
+    }
+  };
+  auto runTable = [&](bool repeatingTable, int& minUnsettledHint) {
+    TablePage p;
+    p.page = makePage(320, 2600);
+    auto paintStickyHeader = [](uint8_t* px, int yOff) {
+      for (int y = 0; y < headerH; ++y) {
+        uint8_t* dst = px + size_t(yOff + y) * 320 * 4;
+        for (int x = 0; x < 320; ++x) {
+          const uint8_t v = ((x / 12 + y / 10) % 2) ? 230 : 70;
+          dst[4 * x + 0] = dst[4 * x + 1] = dst[4 * x + 2] = v;
+          dst[4 * x + 3] = 255;
+        }
+      }
+    };
+    if (repeatingTable) {
+      paintStickyHeader(p.page.px.data(), 4 * stepPx);
+      for (int y = 4 * stepPx + headerH; y < 18 * stepPx; ++y) {
+        const int rowIdx = (y - (4 * stepPx + headerH)) / rowH;
+        const int ry = (y - (4 * stepPx + headerH)) % rowH;
+        uint8_t* dst = &p.page.px[size_t(y) * 320 * 4];
+        for (int x = 0; x < 320; ++x) {
+          uint8_t v = 248;
+          if (ry == 0) v = 190;
+          else if (x >= 16 && x < 108 && ry >= 5 && ry < 22) {
+            const uint32_t h = uint32_t(rowIdx * 131 + (x / 4) * 37 + (ry / 3) * 17) * 2654435761u;
+            v = ((h >> 20) & 1) ? 35 : 242;
+          } else if (x >= 112 && x < 308 && ry >= 6 && ry < 21) {
+            const int col = (x - 112) % 48;
+            v = (col >= 14 && col < 30 && ((col + ry) % 4) < 2) ? 50 : 245;
+          }
+          dst[4 * x + 0] = dst[4 * x + 1] = dst[4 * x + 2] = v;
+          dst[4 * x + 3] = 255;
+        }
+      }
+    }
+    int delay = 0;
+    p.tick = [&] {
+      if (delay > 0) { --delay; ++p.pulse; return; }
+      if (p.at < p.target) p.at = std::min(p.target, p.at + 12);
+      else if (p.at > p.target) p.at = std::max(p.target, p.at - 12);
+      ++p.pulse;
+    };
+    p.drawOver = [&] {
+      if (repeatingTable && p.at >= 4 * stepPx) paintStickyHeader(p.shot.px.data(), 0);
+      if (p.at >= 5 * stepPx) {
+        if (!repeatingTable && p.at == 5 * stepPx && p.target == 5 * stepPx && delay == 0 && p.pulse < 200)
+          delay = 2;
+        const uint8_t shade = uint8_t(60 + (p.pulse * 29) % 160);
+        for (int y = 200; y < 236; ++y) {
+          uint8_t* dst = &p.shot.px[size_t(y) * 320 * 4];
+          for (int x = 256; x < 292; ++x) {
+            dst[4 * x + 0] = shade;
+            dst[4 * x + 1] = uint8_t(255 - shade);
+            dst[4 * x + 2] = 120;
+          }
+        }
+      }
+    };
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {16, -34};
+    opts.onFrame = [&](const TrackResult& r, const TrackerHint& h, int64_t) {
+      if (!repeatingTable && !h.settledStep && r.status == TrackStatus::Placed && r.offset == stepPx)
+        minUnsettledHint = std::min(minUnsettledHint, h.offset);
+    };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    return std::tuple{end, session.stats(), p.at, p.page.h};
+  };
+  int unused = 999;
+  const auto [end1, st1, at1, h1] = runTable(true, unused);
+  check("held release over sticky-header repeating table keeps every step without warnings",
+        end1 == SessionEnd::PageEnd && !st1.endedLost && !st1.mismatched &&
+            at1 == h1 - height && st1.bottom - st1.top == h1);
+  int minHint = 999;
+  const auto [end2, st2, at2, h2] = runTable(false, minHint);
+  check("unsettled held releases keep the full step hint without stretching the next step",
+        end2 == SessionEnd::PageEnd && !st2.endedLost && !st2.mismatched &&
+            at2 == h2 - height && st2.bottom - st2.top == h2 && minHint == stepPx);
+}
+
 }  // namespace session_end
 
 void testMovingScreenOpeningVideo() {
@@ -1844,6 +1937,7 @@ void testEnd() {
   session_end::testSheetThatFitsEveryFourthNotch();
   session_end::testHeldSmoothGlideLearns();
   session_end::testInsideMarginAvoidsCenteredBoxes();
+  session_end::testHeldReleaseDoesNotSilentlyDropStep();
 }
 
 struct Group {
