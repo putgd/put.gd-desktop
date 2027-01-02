@@ -9,6 +9,7 @@
 #include <QScopeGuard>
 #include <cstring>
 #include <unistd.h>
+#include "platform/wayland/QtWaylandApplication.h"
 #include <wayland-client.h>
 #endif
 #endif
@@ -35,7 +36,7 @@ const xdg_activation_token_v1_listener given{[](void* data,xdg_activation_token_
 // The desktop checks the window and the last press, so both go with the request. Everything here is on a queue of
 // its own, as in ShortcutKeyboard: Qt's events stay untouched, and each round trip only waits for the compositor.
 QString windowToken(){
- auto* native=qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+ auto* native=putgd::qtWaylandApplication();
  if(!native||!native->display()||!native->seat()||!native->keyboard()||!native->lastInputSerial())return {};
  Asked asked;auto* display=native->display();auto* queue=wl_display_create_queue(display);
  auto* onQueue=static_cast<wl_display*>(wl_proxy_create_wrapper(display));auto* seat=static_cast<wl_seat*>(wl_proxy_create_wrapper(native->seat()));

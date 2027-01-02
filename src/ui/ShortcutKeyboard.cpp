@@ -8,6 +8,7 @@
 #include <xkbcommon/xkbcommon.h>
 #if QT_VERSION >= QT_VERSION_CHECK(6,5,0)
 #define PUTGD_WAYLAND_KEYBOARD 1
+#include "platform/wayland/QtWaylandApplication.h"
 #include <wayland-client.h>
 #endif
 #if QT_CONFIG(xcb)
@@ -84,7 +85,7 @@ const wl_keyboard_listener ShortcutKeyboard::Private::listener{
 ShortcutKeyboard::ShortcutKeyboard():d_(std::make_unique<Private>()) {
  if(!qGuiApp)return;
 #ifdef PUTGD_WAYLAND_KEYBOARD
- if(auto* native=qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();native&&native->display()&&native->seat()) {
+ if(auto* native=putgd::qtWaylandApplication();native&&native->display()&&native->seat()) {
   // A second keyboard on a private queue leaves Qt's own keyboard untouched.
   // Qt's reader thread still reads the socket; this queue only holds our events.
   d_->display=native->display();d_->queue=wl_display_create_queue(d_->display);
