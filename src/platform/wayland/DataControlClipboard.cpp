@@ -195,7 +195,9 @@ struct DataControlClipboard::Impl:QObject {
      // Qt 6.4.2 and 6.8.2 instantiate every installed image plugin for a
      // named format unless detection is off; the signature was checked above.
      QBuffer buffer;buffer.setData(bytes);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);
-     const auto size=reader.size();if(!size.isValid()||qint64(size.width())*size.height()>limits.imagePixels||qint64(size.width())*size.height()>limits.imageBytes/4){*result=failure("input_excessive",putgd::strings::platform::failure::clipboard_image_limit());return;}
+     const auto admitted=admitImageReader(reader,limits.imagePixels,limits.imageBytes);
+     if(admitted==ImageReaderAdmission::Invalid){*result=failure("source_unsupported",putgd::strings::platform::data_control_clipboard::clipboard_image_could_not_be());return;}
+     if(admitted==ImageReaderAdmission::Excessive){*result=failure("input_excessive",putgd::strings::platform::failure::clipboard_image_limit());return;}
      image=reader.read();if(image.isNull()){*result=failure("source_unsupported",putgd::strings::platform::data_control_clipboard::clipboard_image_could_not_be());return;}
     }else{
      Error error;image=ImageJob().decode(bytes,limits,error,cancelled);if(error){*result={{},error};return;}

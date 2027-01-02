@@ -27,10 +27,10 @@ PayloadResult image(const QByteArray& bytes,const ResourceLimits& limits){
  if(imageFormatHint(bytes)=="png"){
   // Qt 6.4.2 and 6.8.2 instantiate every installed image plugin for a named
   // format unless detection is off; the PNG signature was checked above.
-  QBuffer buffer;buffer.setData(bytes);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);const auto size=reader.size();
-  if(!size.isValid())return fail("source_unsupported",putgd::strings::platform::gnome_protocol::couldnt_decode_the_image_from());
-  const qint64 pixels=qint64(size.width())*size.height();
-  if(pixels>limits.imagePixels||pixels>limits.imageBytes/4)return fail("input_excessive",putgd::strings::platform::gnome_protocol::image_dimensions_exceed_the_size());
+  QBuffer buffer;buffer.setData(bytes);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);
+  const auto admitted=admitImageReader(reader,limits.imagePixels,limits.imageBytes);
+  if(admitted==ImageReaderAdmission::Invalid)return fail("source_unsupported",putgd::strings::platform::gnome_protocol::couldnt_decode_the_image_from());
+  if(admitted==ImageReaderAdmission::Excessive)return fail("input_excessive",putgd::strings::platform::gnome_protocol::image_dimensions_exceed_the_size());
   result.payload.image=reader.read();
  }else{
   // Other formats need Qt's image plugins; the transient image job decodes
