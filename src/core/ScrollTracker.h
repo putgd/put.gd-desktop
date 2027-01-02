@@ -1172,7 +1172,6 @@ class ScrollTracker {
   static constexpr long long kRestSettleMs = 40;
   bool restPending_ = false;
   long long restAt_ = -1;
-  bool restKeepHints_ = false;
   std::vector<uint8_t> restPx_;
   Side restSide_{};
   std::vector<uint16_t> restGiven_;

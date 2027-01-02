@@ -1766,12 +1766,10 @@ void ScrollTracker::promoteRest() {
   prevViewMoved_ = false;
   framesSincePlaced_ = 0;
   skipsSincePlaced_ = 0;
+  hintSum_ = 0;
+  hintUnc_ = 0;
+  hintKnown_ = true;
   velocity_ = 0;
-  if (!restKeepHints_) {
-    hintSum_ = 0;
-    hintUnc_ = 0;
-    hintKnown_ = true;
-  }
 }
 
 void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signature* ref, int d, long long pos,
@@ -2128,8 +2126,8 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!passing && prevHasPos_ && prevPos_ == lastPos_ && prevSig())
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
     if (!passing && !viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
-    restPending_ = false;
     if (still) {
+      restPending_ = false;
       if (settled) refreshPending(frame, cur);
       std::swap(last_, work_);
       prevStood_ = false;
@@ -2146,15 +2144,12 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       prevViewMoved_ = false;
       framesSincePlaced_ = 0;
       skipsSincePlaced_ = 0;
+      hintSum_ = 0;
+      hintUnc_ = 0;
+      hintKnown_ = true;
       velocity_ = 0;
-      if (settled && hinted && std::abs(expected) > uncertainty) {
-        r.hintsKept = true;
-      } else {
-        hintSum_ = 0;
-        hintUnc_ = 0;
-        hintKnown_ = true;
-      }
     } else {
+      restPending_ = false;
       // A hinted jump that leaves less than half a frame in common has not
       // proved where this frame is. Keeping it at lastPos_ as the previous
       // anchor lets a later sparse stripe alias place against that invented
@@ -2176,7 +2171,6 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         if (localized && frameAt_ >= 0) {
           restPending_ = true;
           restAt_ = frameAt_;
-          restKeepHints_ = hinted && std::abs(expected) > uncertainty;
           restSide_ = side_;
           restGiven_ = given_;
           restUprights_ = uprights_;
@@ -3576,12 +3570,14 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     }
   }
   if (!lostManual && pick < 0 && why != SkipReason::Ambiguous && (share >= opts_.stillFallback || still)) {
-    // A localized still repaint (not most rows of the frame, which excludes
-    // fractional whole-page shifts under static gridlines) replaces the stale
-    // reference and its pending rows without moving lastPos_ once it holds
-    // across a second frame or stays damage-free for kRestSettleMs (#4503).
+    // A localized still repaint (not most rows of the frame, and not while
+    // auto-scroll still owes movement or is probing for end-of-content)
+    // replaces the stale reference and its pending rows without moving
+    // lastPos_ once it holds across a second frame or stays damage-free for
+    // kRestSettleMs (#4503).
     const bool localized = !viewMoved_ && lastMove_ != 0 && !changedInMostRows() &&
-                           !(hinted && 2 * std::abs(expected) > height_);
+                           (!hinted || std::abs(expected) <= uncertainty) &&
+                           !hint.provesEnd && (!hint.driven || hint.stepLeft <= 0);
     double prevShare = 0;
     const bool settled = localized && prevHasPos_ && !prevIsLast_ && prevPos_ == lastPos_ && prevSig() &&
                          stillFrame(cur, *prevSig(), lastPos_, &prevShare) && prevShare >= kStillSure;
