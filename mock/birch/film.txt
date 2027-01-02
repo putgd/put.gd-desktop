@@ -1,0 +1,29 @@
+# Makes a second region hotkey from the main window, then uses both. Kubuntu, 1920x1080, no extra hotkeys yet, History open.
+film /tmp/s/film.mp4
+wait 1.2
+click 522 131
+wait 1.2
+click 326 388
+wait 1.4
+click 592 870
+wait 1.1
+click 552 812
+wait 1.5
+move 610 455 0.5
+move 610 489 0.3
+wait 0.5
+click
+wait 1.6
+key ctrl+alt+2
+wait 2.2
+key ctrl+alt+2
+wait 1.2
+drag 480 280 1060 720
+wait 3.2
+key ctrl+alt+1
+wait 1.2
+drag 480 280 1060 720
+wait 3.2
+click 800 50
+wait 3
+cut

@@ -107,25 +107,15 @@ class Screen:
     def record(self, path):
         self.film = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{self.width}x{self.height}',
                                       '-r', '20', '-i', '-', '-c:v', 'libx264', '-crf', '20', '-pix_fmt', 'yuv420p', path], stdin=subprocess.PIPE)
-        pen = self.pointer()
 
         def frames(film=self.film):
             at = time.monotonic()
             while self.film is film:
-                image = self.image.copy()
-                image.paste(pen, (self.x, self.y), pen)
-                film.stdin.write(image.tobytes())
+                film.stdin.write(self.image.tobytes())
                 at += 0.05
                 time.sleep(max(0, at - time.monotonic()))
         self.thread = threading.Thread(target=frames, daemon=True)
         self.thread.start()
-
-    @staticmethod
-    def pointer():
-        from PIL import ImageDraw
-        big = Image.new('RGBA', (96, 120))
-        ImageDraw.Draw(big).polygon([(8, 4), (8, 84), (28, 66), (42, 98), (56, 92), (42, 60), (70, 60)], fill='white', outline='black', width=5)
-        return big.resize((24, 30), Image.LANCZOS)
 
     def cut(self):
         film, self.film = self.film, None
