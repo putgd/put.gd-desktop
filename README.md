@@ -234,7 +234,7 @@ The [test harness](https://github.com/putgd/test-harness/blob/trunk/docs/testing
 [Report a bug](https://github.com/putgd/put.gd-desktop/issues) ·
 [MIT license](LICENSE)
 
-<sub>Screenshots from put.gd 26.1216.8709 in a Fedora 44 guest running GNOME 50.0 on Wayland.
+<sub>Screenshots from put.gd 27.101.13331 in a Fedora 44 container running GNOME 50.6 on Wayland.
 Demo footage from [Sintel](https://commons.wikimedia.org/wiki/File:Sintel_trailer-1080p.ogv)
 © copyright Blender Foundation | durian.blender.org,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). NASA photos (public domain).</sub>
