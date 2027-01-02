@@ -66,7 +66,7 @@ private slots:
    remoteAnswer.stop();auto* text=dialog->findChild<QLabel*>("deleteConfirmationText");auto* cancel=dialog->findChild<QPushButton*>("confirmCancel");auto* confirm=dialog->findChild<QPushButton*>("confirmActionButton");
    remoteAsked=text?text->text():QString();cancelDefault=cancel&&cancel->isDefault()&&(!confirm||!confirm->autoDefault());if(cancel)cancel->click();});
   remoteAnswer.start();pressDelete({2});answer.stop();PUTGD_TRY_VERIFY(!remoteAsked.isEmpty());QVERIFY(cancelDefault);QCOMPARE(provider->deletes.load(),0);
-  remoteAsked.clear();remoteAnswer.start();pressDelete({0,2});answer.stop();PUTGD_TRY_VERIFY(remoteAsked.contains("It stays in History and on this computer."));QCOMPARE(provider->deletes.load(),0);QVERIFY(QFile::exists(d.filePath("saved.png")));
+  remoteAsked.clear();remoteAnswer.start();pressDelete({0,2});answer.stop();PUTGD_TRY_VERIFY(remoteAsked.contains("It stays in History, and any copy on this computer is untouched."));QCOMPARE(provider->deletes.load(),0);QVERIFY(QFile::exists(d.filePath("saved.png")));
   // Without a trash the person is told, and the file and its item stay.
   const auto refused=[&]{return QJsonDocument(view.historyState()["errorNotice"].toObject()).toJson(QJsonDocument::Compact);};const auto trash=d.filePath("share/Trash");
   QVERIFY(!QFile::exists(trash));QFile blocked(trash);QVERIFY(blocked.open(QIODevice::WriteOnly));blocked.close();

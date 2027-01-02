@@ -2766,8 +2766,8 @@ params = {count = "int"}
 context = "After history.deletion.removed_*: records whose link change hasn't finished; count of them."
 
 [history.deletion.skipped]
-one = "1 other selected item has no confirmed upload and will be skipped. It stays in History and on this computer."
-other = "%{count} other selected items have no confirmed upload and will be skipped. They stay in History and on this computer."
+one = "1 other selected item has no confirmed upload and will be skipped. It stays in History, and any copy on this computer is untouched."
+other = "%{count} other selected items have no confirmed upload and will be skipped. They stay in History, and any copies on this computer are untouched."
 count = "count"
 params = {count = "int"}
 context = "Selected files with no confirmed upload, which the deletion skips."
