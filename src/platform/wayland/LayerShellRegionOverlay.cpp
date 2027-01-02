@@ -89,7 +89,13 @@ public:
  bool paintClearFrame(){
   cleared_=false;
   repaint();
-  return cleared_;
+  if(!cleared_){
+   owner_.cancel({"region_unavailable",strings::platform::layer_shell_region_overlay::could_not_clear_selection(),{}});
+   return false;
+  }
+  owner_.awaitingFrames_.insert(windowHandle());
+  windowHandle()->requestUpdate();
+  return true;
  }
 protected:
  void paintEvent(QPaintEvent* e) override{
@@ -121,6 +127,12 @@ protected:
    if(own==owner_.hintScreen_&&owner_.hint_.visible())drewContent_=true;
    if(painted_.isEmpty())painted_=chromeArea();
    paintRegionChrome(p,rect(),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_,owner_.hint_.opacity(),regionLabelDisplay(displays,owner_.selection_)==own);
+  }
+  // Track the drag commit as it happens. Qt Wayland queues the update
+  // until after this paint flushes and its frame callback has arrived.
+  if(owner_.requireClearFrame_&&drewContent_){
+   owner_.awaitingPrevious_.insert(windowHandle(),this);
+   windowHandle()->requestUpdate();
   }
   owner_.stats_.painted(work.nsecsElapsed()/1e6);
   owner_.surfacePainted(this);
@@ -233,6 +245,7 @@ bool LayerShellRegionOverlay::addSurface(const CaptureFrame& frame,QScreen* scre
  // Every output needs its own selector surface; one that Qt moved elsewhere
  // would leave its head without input and map drags to the wrong output.
  if(surface->windowHandle()->screen()!=screen){cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::a_selection_surface_is_not(),{}});return false;}
+ if(requireClearFrame_)surface->windowHandle()->installEventFilter(this);
  surface->show();return true;
 }
 void LayerShellRegionOverlay::surfacePainted(const void* surface){
@@ -296,14 +309,12 @@ void LayerShellRegionOverlay::accept(){
   for(auto* surface:surfaces_){
    // ScreenShot2 only reads the outputs touched by the final rectangle.
    // A blank or unrelated surface need not hold up the capture.
-   if(!surface->needsClearFrame())continue;
    auto* window=surface->windowHandle();
    if(!window){cancel();return;}
-   awaitingPrevious_.insert(window,surface);
-   window->installEventFilter(this);
-   window->requestUpdate();
+   if(!surface->needsClearFrame()){awaitingPrevious_.remove(window);continue;}
+   if(!awaitingPrevious_.contains(window)&&!surface->paintClearFrame())return;
   }
-  if(awaitingPrevious_.isEmpty()){dismiss();return;}
+  if(awaitingPrevious_.isEmpty()&&awaitingFrames_.isEmpty()){dismiss();return;}
   // A hidden output can withhold callbacks indefinitely. Keep the capture
   // in that case, with the usual unmap round trip but no frame guarantee.
   QTimer::singleShot(10000,this,[this]{
@@ -325,9 +336,7 @@ bool LayerShellRegionOverlay::eventFilter(QObject* watched,QEvent* event){
  if(event->type()==QEvent::UpdateRequest){
   auto* window=static_cast<QWindow*>(watched);
   if(auto* surface=awaitingPrevious_.take(window)){
-   if(!surface->paintClearFrame()){cancel({"region_unavailable",strings::platform::layer_shell_region_overlay::could_not_clear_selection(),{}});return false;}
-   awaitingFrames_.insert(window);
-   window->requestUpdate();
+   if(clearing_&&!surface->paintClearFrame())return false;
   }else if(awaitingFrames_.remove(window)&&awaitingFrames_.isEmpty()&&awaitingPrevious_.isEmpty()){
    QTimer::singleShot(0,this,[this]{dismiss();});
   }
