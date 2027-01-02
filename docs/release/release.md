@@ -121,28 +121,36 @@ are development releases, not new graphical, memory or live-S3 certification.
 
 ### Changes in the release notes
 
-Every release's notes start with a "Changes since <previous tag>" section,
-written by `tools/releases/changelog.py` when `publish.py` stages the release.
-It lists the pull requests whose merge commits are in `<previous>..<tag>`:
+Every release's notes start with a "What's changed" section, written by
+`tools/releases/changelog.py` when `publish.py` stages the release, followed by
+"Downloads and sources" with a full comparison link against the previous tag:
 
-- **Nightly:** since the previous nightly tag reachable from this one.
-- **Stable:** since the previous stable release, so the notes list everything
-  the version adds. Documentation, lab and test pull requests are
-  folded into one "Also N documentation, lab and test changes" line.
+- **Nightly:** lists the pull requests merged in `<previous>..<tag>`, since the
+  previous published nightly tag reachable from this one.
+- **Stable:** shows the curated `[Unreleased]` section of `CHANGELOG.md` when it
+  is present and differs from the previous published stable release's section
+  (rewriting relative repository links so they work on the release page).
+  Otherwise, when there is no `[Unreleased]` section or on a hotfix that still
+  carries the previous release's section, it lists the pull requests since the
+  previous published stable release, folding documentation, lab and test pull
+  requests into one "Also N documentation, lab and test changes" line. Either
+  way, a change list over 110,000 characters is cut at a line break with a note
+  pointing to the full comparison, because GitHub refuses release notes over
+  125,000 characters.
 - Only published releases count as the previous one. A stable tag whose
   acceptance failed, or a nightly whose publication failed, is skipped. The
   publisher reads the list with `gh`; with `--offline` every tag counts.
 - The promotion (`release: promote nightly YY.MDD.N`, head `nightly`) and back-merge pull requests
   (head `main`) aren't listed themselves; the pull requests they carry are.
-- With no earlier tag of that kind, the section is "Changes in <tag>" and lists
-  the whole history.
+- With no earlier tag of that kind, the pull request list covers the whole
+  history and says this is the first release of its kind.
 
-Entries are grouped as Features, Fixes, Recording, Uploads, Packaging and
-releases, Other changes, Documentation, Lab, and Tests and CI. A pull request's
-labels decide its group (`bug`, `enhancement`, `documentation`, or a group name
-such as `recording`); otherwise its title prefix does (`feat:`, `fix:`,
-`feat(s3):`, `docs:`, `lab:`, `test:`, `ci:`, `Recording:`, `AppImage:`...).
-Unrecognised prefixes go under Other changes. Each entry links its pull request
+When listing pull requests, entries are grouped as Features, Fixes, Recording,
+Uploads, Packaging and releases, Other changes, Documentation, Lab, and Tests
+and CI. A pull request's labels decide its group (`bug`, `enhancement`,
+`documentation`, or a group name such as `recording`); otherwise its title
+prefix does (`feat:`, `fix:`, `feat(s3):`, `docs:`, `lab:`, `test:`, `ci:`,
+`Recording:`, `AppImage:`...). Unrecognised prefixes go under Other changes. Each entry links its pull request
 and the issues it closes. The labels and closing issues come from one GitHub
 GraphQL query per 50 pull requests, which is why the `publish` and `draft` jobs
 have `pull-requests: read` and `issues: read`. If that query fails, the issue
@@ -151,8 +159,7 @@ continues. If the history itself can't be read, the section says so instead.
 
 Preview a section from a local checkout with
 `python3 tools/releases/changelog.py --tag vYY.MDD.N-nightly --repository putgd/put.gd-desktop`
-(add `--offline` to skip the GitHub query). The fixture history in
-`tests/releases/test_changelog.py` covers the ranges, grouping and folding.
+(add `--offline` to skip the GitHub query).
 
 ![The changes section for the range v0.1.1-nightly.588 to the current nightly: grouped entries with PR and closing-issue links; on the right, the same range as historical release notes with documentation, lab and test changes folded into one line](https://raw.githubusercontent.com/putgd/put.gd-evidence/874703b35562c732268c6fe0bc9b42614ffda928/records/release-changelog-188/changes-section-annotated.png)
 
