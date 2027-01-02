@@ -2220,7 +2220,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!passing && prevHasPos_ && prevPos_ == lastPos_ && prevSig())
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
     if (!passing && !viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
-    if (still && !passing && !viewMoved_ && !redrawn) observeRestChange(cur, ref);
+    if (still && !settled && !passing && !viewMoved_ && !redrawn) observeRestChange(cur, ref);
     if (still) {
       restPending_ = false;
       lastPromoted_ |= settled;
