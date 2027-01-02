@@ -1723,6 +1723,62 @@ void testInsideMarginAvoidsCenteredBoxes() {
   }
 }
 
+// #4644 / #2510: step 1 is held so subpixel mid-glide frames never lose the
+// page, while a snap-scrolling step 1 whose settled frame cannot place falls
+// back to the kept mid-step frames.
+void testFirstStepHeldAndSnapFallback() {
+  struct StepPage : Page {
+    int target = 0, perNotch = 72, tickStep = 18;
+    bool smearGlide = false;
+    bool scroll(int n) override {
+      target = std::clamp(target + perNotch * n, 0, page.h - height);
+      return true;
+    }
+  };
+  {
+    StepPage page;
+    page.page = makePage(320, 1400);
+    page.smearGlide = true;
+    page.tick = [&] {
+      if (page.at < page.target) page.at = std::min(page.target, page.at + page.tickStep);
+    };
+    page.drawOver = [&] {
+      if (!page.smearGlide || page.at == page.target) return;
+      for (int y = 0; y < height; ++y)
+        std::memset(&page.shot.px[size_t(y) * 320 * 4], uint8_t(30 + ((y + page.at) * 19) % 180), 320 * 4);
+    };
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {16, -34};
+    ScrollSession session(page, page, page, page, opts);
+    session.run(page.stop, discard);
+    const auto stats = session.stats();
+    check("first step gliding through unmatchable frames places cleanly at rest",
+          !stats.endedLost && !stats.mismatched && page.at == page.page.h - height &&
+              stats.bottom - stats.top == page.page.h);
+  }
+  {
+    StepPage page;
+    page.page = makePage(320, 1900);
+    page.perNotch = height - 16;
+    page.tickStep = 116;
+    page.tick = [&] {
+      if (page.at < page.target) page.at = std::min(page.target, page.at + page.tickStep);
+    };
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {16, -34};
+    ScrollSession session(page, page, page, page, opts);
+    session.run(page.stop, discard);
+    const auto stats = session.stats();
+    check("snap-scrolling first step falls back to kept mid-step frames",
+          !stats.endedLost && !stats.mismatched && page.at == page.page.h - height &&
+              stats.bottom - stats.top == page.page.h);
+  }
+}
+
 }  // namespace session_end
 
 void testMovingScreenOpeningVideo() {
@@ -1844,6 +1900,7 @@ void testEnd() {
   session_end::testSheetThatFitsEveryFourthNotch();
   session_end::testHeldSmoothGlideLearns();
   session_end::testInsideMarginAvoidsCenteredBoxes();
+  session_end::testFirstStepHeldAndSnapFallback();
 }
 
 struct Group {

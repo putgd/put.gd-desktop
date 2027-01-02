@@ -338,6 +338,7 @@ private:
     void feedTracker(const scroll::FrameView&, int64_t t);
     void observeHeld(const scroll::FrameView&, int64_t t);
     void releaseHeld(bool settled);
+    void clearHoldBuffers(bool dropStart = false);
     void account(const scroll::TrackResult&, int64_t t);
     scroll::TrackerHint hintFor(int64_t t);
     void observeToTop(const scroll::FrameView&, int64_t t);
@@ -494,6 +495,14 @@ private:
     int holdNoted_ = 0;
     int64_t holdLastNotedAt_ = -1;
     int holdW_ = 0, holdH_ = 0;
+    bool replayingHeld_ = false;
+    struct HeldFrame {
+        std::vector<uint8_t> pixels;
+        int w = 0, h = 0;
+        int64_t t = 0;
+    };
+    HeldFrame holdStart_;
+    std::vector<HeldFrame> holdMid_;
     std::vector<uint8_t> holdPixels_;
     std::vector<uint64_t> holdBaseDigest_, holdPrevDigest_, lastFedDigest_;
     // The way to the top: per-row-band digests of the last frame, the frame
