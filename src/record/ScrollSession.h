@@ -472,6 +472,8 @@ private:
     bool holdingStep_ = false;
     bool settledHint_ = false;
     bool holdChanged_ = false;
+    bool heldContinuous_ = false;
+    int holdStillChangeRun_ = 0;
     int64_t holdWheelAt_ = -1;
     int64_t holdFirstChangeAt_ = -1;
     int64_t holdChangedAt_ = -1;

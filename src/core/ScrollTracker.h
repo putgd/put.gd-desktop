@@ -428,8 +428,8 @@ class ScrollTracker {
   TrackTotals finish(const FrameView* screen = nullptr, bool here = false);
 
   TrackState state() const { return state_; }
-  // True once the tracker has seen dynamic (video) bands or an active late picture.
-  bool hasDynamic() const { return hasDyn_ || !late_.empty(); }
+  // True while a late-loading placeholder region is still pending (#4624).
+  bool hasLate() const { return !late_.empty(); }
   // A fixed-height pan can match once. Only a growing strip keeps its top rows.
   int growingPageRows() const { return videoEdge_.moves >= 2 ? videoEdge_.lastSeen : 0; }
   const TrackTotals& totals() const { return totals_; }

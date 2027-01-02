@@ -1061,6 +1061,8 @@ void ScrollSession::startAuto() {
     holdingStep_ = false;
     settledHint_ = false;
     holdChanged_ = false;
+    heldContinuous_ = false;
+    holdStillChangeRun_ = 0;
     holdWheelAt_ = -1;
     holdPixels_.clear();
     holdBaseDigest_.clear();
@@ -1346,7 +1348,8 @@ void ScrollSession::autoTick() {
         holdingStep_ = notches > 0 && stats_.pxPerNotch > 0 && height_ > 0 &&
                        !lastFedDigest_.empty() &&
                        notches * stats_.pxPerNotch <= 0.5 * height_ &&
-                       !tracker_->hasDynamic() && tracker_->state() == TrackState::Following &&
+                       !heldContinuous_ && !tracker_->hasLate() &&
+                       tracker_->state() == TrackState::Following &&
                        stillSteps_ == 0 && !afterProof_ && !provesEnd_ && restedBefore_ &&
                        opts_.nextAtShare <= 0;
         if (holdingStep_) {
@@ -1378,6 +1381,7 @@ void ScrollSession::autoTick() {
                                now - holdLastFrameAt_ >= opts_.restQuietMs &&
                                now - holdFirstChangeAt_ >= holdAnimMs_;
             if (stillChanging || now - stepSentAt_ >= opts_.stepTimeoutMs) {
+                if (stillChanging && ++holdStillChangeRun_ >= 2) heldContinuous_ = true;
                 releaseHeld(false);
             } else if ((rested || quiet) && (!opts_.blindVisits || now > blindUntil_)) {
                 if (!holdBaseDigest_.empty() && !holdPrevDigest_.empty() &&
@@ -1387,6 +1391,7 @@ void ScrollSession::autoTick() {
                     holdStillRun_ = 0;
                     return;
                 }
+                holdStillChangeRun_ = 0;
                 releaseHeld(true);
             } else {
                 return;
@@ -2188,6 +2193,8 @@ void ScrollSession::resetTracker() {
     holdingStep_ = false;
     settledHint_ = false;
     holdChanged_ = false;
+    heldContinuous_ = false;
+    holdStillChangeRun_ = 0;
     holdWheelAt_ = -1;
     holdAnimMs_ = 0;
     holdPixels_.clear();
