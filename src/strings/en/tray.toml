@@ -1389,14 +1389,18 @@ params = {destination = "string"}
 context = "Notification body lead sentence for an extra hotkey or repeated capture that uploaded to a named destination."
 
 [tray.extra_hotkey.capture_didnt_start]
-text = "Capture didn't start"
+text = "Destination removed"
 context = "Notification title when pressing an extra hotkey whose destination was removed."
 
+[tray.extra_hotkey.open_hotkeys]
+text = "Open Hotkeys"
+context = "Notification action button when an extra hotkey's destination was removed; opens Settings → Hotkeys."
+
 [tray.extra_hotkey.destination_removed]
-text = "The destination for %{key} was removed. Choose another in Settings → Hotkeys."
+text = "Choose a destination for %{key} in Settings → Hotkeys."
 params = {key = "string"}
 context = "Notification body when pressing an extra hotkey whose destination was removed; key is the shortcut text."
 
 [tray.extra_hotkey.destination_removed_menu]
-text = "The destination for this hotkey was removed. Choose another in Settings → Hotkeys."
+text = "Choose a destination in Settings → Hotkeys."
 context = "Notification body when starting an extra hotkey from a menu after its destination was removed."

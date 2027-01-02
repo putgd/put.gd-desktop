@@ -952,6 +952,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         super._init({reactive: true, visible: false, accessible_name: recording ? str('gnome.region_selection.recording_region') : str('gnome.region_selection.capture_region'), x: 0, y: 0});
         this._outputs = outputs;
         this._outcome = outcome;
+        this._hintTarget = hint || '';
         this._hintText = hint ? str('gnome.region_selection.hint_with_target', {target: hint}) : RegionSelection.hint;
         this._hintPersistent = Boolean(hint);
         this.add_constraint(new Clutter.BindConstraint({source: global.stage, coordinate: Clutter.BindCoordinate.ALL}));
@@ -1135,6 +1136,8 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
     }
     _showRegion(rect) {
         this._region = rect;
+        if (this._hintTarget)
+            this._hint.set_text(str('gnome.region_selection.hint_with_target_dragging', {target: this._hintTarget}));
         this._outline(rect);
         this._describe();
         this._placeInstructions();

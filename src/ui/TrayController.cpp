@@ -324,10 +324,10 @@ TrayController::TrayController(OperationService& operations,
    else if(key.startsWith("restart-file-manager-"))restartFileManager(value);
    else if(key=="show-sensitive")operations_.raiseSensitivePrompt(value,!token.isEmpty()?token:(makeActivationTokenForViews_&&makeActivationToken_?makeActivationToken_():QString{}));
    else if(key==showRecordingKey)showWaitingRecording(value,token);
-   else if(key==chooseOtherUploadsKey||key==NativeTray::openWindowKey){
+   else if(key==chooseOtherUploadsKey||key==NativeTray::openWindowKey||key=="open-hotkeys"){
     const auto previousToken=std::exchange(activationToken_,token);const auto previousUser=std::exchange(userInitiated_,true);
     const auto restore=qScopeGuard([this,previousToken,previousUser]{activationToken_=previousToken;userInitiated_=previousUser;});
-    if(key==chooseOtherUploadsKey)chooseOtherUploads(value);else showHistoryItem(value);
+    if(key==chooseOtherUploadsKey)chooseOtherUploads(value);else if(key=="open-hotkeys")showView("hotkeys");else showHistoryItem(value);
    }
   });
   connect(native_.get(), &NativeTray::menuAboutToShow,this,&TrayController::refreshMenu);
@@ -827,7 +827,9 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   // Whole sentences, said in order.
   QStringList parts{page?strings::tray::completion::album_uploaded():items.size()>1?strings::tray::completion::files_uploaded(items.size()):strings::tray::completion::uploaded()};
   // Extra hotkeys and Repeat last region name where the picture went.
-  if(const auto destLabel=operation["request"].toObject()["destinationLabel"].toString();!destLabel.isEmpty()&&!page&&items.size()==1&&!operation["request"].toObject().contains("routedFrom"))
+  const auto destLabel=operation["request"].toObject()["destinationLabel"].toString();
+  const bool namedDestination=!destLabel.isEmpty()&&!page&&items.size()==1&&!operation["request"].toObject().contains("routedFrom");
+  if(namedDestination)
    parts.first()=strings::tray::completion::uploaded_to(destLabel);
   // Image-only council 2026-12-08: an upload its own destination sent to the linked one says where and why.
   if(const auto request=operation["request"].toObject();request.contains("routedFrom")){
@@ -842,7 +844,9 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   // #1820: what the sensitive text check covered on its own, never after a check that couldn't finish.
   if(const auto sensitive=operation["sensitive"].toObject();sensitive["complete"].toBool(false))if(const auto covered=coveredSentence(sensitive["covered"].toObject());!covered.isEmpty())parts.append(covered);
   if(!originalNote.isEmpty())parts.append(originalNote);
-  if(!copied.isEmpty())parts.append(copied);
+  // When the title already says "Encrypted link copied" and the body names the destination, omit the repeated plain-link copy sentence so GNOME banners stay untruncated.
+  const bool redundantEncryptedCopy=namedDestination&&copy=="copied"&&copied==strings::tray::copy::link_encrypted();
+  if(!copied.isEmpty()&&!redundantEncryptedCopy)parts.append(copied);
   // #1871: an SFTP upload without a Link address says where the file went; the clipboard is left as it was.
   if(!hasLink&&items.size()==1){const auto receipt=items.first().toObject()["receipt"].toObject();const auto place=receipt["objectReference"].toObject()["location"].toString();if(receipt["destination"].toObject()["providerId"]=="sftp"&&!place.isEmpty())parts.append(strings::tray::completion::saved_to(place));}
   // #2436: a page whose link wasn't given out (plain http) says why, once.
@@ -1023,7 +1027,8 @@ void TrayController::refreshMenu() {
   else if(hk.profileId.isEmpty()||!settings.profiles.contains(hk.profileId))target=strings::settings::extra_hotkeys::row_removed_destination();
   else{
    const auto profile=settings.profiles.value(hk.profileId);
-   const auto lbl=profile["label"].toString().trimmed().isEmpty()?hk.profileId:profile["label"].toString().trimmed();
+   const auto rawLbl=profile["label"].toString().trimmed().isEmpty()?hk.profileId:profile["label"].toString().trimmed();
+   const auto lbl=rawLbl.size()>18?rawLbl.left(8)+QChar(0x2026)+rawLbl.right(9):rawLbl;
    const bool enc=hk.encrypt||profile["encrypt"].toObject().value("mode").toString("off")!="off";
    const bool priv=hk.publicationMode=="private";
    target=(priv&&enc)?strings::settings::extra_hotkeys::row_to_destination_private_encrypted(lbl):enc?strings::settings::extra_hotkeys::row_to_destination_encrypted(lbl):priv?strings::settings::extra_hotkeys::row_to_destination_private(lbl):strings::settings::extra_hotkeys::row_to_destination(lbl);
@@ -1424,8 +1429,11 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
    if (error.code == "text_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("text_busy", putgd::strings::tray::tray_controller::copy_text(), error.message, false); return; }
    if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", Settings::actionLabel(action), error.message, false); return; }
    if (error.code == "destination_removed") {
+    const auto msg = fromShortcut ? error.message : strings::tray::extra_hotkey::destination_removed_menu();
+    if (!fromShortcut) guard->showView("hotkeys");
     if (guard->operations_.settingsSnapshot().notifications)
-     guard->notifyMessage("destination_removed", strings::tray::extra_hotkey::capture_didnt_start(), error.message, true);
+     guard->notifyMessage("destination_removed", strings::tray::extra_hotkey::capture_didnt_start(), msg, true);
+    guard->latchFailure(error, {{"action", action}});
     return;
    }
    if (fromShortcut) {
@@ -1567,6 +1575,8 @@ void TrayController::notifyMessage(const QString& code, const QString& title, co
  if(!revealPath.isEmpty())actions.append({revealKey.isEmpty()?QString::fromLatin1(showInFolderKey):revealKey,putgd::strings::tray::tray_controller::show_in_folder(),revealPath});
  // A rule refusal Other uploads can fix: the button and a click on the notice open the setting.
  if(!chooseProfile.isEmpty())actions.append({chooseOtherUploadsKey,chooseOtherUploadsLabel(),chooseProfile,true});
+ // A removed extra-hotkey destination: clicking the notice opens Settings → Hotkeys directly.
+ if(code=="destination_removed")actions.append({"open-hotkeys",strings::tray::extra_hotkey::open_hotkeys(),{},true});
  // History has what a failure's notice offers too, so a click there loses nothing.
  if(!historyItem.isEmpty()||!diagnosticsOperation.isEmpty())actions.append({NativeTray::openWindowKey,putgd::strings::tray::menu::open_putgd(),historyItem});
  if (native_) {

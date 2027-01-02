@@ -4246,16 +4246,16 @@ params = {name = "string"}
 context = "Delete… in History stopped because another file took the saved file's place at that moment."
 
 [resident.extra_hotkey.destination_removed]
-text = "The destination for this hotkey was removed. Choose another in Settings → Hotkeys."
+text = "Choose a destination in Settings → Hotkeys."
 context = "Error message when an extra hotkey runs after its destination was deleted."
 
 [resident.extra_hotkey.destination_removed_key]
-text = "The destination for %{key} was removed. Choose another in Settings → Hotkeys."
+text = "Choose a destination for %{key} in Settings → Hotkeys."
 params = {key = "string"}
 context = "Error message when an extra hotkey with a key runs after its destination was deleted."
 
 [resident.extra_hotkey.repeat_destination_removed]
-text = "The destination used for the last region was removed."
+text = "The destination used for the last region was removed. Capture a region first."
 context = "Error message when Repeat last region runs after the last region's destination was deleted."
 
 [resident.extra_hotkey.copy_image_unsupported]

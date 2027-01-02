@@ -1736,7 +1736,7 @@ void SettingsWindow::buildOutputPage(){
  // config, view-state and agent paths.
  auto* exceptionBody=new QWidget;exceptionBody->setObjectName("captureExceptions");auto* exceptionBox=new QVBoxLayout(exceptionBody);exceptionBox->setContentsMargins(0,0,0,0);exceptionBox->setSpacing(space(Space::m));qobject_cast<QVBoxLayout*>(PreferenceRows::sectionFor(captureDefaults)->layout())->addWidget(exceptionBody);exceptionBox->setContentsMargins(0,space(Space::xs),0,0);exceptionBody->hide();
  auto* exceptionRows=captureExceptionRows_=new QGridLayout;exceptionRows->setContentsMargins(0,0,0,0);exceptionRows->setHorizontalSpacing(space(Space::m));exceptionRows->setVerticalSpacing(space(Space::s));exceptionBox->addLayout(exceptionRows);auto* addException=new QToolButton;addException->setObjectName("addCaptureException");addException->setText(putgd::strings::settings::settings_window::add_an_exception());addException->setIcon(Ui::icon("add"));addException->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);Ui::role(addException,"quiet");addException->setProperty("uiFlush",true);addException->setProperty("preferenceAddRow",true);addException->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);addException->setProperty("alignLeft",true);addException->setProperty("noChevron",true);addException->setPopupMode(QToolButton::InstantPopup);auto* exceptionMenu=new QMenu(addException);addException->setMenu(exceptionMenu);captureDefaults->addRow(addException);addException->hide();
- auto* extraPointer=new QWidget;extraPointer->setObjectName("extraHotkeysPointerRow");auto* pointerLine=new QHBoxLayout(extraPointer);pointerLine->setContentsMargins(space(Space::l),space(Space::xs),space(Space::l),space(Space::s));pointerLine->setSpacing(space(Space::s));auto* pointerText=Ui::label(putgd::strings::settings::extra_hotkeys::output_pointer(),"muted",extraPointer);pointerText->setWordWrap(true);auto* openHotkeys=new QPushButton(putgd::strings::settings::extra_hotkeys::open_hotkeys(),extraPointer);openHotkeys->setObjectName("openHotkeysFromOutput");Ui::role(openHotkeys,"quiet");openHotkeys->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);connect(openHotkeys,&QPushButton::clicked,this,[this]{showPage("Shortcuts");});pointerLine->addWidget(pointerText,1);pointerLine->addWidget(openHotkeys,0,Qt::AlignVCenter);captureDefaults->addRow(extraPointer);extraPointer->hide();
+ auto* extraPointer=new QWidget;extraPointer->setObjectName("extraHotkeysPointerRow");auto* pointerLine=new QHBoxLayout(extraPointer);pointerLine->setContentsMargins(0,space(Space::xs),0,space(Space::s));pointerLine->setSpacing(space(Space::s));auto* pointerText=Ui::label(putgd::strings::settings::extra_hotkeys::output_pointer(),"muted",extraPointer);pointerText->setWordWrap(true);auto* openHotkeys=new QPushButton(putgd::strings::settings::extra_hotkeys::open_hotkeys(),extraPointer);openHotkeys->setObjectName("openHotkeysFromOutput");Ui::role(openHotkeys,"quiet");openHotkeys->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);connect(openHotkeys,&QPushButton::clicked,this,[this]{showPage("Shortcuts");});pointerLine->addWidget(pointerText,1);pointerLine->addWidget(openHotkeys,0,Qt::AlignVCenter);captureDefaults->addRow(extraPointer);extraPointer->hide();
  connect(captureExceptions_,&QToolButton::toggled,this,[=,this](bool open){bool overrides=false;for(auto* inherit:std::as_const(useCaptureDefault_))overrides|=!inherit->isChecked();exceptionBody->setVisible(open&&overrides);addException->setVisible(open);extraPointer->setVisible(open);emit viewStateChanged();});
  for(const auto& action:Settings::presentationOrder()){
   auto* inherit=useCaptureDefault_[action]=new QCheckBox(action=="record"?putgd::strings::settings::settings_window::use_capture_region_output():putgd::strings::settings::settings_window::use_default(),exceptionBody);inherit->setObjectName("useDefault"+title(action));inherit->setAccessibleName(actionLabel(action)+(action=="record"?putgd::strings::settings::settings_window::region_output_suffix():putgd::strings::settings::settings_window::use_output()));inherit->hide();
@@ -3679,6 +3679,7 @@ void SettingsWindow::populateShortcuts(){
 void SettingsWindow::queueExtraHotkeys(const QJsonArray& hotkeys,QWidget* control){
  draft_["hotkeys"]=hotkeys;
  if(shortcutsBuilt_&&shortcuts_)shortcuts_->setExtraHotkeys(draft_);
+ if(outputBuilt_)updateCaptureInheritance();
  queueGlobal("extraHotkeys",{"/hotkeys"},control);
 }
 void SettingsWindow::openAddExtraHotkeyDialog(){
@@ -3702,6 +3703,7 @@ void SettingsWindow::openAddExtraHotkeyDialog(){
   if(auto* copyEdit=shortcuts_->editors().value(Settings::imageCopyActionName())){
    copyEdit->setText(hk.shortcut);
    shortcuts_->focusActionRow(Settings::imageCopyActionName(),putgd::strings::settings::extra_hotkeys::copy_image_assigned());
+   if(auto* btn=shortcuts_->findChild<QWidget*>("record"+title(Settings::imageCopyActionName())+"Shortcut"))revealAndFocus(btn);
   }
   return;
  }
@@ -3715,6 +3717,11 @@ void SettingsWindow::openAddExtraHotkeyDialog(){
  auto updated=existing;
  updated.append(saved.toJson());
  queueExtraHotkeys(updated,shortcuts_);
+ QTimer::singleShot(0,this,[this,nextSlot]{
+  if(!shortcuts_)return;
+  if(auto* btn=shortcuts_->findChild<QWidget*>("record"+title(nextSlot)+"Shortcut"))revealAndFocus(btn);
+  else shortcuts_->focusActionRow(nextSlot);
+ });
 }
 void SettingsWindow::openEditExtraHotkeyDialog(const QString& id){
  if(!shortcuts_)return;
@@ -5019,7 +5026,14 @@ void SettingsWindow::updateCaptureInheritance(){
    if(name=="clipboard"&&actionUpload)for(const auto& value:draft_["profiles"].toArray()){const auto other=value.toObject();if(other["id"].toString()==profile->currentData().toString()&&OtherUploadsCard::takesOnlySomeTypes(other)&&!other.contains("otherUploads"))summaryText=putgd::strings::settings::settings_window::images_only(summaryText);}
    Ui::feedback(captureSummary_[name],summaryText);}Ui::role(captureSummary_[name],!inherit&&fails?"warning":"secondary");
  }
- int overrides=0;for(auto* inherit:std::as_const(useCaptureDefault_))overrides+=!inherit->isChecked();const auto summary=overrides?putgd::strings::settings::settings_window::exceptions_count(overrides):putgd::strings::settings::settings_window::none();findChild<QLabel*>("captureExceptionsSummary")->setText(summary);captureExceptions_->setAccessibleDescription(summary);findChild<QToolButton*>("addCaptureException")->setEnabled(overrides<Settings::presentationOrder().size());findChild<QLabel*>("recordingOutputInheritance")->setVisible(useCaptureDefault_["record"]->isChecked()&&(actionProfiles_["region"]->currentData()!=captureProfile_->currentData()||outputSummary(actionProfiles_["region"],publicationModes_["region"])!=outputSummary(captureProfile_,captureSharing_)));
+ int overrides=0;for(auto* inherit:std::as_const(useCaptureDefault_))overrides+=!inherit->isChecked();
+ const int extraCount=draft_.value("hotkeys").toArray().size();
+ const auto summary=(overrides&&extraCount)
+  ?putgd::strings::settings::settings_window::exceptions_and_hotkeys(putgd::strings::settings::settings_window::exceptions_count(overrides),putgd::strings::settings::settings_window::hotkeys_count(extraCount))
+  :overrides?putgd::strings::settings::settings_window::exceptions_count(overrides)
+  :extraCount?putgd::strings::settings::settings_window::hotkeys_count(extraCount)
+  :putgd::strings::settings::settings_window::none();
+ findChild<QLabel*>("captureExceptionsSummary")->setText(summary);captureExceptions_->setAccessibleDescription(summary);findChild<QToolButton*>("addCaptureException")->setEnabled(overrides<Settings::presentationOrder().size());findChild<QLabel*>("recordingOutputInheritance")->setVisible(useCaptureDefault_["record"]->isChecked()&&(actionProfiles_["region"]->currentData()!=captureProfile_->currentData()||outputSummary(actionProfiles_["region"],publicationModes_["region"])!=outputSummary(captureProfile_,captureSharing_)));
  findChild<QWidget*>("captureExceptions")->setVisible(captureExceptions_->isChecked()&&overrides>0);captureExceptionRows_->invalidate();captureExceptionRows_->parentWidget()->layout()->invalidate();captureExceptionRows_->parentWidget()->updateGeometry();
 }
 // The output a capture gets, in the status band's words: Shared link or Private

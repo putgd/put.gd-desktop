@@ -144,7 +144,7 @@ inline void describeRegion(QWidget* surface, const QRectF& selection, bool recor
 // start and fades; afterwards only a compact output-pixel size label follows the
 // selection. The full keyboard help and outcome stay in the accessible description.
 inline constexpr int regionHintHoldMs=1700,regionHintFadeMs=300;
-inline QString regionHint(const QString& target={}){return target.isEmpty()?putgd::strings::ui::region_selection::drag_to_select_esc_to():putgd::strings::ui::region_selection::hint_with_target(target);}
+inline QString regionHint(const QString& target={},bool dragging=false){return target.isEmpty()?putgd::strings::ui::region_selection::drag_to_select_esc_to():dragging?putgd::strings::ui::region_selection::hint_with_target_dragging(target):putgd::strings::ui::region_selection::hint_with_target(target);}
 inline qreal regionHintOpacity(qint64 elapsed){
     if(elapsed<=regionHintHoldMs)return 1;
     if(elapsed>=regionHintHoldMs+regionHintFadeMs)return 0;
@@ -226,7 +226,7 @@ inline QRegion regionChromeArea(const QRect& bounds,const QFontMetrics& metrics,
 // only on the active display; the label only on the display chosen above.
 inline void paintRegionChrome(QPainter& painter,const QRect& bounds,const QRectF& selection,const QString& size,bool hint,qreal hintOpacity,bool label,const QString& hintTarget={}){
     const QFontMetrics metrics(painter.font());
-    const auto hintText=regionHint(hintTarget);
+    const auto hintText=regionHint(hintTarget,!selection.isEmpty());
     if(hint)paintRegionPill(painter,regionHintBox(bounds,metrics,hintText,selection),hintText,hintOpacity);
     if(label)paintRegionPill(painter,regionSizeBox(bounds,metrics,size,selection),size);
 }

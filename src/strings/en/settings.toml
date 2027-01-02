@@ -7540,6 +7540,18 @@ count = "count"
 params = {count = "int"}
 context = "Capture output: how many actions use their own output, on the exceptions disclosure."
 
+[settings.settings_window.hotkeys_count]
+one = "%{count} extra hotkey"
+other = "%{count} extra hotkeys"
+count = "count"
+params = {count = "int"}
+context = "Capture output: how many extra capture hotkeys are configured, on the exceptions disclosure."
+
+[settings.settings_window.exceptions_and_hotkeys]
+text = "%{exceptions}, %{hotkeys}"
+params = {exceptions = "string", hotkeys = "string"}
+context = "Capture output: summary when both action output exceptions and extra capture hotkeys are configured."
+
 [settings.settings_window.pattern_example]
 text = "For example, %{pattern}"
 params = {pattern = "code"}
@@ -8094,7 +8106,7 @@ text = "Add a hotkey"
 context = "Heading and window title topic for the dialog that adds an extra capture hotkey."
 
 [settings.extra_hotkeys.edit_title]
-text = "Edit hotkey"
+text = "Edit a hotkey"
 context = "Heading and window title topic for the dialog that edits an existing extra capture hotkey."
 
 [settings.extra_hotkeys.add_button]
@@ -8129,6 +8141,14 @@ context = "Option in Send to that saves the capture only to the Local copies fol
 text = "Not saved or added to History."
 context = "Muted hint under Send to when Clipboard only is chosen."
 
+[settings.extra_hotkeys.clipboard_copy_image_hint]
+text = "Sets the Copy image from region hotkey. Not saved or added to History."
+context = "Muted hint under Send to when adding Capture region to Clipboard only will populate the empty Copy image from region hotkey."
+
+[settings.extra_hotkeys.removed_edit_hint]
+text = "Its previous destination was removed. Choose another."
+context = "Warning hint under Send to when editing an extra hotkey whose destination was deleted."
+
 [settings.extra_hotkeys.local_hint]
 text = "Saves to your Local copies folder, even when Keep a local copy is off."
 context = "Muted hint under Send to when This computer only is chosen."
@@ -8150,6 +8170,11 @@ context = "Short honest note beside Encrypt when both Encrypt and global Keep a 
 text = "Run Test upload and link in Destinations before using encrypted links here."
 context = "Warning note under Encrypt when the chosen destination has not yet passed its encrypted-link test."
 
+[settings.extra_hotkeys.encrypt_unsupported_destination]
+text = "%{destination} can't encrypt links. Uncheck Encrypt or choose another destination."
+params = {destination = "string"}
+context = "Warning note under Encrypt when the user switched to a destination that cannot encrypt while Encrypt is checked."
+
 [settings.extra_hotkeys.sharing_label]
 text = "Sharing"
 context = "Form label for choosing link sharing mode in Add/Edit a hotkey."
@@ -8163,8 +8188,8 @@ text = "Select to set a hotkey"
 context = "Placeholder label on the keycap button inside Add/Edit a hotkey before a key is set."
 
 [settings.extra_hotkeys.limit_reached]
-text = "You can add up to 8 hotkeys. Remove one to add another."
-context = "Muted note shown at the foot of Screen capture when all 8 extra hotkey slots are used."
+text = "You can add up to 8 extra hotkeys. Remove one to add another."
+context = "Muted note shown beside Add a hotkey when all 8 extra hotkey slots are used."
 
 [settings.extra_hotkeys.row_to_destination]
 text = "to %{destination}"
@@ -8238,8 +8263,28 @@ text = "%{destination}, private"
 params = {destination = "string"}
 context = "Muted output line under a parent capture action when its ordinary output is private."
 
+[settings.extra_hotkeys.parent_output_edit_upload]
+text = "Upload when you choose"
+context = "Muted output line under Capture region & edit when its ordinary output uploads only when chosen in the editor."
+
+[settings.extra_hotkeys.parent_output_edit_local]
+text = "Save when you choose"
+context = "Muted output line under Capture region & edit when its ordinary output saves locally only when chosen in the editor."
+
+[settings.extra_hotkeys.repeat_subtitle]
+text = "Uses the last region's destination and encryption."
+context = "Muted explanatory line under Repeat last region in Settings → Hotkeys when extra region hotkeys exist."
+
+[settings.extra_hotkeys.row_select_to_change]
+text = "Select to change"
+context = "Tooltip on an extra hotkey keycap button (cannot be cleared inline; use More options → Remove)."
+
+[settings.extra_hotkeys.row_enter_records]
+text = "Enter records a new key."
+context = "Accessible hint on an extra hotkey keycap button (cannot be cleared with Delete)."
+
 [settings.extra_hotkeys.output_pointer]
-text = "To send one kind of capture to several places, add a hotkey in Settings → Hotkeys."
+text = "Use different hotkeys for different destinations."
 context = "Quiet pointer line inside Settings → Save & share → Different output for some actions."
 
 [settings.extra_hotkeys.open_hotkeys]
@@ -8258,6 +8303,6 @@ text = "Assigned to Copy image from region."
 context = "Live announcement when adding Capture region to Clipboard only populates the existing empty Copy image from region row."
 
 [settings.extra_hotkeys.duplicate_conflict]
-text = "%{action} already uses %{key}. Choose another key."
+text = "%{key} is already used by %{action}. Choose another key."
 params = {action = "string", key = "string"}
 context = "Conflict notice inside Add/Edit a hotkey when the recorded chord is already used by another hotkey."

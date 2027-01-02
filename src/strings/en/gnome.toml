@@ -519,4 +519,10 @@ context = "GNOME Shell extension, the region picker's hint (twin of src/ui/Regio
 text = "%{target} · Drag to select · Esc to cancel"
 params = {target = "string"}
 used_by = ["gnome"]
-context = "GNOME Shell extension: region picker hint pill when a capture names its destination or encryption; stays visible during drag."
+context = "GNOME Shell extension: region picker hint pill when a capture names its destination or encryption; shown before dragging."
+
+[gnome.region_selection.hint_with_target_dragging]
+text = "%{target} · Esc to cancel"
+params = {target = "string"}
+used_by = ["gnome"]
+context = "GNOME Shell extension: region picker hint pill when a capture names its destination or encryption while actively dragging."

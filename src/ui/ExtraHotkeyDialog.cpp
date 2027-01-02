@@ -16,6 +16,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPainter>
+#include <QPointer>
 #include <QPushButton>
 #include <QStyleOptionButton>
 #include <QVBoxLayout>
@@ -117,12 +118,12 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
                                   : putgd::strings::settings::extra_hotkeys::add_title();
  setWindowTitle(putgd::strings::core::window::title(heading));
  setModal(true);
- setMinimumWidth(Ui::scaled(440));
+ setFixedWidth(Ui::scaled(460));
 
  auto* root = new QVBoxLayout(this);
  root->setContentsMargins(space(Space::xl), space(Space::l) + space(Space::xs), space(Space::xl), space(Space::l));
  root->setSpacing(space(Space::m));
- root->setSizeConstraint(QLayout::SetFixedSize);
+ root->setSizeConstraint(QLayout::SetMinAndMaxSize);
 
  auto* form = new QFormLayout;
  Ui::styleForm(form);
@@ -179,6 +180,11 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
  encryptNeedsTest_->setWordWrap(true);
  encryptNeedsTest_->hide();
  encryptBox->addWidget(encryptNeedsTest_);
+ encryptUnsupported_ = Ui::label({}, "warning", encryptRowField_);
+ encryptUnsupported_->setObjectName("extraHotkeyEncryptUnsupported");
+ encryptUnsupported_->setWordWrap(true);
+ encryptUnsupported_->hide();
+ encryptBox->addWidget(encryptUnsupported_);
  form->addRow(encryptRowLabel_, encryptRowField_);
 
  // 4. Sharing (conditional)
@@ -217,6 +223,9 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
  clearKey_->setAccessibleName(putgd::strings::settings::shortcut_editor::clear_hotkey_tip());
  clearKey_->setToolTip(putgd::strings::settings::shortcut_editor::clear_hotkey_tip());
  Ui::role(clearKey_, "quiet");
+ auto clearPolicy = clearKey_->sizePolicy();
+ clearPolicy.setRetainSizeWhenHidden(true);
+ clearKey_->setSizePolicy(clearPolicy);
  clearKey_->hide();
  keyLine->addWidget(clearKey_, 0, Qt::AlignVCenter);
  keyCol->addLayout(keyLine);
@@ -261,7 +270,11 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
   updateDynamicRows();
   updateAcceptEnabled();
  });
- connect(encryptCheck_, &QCheckBox::toggled, this, [this] { updateDynamicRows(); });
+ connect(encryptCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+  hadEncryptIntent_ = checked;
+  updateDynamicRows();
+  updateAcceptEnabled();
+ });
  connect(keyButton_, &QPushButton::clicked, this, [this] {
   if (recording_) stopRecording();
   else startRecording();
@@ -280,6 +293,8 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
   else if (editing_->output == QLatin1String("local")) sendData = QStringLiteral("local");
   else if (!editing_->profileId.isEmpty()) sendData = QStringLiteral("upload:") + editing_->profileId;
   rebuildSendTo(sendData);
+  editingRemovedDestination_ = editing_->output == QLatin1String("upload") && sendTo_->currentIndex() == 0;
+  hadEncryptIntent_ = editing_->encrypt;
   encryptCheck_->setChecked(editing_->encrypt);
   const int shareIdx = sharing_->findData(editing_->publicationMode.isEmpty() ? QStringLiteral("default") : editing_->publicationMode);
   if (shareIdx >= 0) sharing_->setCurrentIndex(shareIdx);
@@ -294,6 +309,7 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
  if (auto* titleLabel = findChild<QLabel*>("dialogHeading")) {
   titleLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
  }
+ if (editingRemovedDestination_) sendTo_->setFocus(Qt::OtherFocusReason);
 }
 
 ExtraHotkeyDialog::~ExtraHotkeyDialog() { stopRecording(); }
@@ -348,7 +364,7 @@ bool ExtraHotkeyDialog::destinationCanEncrypt(const QJsonObject& profile) const 
 
 bool ExtraHotkeyDialog::destinationSupportsSharing(const QJsonObject& profile) const {
  if (profile.isEmpty()) return false;
- static const QStringList sharingProviders{"s3", "cloudflare-r2", "backblaze-b2", "gcs", "proton-drive", "nextcloud", "google-drive", "dropbox", "sftp"};
+ static const QStringList sharingProviders{"proton-drive", "google-drive", "dropbox"};
  return sharingProviders.contains(profile["provider"].toString());
 }
 
@@ -359,10 +375,18 @@ void ExtraHotkeyDialog::updateDynamicRows() {
  const auto profile = selectedProfile();
  const bool isUpload = !profile.isEmpty();
 
- if (isClipboard) {
-  sendToHint_->setText(putgd::strings::settings::extra_hotkeys::clipboard_hint());
+ if (editingRemovedDestination_ && data.isEmpty()) {
+  Ui::role(sendToHint_, "warning");
+  sendToHint_->setText(putgd::strings::settings::extra_hotkeys::removed_edit_hint());
+  sendToHint_->show();
+ } else if (isClipboard) {
+  Ui::role(sendToHint_, "muted");
+  sendToHint_->setText(assignsBuiltInCopyImage()
+                           ? putgd::strings::settings::extra_hotkeys::clipboard_copy_image_hint()
+                           : putgd::strings::settings::extra_hotkeys::clipboard_hint());
   sendToHint_->show();
  } else if (isLocal) {
+  Ui::role(sendToHint_, "muted");
   sendToHint_->setText(putgd::strings::settings::extra_hotkeys::local_hint());
   sendToHint_->show();
  } else {
@@ -372,9 +396,13 @@ void ExtraHotkeyDialog::updateDynamicRows() {
  const bool canEnc = isUpload && destinationCanEncrypt(profile);
  const bool alwaysEnc = canEnc && profile["encrypt"].toObject().value("mode").toString(QStringLiteral("off")) != QLatin1String("off");
  const bool keepLocal = document_["archive"].toObject()["keepUploads"].toBool(false);
- encryptRowLabel_->setVisible(canEnc);
- encryptRowField_->setVisible(canEnc);
+ // Never silently drop an active Encrypt intent when switching to a destination that cannot encrypt.
+ encryptIncompatible_ = isUpload && !canEnc && hadEncryptIntent_;
+ const bool showEncryptRow = canEnc || encryptIncompatible_;
+ encryptRowLabel_->setVisible(showEncryptRow);
+ encryptRowField_->setVisible(showEncryptRow);
  if (canEnc) {
+  encryptUnsupported_->hide();
   encryptCheck_->setVisible(!alwaysEnc);
   if (alwaysEnc) {
    const auto lbl = profile["label"].toString().trimmed().isEmpty() ? profile["id"].toString() : profile["label"].toString().trimmed();
@@ -389,9 +417,25 @@ void ExtraHotkeyDialog::updateDynamicRows() {
   const auto pid = profile["id"].toString();
   const bool needsTest = effEncrypt && encryptChecked_.contains(pid) && !encryptChecked_.value(pid);
   encryptNeedsTest_->setVisible(needsTest);
+ } else if (encryptIncompatible_) {
+  const auto lbl = profile["label"].toString().trimmed().isEmpty() ? profile["id"].toString() : profile["label"].toString().trimmed();
+  encryptCheck_->setVisible(true);
+  alwaysEncrypted_->hide();
+  localUnencrypted_->hide();
+  encryptNeedsTest_->hide();
+  encryptUnsupported_->setText(putgd::strings::settings::extra_hotkeys::encrypt_unsupported_destination(lbl));
+  encryptUnsupported_->show();
+ } else {
+  encryptUnsupported_->hide();
  }
 
  const bool hasSharing = isUpload && destinationSupportsSharing(profile);
+ if (hasSharing) {
+  const bool shareByDefault = profile["settings"].toObject()["shareByDefault"].toBool(true);
+  sharing_->setItemText(0, shareByDefault
+                               ? putgd::strings::settings::settings_window::destination_default_shared()
+                               : putgd::strings::settings::settings_window::destination_default_private());
+ }
  sharingRowLabel_->setVisible(hasSharing);
  sharingRowField_->setVisible(hasSharing);
  adjustSize();
@@ -407,7 +451,15 @@ void ExtraHotkeyDialog::startRecording() {
  keyButton_->setText(putgd::strings::settings::shortcut_editor::press_keys());
  static_cast<DialogKeyButton*>(keyButton_)->setState(false, true, false);
  keyButton_->setFocus(Qt::OtherFocusReason);
- if (recordingControl_) recordingControl_(true, [](Error) {});
+ if (recordingControl_) {
+  recordingControl_(true, [guard = QPointer<ExtraHotkeyDialog>(this)](Error err) {
+   if (!guard || !guard->recording_ || !err) return;
+   guard->stopRecording();
+   guard->keyError_->setText(err.message);
+   guard->keyError_->show();
+   guard->adjustSize();
+  });
+ }
 }
 
 void ExtraHotkeyDialog::stopRecording() {
@@ -466,7 +518,7 @@ void ExtraHotkeyDialog::setRecordedKey(const QString& portable) {
 void ExtraHotkeyDialog::updateAcceptEnabled() {
  const bool hasPlace = !sendTo_->currentData().toString().isEmpty();
  const bool hasValidKey = !shortcut_.isEmpty() && !duplicateError_ && !Settings::validateShortcut(shortcut_);
- acceptButton_->setEnabled(hasPlace && hasValidKey);
+ acceptButton_->setEnabled(hasPlace && hasValidKey && !encryptIncompatible_);
 }
 
 bool ExtraHotkeyDialog::eventFilter(QObject* watched, QEvent* event) {
@@ -475,6 +527,11 @@ bool ExtraHotkeyDialog::eventFilter(QObject* watched, QEvent* event) {
    auto* ke = static_cast<QKeyEvent*>(event);
    const int key = ke->key();
    if (!recording_) {
+    if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+     if (shortcut_.isEmpty()) startRecording();
+     else if (acceptButton_->isEnabled()) acceptButton_->click();
+     return true;
+    }
     if (key == Qt::Key_Backspace || key == Qt::Key_Delete) {
      setRecordedKey({});
      return true;

@@ -668,11 +668,18 @@ Error OperationService::encryptRefusalForProfile(const Settings& snapshot,const 
  return {"encrypt_check_required",putgd::strings::resident::operation_service::or_without_encryption(state["reason"].toString()),{{"profileId",profileId}}};
 }
 namespace {
+QString elideMiddleName(const QString& text,int maxLen) {
+ if(text.size()<=maxLen||maxLen<5)return text;
+ const int head=(maxLen-1)/2;
+ const int tail=maxLen-1-head;
+ return text.left(head)+QChar(0x2026)+text.right(tail);
+}
 QString extraSelectorTarget(const Settings& snapshot,const QString& output,const QString& profileId,const QString& publicationMode,bool encrypt) {
  if(output==QLatin1String("clipboard"))return putgd::strings::ui::region_selection::target_clipboard();
  if(output==QLatin1String("local"))return putgd::strings::ui::region_selection::target_local();
  const auto profile=snapshot.profiles.value(profileId);
- const auto label=profile["label"].toString().trimmed().isEmpty()?profileId:profile["label"].toString().trimmed();
+ const auto rawLabel=profile["label"].toString().trimmed().isEmpty()?profileId:profile["label"].toString().trimmed();
+ const auto label=elideMiddleName(rawLabel,26);
  const bool effEncrypt=encrypt||profile["encrypt"].toObject().value("mode").toString(QStringLiteral("off"))!=QLatin1String("off");
  const bool priv=publicationMode==QLatin1String("private");
  if(priv&&effEncrypt)return putgd::strings::ui::region_selection::target_destination_private_encrypted(label);
@@ -684,7 +691,8 @@ QString repeatTargetLabel(const Settings& snapshot,const QString& output,const Q
  if(output==QLatin1String("clipboard"))return putgd::strings::core::extra_hotkeys::repeat_clipboard();
  if(output==QLatin1String("local"))return putgd::strings::core::extra_hotkeys::repeat_local();
  const auto profile=snapshot.profiles.value(profileId);
- const auto label=profile["label"].toString().trimmed().isEmpty()?profileId:profile["label"].toString().trimmed();
+ const auto rawLabel=profile["label"].toString().trimmed().isEmpty()?profileId:profile["label"].toString().trimmed();
+ const auto label=elideMiddleName(rawLabel,18);
  const bool effEncrypt=encrypt||profile["encrypt"].toObject().value("mode").toString(QStringLiteral("off"))!=QLatin1String("off");
  const bool priv=publicationMode==QLatin1String("private");
  if(priv&&effEncrypt)return putgd::strings::core::extra_hotkeys::repeat_destination_private_encrypted(label);
@@ -723,7 +731,7 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
  if(action=="edit"&&editor_){editor_->request("raise",activationToken.isEmpty()?QJsonObject{}:QJsonObject{{"activationToken",activationToken}},[](Error,QJsonObject){});reply({"editor_active",putgd::strings::resident::operation_service::edit_in_progress(),{{"operationId",editingId_}}},{});return;}
  if(action=="edit"&&recording_->active()){reply({"recording_active",putgd::strings::resident::operation_service::a_recording_is_already_running(),{{"operationId",recording_->activeId()}}},{});return;}
  auto snapshot=settings_.snapshot();
- bool notifyDestination=false;
+ bool notifyDestination=!snapshot.extraHotkeys.isEmpty();
  if(repeat&&lastRegionRoute_.active){
   if(lastRegionRoute_.output==QLatin1String("upload")&&(lastRegionRoute_.profileId.isEmpty()||!snapshot.profiles.contains(lastRegionRoute_.profileId))){
    reply({"destination_removed",putgd::strings::resident::extra_hotkey::repeat_destination_removed(),{}},{});return;
@@ -787,7 +795,7 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
    selectorHint=extraSelectorTarget(snapshot,upload?QStringLiteral("upload"):QStringLiteral("local"),op.destination.profileId,route.publicationMode,effectiveEncrypt);
  }
  LastRegionRoute rememberedRoute;
- if(source=="region"&&action=="region"){
+ if(source=="region"&&(action=="region"||action=="edit")&&(!snapshot.extraHotkeys.isEmpty()||extra.has_value()||encryptValue.toBool()||lastRegionRoute_.active)){
   rememberedRoute.active=true;
   rememberedRoute.output=upload?QStringLiteral("upload"):QStringLiteral("local");
   rememberedRoute.profileId=op.destination.profileId;

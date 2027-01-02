@@ -64,6 +64,7 @@ private:
  QLabel* alwaysEncrypted_ = nullptr;
  QLabel* localUnencrypted_ = nullptr;
  QLabel* encryptNeedsTest_ = nullptr;
+ QLabel* encryptUnsupported_ = nullptr;
 
  QWidget* sharingRowLabel_ = nullptr;
  QWidget* sharingRowField_ = nullptr;
@@ -77,6 +78,9 @@ private:
  QString shortcut_;
  bool recording_ = false;
  bool duplicateError_ = false;
+ bool hadEncryptIntent_ = false;
+ bool encryptIncompatible_ = false;
+ bool editingRemovedDestination_ = false;
  QKeySequence pendingChord_;
  QSet<int> heldKeys_;
 };

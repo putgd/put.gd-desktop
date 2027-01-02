@@ -86,13 +86,15 @@ OutputSummary outputSummary(const QJsonObject& document) {
   names[key] << label;
  }
  const bool bare = noLocalCopy(defaults);
- summary.rows << (summary.mixed ? (bare ? putgd::strings::core::command_text::default_no_local_copy(summary.defaultName) : putgd::strings::core::command_text::default_row(summary.defaultName))
-                                 : (bare ? putgd::strings::core::command_text::all_actions_no_local_copy(summary.defaultName) : putgd::strings::core::command_text::all_actions(summary.defaultName)));
+ const bool hasExtraHotkeys = !document["hotkeys"].toArray().isEmpty();
+ const bool defaultOnly = summary.mixed || hasExtraHotkeys;
+ summary.rows << (defaultOnly ? (bare ? putgd::strings::core::command_text::default_no_local_copy(summary.defaultName) : putgd::strings::core::command_text::default_row(summary.defaultName))
+                              : (bare ? putgd::strings::core::command_text::all_actions_no_local_copy(summary.defaultName) : putgd::strings::core::command_text::all_actions(summary.defaultName)));
  // The default row carries no timing, because it is not the same for every
  // action. The next row says it for the editing and recording actions on the
  // default, and only when the default has an output to keep.
  const bool usable = defaultOutput.kind != Nothing && defaultOutput.kind != Unchosen && defaultOutput.kind != PrivateUnavailable;
- summary.parts << OutputSummary::Row{summary.mixed ? putgd::strings::core::command_text::default_label() : putgd::strings::core::command_text::all_actions_label(),
+ summary.parts << OutputSummary::Row{defaultOnly ? putgd::strings::core::command_text::default_label() : putgd::strings::core::command_text::all_actions_label(),
                                      defaultOutput.segments + (bare ? QStringList{putgd::strings::core::command_text::no_local_copy()} : QStringList{})};
  if (usable && !onDefault.isEmpty()) {
   const auto timing = uploads(defaults) ? putgd::strings::core::command_text::upload_when_you_choose() : putgd::strings::core::command_text::save_when_you_choose();

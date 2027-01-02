@@ -1942,7 +1942,12 @@ context = "Darkroom capture toolbar."
 [ui.region_selection.hint_with_target]
 text = "%{target} · Drag to select · Esc to cancel"
 params = {target = "string"}
-context = "Region selector hint pill when a capture names its destination or encryption; stays visible during drag."
+context = "Region selector hint pill when a capture names its destination or encryption; shown before dragging."
+
+[ui.region_selection.hint_with_target_dragging]
+text = "%{target} · Esc to cancel"
+params = {target = "string"}
+context = "Region selector hint pill when a capture names its destination or encryption while actively dragging."
 
 [ui.region_selection.target_destination]
 text = "To %{destination}"

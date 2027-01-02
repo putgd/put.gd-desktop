@@ -311,7 +311,7 @@ MainWindow::MainWindow(UiSession& session,QWidget* parent):QMainWindow(parent),s
    // The lead's ▾: Repeat last region, on the region route (#1363), and Capture region (encrypted) where the
    // tray shows it (#2079/#2118, OperationService::encryptedRegionEntry).
    auto* options=new QMenu(this);options->setObjectName("captureRegionMenu");
-   auto* repeat=options->addAction(Ui::icon("refresh"),Settings::actionLabel(Settings::repeatActionName()));repeat->setObjectName("repeatLastRegion");connect(repeat,&QAction::triggered,this,[this]{if(blockUnavailableCapture())return;const auto reason=unavailableOutput(session_.document(),"region");if(reason.isEmpty())emit actionRequested(Settings::repeatActionName());else showActionFailure("region",{"output_required",reason,{}});});
+   auto* repeat=options->addAction(Ui::icon("refresh"),Settings::actionLabel(Settings::repeatActionName()));repeat->setObjectName("repeatLastRegion");connect(repeat,&QAction::triggered,this,[this]{if(blockUnavailableCapture())return;const auto repeatTarget=session_.diagnostics()["capabilities"].toObject()["source"].toObject()["capture"].toObject()["repeat"].toObject()["targetSummary"].toString();if(!repeatTarget.isEmpty()){emit actionRequested(Settings::repeatActionName());return;}const auto reason=unavailableOutput(session_.document(),"region");if(reason.isEmpty())emit actionRequested(Settings::repeatActionName());else showActionFailure("region",{"output_required",reason,{}});});
    auto* encrypted=options->addAction(Ui::icon("lock"),putgd::strings::ui::main_window::capture_region_encrypted());encrypted->setObjectName("captureRegionEncrypted");encrypted->setVisible(false);
    connect(encrypted,&QAction::triggered,this,[this]{
     // Until the destination passed its encrypted-page check, its Encrypted links card opens instead; nothing is captured.
@@ -696,30 +696,45 @@ void MainWindow::refreshCommands(){
    const auto baseLabel=repeatTarget.isEmpty()?Settings::actionLabel(Settings::repeatActionName()):putgd::strings::ui::main_window::repeat_with_target(repeatTarget);
    row->setText(QString(baseLabel).replace('&',QStringLiteral("&&"))+(key.isEmpty()?QString{}:"\t"+key));
   }}
- // Extra capture hotkeys (#2514) at the end of the main capture ▾ menu.
+ // Extra capture hotkeys (#2514) grouped with the capture actions, before Capture output and Capture delay.
  if(auto* menu=findChild<QMenu*>("captureRegionMenu")){
   for(auto* old:menu->actions())if(old->property("extraHotkeyRow").toBool()){menu->removeAction(old);old->deleteLater();}
   const auto effective=Settings::fromValidated(document);
   if(!effective.extraHotkeys.isEmpty()){
-   auto* sep=menu->addSeparator();sep->setProperty("extraHotkeyRow",true);
+   QAction* beforeSettings=nullptr;
+   const auto menuActions=menu->actions();
+   for(int i=0;i<menuActions.size();++i){
+    if(menuActions[i]->objectName()==QLatin1String("captureOutputSubmenu")){
+     beforeSettings=(i>0&&menuActions[i-1]->isSeparator())?menuActions[i-1]:menuActions[i];
+     break;
+    }
+   }
+   auto* sep=beforeSettings?menu->insertSeparator(beforeSettings):menu->addSeparator();
+   sep->setProperty("extraHotkeyRow",true);
+   static const QHash<QString,QString> actionGlyphs{{"region","region"},{"window","window"},{"monitor","monitor"},{"desktop","desktop"},{"scroll","scroll"},{"edit","edit"}};
    for(const auto& hk:effective.extraHotkeys){
     QString target;
+    bool removedDest=false;
+    bool effEnc=false;
     if(hk.output=="clipboard")target=putgd::strings::settings::extra_hotkeys::row_to_clipboard();
     else if(hk.output=="local")target=putgd::strings::settings::extra_hotkeys::row_to_local();
-    else if(hk.profileId.isEmpty()||!effective.profiles.contains(hk.profileId))target=putgd::strings::settings::extra_hotkeys::row_removed_destination();
+    else if(hk.profileId.isEmpty()||!effective.profiles.contains(hk.profileId)){target=putgd::strings::settings::extra_hotkeys::row_removed_destination();removedDest=true;}
     else{
      const auto profile=effective.profiles.value(hk.profileId);
      const auto lbl=profile["label"].toString().trimmed().isEmpty()?hk.profileId:profile["label"].toString().trimmed();
-     const bool enc=hk.encrypt||profile["encrypt"].toObject().value("mode").toString("off")!="off";
+     effEnc=hk.encrypt||profile["encrypt"].toObject().value("mode").toString("off")!="off";
      const bool priv=hk.publicationMode=="private";
-     target=(priv&&enc)?putgd::strings::settings::extra_hotkeys::row_to_destination_private_encrypted(lbl):enc?putgd::strings::settings::extra_hotkeys::row_to_destination_encrypted(lbl):priv?putgd::strings::settings::extra_hotkeys::row_to_destination_private(lbl):putgd::strings::settings::extra_hotkeys::row_to_destination(lbl);
+     target=(priv&&effEnc)?putgd::strings::settings::extra_hotkeys::row_to_destination_private_encrypted(lbl):effEnc?putgd::strings::settings::extra_hotkeys::row_to_destination_encrypted(lbl):priv?putgd::strings::settings::extra_hotkeys::row_to_destination_private(lbl):putgd::strings::settings::extra_hotkeys::row_to_destination(lbl);
     }
     const auto fullLabel=putgd::strings::settings::extra_hotkeys::full_name(Settings::actionLabel(hk.action),target);
     const auto key=commandtext::hotkeyText(shownHotkey(session_.diagnostics(),hk.id,hk.shortcut));
-    auto* entry=menu->addAction(Ui::icon(hk.encrypt?"lock":hk.output=="clipboard"?"copy-image":"region"),QString(fullLabel).replace('&',QStringLiteral("&&"))+(key.isEmpty()?QString{}:"\t"+key));
+    const QString glyph=removedDest?QStringLiteral("alert"):effEnc?QStringLiteral("lock"):hk.output=="clipboard"?QStringLiteral("copy-image"):actionGlyphs.value(hk.action,QStringLiteral("region"));
+    auto* entry=new QAction(Ui::icon(glyph),QString(fullLabel).replace('&',QStringLiteral("&&"))+(key.isEmpty()?QString{}:"\t"+key),menu);
     entry->setObjectName("extraHotkeyMenu_"+hk.id);
     entry->setProperty("extraHotkeyRow",true);
     connect(entry,&QAction::triggered,this,[this,id=hk.id]{if(!blockUnavailableCapture())emit actionRequested(id);});
+    if(beforeSettings)menu->insertAction(beforeSettings,entry);
+    else menu->addAction(entry);
    }
   }
  }
