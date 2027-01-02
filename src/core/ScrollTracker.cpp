@@ -5297,62 +5297,68 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
   // pinned panel drawn whole at the top with nothing of it written below, #4781).
   // Even one column left out of that pass can streak down the image between its neighbours.
   if (!totals_.mismatched && bottom_ - top_ >= height_ + height_ / 2) {
-    std::vector<uint8_t> cleanAtTop(size_t(C), 0);
-    std::vector<int> checkCols;
-    if (topCopy_.pos == top_ && !topCopy_.px.empty()) {
-      for (int c = 0; c < C; ++c) {
-        if (liveSteps_[size_t(c)] < kLivePanelUpdates || staticCols[size_t(c)]) continue;
-        bool ok = true, hasTop = false;
-        for (int r = 0; ok && r < R; ++r) {
+    std::vector<uint8_t> rowBuf;
+    const auto panelCleanAtTop = [&](int c0, int c1) {
+      if (topCopy_.pos != top_ || topCopy_.px.empty()) return false;
+      int lo = c0, hi = c1, maxTopR = -1;
+      std::vector<uint8_t> groups(parts.size(), 0);
+      for (int c = c0; c < c1; ++c)
+        for (int r = 0; r < R; ++r)
+          if (const int g = drawnTop[size_t(r) * C + size_t(c)]; g >= 0) groups[size_t(g)] = 1;
+      for (int r = 0; r < R; ++r)
+        for (int c = 0; c < C; ++c)
+          if (const int g = drawnTop[size_t(r) * C + size_t(c)]; g >= 0 && groups[size_t(g)]) {
+            lo = std::min(lo, c);
+            hi = std::max(hi, c + 1);
+            maxTopR = std::max(maxTopR, r);
+          }
+      while (lo > 0 && liveSteps_[size_t(lo - 1)] > 0) --lo;
+      while (hi < C && liveSteps_[size_t(hi)] > 0) ++hi;
+      if (maxTopR < 0) return false;
+      for (int c = lo; c < hi; ++c) {
+        if (staticCols[size_t(c)]) continue;
+        bool hasTop = false;
+        for (int r = 0; r < R; ++r) {
           const size_t bi = size_t(r) * C + size_t(c);
-          if (excl_[bi] || (!topCopy_.excl.empty() && topCopy_.excl[bi]) || drawnBottom[bi] >= 0) {
-            ok = false;
-          } else if (label[bi] >= 0) {
+          if (excl_[bi] || (!topCopy_.excl.empty() && topCopy_.excl[bi]) || drawnBottom[bi] >= 0) return false;
+          if (label[bi] >= 0) {
             const int g = find(label[bi]);
             const int y = r * BR + shiftOf[size_t(g)];
-            ok = topAnchored[size_t(g)] &&
-                 (y < 0 || y >= height_ || drawnTop[size_t(std::min(y / BR, R - 1)) * C + size_t(c)] >= 0);
+            if (!topAnchored[size_t(g)] ||
+                (y >= 0 && y < height_ && drawnTop[size_t(std::min(y / BR, R - 1)) * C + size_t(c)] < 0))
+              return false;
           }
           hasTop |= drawnTop[bi] >= 0;
         }
-        if (ok && hasTop) {
-          cleanAtTop[size_t(c)] = 1;
-          checkCols.push_back(c);
+        if (c >= c0 && c < c1 && !hasTop) return false;
+      }
+      rowBuf.resize(size_t(width_) * 4);
+      const long long below = std::min(bottom_, top_ + std::min(height_, (maxTopR + 1) * BR));
+      for (long long p = below; p < bottom_; ++p) {
+        const bool hasRow = canvas_.readRow(p, rowBuf.data());
+        for (int c = lo; c < hi; ++c) {
+          if (staticCols[size_t(c)]) continue;
+          if (store_->seenOnce(p, c)) return false;
+          if (!hasRow || (p >= bottom_ - height_ && store_->level(p, c) >= 2)) continue;
+          for (int x = c * P, x1 = std::min(width_, x + P); x < x1; ++x)
+            if (!pageBackgroundColour(px(&rowBuf[size_t(x) * 4]))) return false;
         }
       }
-    }
-    if (!checkCols.empty()) {
-      std::vector<uint8_t> rowBuf(size_t(width_) * 4);
-      for (long long p = std::min(bottom_, top_ + height_); p < bottom_ && !checkCols.empty(); ++p) {
-        const bool hasRow = canvas_.readRow(p, rowBuf.data());
-        std::erase_if(checkCols, [&](int c) {
-          if (store_->seenOnce(p, c)) {
-            cleanAtTop[size_t(c)] = 0;
-            return true;
-          }
-          if (!hasRow || (p >= bottom_ - height_ && store_->level(p, c) >= 2)) return false;
-          for (int x = c * P, x1 = std::min(width_, x + P); x < x1; ++x)
-            if (!pageBackgroundColour(px(&rowBuf[size_t(x) * 4]))) {
-              cleanAtTop[size_t(c)] = 0;
-              return true;
-            }
-          return false;
-        });
-      }
-    }
-    int adjacent = 0;
-    bool unrestored = false;
-    for (int c = 0; c < C; ++c) {
+      return true;
+    };
+    for (int c = 0; c < C;) {
       if (liveSteps_[size_t(c)] < kLivePanelUpdates) {
-        adjacent = 0;
-        unrestored = false;
+        ++c;
         continue;
       }
-      unrestored |= !staticCols[size_t(c)] && !cleanAtTop[size_t(c)];
-      if (++adjacent >= 4 && unrestored) {
+      int e = c;
+      bool unrestored = false;
+      while (e < C && liveSteps_[size_t(e)] >= kLivePanelUpdates) unrestored |= !staticCols[size_t(e++)];
+      if (e - c >= 4 && unrestored && !panelCleanAtTop(c, e)) {
         ++totals_.mismatched;
         break;
       }
+      c = e;
     }
   }
   if (totals_.mismatched == 0 && wrongColourFill(unwritten, staticCols)) ++totals_.mismatched;
