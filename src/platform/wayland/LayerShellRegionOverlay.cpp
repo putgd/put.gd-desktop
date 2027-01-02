@@ -266,7 +266,11 @@ void LayerShellRegionOverlay::pointerEntered(int screen){
 }
 void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;if(tool_.active()){tool_.press(p);repaint();return;}inputReceived();screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
 void LayerShellRegionOverlay::move(QPointF p){if(tool_.active()&&!finished_){if(tool_.move(p))repaint();return;}if(!dragging_||finished_)return;const auto endpoint=waylandRegionEdge(p);selection_=QRectF(anchor_,endpoint).normalized();++stats_.moves;for(auto* surface:surfaces_)surface->updateSelection();}
-void LayerShellRegionOverlay::release(QPointF p){if(tool_.active()&&!finished_){if(tool_.release(p)){accept();}else repaint();return;}if(!dragging_||finished_)return;move(p);
+void LayerShellRegionOverlay::release(QPointF p){if(tool_.active()&&!finished_){if(tool_.release(p)){accept();}else repaint();return;}if(!dragging_||finished_)return;
+ // Use the release coordinates without queuing one more outline repaint
+ // ahead of the clear frame. That repaint costs a refresh on an idle desktop.
+ if(requireClearFrame_)selection_=QRectF(anchor_,waylandRegionEdge(p)).normalized();
+ else move(p);
  // A recording takes 4 px as put.gd's own picker does: less is a slip of the hand. A still image can be one pixel.
  const int smallest=recording_?4:1;if(selection_.width()<smallest||selection_.height()<smallest){cancel();return;}accept();
 }
@@ -294,9 +298,13 @@ void LayerShellRegionOverlay::accept(){
    window->installEventFilter(this);
    window->requestUpdate();
   }
-  // A stalled output must never authorize a screenshot.
-  QTimer::singleShot(3000,this,[this]{
-   if(!dismissing_)cancel({"region_unavailable",strings::platform::layer_shell_region_overlay::could_not_clear_selection(),{}});
+  // A hidden output can withhold callbacks indefinitely. Keep the capture
+  // in that case, with the usual unmap round trip but no frame guarantee.
+  QTimer::singleShot(10000,this,[this]{
+   if(dismissing_||(awaitingPrevious_.isEmpty()&&awaitingFrames_.isEmpty()))return;
+   qWarning("Region selector frame acknowledgement timed out after 10 s; continuing capture");
+   for(auto* surface:std::as_const(awaitingPrevious_))surface->repaint();
+   awaitingPrevious_.clear();awaitingFrames_.clear();dismiss();
   });
   return;
  }
