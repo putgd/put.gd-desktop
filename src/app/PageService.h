@@ -18,7 +18,6 @@ class PageService final:public QObject {
  Q_OBJECT
 public:
  explicit PageService(OperationService&,QObject* parent=nullptr);
- ~PageService() override;
  // Most items a page holds, and most History IDs one page.addToDraft takes.
  static constexpr int maximumItems=50,maximumAdd=500,maximumTitle=120,maximumCaption=1000,maximumName=200;
  // page.share, its params already checked for shape by LocalServer.
