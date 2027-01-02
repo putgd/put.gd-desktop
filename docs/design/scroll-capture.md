@@ -1853,27 +1853,56 @@ The tracker finds a page by what stayed the same. On a page that opens with a pl
 over the whole window nothing does, so the capture is lost within its first moments, and
 scrolling back can't help: the video doesn't show that picture again
 ([#3674](https://github.com/putgd/put.gd-desktop/issues/3674)). A capture that starts below
-the video works, so the bar says that, and the finished capture's note says it too. All of
-this has to hold:
+the video works, so the bar says **A video fills the screen / Start again below it**, and the
+finished capture's note says it too. All of this has to hold:
 
 - The tracker is lost, and the image is at most one and a half screens tall.
-- Before the page first moved, `MovingScreen` found a second of change that a video would
-  give. It looks at every fourth pixel in 12 by 8 tiles, every 200 ms. In five looks in a row
-  at least 20% of the tiles changed, and the box around them was large enough: 40% of the
-  screen when the tracker was lost within the capture's first second, and 75% when it still
-  followed the page after that. A smaller video beside other content isn't what loses
-  such a page later.
-- In at least half of the frames of that second that changed, the changed tiles still agree
-  with the frame before (a correlation of 0.6 or more). A page that is scrolled too fast to
-  follow changes everywhere too, but shows another picture with each frame.
+- Before the page first moved, `MovingScreen` saw a continuous run of looks taken a short
+  interval apart that kept changing across a tiled grid covering a large box of the screen,
+  with brief still beats tolerated so a momentary pause in the clip does not wipe the streak.
+- In most of the frames in that run that changed, the changed tiles still correlate strongly
+  with the frame before. A page scrolled too fast to follow changes everywhere too, but shows
+  a different picture on each frame.
+- If the tracker loses the page during the capture's first moments, a smaller moving box
+  counts so studio-background hero videos and videos partly covered by a fixed cookie banner
+  are still recognized. Once those first moments have passed, only motion spanning nearly the
+  whole screen with a substantial share of changed tiles counts, so a smaller inline player or
+  scattered animated widgets beside static content do not trigger the video warning when a
+  later fast flick loses track.
+- Once the tracker is lost, put.gd decides within a moment (and at the first look when the
+  loss comes late). A pause longer than a brief beat ends the decision, so pausing and
+  scrolling back slowly cannot look like a video.
 
-Once the tracker is lost the page may be anywhere, so after the capture's first second nothing
-more is counted. Every other loss keeps **Lost the page** (or **Auto-scroll lost the page**)
-and **Scroll back a little**. So does a video that stands still for a moment at the start,
-moves in less than 40% of the region or has many fast cuts in that second. On the openings
-of six real pages the tracker was lost at rest in 180 of 192 starts, and 160 of those were
-recognized; none of the 213 recorded captures of ordinary pages was called a video, those
-that lose the page included.
+Every other loss keeps **Lost the page** (or **Auto-scroll lost the page**) and **Scroll back
+a little**. A real opening video that fills less than nearly the whole screen still gets that
+generic message if the tracker loses it only after the capture's first moments, and a fast
+flick during those first moments past an already-playing inline video covering a moderate
+share of the screen can still trip the video warning.
+
+put.gd does **not** try to join the page below a full-window opening video
+([#4764](https://github.com/putgd/put.gd-desktop/pull/4764) removed the earlier
+`ScrollVideoEdge` joiner and `probeBelowVideo()`). In real-site testing on Fairphone, Boston
+Dynamics and SpaceX, none of the captures joined under the original joiner, and three
+follow-up designs failed for structural reasons worth keeping on record:
+
+1. **Fixed overlays break bottom-up strip matching.** Full-width cookie banners (such as
+   Fairphone's bottom banner), floating corner cookie dialogs and chat/accessibility icons,
+   sticky headers, and put.gd's own control bar when there is no room for it outside the
+   region (as in a full-screen capture on one monitor; see [The bar](#the-bar)) break
+   whole-row hashing and shrink or fragment the scrollable strip.
+2. **Cookie banners and top margins hide the emerging page for hundreds of pixels.** A tall
+   cookie banner or blank margin below the hero video means initial auto-scroll probes see
+   only the playing video and no rigid page rows yet; probing forward blindly without proved
+   page growth risks stepping straight through stacked opening videos (as on SpaceX, which
+   places three full-window videos back-to-back).
+3. **Subpixel smooth scrolling, studio backgrounds and repeated card layouts resist safe
+   certainty gates.** Fractional smooth-scroll offsets soften cell agreement on thin text and
+   borders, while loosening matching or self-repeat checks enough to accept real pages opens
+   the door to silent wrong joins or mid-page jumps over missing sections.
+
+Stopping honestly with **A video fills the screen / Start again below it** so the user can
+scroll past the video and start a new capture below it is safer than guessing across a video
+gap.
 
 ## Output and limits
 
