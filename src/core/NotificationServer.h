@@ -44,10 +44,14 @@ inline QString appIcon() {
 }
 // #4549: the app_icon to send to this server. Omarchy's shell takes only a name there and showed the letter "P" for the
 // AppImage, which installs no icon and sends a file (above). That shell draws a file sent as the notice's picture, but its
-// list of past notices keeps only the name, and finds the logo by the desktop entry's. Only there: Plasma would show such
-// a picture a second time, beside the icon.
+// list of past notices keeps only the name, and finds the logo by the desktop entry's. Plasma would show such a
+// picture a second time, beside the icon.
 inline QString iconFor(const QString& server, const QString& icon, const QString& entry, QVariantMap& hints) {
-    if (server != QLatin1String("quickshell") || !QDir::isAbsolutePath(icon)) return icon;
+    if (!QDir::isAbsolutePath(icon)) return icon;
+    // Budgie reads image-path for the banner. Raven prefers the desktop entry's Icon as a theme
+    // name, even when it is a file path. Without that hint it uses the same picture as the banner.
+    if (server == QLatin1String("Budgie Notification Server")) hints.remove("desktop-entry");
+    else if (server != QLatin1String("quickshell")) return icon;
     hints.insert("image-path", QDir::cleanPath(icon));
     return entry;
 }
