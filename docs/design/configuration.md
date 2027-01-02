@@ -240,7 +240,7 @@ load the file.
 | `naming.fileTemplate` | Optional imported-file pattern, default `{name}.{ext}` |
 | `naming.captureTemplate` | Optional screenshot pattern, default `Screen-Capture-{yyyy}-{MM}-{dd}-{HH}-{mm}-{ss}.{ext}` |
 | `naming.imageTemplate` / `naming.textTemplate` | Optional clipboard patterns, default timestamped `Image-…` / `Text-…` names |
-| `limits.pendingImageBytes` | Optional aggregate retained decoded-image budget, default 67,108,864 bytes (64 MiB); one image within `imagePixels`/`imageBytes` always runs when nothing else is queued, and the budget holds back further ones until released after persistence/cancellation |
+| `limits.pendingImageBytes` | Optional aggregate retained decoded-image budget, default 67,108,864 bytes (64 MiB). One image within `imagePixels`/`imageBytes` always runs when no other image is queued or encoding, and a further one that doesn't fit fails at once with `image_memory_limit`. Memory is released after persistence/cancellation |
 | `naming.recordingTemplate` | Optional screen-recording pattern, default `Screen-Recording-{yyyy}-{MM}-{dd}-{HH}-{mm}-{ss}.{ext}` |
 | `limits.recordingAnimationSeconds` / `recordingAnimationEdge` | Optional animated GIF/WebP export budget: retained seconds (default 60) and output long edge (default 1280); see [recording](recording.md) |
 | `actions.record` | The screen-recording action. With a hotkey set, saved documents carry it as a hotkey-only entry `{shortcut}` that keeps following the region route; a full entry (`destination`, `profileId`, `shortcut`, optional `publicationMode`) routes recordings separately. Absent entries read as hotkey-only with no key |
@@ -654,9 +654,9 @@ Legacy configurations without optional fields remain valid and retain their mode
 
 The decoded-image budget applies to images held by accepted jobs waiting for or
 undergoing disk encoding, not total RSS. One image within `limits.imagePixels`
-and `limits.imageBytes` is always admitted when no other image is queued; any
-further acquired image that cannot fit fails with `image_memory_limit`, and the
-app does not silently substitute a later clipboard.
+and `limits.imageBytes` is always admitted when no other image is queued or
+encoding. Any further acquired image that cannot fit fails at once with
+`image_memory_limit`, and the app does not silently substitute a later clipboard.
 Encoding workspace, native frozen monitor frames and the current clipboard result
 are separate transient/ownership costs. Retry artifacts and previews live on disk;
 the rolling limit applies to disk space. The browser loads images on demand.
