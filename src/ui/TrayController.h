@@ -171,10 +171,11 @@ private:
 #ifdef Q_OS_LINUX
  void openNotificationLink(const QUrl&,const QString& activationToken);
  // The graphical resident's toast, sent without waiting for the server (#597).
- void showTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions);
- void askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions);
- void sendTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions);
- struct HeldTrayMessage { QString title,message; bool warning; QList<NotificationAction> actions; };
+ struct TrayLink { QUrl url; QString hint; };
+ void showTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, const TrayLink& link={});
+ void askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, const TrayLink& link);
+ void sendTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, const TrayLink& link);
+ struct HeldTrayMessage { QString title,message; bool warning; QList<NotificationAction> actions; TrayLink link; };
  QList<HeldTrayMessage> heldTrayMessages_;
  void closeTrayNotification(uint id,int attempt=0);
  int trayMessagesInFlight_ = 0, trayClosesInFlight_ = 0;
