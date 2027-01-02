@@ -536,6 +536,37 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
   const PinVotes evidence{stay, stayFlat, move, astray, beyond, apart};
   learnGround(cur, ref, d, evidence);
   finishPinMask(cur, ref, d, evidence, weak);
+  // Record textured page motion seen between two narrow pinned runs in the
+  // same column while both are pinned, so finish()'s far-apart list grouping
+  // skips floating overlays without splitting sticky sidebars that scrolled
+  // into place or released ahead of a tall footer (#4484).
+  std::vector<uint8_t> narrowPin(blocks, 0);
+  for (int r = 0; r < blockRowCount_; ++r)
+    for (int c = 0; c < C;) {
+      if (!pinned_[size_t(r) * C + size_t(c)]) {
+        ++c;
+        continue;
+      }
+      int e = c;
+      while (e < C && pinned_[size_t(r) * C + size_t(e)]) ++e;
+      if ((e - c) * 3 < C)
+        for (int k = c; k < e; ++k) narrowPin[size_t(r) * C + size_t(k)] = 1;
+      c = e;
+    }
+  for (int c = 0; c < C; ++c) {
+    int firstPin = blockRowCount_, lastPin = -1;
+    for (int r = 0; r < blockRowCount_; ++r)
+      if (narrowPin[size_t(r) * C + size_t(c)]) {
+        firstPin = std::min(firstPin, r);
+        lastPin = r;
+      }
+    for (int r = firstPin + 1; r < lastPin; ++r) {
+      const size_t idx = size_t(r) * C + size_t(c);
+      if (excl_[idx] || ghost_[idx] || pinned_[idx] || closed_[idx]) continue;
+      const unsigned all = stay[idx] + stayFlat[idx];
+      if (move[idx] >= 3 && move[idx] >= 3 * (all + astray[idx])) pageMovedBetweenPinned_[idx] = 1;
+    }
+  }
 }
 
 // Observe in-place textured changes while the page stands still (NoMovement),

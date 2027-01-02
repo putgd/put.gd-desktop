@@ -1065,6 +1065,9 @@ class ScrollTracker {
   // Blocks that have shown textured motion with the page (`move >= 3`), never
   // expiring while scrolling back and forth over an in-page video (#1537).
   std::vector<uint8_t> pageMoved_;
+  // Blocks that showed textured page motion while bracketed above and below
+  // by narrow pinned runs in the same column (#4484).
+  std::vector<uint8_t> pageMovedBetweenPinned_;
   // Last page position where a pinned/closed block moved cleanly with the page
   // (LLONG_MIN if never), used to prove a page footer replaced a sticky column's tail.
   std::vector<long long> pinnedMovedPos_;

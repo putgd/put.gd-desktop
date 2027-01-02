@@ -1986,6 +1986,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     wanderingPage_.assign(blocks, 0);
     wanderingEdge_.assign(blocks, 0);
     pageMoved_.assign(blocks, 0);
+    pageMovedBetweenPinned_.assign(blocks, 0);
     pinnedMovedPos_.assign(blocks, LLONG_MIN);
     pinned_.assign(blocks, 0);
     closed_.assign(blocks, 0);
@@ -4345,7 +4346,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
         int movedRows = 0;
         for (int r = upper.r1 + 1; r < lower.r0; ++r)
           for (int c = lo; c <= hi; ++c)
-            if (pageMoved_[size_t(r) * C + size_t(c)]) {
+            if (pageMovedBetweenPinned_[size_t(r) * C + size_t(c)]) {
               if (++movedRows >= 3) return true;
               break;
             }
