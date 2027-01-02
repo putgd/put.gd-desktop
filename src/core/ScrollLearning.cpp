@@ -305,9 +305,8 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
   // step (not raw pixels in one frame), excluding video that belongs to the
   // scrolling page and our own bar (#3844, #3759).
   const int edge = std::max(1, H / 12);
-  const uint8_t dir = d > 0 ? 1 : 2;
   for (int c = 0; !viewMoved_ && c < C; ++c) {
-    int independent = 0, rawAstray = 0, scrolling = 0, stayTex = 0, stayAll = 0;
+    int independent = 0, rawAstray = 0, scrolling = 0, stayTex = 0, stayAll = 0, flatMove = 0;
     for (int r = 0; r < blockRowCount_; ++r) {
       const size_t i = size_t(r) * C + c;
       if (excl_[i] || exclRef_[i] || ghost_[i]) continue;
@@ -319,6 +318,16 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
         if (!confirmedPage[i] || fixedOverlay[i]) independent += astray[i];
       }
     }
+    // Flat coloured bands and plain footers have no horizontal texture, so
+    // move[i] misses them; count rows that changed here and match ref[y + d].
+    for (int y = 0; y < H; ++y) {
+      const int ry = y + d;
+      if (ry < 0 || ry >= H) continue;
+      const size_t i = size_t(std::min(y / R, blockRowCount_ - 1)) * C + c;
+      if (excl_[i] || exclRef_[i] || ghost_[i]) continue;
+      const auto cv = cur.cellRow(y)[c];
+      if (absDiff(cv, ref.cellRow(y)[c]) > tol && absDiff(cv, ref.cellRow(ry)[c]) <= tol) ++flatMove;
+    }
     const auto fixed = [&](int first) {
       int visible = 0;
       for (int y = first; y < first + edge; ++y) {
@@ -329,26 +338,35 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       }
       return visible > 0;
     };
-    const bool hasFixedEdge = (independent >= 6 || rawAstray >= 6) && (fixed(0) || fixed(H - edge));
+    const auto fixedTex = [&](int first) {
+      int tex = 0;
+      for (int r = first / R; r <= std::min((first + edge - 1) / R, blockRowCount_ - 1); ++r) {
+        const size_t i = size_t(r) * C + c;
+        if (!excl_[i] && !exclRef_[i] && !ghost_[i]) tex += stay[i];
+      }
+      return tex > 0;
+    };
+    const bool hasFixedEdge = rawAstray >= 6 && (fixed(0) || fixed(H - edge));
     if (liveSteps_[size_t(c)] < kLivePanelUpdates && independent >= 6 && independent > scrolling &&
         (independent >= H / 4 || hasFixedEdge))
       ++liveSteps_[size_t(c)];
     ColMotion& m = colMotion_[size_t(c)];
-    if ((scrolling >= 16 && scrolling > rawAstray) || (scrolling >= 6 && scrolling > stayTex + rawAstray)) {
-      if (m.move < 65535) ++m.move;
-      if (m.moveRun < 65535) ++m.moveRun;
-      if (m.moveRun > m.maxMoveRun) m.maxMoveRun = m.moveRun;
-      m.lastMoveStep = learnedSteps_;
-      if (m.stayDir & dir) m.moveAfterStayDir |= dir;
+    m.movedThisStep = false;
+    if ((scrolling >= 16 && scrolling > rawAstray) || (scrolling >= 6 && scrolling > stayTex + rawAstray) ||
+        (rawAstray == 0 && flatMove >= 16)) {
+      ++m.move;
+      if (m.movedLast) m.movedTwice = true;
+      m.movedLast = true;
+      m.movedThisStep = true;
+      if (scrolling >= 6 && fixed(0) && fixed(H - edge) && (fixedTex(0) || fixedTex(H - edge)))
+        m.edgeStayMidMove = true;
     } else if (rawAstray >= 6 && rawAstray > scrolling && (rawAstray >= H / 12 || hasFixedEdge)) {
-      if (m.change < 65535) ++m.change;
-      if (hasFixedEdge && m.fixedChange < 65535) ++m.fixedChange;
-      m.moveRun = 0;
+      ++m.change;
+      if (hasFixedEdge) ++m.fixedChange;
+      m.movedLast = false;
     } else if ((stayTex >= 6 || (stayAll >= 6 && stayTex >= 3)) && stayTex > scrolling + rawAstray) {
-      if (m.stay < 65535) ++m.stay;
-      m.moveRun = 0;
-      m.stayDir |= dir;
-      if (m.moveAfterStayDir & dir) m.stayAfterMove = 1;
+      ++m.stay;
+      m.movedLast = false;
     }
   }
   std::vector<uint8_t> weak(stay.size(), 0);

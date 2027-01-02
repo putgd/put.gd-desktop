@@ -1723,8 +1723,9 @@ void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signatu
   // shows what stays on the screen out of place. Keep an intact opening copy
   // when revisiting pos == topCopy_.pos so a down-up-down trip cannot mix two
   // moments of a changing side column or drop its tags (#3759).
-  const bool topHasExcl = std::any_of(topCopy_.excl.begin(), topCopy_.excl.end(), [](uint8_t v) { return v != 0; });
-  if (first || (!viewMoved_ && (pos < topCopy_.pos || (pos == topCopy_.pos && (young || topHasExcl)))))
+  const bool topIncomplete =
+      std::any_of(topCopy_.tag.begin(), topCopy_.tag.end(), [&](uint32_t t) { return t != topCopy_.serial; });
+  if (first || (!viewMoved_ && (pos < topCopy_.pos || (pos == topCopy_.pos && (young || topIncomplete)))))
     keepCopy(f, cur, topCopy_, pos, first || young, 0);
   // Only parts that start in the lower half are drawn from the bottommost
   // frame (see finish).

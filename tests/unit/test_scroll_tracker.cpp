@@ -1031,19 +1031,23 @@ void testLiveChatSnapshot() {
       drawLetters(f, left + 40, y, std::to_string(2654435761u * (id + 1)), 0xeeeeee, 16, 16);
     }
   };
-  struct Case { int height, stride, jump; bool alsoCoincide, atRest; };
+  struct Case { int height, stride, jump, mode; };
+  // mode: 0 = single jump at step 6, 1 = coincide step 4 + distinct step 8,
+  // 2 = jump at rest, 3 = jump on final step, 4 = two consecutive matching jumps,
+  // 5 = excluded bar covering right half of chat.
   constexpr Case cases[] = {
-      {560, 61, 1, false, false}, {560, 64, 2, false, false}, {560, 61, 17, false, false},
-      {560, 64, 1, true, false},  {560, 61, 1, false, true},
+      {560, 61, 1, 0}, {560, 64, 2, 0}, {560, 61, 17, 0}, {560, 64, 1, 1},
+      {560, 61, 1, 2}, {560, 64, 2, 3}, {560, 64, 2, 4},  {560, 61, 1, 5},
   };
-  for (const auto& [H, stride, jump, alsoCoincide, atRest] : cases) {
+  for (const auto& [H, stride, jump, mode] : cases) {
     constexpr int steps = 12;
     const Buf page = makePage(W, H + steps * stride);
     MemoryCanvas canvas(W);
     ScrollTracker tracker(canvas);
+    if (mode == 5) tracker.setExcluded({left + 160, H - 64, W - left - 160, 64});
     Buf frame;
     for (int k = 0; k <= steps; ++k) {
-      if (atRest && k == 6) {
+      if (mode == 2 && k == 6) {
         // Chat ticks while the page stands still between wheel bursts.
         frame = cropFrame(page, (k - 1) * stride, H);
         chat(frame, H, jump);
@@ -1051,7 +1055,9 @@ void testLiveChatSnapshot() {
       }
       frame = cropFrame(page, k * stride, H);
       int off = 0;
-      if (alsoCoincide) off = k < 4 ? 0 : k < 8 ? 2 : 3;  // step 4 matches stride (64px); step 8 does not (32px)
+      if (mode == 1) off = k < 4 ? 0 : k < 8 ? 2 : 3;  // step 4 matches stride (64px); step 8 does not (32px)
+      else if (mode == 3) off = k < steps ? 0 : jump;
+      else if (mode == 4) off = k < 6 ? 0 : k < 7 ? jump : 2 * jump;
       else off = k < 6 ? 0 : jump;
       chat(frame, H, off);
       const auto result = tracker.addFrame(frame.view(), {}, k * 200);
@@ -1059,14 +1065,44 @@ void testLiveChatSnapshot() {
     }
     const auto screen = frame.view();
     const auto t = tracker.finish(&screen);
-    if (jump == 2) {
-      check("a chat update in step with one turn warns", t.mismatched > 0);
+    if (jump == 2 || mode == 5) {
+      check("ambiguous or bar-covered live chat warns", t.mismatched > 0);
     } else {
       Buf expected = page;
       chat(expected, H, 0);
       check("live chat keeps one snapshot and its own background", canvas.image(t.top, t.bottom) == expected.px);
       check("restored chat stays quiet", !t.mismatched);
     }
+  }
+  // A sticky header button (alone or paired with a floating corner button) over
+  // a plain margin with coloured bands and a short plain footer must not be
+  // misread as a changing full-height pane (#3759).
+  for (const bool bothEnds : {false, true}) {
+    constexpr int H = 560, stride = 60, steps = 10, total = H + steps * stride;
+    Buf page = makePage(W, total);
+    fillBox(page, left, 0, W, total, 0xffffff);
+    fillBox(page, left, 420, W, 560, 0xdbeafe);
+    fillBox(page, left, total - 110, W, total, 0x1e2430);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    Buf frame;
+    for (int k = 0; k <= steps; ++k) {
+      frame = cropFrame(page, k * stride, H);
+      fillBox(frame, left + 24, 8, left + 168, 40, 0x2563eb);
+      drawLetters(frame, left + 36, 16, "SIGNUP", 0xffffff, 16, 16);
+      if (bothEnds) {
+        fillBox(frame, left + 24, H - 48, left + 168, H - 16, 0x2563eb);
+        drawLetters(frame, left + 36, H - 40, "HELP", 0xffffff, 16, 16);
+      }
+      tracker.addFrame(frame.view(), {}, k * 200);
+    }
+    const auto screen = frame.view();
+    const auto t = tracker.finish(&screen);
+    const auto out = canvas.image(t.top, t.bottom);
+    check("sticky header button keeps plain footer intact",
+          out[(size_t(total - 80) * W + size_t(left + 80)) * 4 + 2] == 0x1e);
+    check("sticky header button keeps plain band intact",
+          out[(size_t(490) * W + size_t(left + 80)) * 4 + 2] == 0xdb);
   }
 }
 

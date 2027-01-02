@@ -1018,10 +1018,8 @@ class ScrollTracker {
   std::optional<TrackResult> waited_;
   std::vector<uint8_t> liveSteps_;  // Steps with independent motion, per cell column (#3844).
   struct ColMotion {
-    uint16_t stay = 0, change = 0, fixedChange = 0, move = 0;
-    uint16_t moveRun = 0, maxMoveRun = 0;
-    int lastMoveStep = 0;
-    uint8_t stayDir = 0, moveAfterStayDir = 0, stayAfterMove = 0;
+    int stay = 0, change = 0, fixedChange = 0, move = 0;
+    bool movedLast = false, movedTwice = false, movedThisStep = false, edgeStayMidMove = false;
   };
   std::vector<ColMotion> colMotion_;  // Per-column motion step counts across learn() (#3759).
   // The pinned mask, per block: steps it stayed, steps it moved, pinned.
