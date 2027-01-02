@@ -1446,7 +1446,9 @@ page last moved, or no frame at all for 100 ms after the last one that moved. Th
 would measure the first distance per notch records it only from a frame that proves the page
 still, as above; a frame let through as still without that proof settles it unmeasured, and
 auto-scroll goes on at one notch. The second rule is for streams that send a frame only when the picture changes (KWin,
-Mutter, image copy). A page that never rests gets 3 s per step.
+Mutter, image copy). A page that never rests gets 3 s per step. While a measured step is
+held (see **The hint** below), mid-glide frames are not placed until the page rests, or
+until 300 ms of continuous change falls back to per-frame streaming.
 
 Why: while a scroll runs on, Chrome leaves tiles of the page undrawn for a moment, black at a
 fixed place in the viewport. When the next step went at 85% of the last one's way, Python's
@@ -1484,7 +1486,24 @@ with the pointer at rest, before the step counts as still
 ([#2820](https://github.com/putgd/put.gd-desktop/issues/2820)).
 
 **The hint.** Auto-scroll knows how far a step will move the page but not when, since an
-application animates it. Each frame's hint is the share of the movement still owed that
+application animates it. Once a distance per notch is known, the planned step fits within
+half the viewport and does not land on an exact repeat of the frame (`repeatsAt()`), the
+session holds Auto-scroll frames while the page glides and sends the settled end-of-step
+frame once with the full-step hint (`#4624`, `#3121`). Frames from the pointer's approach
+before the wheel turns still reach the tracker with a known zero-movement hint (`0 ± 4 px`)
+so a hover highlight or late paint does not spend the coming step's distance or drop the
+hint chain. While a step is held, up to four changed mid-glide frames spaced at least
+40 ms apart are digested into signatures (`noteHeld()`) without writing pixels to the
+canvas; once the settled frame places, the tracker searches `[0, d]` for unambiguous
+strictly increasing intermediate offsets and runs `learn()` on them so sticky headers and
+sidebars keep their evidence without mid-glide sub-pixel rows entering the image. If a page
+keeps changing for 300 ms or hits the 3 s step limit (playing video, animation, or a
+blinking cursor), holding releases and falls back to per-frame streaming; two continuously
+changing steps in a row turn holding off for the rest of the capture and free the held
+buffer.
+
+For streamed frames (step 1, manual fallback, steps larger than half the viewport, or
+repeating-step retries), each frame's hint is the share of the movement still owed that
 its time takes up of the step's expected animation; a placed frame corrects what is owed
 by what the page really did. A person's scrolling gives no hint. The tracker sums the hints
 since the frame it last placed. A frame it calls still without proving it keeps that sum,
