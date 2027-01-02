@@ -481,6 +481,8 @@ private:
     int64_t holdFrameT_ = -1;
     int holdStillRun_ = 0;
     int holdAnimMs_ = 0;
+    int holdNoted_ = 0;
+    int64_t holdLastNotedAt_ = -1;
     int holdW_ = 0, holdH_ = 0;
     std::vector<uint8_t> holdPixels_;
     std::vector<uint64_t> holdBaseDigest_, holdPrevDigest_, lastFedDigest_;

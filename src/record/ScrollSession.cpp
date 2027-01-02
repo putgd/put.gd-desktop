@@ -310,6 +310,7 @@ SessionEnd ScrollSession::run(const std::atomic<bool>& stop, const std::atomic<b
         stats_.elapsedMs = clock_.nowMs() - start_;
         if (end != SessionEnd::Discarded) {
             if (holdingStep_) releaseHeld(false);
+            tracker_->clearHeld();
             std::vector<uint8_t>{}.swap(holdPixels_);
             if (landing_) beginImage();
             // At the end of the page and at the cap the image is all there is.
@@ -408,6 +409,7 @@ SessionEnd ScrollSession::run(const std::atomic<bool>& stop, const std::atomic<b
 // brings them.
 void ScrollSession::takeScreenAtDone() {
     if (holdingStep_) releaseHeld(false);
+    tracker_->clearHeld();
     std::vector<uint8_t>{}.swap(holdPixels_);
     const bool toTop = phase_ == Phase::ToTop || landing_;
     if (phase_ == Phase::Prove) phase_ = Phase::Settle, afterProof_ = true;  // the image takes this frame
@@ -578,6 +580,7 @@ void ScrollSession::takeBehindBar() {
 void ScrollSession::finishTracker(bool mayEndHere) {
     // No frame comes after this one: skipped frames still pending are Lost.
     expireSkips(LLONG_MAX);
+    tracker_->clearHeld();
     std::vector<uint8_t>{}.swap(holdPixels_);
     stats_.endedLost = tracker_->state() == TrackState::Lost;
     stats_.lostToVideo = lostToVideo();
@@ -659,6 +662,20 @@ void ScrollSession::feed(const RunFrame& frame) {
 
 void ScrollSession::observeHeld(const FrameView& view, int64_t t) {
     digestRows(view, scratchDigest_);
+    const bool diffPrev = !holdPrevDigest_.empty()
+        ? differingRows(scratchDigest_, holdPrevDigest_) > samePictureRows
+        : (!holdBaseDigest_.empty() && differingRows(scratchDigest_, holdBaseDigest_) > samePictureRows);
+    const bool diffBase = holdBaseDigest_.empty() || differingRows(scratchDigest_, holdBaseDigest_) > samePictureRows;
+    // Before overwriting a previous changed mid-glide frame, pass it to the
+    // tracker so learnHeld() gets up to 4 spaced intermediate signatures
+    // without touching non-animating 1-frame steps or writing any pixels.
+    if (diffPrev && holdChanged_ && !holdPixels_.empty() && holdW_ == view.width && holdH_ == view.height &&
+        holdNoted_ < 4 && (holdLastNotedAt_ < 0 || holdFrameT_ - holdLastNotedAt_ >= 40)) {
+        const FrameView prevHeld{holdPixels_.data(), holdW_, holdH_, std::ptrdiff_t(holdW_) * 4};
+        tracker_->noteHeld(prevHeld);
+        ++holdNoted_;
+        holdLastNotedAt_ = holdFrameT_;
+    }
     holdW_ = view.width;
     holdH_ = view.height;
     holdFrameT_ = t;
@@ -666,10 +683,6 @@ void ScrollSession::observeHeld(const FrameView& view, int64_t t) {
     holdPixels_.resize(size_t(view.width) * size_t(view.height) * 4);
     for (int y = 0; y < view.height; ++y)
         std::memcpy(&holdPixels_[size_t(y) * size_t(view.width) * 4], view.row(y), size_t(view.width) * 4);
-    const bool diffPrev = !holdPrevDigest_.empty()
-        ? differingRows(scratchDigest_, holdPrevDigest_) > samePictureRows
-        : (!holdBaseDigest_.empty() && differingRows(scratchDigest_, holdBaseDigest_) > samePictureRows);
-    const bool diffBase = holdBaseDigest_.empty() || differingRows(scratchDigest_, holdBaseDigest_) > samePictureRows;
     if (diffPrev) {
         if (!holdChanged_ && diffBase) {
             holdChanged_ = true;
@@ -688,7 +701,11 @@ void ScrollSession::observeHeld(const FrameView& view, int64_t t) {
 void ScrollSession::releaseHeld(bool settled) {
     holdingStep_ = false;
     holdWheelAt_ = -1;
-    if (holdPixels_.empty()) return;
+    if (!settled) tracker_->clearHeld();
+    if (holdPixels_.empty()) {
+        tracker_->clearHeld();
+        return;
+    }
     const FrameView held{holdPixels_.data(), holdW_, holdH_, std::ptrdiff_t(holdW_) * 4};
     settledHint_ = settled;
     feedTracker(held, holdFrameT_);
@@ -1007,6 +1024,7 @@ void ScrollSession::applyRequests() {
     }
     if (phase_ == Phase::ToTop) endToTop(false, putgd::strings::record::scroll_session::scroll_was_turned_off_on().toStdString());
     if (holdingStep_) releaseHeld(false);
+    tracker_->clearHeld();
     std::vector<uint8_t>{}.swap(holdPixels_);
     if (auto_) checkOwnWay();  // before the person scrolls
     auto_ = false;
@@ -1073,6 +1091,9 @@ void ScrollSession::startAuto() {
     heldContinuous_ = false;
     holdStillChangeRun_ = 0;
     holdWheelAt_ = -1;
+    holdNoted_ = 0;
+    holdLastNotedAt_ = -1;
+    tracker_->clearHeld();
     holdPixels_.clear();
     holdBaseDigest_.clear();
     holdPrevDigest_.clear();
@@ -1125,6 +1146,7 @@ void ScrollSession::handBack(HandBack why) {
     if (!auto_) return;
     if (phase_ == Phase::ToTop) endToTop(false, why == HandBack::Pointer ? putgd::strings::record::scroll_session::the_way_to_the_top().toStdString() : putgd::strings::record::scroll_session::top_interrupted().toStdString());
     if (holdingStep_) releaseHeld(false);
+    tracker_->clearHeld();
     std::vector<uint8_t>{}.swap(holdPixels_);
     checkOwnWay();  // before the person scrolls
     auto_ = false;
@@ -1375,6 +1397,9 @@ void ScrollSession::autoTick() {
             holdWheelAt_ = -1;
             holdFirstChangeAt_ = holdChangedAt_ = holdLastFrameAt_ = holdFrameT_ = -1;
             holdStillRun_ = 0;
+            holdNoted_ = 0;
+            holdLastNotedAt_ = -1;
+            tracker_->clearHeld();
             holdPixels_.clear();
             holdPrevDigest_.clear();
             holdBaseDigest_ = lastFedDigest_;
@@ -1408,6 +1433,9 @@ void ScrollSession::autoTick() {
                     holdChanged_ = false;
                     holdFirstChangeAt_ = holdChangedAt_ = -1;
                     holdStillRun_ = 0;
+                    holdNoted_ = 0;
+                    holdLastNotedAt_ = -1;
+                    tracker_->clearHeld();
                     return;
                 }
                 holdStillChangeRun_ = 0;
@@ -2220,6 +2248,9 @@ void ScrollSession::resetTracker() {
     holdStillChangeRun_ = 0;
     holdWheelAt_ = -1;
     holdAnimMs_ = 0;
+    holdNoted_ = 0;
+    holdLastNotedAt_ = -1;
+    if (tracker_) tracker_->clearHeld();
     holdPixels_.clear();
     holdBaseDigest_.clear();
     holdPrevDigest_.clear();

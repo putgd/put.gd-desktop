@@ -393,6 +393,12 @@ class ScrollTracker {
   void forgetHints();
   // Would a wheel step of this size look exactly like standing still?
   bool repeatsAt(int rows) const;
+  // Remember up to four intermediate frames while auto-scroll holds a step
+  // until rest: only their signatures (no raw pixels) are kept, and once the
+  // settled frame places at `d > 0`, unambiguous intermediate steps in (0, d)
+  // feed learn() without writing any pixels to the canvas (#4624).
+  void noteHeld(const FrameView& frame);
+  void clearHeld();
   // A rectangle of the frame that is not the application (put.gd's own bar
   // drawn inside the region). Its cells never vote, never count as evidence
   // or contradiction, are never composed and never drawn as a pinned part:
@@ -715,6 +721,8 @@ class ScrollTracker {
     const std::array<std::vector<uint16_t>, 4>& apart;
   };
   void learn(const Signature& cur, const Signature& ref, int d);
+  void learnHeld(const Signature& cur, const Signature& ref, int d,
+                 const std::vector<std::unique_ptr<Signature>>& held);
   void learnGround(const Signature& cur, const Signature& ref, int d, const PinVotes& evidence);
   void finishPinMask(const Signature& cur, const Signature& ref, int d, const PinVotes& evidence, std::vector<uint8_t>& weak);
   void closeMask();
@@ -989,6 +997,7 @@ class ScrollTracker {
   long long frameAt_ = -1, settledAt_ = -1;
   long long passingAt_ = -1;  // the first of the last frames in a row that are `passing` (-1: none)
   bool passingSettled_ = false;  // a held settled step started the current `passing` stretch (#4624)
+  std::vector<std::unique_ptr<Signature>> heldSigs_;  // at most 4 intermediate signatures for learnHeld()
   // The skip run lasted long enough to be Lost (lostAfterSkips, lostAfterMs).
   bool skipRunLost() const;
   TrackResult place(const FrameView&, TrackerHint, long long atMs, bool mayWait);

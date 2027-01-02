@@ -1790,7 +1790,92 @@ void ScrollTracker::forgetHints() {
   hintKnown_ = true;
 }
 
+void ScrollTracker::noteHeld(const FrameView& frame) {
+  constexpr size_t kMaxHeldLearn = 4;
+  if (finished_ || !hasFrame_ || state_ != TrackState::Following || !frame.data ||
+      frame.width != width_ || frame.height != height_ || heldSigs_.size() >= kMaxHeldLearn)
+    return;
+  auto sig = std::make_unique<Signature>();
+  computeSignature(frame, opts_.cellPx, bandLo_, opts_.cellTexture, opts_.bandTexture, *sig);
+  heldSigs_.push_back(std::move(sig));
+}
+
+void ScrollTracker::clearHeld() {
+  std::vector<std::unique_ptr<Signature>>{}.swap(heldSigs_);
+}
+
+void ScrollTracker::learnHeld(const Signature& cur, const Signature& ref, int d,
+                              const std::vector<std::unique_ptr<Signature>>& held) {
+  const int minStep = opts_.learnMinStep;
+  const int maxD = std::min(d - minStep, height_ - sliverRows(opts_, height_));
+  const Signature* prevSig = &ref;
+  int prevD = 0;
+  const long long savedPos = lastPos_;
+  if (maxD >= minStep) {
+    Tally bt, ct;
+    for (const auto& sp : held) {
+      if (!sp || sp->h != height_ || sp->cells != cells_ || sp->bands != cur.bands) continue;
+      const Signature& s = *sp;
+      const int lo = prevD + minStep;
+      if (lo > maxD) break;
+      int bestAt = -1, secondAt = -1;
+      double bestCoarse = 0.0, secondCoarse = 0.0;
+      for (int k = lo; k <= maxD; k += 2) {
+        const double sh = coarseShare(s, ref, k, std::max(0.50, secondCoarse), bandIncl_);
+        if (sh <= secondCoarse) continue;
+        if (bestAt < 0 || std::abs(k - bestAt) < kSamePlaceRows) {
+          if (sh > bestCoarse) {
+            bestCoarse = sh;
+            bestAt = k;
+          }
+        } else if (sh > bestCoarse) {
+          secondCoarse = bestCoarse;
+          secondAt = bestAt;
+          bestCoarse = sh;
+          bestAt = k;
+        } else {
+          secondCoarse = sh;
+          secondAt = k;
+        }
+      }
+      if (bestAt < 0) continue;
+      auto scorePeak = [&](int center, Candidate& out) {
+        double bestB = -1.0;
+        int at = center;
+        for (int k = std::max(lo, center - 1); k <= std::min(maxD, center + 1); ++k) {
+          bandTally(s, ref, k, bt);
+          if (bt.share() > bestB) {
+            bestB = bt.share();
+            at = k;
+          }
+        }
+        bandTally(s, ref, at, bt);
+        cellTally(s, ref, at, ct);
+        out = Candidate{};
+        out.d = at;
+        judge(out, bt, ct, 0, height_ - at);
+      };
+      Candidate c1;
+      scorePeak(bestAt, c1);
+      if (!c1.accepted || c1.cellsKept < opts_.acceptCellsStrong || c1.bandsKept < opts_.acceptBands) continue;
+      if (secondAt >= 0) {
+        Candidate c2;
+        scorePeak(secondAt, c2);
+        if (c2.accepted && c1.cells <= c2.cells + opts_.tieCells) continue;
+      }
+      lastPos_ = savedPos + prevD;
+      learn(s, *prevSig, c1.d - prevD);
+      prevSig = &s;
+      prevD = c1.d;
+    }
+  }
+  lastPos_ = savedPos + prevD;
+  learn(cur, *prevSig, d - prevD);
+  lastPos_ = savedPos;
+}
+
 TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long long atMs, bool mayWait) {
+  auto heldSigs = std::exchange(heldSigs_, {});
   FrameView frame = seen;
   TrackResult r;
   const bool hadRecovery = pendingRecovery_;
@@ -3764,7 +3849,10 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   if (!viewMoved_ && !r.onHint && std::abs(d) >= 16) frame = alignStrip(frame, cur, ref, d, aligned);
   stripAligned_ = !aligned.empty();
   if (shift_ && stripAligned_) straight_.swap(aligned);
-  learn(cur, ref, d);
+  if (hint.settledStep && !viewMoved_ && !r.onHint && d >= 2 * opts_.learnMinStep && !heldSigs.empty())
+    learnHeld(cur, ref, d, heldSigs);
+  else
+    learn(cur, ref, d);
   returningTopRows_ = viewMoved_ ? 0 : returningTopBarRows(cur, pos);
   const bool exact = body.step && body.step == d && !viewMoved_ && !r.onHint;
   if (exact) {
@@ -3880,6 +3968,7 @@ void ScrollTracker::cutTo(long long end, const std::vector<uint64_t>& blocked) {
 }
 
 TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
+  clearHeld();
   if (finished_) return totals_;
   placeWaiting(waitingSince_);
   finished_ = true;
