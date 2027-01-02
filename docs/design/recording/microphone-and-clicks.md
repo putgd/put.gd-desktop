@@ -37,7 +37,7 @@ WebP stay silent.
   `recording.inspect` reports `progress.microphoneLost`. Nothing of another
   input is recorded in its place: with PipeWire the stream is pinned to its
   device and is never moved. Under PulseAudio itself, which may move it, the
-  recording looks at the stream's device every fifth buffer (50 ms apart) and
+  recording looks at the stream's device every second 25 ms buffer (50 ms apart) and
   drops the stream's audio from the first look that finds another device, so
   up to 50 ms of the other input can be in the clip before the cut. See
   [Capture and mix](#capture-and-mix).
@@ -114,9 +114,14 @@ which serves PulseAudio and PipeWire's pulse layer alike.
 
 | Sources | Audio branch of the live pipeline |
 | --- | --- |
-| System audio only | Unchanged: `pulsesrc device=@DEFAULT_MONITOR@ → audioconvert → audioresample → AAC` |
-| Microphone only | `pulsesrc device=<input> → audioconvert → audioresample → F32LE 48 kHz stereo → tap → AAC` |
+| System audio only | `pulsesrc device=@DEFAULT_MONITOR@ latency-time=25000 → audioconvert → audioresample → AAC` |
+| Microphone only | `pulsesrc device=<input> latency-time=25000 → audioconvert → audioresample → F32LE 48 kHz stereo → tap → AAC` |
 | Both | Each source as above into `audiomixer` (`latency` 150 ms), then AAC |
+
+Every recording `pulsesrc` requests `latency-time=25000` (25 ms, ≥ 1024 samples
+at 44.1/48 kHz) so PipeWire keeps its 1024-sample quantum instead of rounding
+GStreamer's 10 ms default down to 256 samples (#4707), while leaving
+`buffer-time` at its 200 ms default so genuine upstream drops still resync.
 
 Both sources stamp their buffers on the pipeline clock, and `audiomixer` places
 them by those times, so the two stay where they were captured relative to the
@@ -165,7 +170,7 @@ recording's; and a stream connected to nothing gives no buffers, where an open
 microphone delivers them all the time, silence included, so two seconds without
 one counts as lost.
 PulseAudio itself ignores the property: there the tap compares the source's
-`current-device` with the one it opened at every fifth buffer, twenty times a
+`current-device` with the one it opened at every second 25 ms buffer, twenty times a
 second, and drops everything from the first difference; what the moved stream
 delivered in the up to 50 ms before that look is in the clip. A
 microphone that cannot be opened at Record (unplugged since the session was

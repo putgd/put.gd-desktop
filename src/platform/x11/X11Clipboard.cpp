@@ -170,7 +170,10 @@ void X11Clipboard::received(){
    if(imageFormatHint(data)=="png"){
     // Qt 6.4.2 and 6.8.2 instantiate every installed image plugin for a
     // named format unless detection is off; the signature is already checked.
-    QBuffer buffer;buffer.setData(data);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);const auto size=reader.size();if(!size.isValid()||qint64(size.width())*size.height()>limits.imagePixels||qint64(size.width())*size.height()*4>limits.imageBytes){*result=failure("input_excessive",putgd::strings::platform::failure::clipboard_image_limit());return;}decoded=reader.read();
+    QBuffer buffer;buffer.setData(data);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);
+    const auto admitted=admitImageReader(reader,limits.imagePixels,limits.imageBytes);
+    if(admitted==ImageReaderAdmission::Excessive){*result=failure("input_excessive",putgd::strings::platform::failure::clipboard_image_limit());return;}
+    if(admitted==ImageReaderAdmission::Ok)decoded=reader.read();
    }else{
     // Other formats need Qt's image plugins; the transient image job decodes
     // them so the resident never instantiates those codecs.

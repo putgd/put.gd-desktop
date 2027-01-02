@@ -1,10 +1,12 @@
 #include "core/ClipboardPayload.h"
 #include "core/ArtifactStore.h"
+#include "core/ImageFormat.h"
 #include "core/Settings.h"
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDateTime>
+#include <QImageReader>
 #include <QTemporaryDir>
 #include <QMimeData>
 #include <QFile>
@@ -293,6 +295,27 @@ private slots:
   QCOMPARE(ArtifactStore::lastStageWritebackKicksForTesting(),2);
   QVERIFY(!store.verify(retry.artifacts[0]));
   QVERIFY(!store.remove(retryOp));
+ }
+ void admitImageReaderRaisesAllocationLimitOnlyAfterCheckingLimits() {
+  QImage source(1024,1024,QImage::Format_ARGB32);source.fill(Qt::darkCyan);
+  QByteArray png;QBuffer out(&png);QVERIFY(out.open(QIODevice::WriteOnly));QVERIFY(source.save(&out,"PNG"));
+  const int savedLimit=QImageReader::allocationLimit();
+  const auto restore=qScopeGuard([savedLimit]{QImageReader::setAllocationLimit(savedLimit);});
+  QImageReader::setAllocationLimit(1);
+  auto readWith=[&](qint64 maxPixels,qint64 maxBytes,QImage* decoded=nullptr) {
+   QBuffer in(&png);in.open(QIODevice::ReadOnly);QImageReader reader(&in,"png");reader.setAutoDetectImageFormat(false);
+   const auto admitted=admitImageReader(reader,maxPixels,maxBytes);
+   if(admitted==ImageReaderAdmission::Ok&&decoded)*decoded=reader.read();
+   return admitted;
+  };
+  QCOMPARE(readWith(1024*1024-1,16*1024*1024),ImageReaderAdmission::Excessive);
+  QCOMPARE(QImageReader::allocationLimit(),1);
+  QCOMPARE(readWith(1024*1024,2*1024*1024),ImageReaderAdmission::Excessive);
+  QCOMPARE(QImageReader::allocationLimit(),1);
+  QImage decoded;
+  QCOMPARE(readWith(1024*1024,8*1024*1024,&decoded),ImageReaderAdmission::Ok);
+  QVERIFY(QImageReader::allocationLimit()>=6);
+  QCOMPARE(decoded.size(),QSize(1024,1024));
  }
 };
 QTEST_GUILESS_MAIN(PayloadTest)

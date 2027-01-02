@@ -44,6 +44,7 @@ public:
         unsigned long window = 0;
         int pipewireFd = -1;         // portal ScreenCast: PipeWire remote fd and node; replaces ximagesrc
         quint32 pipewireNode = 0;
+        int pipewireMaxFps = 0;      // 0: ask for max-framerate=0/1; > 0: ask for <N>/1 on KWin >= 6.8 (#4710)
         // ext-image-copy-capture (wlr-capture): frames come from this source
         // through appsrc; rect is the stream size. Replaces ximagesrc.
         ImageCopySource* imageCopy = nullptr;
@@ -257,7 +258,8 @@ private:
     QStringList relaunchFailures_;
     // One adaptive-rate window a second while recording (not paused or stopping).
     void observeRate();
-    // unthrottled: a PipeWire source asks the compositor for max_framerate 0/1 (see pipewireUnthrottledCaps).
+    // unthrottled: a PipeWire source asks for pipewireRateCaps(options.pipewireMaxFps)
+    // (0/1 by default, or <fps>/1 on KWin >= 6.8) and retries without it if refused.
     // gpuConverter: GPU conversion element (vapostproc/vaapipostproc), or empty for CPU videoconvert.
     // failedElement names the element whose error ended a failed launch, when one did.
     bool launch(const Options&, const QString& encoder, const QString& audioEncoder, bool unthrottled, const QString& gpuConverter, QString& failure, QString* failedElement = nullptr);
@@ -291,9 +293,10 @@ private:
     QString clockName_;
     gint64 frameDurationNs_ = 0;
     QString encoder_, converter_, audioEncoder_, output_;
-    // The options of the running capture and whether it started unthrottled or
-    // with GPU colour conversion: a compositor that refuses max_framerate 0/1
-    // or a GPU converter that refuses the negotiated format after PLAYING fails
+    // The options of the running capture and whether it started with a PipeWire
+    // max_framerate filter (0/1 or <fps>/1 on KWin >= 6.8) or GPU colour conversion:
+    // a compositor that refuses the rate (Mutter excluding 0/1, or a slower display
+    // below <fps>/1) or a GPU converter that refuses the format after PLAYING fails
     // before any frame is encoded, and the capture relaunches with the fallback.
     Options options_;
     bool unthrottled_ = false;

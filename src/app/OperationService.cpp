@@ -1763,7 +1763,10 @@ void OperationService::enqueue(Job job) {
   }
   const auto bytes=job.payload.kind=="png"?qint64(job.payload.bytes.size()):qint64(job.payload.image.sizeInBytes())+qint64(job.payload.encodedPng.size());
   const auto used=payloadBytes_->load();
-  if(bytes>job.op.settings.limits.pendingImageBytes-used){
+  const auto limit=job.op.settings.limits.pendingImageBytes;
+  // One image within the image limits always runs when no other image is queued or
+  // encoding; pendingImageBytes only rejects further images behind it.
+  if(used>0&&bytes>limit-used){
    job.payload={};job.op.error={"image_memory_limit",putgd::strings::resident::operation_service::memory_queued_images_is_full(),{}};job.op.advance(OperationState::Failed);finish(job.op);return;
   }
   payloadBytes_->fetch_add(bytes);
@@ -2017,9 +2020,9 @@ QImage decodeTextImage(const QByteArray& bytes,const ResourceLimits& limits,Erro
  if(imageFormatHint(bytes)=="png") {
   // Detection off: Qt 6.4.2 and 6.8.2 load every image plugin otherwise.
   auto copy=bytes;QBuffer buffer(&copy);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);
-  const auto size=reader.size();
-  if(!size.isValid()){error=textSourceUnsupported();return {};}
-  if(qint64(size.width())*size.height()>std::min<qint64>(limits.imagePixels,textjob::maximumInputPixels)||qint64(size.width())*size.height()>limits.imageBytes/4){error=textjob::failure("input_excessive");return {};}
+  const auto admitted=admitImageReader(reader,std::min<qint64>(limits.imagePixels,textjob::maximumInputPixels),limits.imageBytes);
+  if(admitted==ImageReaderAdmission::Invalid){error=textSourceUnsupported();return {};}
+  if(admitted==ImageReaderAdmission::Excessive){error=textjob::failure("input_excessive");return {};}
   auto image=reader.read();if(image.isNull()){error=textSourceUnsupported();return {};}
   if(image.sizeInBytes()>limits.imageBytes){error=textjob::failure("input_excessive");return {};}
   return image;

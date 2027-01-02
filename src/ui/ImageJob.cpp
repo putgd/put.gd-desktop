@@ -103,12 +103,12 @@ private:
 QString styleCapture(PrivateFiles& files,const QJsonObject& styleObject,qint64 maxPixels,qint64 imageBytes,int& width,int& height,QString& note){
  const auto style=CaptureStyle::fromJson(styleObject);
  QImageReader reader(&files.input,"png");reader.setAutoDetectImageFormat(false);
- const auto size=reader.size();if(!size.isValid()||size.isEmpty())return "source_unsupported";
- if(qint64(size.width())*size.height()>maxPixels||qint64(size.width())*size.height()>imageBytes/4)return "input_excessive";
+ QSize size;const auto admitted=admitImageReader(reader,maxPixels,imageBytes,&size);
+ if(admitted==ImageReaderAdmission::Invalid)return "source_unsupported";
+ if(admitted==ImageReaderAdmission::Excessive)return "input_excessive";
  // The styled image has to fit the same limits: padding steps down a size before giving up.
  const auto geometry=style.fitted(size,std::min(maxPixels,imageBytes/4));
  if(!geometry.valid())return "input_excessive";
- reader.setAllocationLimit(int(std::min<qint64>(qint64(size.width())*size.height()*4/(1024*1024)+2,INT_MAX)));
  const auto capture=reader.read();if(capture.isNull())return "source_unsupported";
  QImage picture;
  if(style.backdrop=="picture"){picture=style::loadPicture(style.picture,geometry.canvas);if(picture.isNull())note="picture_missing";}
@@ -133,10 +133,9 @@ QString execute(const QString& task,PrivateFiles& files,qint64 maxPixels,qint64 
   if(!files.input.seek(0)){failCode="image_job_io";return false;}
   QImageReader reader(&files.input,format);
   reader.setAutoDetectImageFormat(autoDetect);
-  const auto original=reader.size();
-  if(!original.isValid()){failCode="source_unsupported";return false;}
-  const auto pixels=qint64(original.width())*original.height();
-  if(pixels>maxPixels||pixels>imageBytes/4){failCode="input_excessive";return false;}
+  QSize original;const auto admitted=admitImageReader(reader,maxPixels,imageBytes,&original);
+  if(admitted==ImageReaderAdmission::Invalid){failCode="source_unsupported";return false;}
+  if(admitted==ImageReaderAdmission::Excessive){failCode="input_excessive";return false;}
   const auto target=edge?preview::target(original,edge):original;
   if(target!=original)reader.setScaledSize(target);
   auto image=reader.read();if(image.isNull()){failCode="source_unsupported";return false;}

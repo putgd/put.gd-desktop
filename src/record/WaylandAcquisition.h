@@ -4,6 +4,7 @@
 #include <QSize>
 #include <QProcessEnvironment>
 #include <QString>
+#include <QStringList>
 #include <QtGlobal>
 
 namespace putgd::record {
@@ -70,14 +71,34 @@ inline constexpr qint64 kFutureSlackNs = 5'000'000;
 struct FrameTime { qint64 running = 0; qint64 ageNs = -1; };  // ageNs -1: arrival time used
 FrameTime pipewireFrameTime(qint64 framePts, qint64 monotonicNow, qint64 runningNow, qint64 previous);
 
-// KWin 6.7 defers a screen-cast frame that arrives within an integer
-// millisecond interval of its previous send and stamps that send after its
+// KWin 6.8 replaced its wall-clock deferral throttle with VsyncSource:
+// max_framerate 0/1 now drives the screencast timer at 1,000 Hz instead of
+// pacing to the output. On PipeWire 1.6 (before upstream commit e5d3471d
+// refcounted output buffers), PipeWire gives the MemFd buffer back early and
+// KWin overwrites it mid-copy under load (#4710). Asking KWin >= 6.8 for
+// max-framerate=<fps>/1 paces VsyncSource at the recording rate without the
+// #981 48 fps drop; unknown or unreadable versions keep 0/1. Remove once
+// supported distros ship PipeWire with e5d3471d.
+inline bool kwinPacesScreencast(const QString& version) {
+    const auto parts = version.split('.');
+    if (parts.size() < 2) return false;
+    bool majorOk = false, minorOk = false;
+    const int major = parts[0].toInt(&majorOk), minor = parts[1].toInt(&minorOk);
+    return majorOk && minorOk && minor >= 0 && (major > 6 || (major == 6 && minor >= 8));
+}
+
+// KWin 6.7 and earlier defer a screen-cast frame that arrives within an integer
+// millisecond interval of its previous send and stamp that send after its
 // synchronous readback, so a 60 Hz stream yields about 48 frames per second
-// and the arrivals jitter by a frame. The throttle only runs when the
-// negotiated max_framerate is non-zero, and KWin offers 0/1 as the minimum:
-// this capsfilter asks for it. A compositor whose range excludes 0/1 refuses
-// the link, and the pipeline retries without the filter.
-inline QString pipewireUnthrottledCaps() { return QStringLiteral(" ! video/x-raw,max-framerate=0/1"); }
+// and the arrivals jitter by a frame (#981). Passing maxFps <= 0 asks for 0/1
+// to bypass that throttle; on KWin >= 6.8 passing the recording fps paces
+// VsyncSource without that drop (#4710). A compositor whose range excludes the
+// requested rate (Mutter excluding 0/1, or a 50 Hz / 59.94 Hz KWin output below
+// 60/1) refuses the link, and the pipeline retries without this filter so the
+// recording still starts.
+inline QString pipewireRateCaps(int maxFps = 0) {
+    return QStringLiteral(" ! capsfilter name=pwrate caps=\"video/x-raw,max-framerate=%1/1\"").arg(maxFps > 0 ? maxFps : 0);
+}
 
 // Arrival times carry the delivery jitter (readback, deferral, scheduling):
 // about +-8 ms on KWin for a 16.7 ms frame, enough for videorate to put two

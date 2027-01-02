@@ -216,7 +216,7 @@ QByteArray ImageJob::decodePng(const QByteArray& input,const ResourceLimits& lim
 QImage ImageJob::decode(const QByteArray& input,const ResourceLimits& limits,Error& error,Cancel cancelled) const {
  auto encoded=decodePng(input,limits,error,cancelled);if(error)return {};
  QBuffer buffer(&encoded);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);
- const auto size=reader.size();if(!size.isValid()||qint64(size.width())*size.height()>limits.imagePixels||qint64(size.width())*size.height()>limits.imageBytes/4){error=failure("input_excessive");return {};}
+ if(admitImageReader(reader,limits.imagePixels,limits.imageBytes)!=ImageReaderAdmission::Ok){error=failure("input_excessive");return {};}
  auto image=reader.read();if(image.isNull()){error=failure("source_unsupported");return {};}
  if(image.sizeInBytes()>limits.imageBytes){error=failure("input_excessive");return {};}
  if(cancelled&&cancelled->load()){error=failure("cancelled");return {};}return image;

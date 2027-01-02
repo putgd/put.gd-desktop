@@ -47,9 +47,9 @@ QByteArray sanitizedPng(ClipboardPayload& payload,const ResourceLimits& limits,E
   auto bytes=std::exchange(payload.bytes,{});QBuffer buffer(&bytes);buffer.open(QIODevice::ReadOnly);
   // Detection off: Qt 6.4.2 and 6.8.2 load every image plugin otherwise.
   QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);
-  const auto declared=reader.size();
-  if(declared.isValid()&&qint64(declared.width())*declared.height()>limits.imagePixels){error={"input_excessive",putgd::strings::resident::operation_image_copy::the_selected_region_exceeds_the(),{}};return {};}
-  image=reader.read();
+  const auto admitted=admitImageReader(reader,limits.imagePixels,limits.imageBytes);
+  if(admitted==ImageReaderAdmission::Excessive){error={"input_excessive",putgd::strings::resident::operation_image_copy::the_selected_region_exceeds_the(),{}};return {};}
+  if(admitted==ImageReaderAdmission::Ok)image=reader.read();
  }
  else if(!payload.bytes.isEmpty()&&payload.bytes.startsWith("\xff\xd8\xff"))image=ImageJob().decode(std::exchange(payload.bytes,{}),limits,error);
  if(error)return {};
