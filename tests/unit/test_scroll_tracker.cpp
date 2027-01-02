@@ -1398,6 +1398,42 @@ void testSheetThatFitsEveryFourthNotch() {
         page.at == 4400 && stats.bottom - stats.top == 44 * 255 / 4 + height);
 }
 
+// #4624: a smooth-gliding Auto-scroll step is held until the page rests, while
+// mid-glide frames still feed learn() once the settled step places.
+void testHeldSmoothGlideLearns() {
+  struct GlidePage : Page {
+    int target = 0;
+    bool scroll(int n) override {
+      target = std::clamp(target + 45 * n, 0, page.h - height);
+      return true;
+    }
+  };
+  GlidePage page;
+  page.page = makePage(320, 2200);
+  page.tick = [&] {
+    if (page.at < page.target)
+      page.at = std::min(page.target, page.at + std::max(12, (page.target - page.at + 2) / 3));
+    else if (page.at > page.target)
+      page.at = std::max(page.target, page.at - std::max(12, (page.at - page.target + 2) / 3));
+  };
+  // Sticky header so learn() / learnGround() runs on held mid-glide frames.
+  page.drawOver = [&] {
+    for (int y = 0; y < 40; ++y)
+      for (int x = 0; x < 320; ++x)
+        std::memset(&page.shot.px[(size_t(y) * 320 + size_t(x)) * 4], (x / 16 + y / 8) % 2 ? 220 : 60, 3);
+  };
+  std::atomic<bool> discard{false};
+  SessionOptions opts;
+  opts.autoScroll = opts.pointer = true;
+  opts.away = {16, -34};
+  ScrollSession session(page, page, page, page, opts);
+  session.run(page.stop, discard);
+  const auto stats = session.stats();
+  check("held smooth-glide steps keep the page without warnings", !stats.endedLost && !stats.mismatched);
+  check("held smooth-glide steps reach the bottom at the exact height",
+        page.at == page.page.h - height && stats.bottom - stats.top == page.page.h);
+}
+
 }  // namespace session_end
 
 void testLoss() {
@@ -1425,6 +1461,7 @@ void testEnd() {
   testEndsWhereThePageIs();
   session_end::testPageUnderBar();
   session_end::testSheetThatFitsEveryFourthNotch();
+  session_end::testHeldSmoothGlideLearns();
 }
 
 struct Group {
