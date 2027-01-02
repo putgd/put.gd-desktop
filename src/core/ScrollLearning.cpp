@@ -366,8 +366,20 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       }
       return tex > 0;
     };
+    const auto botFixed = [&]() {
+      int visible = 0;
+      for (int y = H - botEdge; y < H; ++y) {
+        const size_t i = size_t(std::min(y / R, blockRowCount_ - 1)) * C + c;
+        if (excl_[i] || exclRef_[i]) continue;
+        if (absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > tol) return false;
+        ++visible;
+      }
+      if (visible > 0) return true;
+      const int above0 = std::max(H / 2, H - 3 * botEdge);
+      return fixed(above0, H - botEdge - above0);
+    };
     const bool hasFixedEdge = rawAstray >= 6 && (fixed(0, edge) || fixed(H - edge, edge));
-    const bool hasBothEdges = rawAstray >= 6 && fixed(0, topEdge) && fixed(H - botEdge, botEdge);
+    const bool hasBothEdges = rawAstray >= 6 && fixed(0, topEdge) && botFixed();
     if (liveSteps_[size_t(c)] < kLivePanelUpdates && independent >= 6 && independent > scrolling &&
         (independent >= H / 4 || hasFixedEdge))
       ++liveSteps_[size_t(c)];
@@ -545,9 +557,10 @@ void ScrollTracker::observeRestChange(const Signature& cur, const Signature& ref
         bandOfCell[size_t(c)] = k;
   }
   std::vector<int> changedTex(size_t(C), 0);
-  std::vector<int> topVis(size_t(C), 0), botVis(size_t(C), 0);
-  std::vector<uint8_t> topDiff(size_t(C), 0), botDiff(size_t(C), 0);
+  std::vector<int> topVis(size_t(C), 0), botVis(size_t(C), 0), botAboveVis(size_t(C), 0);
+  std::vector<uint8_t> topDiff(size_t(C), 0), botDiff(size_t(C), 0), botAboveDiff(size_t(C), 0);
   std::vector<uint8_t> topChrome(size_t(C), 0), botChrome(size_t(C), 0);
+  const int botAbove0 = std::max(H / 2, H - 3 * botEdge);
   for (int y = 0; y < H; ++y) {
     const int br = std::min(y / R, blockRowCount_ - 1);
     const size_t rowBase = size_t(br) * C;
@@ -555,7 +568,7 @@ void ScrollTracker::observeRestChange(const Signature& cur, const Signature& ref
     const uint16_t* rc = ref.cellRow(y);
     const uint16_t* ct = cur.cellTexRow(y);
     const uint16_t* rt = ref.cellTexRow(y);
-    const bool inTop = y < topEdge, inBot = y >= H - botEdge;
+    const bool inTop = y < topEdge, inBot = y >= H - botEdge, inBotAbove = y >= botAbove0 && y < H - botEdge;
     const long long p = lastPos_ + y;
     const bool hasRow = hasDyn_ && store_->has(p);
     for (int c = 0; c < C; ++c) {
@@ -572,6 +585,10 @@ void ScrollTracker::observeRestChange(const Signature& cur, const Signature& ref
         botDiff[size_t(c)] |= uint8_t(diff);
         if (!ghost_[i] && (ct[c] || absDiff(cc[c], bgCell) > tol)) botChrome[size_t(c)] = 1;
       }
+      if (inBotAbove) {
+        ++botAboveVis[size_t(c)];
+        botAboveDiff[size_t(c)] |= uint8_t(diff);
+      }
       if (ghost_[i] || (!ct[c] && !rt[c])) continue;
       if (diff && (!hasRow || bandOfCell[size_t(c)] < 0 || !store_->isDyn(p, bandOfCell[size_t(c)])))
         ++changedTex[size_t(c)];
@@ -580,8 +597,9 @@ void ScrollTracker::observeRestChange(const Signature& cur, const Signature& ref
   for (int c = 0; c < C; ++c) {
     const int ch = changedTex[size_t(c)];
     if (ch < 6) continue;
-    const bool bothEdges = topVis[size_t(c)] > 0 && !topDiff[size_t(c)] &&
-                           botVis[size_t(c)] > 0 && !botDiff[size_t(c)];
+    const bool botOk = botVis[size_t(c)] > 0 ? !botDiff[size_t(c)]
+                                             : (botAboveVis[size_t(c)] > 0 && !botAboveDiff[size_t(c)]);
+    const bool bothEdges = topVis[size_t(c)] > 0 && !topDiff[size_t(c)] && botOk;
     if (ch < H / 12 && !bothEdges) continue;
     ColMotion& m = colMotion_[size_t(c)];
     if (bothEdges) {

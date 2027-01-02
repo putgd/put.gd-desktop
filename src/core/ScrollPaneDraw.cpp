@@ -784,7 +784,7 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
         modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c0 * P, std::min(W, c1 * P), 0, H, best, total, true);
     if (total == 0 || best * 4 < total) continue;
     const bool pageGround = sameColour(ground, pageColour_);
-    const auto samePaneEdge = [&](int c, int dist) {
+    const auto samePaneEdge = [&](int c, int dist, int dir) {
       if (c < 0 || c >= C || !topUnexcludedValid(c)) return false;
       const ColMotion& m = colMotion_[size_t(c)];
       const bool nonScroll = nonScrolling(m);
@@ -801,7 +801,30 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
       const uint32_t bg =
           modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c * P, std::min(W, (c + 1) * P), 0, H, cb, ct, true);
       if (ct == 0 || !sameColour(bg, ground)) return false;
-      if (pageGround && ((!staticCols[size_t(c)] && !pinnedNear) || cb == ct)) return false;
+      if (pageGround) {
+        if (!staticCols[size_t(c)] && !pinnedNear) return false;
+        if (cb == ct) {
+          // Bridge a narrow (<= 4 cell) blank interior gutter inside a same-ground
+          // chat only when a non-blank static column of the same pane follows it.
+          if (!staticCols[size_t(c)] || !nonScroll) return false;
+          bool bridged = false;
+          for (int g = 1; g <= 4; ++g) {
+            const int nc = c + g * dir;
+            if (nc < 0 || nc >= C || !topUnexcludedValid(nc) || !staticCols[size_t(nc)] ||
+                !nonScrolling(colMotion_[size_t(nc)]))
+              break;
+            int nb = 0, nt = 0;
+            const uint32_t nbg =
+                modalOf(first.px.data(), std::ptrdiff_t(W) * 4, nc * P, std::min(W, (nc + 1) * P), 0, H, nb, nt, true);
+            if (nt == 0 || !sameColour(nbg, ground)) break;
+            if (nb < nt) {
+              bridged = true;
+              break;
+            }
+          }
+          if (!bridged) return false;
+        }
+      }
       if (!nonScroll && screen && screen->data && screen->width == W && screen->height == H) {
         int sb = 0, st = 0;
         const uint32_t sbg = modalOf(screen->data, screen->stride, c * P, std::min(W, (c + 1) * P), 0, H, sb, st, true);
@@ -809,8 +832,8 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
       }
       return true;
     };
-    for (int dist = 1; samePaneEdge(c0 - 1, dist); ++dist) --c0;
-    for (int dist = 1; samePaneEdge(c1, dist); ++dist) ++c1;
+    for (int dist = 1; samePaneEdge(c0 - 1, dist, -1); ++dist) --c0;
+    for (int dist = 1; samePaneEdge(c1, dist, 1); ++dist) ++c1;
     if (c1 - c0 < 4 || (c1 - c0) * 2 > C) continue;
     int x0 = c0 * P, x1 = std::min(W, c1 * P);
     const auto subEdge = [&](int x) {
