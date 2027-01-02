@@ -5537,7 +5537,14 @@ void SettingsWindow::showUnsavedDestinations(){
 }
 // Unsaved: queued, refused, being typed, or a draft only the form holds, such as one restored
 // from a checkpoint, which is never sent by itself.
-void SettingsWindow::settleDirty(){dirty_=savePending()||!notSaved_.isEmpty()||typingControl_||candidate()!=settings_.document();}
+void SettingsWindow::settleDirty(){
+ // Every hotkey edit is in the file: the editor follows it again, whoever changes it next.
+ if(shortcutsBuilt_&&shortcuts_&&!savePending()&&notSaved_.isEmpty()&&!restoredDraft_&&!conflict_&&baseRevision_==settings_.revision()){
+  const auto saved=settings_.document().value("extraHotkeys");
+  if(saved.isUndefined())draft_.remove("extraHotkeys");else draft_["extraHotkeys"]=saved;
+  shortcuts_->extrasSaved(saved.toArray());
+ }
+ dirty_=savePending()||!notSaved_.isEmpty()||typingControl_||candidate()!=settings_.document();}
 void SettingsWindow::autosaveFailure(const Error& error){
  autosaveBlocked_=true;if(error.code=="config_conflict")conflict_=true;
  // The theme shown goes back to the accepted one; the queue keeps the pick for Retry saving.

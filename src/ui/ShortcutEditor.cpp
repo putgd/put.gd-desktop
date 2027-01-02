@@ -516,7 +516,7 @@ private:
   mode_ = next;
   grid_->removeWidget(text_);
   grid_->removeWidget(restore_);
-  text_->setMinimumHeight(0);
+  text_->setAlignment(Qt::AlignLeft | (mode_ == LayoutMode::InlineAction ? Qt::AlignVCenter : Qt::AlignTop));
   if (mode_ == LayoutMode::TextOnly) {
    text_->setWordWrap(true);
    text_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -528,9 +528,8 @@ private:
   } else if (mode_ == LayoutMode::InlineAction) {
    text_->setWordWrap(false);
    text_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-   text_->setMinimumHeight(restore_->minimumHeight()); // the same box as the link, so both share a baseline
-   grid_->addWidget(text_, 0, 1, Qt::AlignLeft | Qt::AlignTop);
-   grid_->addWidget(restore_, 0, 2, Qt::AlignLeft | Qt::AlignTop);
+   grid_->addWidget(text_, 0, 1, Qt::AlignLeft); // as high as the line, like the link, so both share a baseline
+   grid_->addWidget(restore_, 0, 2, Qt::AlignLeft | Qt::AlignVCenter);
    grid_->setColumnStretch(1, 0);
    grid_->setColumnStretch(2, 0);
    grid_->setColumnStretch(3, 1);
@@ -964,6 +963,12 @@ void ShortcutEditor::extrasEdited() {
  fillAddRow();
  refreshAll();
  if (extrasChanged_) extrasChanged_();
+}
+
+void ShortcutEditor::extrasSaved(const QJsonArray& extras) {
+ if (extrasDue_) return;
+ setExtraHotkeys(extras);
+ extrasTouched_ = false;
 }
 
 void ShortcutEditor::setExtraHotkeys(const QJsonArray& extras) {

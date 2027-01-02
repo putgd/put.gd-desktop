@@ -51,6 +51,7 @@ public:
  void setExtraHotkeys(const QJsonArray& extras);
  QJsonArray extraHotkeys() const;
  bool extraHotkeysTouched() const { return extrasTouched_; }
+ void extrasSaved(const QJsonArray& extras); // what the file holds once nothing waits to be saved
  void setExtrasChanged(std::function<void()> changed) { extrasChanged_ = std::move(changed); }
  void setOpenCheck(std::function<void(const QString& profileId)> open) { openCheck_ = std::move(open); }
  void setOpenOutput(std::function<void(const QString& action)> open) { openOutput_ = std::move(open); }
