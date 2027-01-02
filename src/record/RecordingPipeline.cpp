@@ -542,8 +542,9 @@ GstPadProbeReturn RecordingPipeline::tapAudio(GstPad* pad, GstPadProbeInfo* info
     const gint64 seen = tap->buffers.fetch_add(1);
     // The sound server can move a stream whose source went away to another
     // one, the default, which may be an output's monitor: that is not this
-    // microphone, so nothing more of it is recorded.
-    if (tap->meter && tap->source && (seen % 5) == 4) {
+    // microphone, so nothing more of it is recorded. Check every second 25 ms
+    // buffer (~50 ms) to keep the 50 ms bound after #4707 raised latency-time.
+    if (tap->meter && tap->source && (seen % 2) == 1) {
         gchar* current = nullptr;
         g_object_get(tap->source, "current-device", &current, nullptr);
         const bool moved = current && *current && tap->device != current;
