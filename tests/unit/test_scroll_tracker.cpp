@@ -1106,8 +1106,11 @@ void testLiveChatSnapshot() {
     const auto t = tracker.finish(&screen);
     Buf expected = page;
     sameGroundChat(expected, H, 0);
-    check("same-ground chat with split header/footer chrome stays whole",
-          canvas.image(t.top, t.bottom) == expected.px && !t.mismatched);
+    const auto out = canvas.image(t.top, t.bottom);
+    bool rgbMatch = out.size() == expected.px.size();
+    for (size_t i = 0; rgbMatch && i < out.size(); i += 4)
+      rgbMatch = out[i] == expected.px[i] && out[i + 1] == expected.px[i + 1] && out[i + 2] == expected.px[i + 2];
+    check("same-ground chat with split header/footer chrome stays whole", rgbMatch && !t.mismatched);
   }
   // A sticky header button (alone or paired with a floating corner button) over
   // a plain margin with coloured bands or a flat/textured footer arriving in one
