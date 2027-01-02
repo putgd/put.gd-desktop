@@ -132,7 +132,7 @@ void notifyLauncherNotice(const QString& title,const QString& body,bool urgent) 
   auto hints=putgd::notifications::noticeHints(urgent);
   hints.insert("desktop-entry",putgd::notifications::desktopEntry());
   auto icon=putgd::notifications::appIcon();
-  // Only Omarchy needs more than a file, so only an AppImage asks who shows the notice.
+  // Only a file icon needs server-specific handling.
   if(QDir::isAbsolutePath(icon)) {
    const auto server=bus.call(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation"),QDBus::Block,1000);
    if(server.type()==QDBusMessage::ReplyMessage)icon=putgd::notifications::iconFor(server.arguments().value(0).toString(),icon,putgd::notifications::desktopEntry(),hints);
