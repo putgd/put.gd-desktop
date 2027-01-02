@@ -314,7 +314,7 @@ and nightly coverage classes continue to apply.
 | Asset | Builder | Qt distribution |
 | --- | --- | --- |
 | Ubuntu 24.04 / Mint 22.3 DEB | pinned Ubuntu 24.04 container | distro Qt 6.4.2 minimum API |
-| Ubuntu 26.04 / Kubuntu DEB | pinned Ubuntu 26.04 container | distro Qt and LayerShellQt |
+| Ubuntu and Kubuntu 26.04 and 26.10 DEB | pinned Ubuntu 26.04 container | distro Qt and LayerShellQt |
 | Debian 13 DEB | pinned Debian 13 container | distro Qt 6.8, LayerShellQt and FFmpeg 7.1 |
 | Fedora 44 RPM | pinned Fedora 44 container | distro Qt and LayerShellQt |
 | Fedora 45 RPM | pinned Fedora 45 container | distro Qt and LayerShellQt; its own build because Fedora 45's FFmpeg 9 has other sonames than Fedora 44's 8.1 |
@@ -335,8 +335,8 @@ conflicting placeholder: Fedora recording needs the explicit command
 `sudo dnf install openh264 gstreamer1-plugin-openh264`. The one-line installer
 runs that codec step when the Cisco repository is enabled; otherwise it prints
 the enable-then-install commands (see [codec setup](../design/recording/packages-and-codecs.md#packages-and-codecs)).
-Each DEB therefore installs only
-on the release it was built for: the Ubuntu 24.04 and 26.04 DEBs need
+Ubuntu and Kubuntu 26.10 use the 26.04 DEB. Both releases provide the same FFmpeg sonames.
+The Ubuntu 24.04 and 26.04 DEBs need
 `libavcodec60` and `libavcodec62`, which Debian 13 does not ship, so Debian 13
 has its own DEB built against its `libavcodec61` (issue #85; see the
 [acceptance matrix](https://github.com/putgd/test-harness/blob/trunk/docs/testing/acceptance-matrix.md#screen-recording-rows)).
@@ -422,7 +422,7 @@ These are hard dependencies of every package, because one complete package is th
 
 | Package kind | English data and libraries it requires | Build packages |
 | --- | --- | --- |
-| DEB | `tesseract-ocr-eng`, with `libtesseract5` and `libzxing3` found by the ELF dependency scan. Recommends `tesseract-ocr-osd` and the nine script languages (#1981). Requires `libonnxruntime1.21` (Debian 13) or `libonnxruntime1.23` (Ubuntu 26.04) for PaddleOCR (#2601), which `native.py` checks. Ubuntu 24.04/Mint 22.3 bundles pinned CPU-only `libonnxruntime.so.1` privately | `libtesseract-dev`, `libleptonica-dev`, `libzxing-dev` |
+| DEB | `tesseract-ocr-eng`, with `libtesseract5` and `libzxing3` found by the ELF dependency scan. Recommends `tesseract-ocr-osd` and the nine script languages (#1981). Requires `libonnxruntime1.21` (Debian 13) or `libonnxruntime1.23` (Ubuntu 26.04 and 26.10) for PaddleOCR (#2601), which `native.py` checks. Ubuntu 24.04/Mint 22.3 bundles pinned CPU-only `libonnxruntime.so.1` privately | `libtesseract-dev`, `libleptonica-dev`, `libzxing-dev` |
 | RPM | `tesseract-langpack-eng`, with `tesseract-libs` and `zxing-cpp` found by the ELF dependency scan. Recommends `tesseract-osd` and the nine script languages (#1981). Requires `onnxruntime` (#2601), which `native.py` checks | `tesseract-devel`, `leptonica-devel`, `zxing-cpp-devel` |
 | pacman and the AUR recipe | `tesseract-data-eng`, `tesseract`, `zxing-cpp`, in that order: with the data first pacman does not ask which of 128 `tessdata` packages to use or add Afrikaans by default. `arch.py` refuses the other order. It also refuses a package whose linked OpenSSL soname differs from `arch_libcrypto` in `packaging/install.sh` (set in its template, `packaging/install.sh.in`), which the installer uses to choose between this package and the AppImage. Requires the shared `onnxruntime` dependency (default provider `onnxruntime-cpu`) for PaddleOCR (#2364) | The same |
 
@@ -442,7 +442,7 @@ These are hard dependencies of every package, because one complete package is th
 - **ONNX Runtime for PaddleOCR (#2601).** `putgd-ocr` vendors the MIT ONNX Runtime v1.23.2 C API
   headers (`src/ocr/ort/`) and loads `libonnxruntime` lazily via `dlopen` (requesting ONNX Runtime C API v21, CPU-only).
   No binary — including `putgd-ocr` — has a `DT_NEEDED` dependency on `libonnxruntime`, and every package
-  installs `/usr/share/doc/putgd/onnxruntime-LICENSE`. Debian 13 requires `libonnxruntime1.21`, Ubuntu 26.04
+  installs `/usr/share/doc/putgd/onnxruntime-LICENSE`. Debian 13 requires `libonnxruntime1.21`, Ubuntu 26.04 and 26.10
   requires `libonnxruntime1.23`, Fedora 44/45 requires `onnxruntime`, and Arch/AUR requires `onnxruntime` so an installed CUDA or ROCm provider can stay in place. Because Ubuntu 24.04 has no distro package, CI builds pinned CPU-only ONNX Runtime `1.32.0`
   (`cmake/dependency-lock.json`, commit `fab30a46491a40f5e4c968b80e8a59acbbb91b53`, provisioned by
   `tools/releases/provision-ort.py`) and bundles `libonnxruntime.so.1` privately in the Ubuntu 24.04/Mint 22.3

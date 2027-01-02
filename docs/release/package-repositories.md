@@ -20,6 +20,9 @@ The DEB uses the same apt repository as Debian 13. See the
 [install guide](../user/user-guide.md#install-on-hannah-montana-linux-v26) for the
 live ISO and AppImage instructions.
 
+Ubuntu and Kubuntu 26.04 and 26.10 share the `ubuntu26.04` DEB and apt repository.
+The installer and the app’s update check use that same package name on both releases.
+
 | Package | File | Notes |
 | --- | --- | --- |
 | DEB (`ubuntu24.04`, `ubuntu26.04`, `debian13`) | `/etc/apt/sources.list.d/putgd.sources` | A dpkg conffile. `Signed-By` holds the channel's public key inline, so a removed but not purged package still leaves a source apt can verify. The key is also at `/usr/share/keyrings/putgd-archive-keyring.gpg`. Both channels' files are in `/usr/share/putgd/repo/putgd-{nightly,stable}.sources` ([switching](#switching-channels)). |
