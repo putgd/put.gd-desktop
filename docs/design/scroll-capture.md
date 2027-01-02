@@ -1463,12 +1463,19 @@ its corner), else a clear 32 px pad at a spot 16 px outside it (not on GNOME, wh
 the Shell places windows). For a step it comes in just inside the edge it rests beyond
 (5 px from a side edge, 48 px from the top or bottom, at the output's scale), is put there
 again 60 ms later (the application has to see it enter), turns the wheel, stays 30 ms and
-goes back. A box that scrolls by itself, such as a log in a forum topic, often begins about
+goes back. When the bar rests inside the captured rectangle (such as whole-screen capture),
+Auto-scroll instead starts in the right side margin of the usable work area, 32 px inside
+its right edge (excluding the GNOME Shell work area, Hyprland monitor reserved space,
+Plasma vertical panels, and X11 `availableGeometry()`), so left-edge docks, panels,
+navigation sidebars and centered scrolling boxes are avoided; if the first notch there moves
+nothing—or moves only a side pane while the centre 28%–62% of the frame stands still—the
+session ignores that frame and jumps straight to the centre after one step without pausing
+([#4556](https://github.com/putgd/put.gd-desktop/issues/4556)). A box that scrolls by itself, such as a log in a forum topic, often begins about
 10 px from the page's side: there the wheel is turned in the page's margin and moves the
 page, not the box ([#4583](https://github.com/putgd/put.gd-desktop/issues/4583)). A browser waits 80 ms after the
 pointer last moved before it shows a link's address, and a visit is shorter. Where nothing
 scrolls at that point, the centre a third of the way down, near the right edge and two
-thirds down follow, two single notches at each. On Plasma Wayland (`kde-screencast` with
+thirds down follow, two single notches at each (one notch on an inside-margin start). On Plasma Wayland (`kde-screencast` with
 the cursor hidden), when a wheel point sits more than 84 logical pixels from its usual
 rest on the bar or pad (for example after falling back past a non-scrolling sidebar or
 when the bar sits inside the region), the pointer instead rests 24–36 logical pixels
@@ -1651,12 +1658,16 @@ screen, and one of these must hold as well
   notches (it is off by more than 4 px, 5% of a notch and 1.5% of the distance asked for).
   Only the page's end stops a step on its way, and a part that takes the wheel takes whole
   ones. No other wheel point is visited.
-- Two steps in the page's other margin, 5 px from the opposite edge, change nothing either.
+- Two steps in the page's other margin (5 px from the opposite edge when the bar is outside,
+  or 32 px inside the opposite usable work-area edge when the bar is inside) change nothing
+  either.
 
 Where something did change (a side list, a box that reaches to the edge, a picture that
 moves by itself), and from every other wheel point, the steps are made again at the centre.
-Where the page does move at the other margin or at the centre, it was not the end, and the
-wheel stays at the centre from then on. The centre stays the last resort, because a box that
+Where the page does move at the other margin, the wheel stays in that working margin instead
+of snapping back to the centre (if something sticks there later, `lookAtEnd()` still falls
+back to the centre then, [#4556](https://github.com/putgd/put.gd-desktop/issues/4556)); where
+it moves at the centre, it stays at the centre. The centre stays the last resort, because a box that
 scrolls by itself may lie there: the wheel that was to prove the end turned a log at the
 foot of a forum topic, and the image got rows of it.
 
