@@ -1763,7 +1763,10 @@ void OperationService::enqueue(Job job) {
   }
   const auto bytes=job.payload.kind=="png"?qint64(job.payload.bytes.size()):qint64(job.payload.image.sizeInBytes())+qint64(job.payload.encodedPng.size());
   const auto used=payloadBytes_->load();
-  if(bytes>job.op.settings.limits.pendingImageBytes-used){
+  const auto limit=job.op.settings.limits.pendingImageBytes;
+  // One image within the image limits always runs when no other image is queued or
+  // encoding; pendingImageBytes only rejects further images behind it.
+  if(used>0&&bytes>limit-used){
    job.payload={};job.op.error={"image_memory_limit",putgd::strings::resident::operation_service::memory_queued_images_is_full(),{}};job.op.advance(OperationState::Failed);finish(job.op);return;
   }
   payloadBytes_->fetch_add(bytes);
