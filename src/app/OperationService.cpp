@@ -4327,16 +4327,19 @@ bool OperationService::tryFastPathHistoryPng(const QByteArray& bytes,const QStri
  if(originalFile||mime!=QLatin1String("image/png"))return false;
  QSize size;
  if(inspectSanitizedPng(bytes,&size))return false;
+ // inspectSanitizedPng verified the 8-byte PNG signature and 13-byte IHDR at
+ // offset 8; byte 24 is IHDR bit depth (16-bit uses 8 bytes/pixel, <=8-bit 4).
+ const qint64 bytesPerPixel=static_cast<quint8>(bytes[24])==16?8:4;
  const qint64 pixels=qint64(size.width())*size.height();
- if(size.width()<1||size.height()<1||limits.imagePixels<1||limits.imageBytes<8||limits.maxFileBytes<1
-    ||pixels>limits.imagePixels||pixels>limits.imageBytes/8
+ if(size.width()<1||size.height()<1||limits.imagePixels<1||limits.imageBytes<bytesPerPixel||limits.maxFileBytes<1
+    ||pixels>limits.imagePixels||pixels>limits.imageBytes/bytesPerPixel
     ||bytes.size()>limits.imageBytes||bytes.size()>limits.maxFileBytes) {
   error={"input_excessive",putgd::strings::core::image_job::the_image_exceeds_the_image(),{}};
   return true;
  }
  return true;
 }
-static QJsonObject readHistoryImage(const QString& path,const QString& id,const std::shared_ptr<CopyPayload>& prepared,const std::shared_ptr<std::atomic_bool>& cancelled,Error& e,const QString& imageHelper={}) {
+static QJsonObject readHistoryImage(const QString& path,const QString& id,const std::shared_ptr<CopyPayload>& prepared,const std::shared_ptr<std::atomic_bool>& cancelled,Error& e,const ResourceLimits& userLimits,const QString& imageHelper={}) {
   HistoryStore store(path);const auto data=store.detail(id,&e);if(e)return QJsonObject{};
   const auto local=data["local"].toObject();
   if(local["status"]!="saved"||!data["mime"].toString().startsWith("image/")){e={"image_unavailable",putgd::strings::resident::operation_service::copy_image_needs_a_local(),{}};return QJsonObject{};}
@@ -4348,19 +4351,28 @@ static QJsonObject readHistoryImage(const QString& path,const QString& id,const 
 #else
   if(!QFileInfo(file).isFile()||!file.open(QIODevice::ReadOnly)){e={"artifact_missing",putgd::strings::resident::operation_service::couldnt_read_the_local_copy(),{}};return QJsonObject{};}
 #endif
-  constexpr qint64 inputLimit=32*1024*1024;
-  if(file.size()<1||file.size()>inputLimit){e={"image_limit",putgd::strings::resident::operation_service::image_is_too_large_to(),{}};return QJsonObject{};}
-  const auto bytes=file.read(inputLimit+1);
-  if(bytes.size()!=data["bytes"].toInteger()||QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex())!=data["sha256"].toString()){e={"artifact_changed",putgd::strings::resident::operation_service::the_local_copy_of_image(),{}};return QJsonObject{};}
+  const bool fastCandidate=!data["originalFile"].toBool()&&data["mime"].toString()==QLatin1String("image/png");
+  constexpr qint64 foreignInputLimit=32*1024*1024;
+  const qint64 fastInputLimit=std::min(userLimits.imageBytes,userLimits.maxFileBytes);
+  const qint64 inputLimit=fastCandidate?fastInputLimit:foreignInputLimit;
+  const qint64 fileSize=file.size();
+  if(fileSize<1||inputLimit<1||fileSize>inputLimit){e={"image_limit",putgd::strings::resident::operation_service::image_is_too_large_to(),{}};return QJsonObject{};}
+  const qint64 expectedBytes=data["bytes"].toInteger();
+  if(fileSize!=expectedBytes){e={"artifact_changed",putgd::strings::resident::operation_service::the_local_copy_of_image(),{}};return QJsonObject{};}
+  const auto bytes=file.read(expectedBytes+1);
+  if(bytes.size()!=expectedBytes||QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex())!=data["sha256"].toString()){e={"artifact_changed",putgd::strings::resident::operation_service::the_local_copy_of_image(),{}};return QJsonObject{};}
   if(cancelled&&cancelled->load()){e={"cancelled",putgd::strings::core::image_job::image_processing_cancelled(),{}};return QJsonObject{};}
-  // Sixteen-bit RGBA uses eight bytes per pixel; retain that precision.
-  ResourceLimits limits;limits.imagePixels=16000000;limits.imageBytes=128*1024*1024;limits.maxFileBytes=129*1024*1024;
-  // SHA-256-verified put.gd PNGs with a clean sanitized structure and bounded
-  // dimensions pass straight through without spawning ImageJob or decoding pixels.
-  if(OperationService::tryFastPathHistoryPng(bytes,data["mime"].toString(),data["originalFile"].toBool(),limits,e)) {
+  // SHA-256-verified put.gd PNGs with a clean sanitized structure pass straight
+  // through against the user's configured image limits without spawning
+  // ImageJob or decoding pixels.
+  if(OperationService::tryFastPathHistoryPng(bytes,data["mime"].toString(),data["originalFile"].toBool(),userLimits,e)) {
    if(!e){prepared->kind="image";prepared->encodedImage=bytes;}
    return QJsonObject{};
   }
+  if(bytes.size()>foreignInputLimit){e={"image_limit",putgd::strings::resident::operation_service::image_is_too_large_to(),{}};return QJsonObject{};}
+  // Foreign or non-sanitized images must decode; keep the narrower decode caps.
+  // Sixteen-bit RGBA uses eight bytes per pixel; retain that precision.
+  ResourceLimits limits;limits.imagePixels=16000000;limits.imageBytes=128*1024*1024;limits.maxFileBytes=129*1024*1024;
   // Generic image codecs stay in the transient GUI worker; the resident owns
   // only the bounded full-size PNG, never a preview or a persistent GUI cache.
   prepared->kind="image";
@@ -4380,8 +4392,9 @@ void OperationService::pinHistoryImage(const QString& id,JsonReply reply) {
  if(!ready_){reply(notReadyError(),{});return;}
  if(workersClosed_||stopping_){reply({"pin_failed",strings::core::pins::failed(),{}},{});return;}
  const auto prepared=std::make_shared<CopyPayload>();
- background([path=databasePath(),id,prepared,cancel=shutdownCancel_,helper=imageHelper_](Error& e){
-  return readHistoryImage(path,id,prepared,cancel,e,helper);
+ const auto limits=settings_.snapshot().limits;
+ background([path=databasePath(),id,prepared,cancel=shutdownCancel_,limits,helper=imageHelper_](Error& e){
+  return readHistoryImage(path,id,prepared,cancel,e,limits,helper);
  },[this,prepared,reply](Error e,QJsonObject){
   if(e){reply(e,{});return;}
   showPin(std::move(prepared->encodedImage),{},reply);
@@ -4389,15 +4402,15 @@ void OperationService::pinHistoryImage(const QString& id,JsonReply reply) {
 }
 
 void OperationService::copyHistoryImage(const QString& id,JsonReply reply) {
- const auto ticket=invalidateCopyEligibility();auto preparation=std::make_shared<CopyPreparationState>();preparation->revision=source_.clipboardRevision();const auto path=databasePath();auto prepared=std::make_shared<CopyPayload>();const auto helper=imageHelper_;
+ const auto ticket=invalidateCopyEligibility();auto preparation=std::make_shared<CopyPreparationState>();preparation->revision=source_.clipboardRevision();const auto path=databasePath();auto prepared=std::make_shared<CopyPayload>();const auto limits=settings_.snapshot().limits;const auto helper=imageHelper_;
 #ifdef __GLIBC__
  heapReclamationPending_=true;
 #endif
  const auto eligible=[this,ticket,preparation]{return ticket==invocation_&&preparation->revision==source_.clipboardRevision();};
- queueCopy([prepared]{return *prepared;},[reply](Error e){reply(e,{{"copied",!e}});},eligible,false,[this,path,id,prepared,eligible,preparation,helper](std::function<void(Error)> complete) {
+ queueCopy([prepared]{return *prepared;},[reply](Error e){reply(e,{{"copied",!e}});},eligible,false,[this,path,id,prepared,eligible,preparation,limits,helper](std::function<void(Error)> complete) {
   if(!eligible()){complete({"copy_suppressed",putgd::strings::resident::operation_service::image_wasnt_copied_because_your(),{}});return;}
-  background([path,id,prepared,preparation,helper](Error& e) {
-   return readHistoryImage(path,id,prepared,preparation->cancelled,e,helper);
+  background([path,id,prepared,preparation,limits,helper](Error& e) {
+   return readHistoryImage(path,id,prepared,preparation->cancelled,e,limits,helper);
   },[complete,eligible,preparation](Error e,QJsonObject){if(preparation->cancelled->load()||!eligible())e={"copy_suppressed",putgd::strings::resident::operation_service::image_wasnt_copied_because_your(),{}};complete(e);});
  },{},preparation);
 }
