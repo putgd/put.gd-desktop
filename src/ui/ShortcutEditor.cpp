@@ -25,6 +25,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <cmath>
+#include "putgd/strings/core.h"
 #include "putgd/strings/settings.h"
 
 namespace putgd {
@@ -834,12 +835,7 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
  pendingTick_.setInterval(500);
  connect(&pendingTick_, &QTimer::timeout, this, [this] { refreshAll(); });
 
- connect(&Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] { if (addExtraButton_) {
-  const bool atLimit = extraOrder_.size() >= Settings::extraHotkeySlots().size();
-  addExtraButton_->setEnabled(!atLimit && !unavailable);
-  if (limitNoteWrap_) limitNoteWrap_->setVisible(atLimit);
- }
- updateThemeColors(); });
+ connect(&Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] { updateThemeColors(); });
 
  qApp->installEventFilter(this);
  refreshAll();
