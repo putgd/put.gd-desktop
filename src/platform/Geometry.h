@@ -31,8 +31,10 @@ inline QRect frameCropRect(const CaptureFrame& frame,const QRectF& selection) {
  const QSize native=frame.pixels.isNull()?frame.nativeRect.size():frame.pixels.size();
  const QRectF lr=frame.logicalRect,part=lr.intersected(selection);
  if(native.isEmpty()||lr.isEmpty()||part.isEmpty())return {};
+ const qreal step=frame.density*120;
  const bool rounded=frameDensityMatches(native,lr,frame.density)&&
-  std::abs(native.width()/frame.density-lr.width())>1e-3;
+  (std::abs(native.width()/frame.density-lr.width())>1e-3||
+   (std::abs(native.height()/frame.density-lr.height())>1e-3&&std::abs(step-std::round(step))<1e-4));
  const qreal sx=rounded?frame.density:native.width()/lr.width(),sy=rounded?frame.density:native.height()/lr.height();
  const auto axis=[](qreal a,qreal b,qreal minV,qreal maxV,qreal scale,int limit)->std::pair<int,int>{
   const int lo=int(std::clamp(std::floor((a-minV)*scale+1e-6),qreal(0),qreal(limit-1)));
