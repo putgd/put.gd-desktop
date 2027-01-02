@@ -548,7 +548,8 @@ class ScrollTracker {
              const Signature* cur = nullptr, const Signature* ref = nullptr) const;
   int choose(std::vector<Candidate>& cands, int expected, int uncertainty, bool hinted,
              bool* byExpectation, SkipReason* why, int* unexplainedPick,
-             bool rejectEdgePhantom, bool pair) const;
+             bool rejectEdgePhantom, bool pair,
+             const Signature* cur = nullptr, const Signature* ref = nullptr) const;
   static std::vector<uint8_t> rowVerdicts(const Tally& cells);
   static bool disagreesInMostRows(const std::vector<uint8_t>& rows);
   bool observeDynamic(const Signature& cur, const Signature& other, long long curPos, long long otherPos,
@@ -626,6 +627,19 @@ class ScrollTracker {
   // moving overlap rests on repeating boilerplate rather than distinctive cells
   // that actually agree (#3510).
   bool lacksDistinctiveRows(const Signature& cur, const Signature& ref, const Candidate& c) const;
+  // True when the frame has repeating rows (rowStep > 0) and the cells that
+  // differ between rows all agree at `d` across multiple row periods while no
+  // competing step does (#2822).
+  struct DistinctiveScore {
+    unsigned agree = 0, inf = 0;
+    int tileRows = 0, firstY = -1, lastY = -1;
+  };
+  DistinctiveScore scoreDistinctive(const Signature& cur, const Signature& ref, int off, int step,
+                                    const std::vector<uint8_t>* moving, std::vector<uint8_t>* curRep,
+                                    std::vector<uint8_t>* refRep) const;
+  bool distinctiveStep(const Signature& cur, const Signature& ref, int d,
+                       const std::vector<Candidate>* cands = nullptr) const;
+  int repeatingRowStep(const Signature& cur) const;
   // When peerOffsets is supplied (refusal-only pair checks in addFrame), also
   // run the joint-frame check across strictly larger-overlap accepted peers.
   bool overlapRepeats(const Signature& cur, const Signature& ref, int d, double* shareOut = nullptr,
