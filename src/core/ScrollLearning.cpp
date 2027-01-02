@@ -140,7 +140,10 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
   for (size_t i = 0; i < stay.size(); ++i) {
     if (excl_[i] || ghost_[i]) continue;
     const unsigned all = stay[i] + stayFlat[i];
-    if (move[i] >= 3 && move[i] >= 3 * (all + astray[i])) pageMoved_[i] = 1;
+    if (move[i] >= 3 && move[i] >= 3 * (all + astray[i])) {
+      pageMoved_[i] = 1;
+      if (pinned_[i] || closed_[i]) pinnedMovedPos_[i] = lastPos_ + d;
+    }
   }
   auto isWand = [&](size_t idx) {
     return !excl_[idx] && !ghost_[idx] && !pinned_[idx] && !closed_[idx] &&

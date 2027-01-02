@@ -372,6 +372,7 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
   copy.px.resize(size_t(width_) * height_ * 4);
   copy.tag.resize(size_t(R) * C, 0);
   copy.beyond.resize(size_t(R) * C, 0);
+  copy.weak.resize(size_t(R) * C, 0);
   ++copy.serial;
   copy.pos = pos;
   copy.bgCell = activeBgCell_;
@@ -491,7 +492,13 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
         continue;
       }
       int e = c;
-      while (e < C && keepBlk(r, e)) copy.tag[size_t(r) * C + e++] = copy.serial;
+      while (e < C && keepBlk(r, e)) {
+        const size_t ei = size_t(r) * C + size_t(e);
+        copy.tag[ei] = copy.serial;
+        if (bottomSide && weakHold_[ei] && !closed_[ei] && !stillNow_[ei] && !hasBottomClosed(r, e))
+          copy.weak[ei] = copy.serial;
+        ++e;
+      }
       const int x0 = c * P, x1 = std::min(width_, e * P);
       for (int y = r * BR; y < std::min(height_, (r + 1) * BR); ++y)
         std::memcpy(&copy.px[(size_t(y) * width_ + x0) * 4], f.row(y) + size_t(x0) * 4, size_t(x1 - x0) * 4);
@@ -1808,6 +1815,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     wanderingPage_.assign(blocks, 0);
     wanderingEdge_.assign(blocks, 0);
     pageMoved_.assign(blocks, 0);
+    pinnedMovedPos_.assign(blocks, LLONG_MIN);
     pinned_.assign(blocks, 0);
     closed_.assign(blocks, 0);
     stillNow_.assign(blocks, 0);
@@ -3742,6 +3750,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // Equal digits can accumulate stationary votes. A later small step
       // must not pin the digits again on the strength of those votes.
       pageMoved_[i] = 1;
+      pinnedMovedPos_[i] = LLONG_MIN;
       stayed_[i] = thinStayed_[i] = stillNow_[i] = wandering_[i] = everWandering_[i] = 0;
       wanderingPage_[i] = wanderingEdge_[i] = 0;
       wanderingMinPos_[i] = wanderingMaxPos_[i] = wanderingEdgePos_[i] = 0;
@@ -4463,7 +4472,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
         keptShown += shown[size_t(r)];
       }
       if (keptAll < kLooseCells || keptShown < kPictureKeep * keptAll) continue;
-      int tailBlocks = 0, tailEver = 0, tailNow = 0;
+      int tailBlocks = 0, tailEver = 0, tailNow = 0, tailMoved = 0;
       for (int r = end + 1; r <= b.r1; ++r)
         for (int c = b.c0; c <= b.c1; ++c) {
           const size_t bi = size_t(r) * C + size_t(c);
@@ -4471,8 +4480,69 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
           ++tailBlocks;
           tailEver += everWandering_[bi] != 0;
           tailNow += wandering_[bi] != 0 && wanderingAt_[bi] == frameSerial_;
+          tailMoved += pinnedMovedPos_[bi] >= bottomCopy_.pos - height_ && pinnedMovedPos_[bi] <= bottomCopy_.pos;
         }
       if ((tailEver >= 3 && tailEver * 10 >= tailBlocks) || (tailNow >= 3 && tailNow * 10 >= tailBlocks)) continue;
+      // Require positive proof that the page took over the rows below `end`
+      // (so a sticky menu whose last entry merely gained a highlight or changed
+      // in place keeps nightly's behaviour): either blocks inside the cleared
+      // tail moved with the page near bottomCopy_, or a non-page-background
+      // horizontal band/rule continues unbroken from inside [b.c0..b.c1] into
+      // moving page columns outside the side column.
+      bool proved = tailMoved >= 2;
+      if (!proved) {
+        const bool haveBottomBeyond = pageRow0 <= pageRow1 && bottomCopy_.beyond.size() == size_t(R) * C;
+        std::vector<int> freePageMoved(size_t(C), 0);
+        for (int i = 0; i < R * C; ++i)
+          if (pageMoved_[size_t(i)] && !pinned_[size_t(i)] && !closed_[size_t(i)]) ++freePageMoved[size_t(i % C)];
+        std::vector<uint8_t> rowBuf(size_t(width_) * 4);
+        const int xL = b.c0 * P, xR = std::min(width_, (b.c1 + 1) * P);
+        const int yLo = std::max(0, end * BR), yHi = std::min(height_, (b.r1 + 1) * BR);
+        for (int y = yLo; y < yHi && !proved; ++y) {
+          const long long p = bottomCopy_.pos + y;
+          if (p < top_ || p >= bottom_) continue;
+          const int r = std::min(y / BR, R - 1);
+          const bool hasCanvas = canvas_.readRow(p, rowBuf.data());
+          const auto fromCopy = [&](int c) {
+            const size_t bi = size_t(r) * C + size_t(c);
+            return bottomCopy_.tag[bi] == bottomCopy_.serial ||
+                   (haveBottomBeyond && bottomCopy_.beyond[bi] == bottomCopy_.serial);
+          };
+          const auto hasPx = [&](int x) {
+            const int c = x / P;
+            return fromCopy(c) || (hasCanvas && (store_->level(p, c) > 0 || store_->plain(p, c)));
+          };
+          const auto getPx = [&](int x) {
+            const int c = x / P;
+            return fromCopy(c) ? px(&bottomCopy_.px[(size_t(y) * width_ + size_t(x)) * 4]) : px(&rowBuf[size_t(x) * 4]);
+          };
+          const auto bridges = [&](int edgeX, int inDir) {
+            const int inStart = inDir < 0 ? edgeX - 1 : edgeX;
+            const int outStart = inDir < 0 ? edgeX : edgeX - 1;
+            if (inStart < xL || inStart >= xR || outStart < 0 || outStart >= width_) return false;
+            if (!hasPx(inStart) || !hasPx(outStart)) return false;
+            const uint32_t v = getPx(inStart);
+            if (nearRgb(v, pageColour_, 4) || (pageSwitched_ && nearRgb(v, activeBgColour_, 4))) return false;
+            int inRun = 0;
+            for (int x = inStart; x >= xL && x < xR && inRun < 2 * P; x += inDir) {
+              if (!hasPx(x) || !sameColour(getPx(x), v)) break;
+              ++inRun;
+            }
+            if (inRun < 2 * P) return false;
+            int outPagePx = 0;
+            for (int x = outStart; x >= 0 && x < width_; x -= inDir) {
+              if (!hasPx(x) || !sameColour(getPx(x), v)) break;
+              const int c = x / P;
+              if (freePageMoved[size_t(c)] >= 4) {
+                if (++outPagePx >= 2 * P) return true;
+              }
+            }
+            return false;
+          };
+          if ((b.c1 + 1 < C && bridges(xR, -1)) || (b.c0 > 0 && bridges(xL, 1))) proved = true;
+        }
+      }
+      if (!proved) continue;
       coveredBelow[g] = end;
       for (int c = std::max(0, b.c0 - 1); c <= std::min(C - 1, b.c1 + 1); ++c)
         coveredRow[size_t(c)] = coveredRow[size_t(c)] < 0 ? end : std::max(coveredRow[size_t(c)], end);
@@ -4519,7 +4589,9 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
           const bool uncovered =
               !topSide && ((coveredRow[size_t(cc)] >= 0 && r > coveredRow[size_t(cc)]) ||
                            (l >= 0 && coveredBelow[size_t(find(l))] >= 0 && r > coveredBelow[size_t(find(l))]));
-          const bool dropWeak = !topSide && weakHold_[size_t(r) * C + cc] && !isBottomBarBorder(r, cc) && !uncovered;
+          const size_t bi = size_t(r) * C + size_t(cc);
+          const bool weak = weakHold_[bi] || (copy->weak.size() == size_t(R) * C && copy->weak[bi] == copy->serial);
+          const bool dropWeak = !topSide && weak && !isBottomBarBorder(r, cc) && !uncovered;
           if (!held || dropWeak || (l >= 0 && bool(topAnchored[size_t(l)]) != topSide && !uncovered) ||
               store_->lead(p, cc) >= 3)
             return false;

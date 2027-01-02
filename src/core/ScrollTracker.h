@@ -739,6 +739,9 @@ class ScrollTracker {
     // Per block: the serial of the copy that kept it as a row of the screen
     // the page never moved through (see pageRows_).
     std::vector<uint32_t> beyond;
+    // Per block: the serial of the copy that kept a weakHold_ side-column cell
+    // so finish() still drops it if weakHold_ later clears (e.g. scrolling back).
+    std::vector<uint32_t> weak;
     std::vector<uint8_t> excl;
   };
   // Static columns: a column of the screen that never shows the page (a side
@@ -1037,6 +1040,9 @@ class ScrollTracker {
   // Blocks that have shown textured motion with the page (`move >= 3`), never
   // expiring while scrolling back and forth over an in-page video (#1537).
   std::vector<uint8_t> pageMoved_;
+  // Last page position where a pinned/closed block moved cleanly with the page
+  // (LLONG_MIN if never), used to prove a page footer replaced a sticky column's tail.
+  std::vector<long long> pinnedMovedPos_;
   // Best single-frame snapshot written for each dynamic page region (#1537).
   struct DynSnap {
     long long p0 = 0, p1 = 0;
