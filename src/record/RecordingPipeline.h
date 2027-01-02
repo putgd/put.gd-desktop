@@ -44,6 +44,7 @@ public:
         unsigned long window = 0;
         int pipewireFd = -1;         // portal ScreenCast: PipeWire remote fd and node; replaces ximagesrc
         quint32 pipewireNode = 0;
+        int pipewireMaxFps = 0;      // 0: ask for max-framerate=0/1; > 0: ask for <N>/1 on KWin >= 6.8 (#4710)
         // ext-image-copy-capture (wlr-capture): frames come from this source
         // through appsrc; rect is the stream size. Replaces ximagesrc.
         ImageCopySource* imageCopy = nullptr;
@@ -257,7 +258,8 @@ private:
     QStringList relaunchFailures_;
     // One adaptive-rate window a second while recording (not paused or stopping).
     void observeRate();
-    // unthrottled: a PipeWire source asks the compositor for max_framerate 0/1 (see pipewireUnthrottledCaps).
+    // unthrottled: a PipeWire source asks for pipewireRateCaps(options.pipewireMaxFps)
+    // (0/1 by default, or <fps>/1 on KWin >= 6.8) and retries without it if refused.
     // gpuConverter: GPU conversion element (vapostproc/vaapipostproc), or empty for CPU videoconvert.
     // failedElement names the element whose error ended a failed launch, when one did.
     bool launch(const Options&, const QString& encoder, const QString& audioEncoder, bool unthrottled, const QString& gpuConverter, QString& failure, QString* failedElement = nullptr);

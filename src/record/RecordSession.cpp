@@ -8,6 +8,7 @@
 #include "DebugLog.h"
 #include "KdeRegionPlan.h"
 #include "MediaProbe.h"
+#include "WaylandAcquisition.h"
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -1003,6 +1004,8 @@ void RecordSession::begin(Reply reply) {
                 : resolved_.rect;
         options.pipewireFd = portalFd_;
         options.pipewireNode = portalNode_;
+        if (kwinPacesScreencast(capabilities_["kdeScreencast"].toObject()["kwinVersion"].toString()))
+            options.pipewireMaxFps = config_.fps;
         options.crop = portalCrop_;
         // A region cut out of an output KWin streams was placed for exactly that size. Everything else is
         // recorded at the size it arrives with, whatever the desktop said.

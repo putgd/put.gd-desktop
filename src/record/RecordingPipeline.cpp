@@ -784,7 +784,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         // out of the shared monitor (crop values are stream-relative) before
         // the colour conversion, so only the recorded pixels are converted.
         description = pipewireSourceDescription(frameSource.isEmpty() ? QStringLiteral("pipewiresrc") : frameSource, options.pipewireNode, pipewireFd, frameSource.isEmpty(), true)
-            + (unthrottled ? pipewireUnthrottledCaps() : QString()) + captureQueue();
+            + (unthrottled ? pipewireRateCaps(options.pipewireMaxFps) : QString()) + captureQueue();
         // Frames that change size while recording, with the display's scale, are fitted into the first one's:
         // a clip with pictures of two sizes can't be saved everywhere (AMD's decoder resets).
         if (options.followSize) description += QStringLiteral(" ! videocrop name=scrop ! video/x-raw,pixel-aspect-ratio=1/1 ! videoscale n-threads=%1 add-borders=true ! capsfilter name=ssize").arg(cpuThreads(2, 4, options.allCores));
@@ -1061,7 +1061,11 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     }
     const QString converterName = useGpuConvert ? gpuConverter : QStringLiteral("videoconvert");
     if (GstClock* clock = gst_pipeline_get_clock(GST_PIPELINE(pipeline))) { clockName_ = QString::fromUtf8(G_OBJECT_TYPE_NAME(clock)); gst_object_unref(clock); }
-    debugLog("started with " + encoder + " (convert: " + converterName + ")" + (audioEncoder.isEmpty() ? QString() : " + " + audioEncoder + (mixed ? QStringLiteral(" (system audio and microphone mixed)") : options.microphone ? QStringLiteral(" (microphone)") : QStringLiteral(" (system audio)"))) + " on " + clockName_ + (options.pipewireNode ? (unthrottled ? QStringLiteral(", max_framerate unthrottled") : QStringLiteral(", max_framerate throttled")) : QString()));
+    const QString rateNote = !options.pipewireNode ? QString()
+        : !unthrottled ? QStringLiteral(", max_framerate throttled")
+        : options.pipewireMaxFps > 0 ? QStringLiteral(", max_framerate %1/1").arg(options.pipewireMaxFps)
+        : QStringLiteral(", max_framerate unthrottled");
+    debugLog("started with " + encoder + " (convert: " + converterName + ")" + (audioEncoder.isEmpty() ? QString() : " + " + audioEncoder + (mixed ? QStringLiteral(" (system audio and microphone mixed)") : options.microphone ? QStringLiteral(" (microphone)") : QStringLiteral(" (system audio)"))) + " on " + clockName_ + rateNote);
     pipeline_ = pipeline;
     options_ = options;
     converter_ = converterName;
@@ -1308,10 +1312,13 @@ void RecordingPipeline::poll() {
             const bool dropGpu = gpuConvert_ && (!unthrottled_ || srcName == "vconv");
             const bool dropUnthrottled = unthrottled_ && !dropGpu;
             if (dropUnthrottled && gpuConvert_) droppedUnthrottledOnGpu_ = true;
+            const QString failedMode = dropGpu ? QStringLiteral("GPU-converted")
+                : options_.pipewireMaxFps > 0 ? QStringLiteral("max_framerate %1/1").arg(options_.pipewireMaxFps)
+                : QStringLiteral("unthrottled");
             debugLog(QStringLiteral("%1 stream failed before any frame (%2); relaunching%3")
-                         .arg(dropGpu ? QStringLiteral("GPU-converted") : QStringLiteral("unthrottled"),
+                         .arg(failedMode,
                               e ? QString::fromUtf8(e->message) : QString(),
-                              dropGpu ? QStringLiteral(" with CPU videoconvert") : QStringLiteral(" throttled")));
+                              dropGpu ? QStringLiteral(" with CPU videoconvert") : QStringLiteral(" without max_framerate")));
             if (e) g_error_free(e);
             g_free(debug);
             gst_message_unref(message);
