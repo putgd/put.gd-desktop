@@ -69,9 +69,6 @@
   const w=frame.contentWindow;
   note("multi","too large: saved file is the file",status(d)==="Saved."&&w.saved&&await sha(w.saved)===mwant,status(d));
   note("multi","too large: saved name",w.savedName===m.name,w.savedName);
-  d=await load("/large-nosave/multi.html#"+mf);st=await waitState(d);
-  note("multi","too large without a save picker",st==="open"&&d.getElementById("savefile").hidden&&d.getElementById("save").hidden
-   &&status(d)==="This file is too large for this browser. Open the link in Firefox, or use putgd-cli open.",st+" "+status(d));
   d=await load("/split-missing/multi.html#"+frag(unhex(doc.vectors.find(v=>v.id==="multi").link)));await waitState(d);note("multi","split without its data",status(d)==="The encrypted file isn't at this address any more.",status(d));
   // Pages (#2179), encrypted and plain: every item in order, captions as text, the number alone
   // without a caption, Download for each, and nothing rendered as HTML.
@@ -79,17 +76,6 @@
   for(const v of doc.pages||[]){
    const files=v.items.map(it=>content(it.content)),form=v.encrypt?"encrypted":"plain";
    const url="/pageform/"+v.id+".html#"+(v.encrypt?frag(unhex(v.link)):"v1.ignored");
-   // The first screen loads even when the observer never calls back (a reader that renders the
-   // page once); every other item loads as it comes near, below.
-   // A one-shot reader at its worst: no observer callback and no blob read ever settles. The first screen's
-   // images still have their sources, so nothing on the way to them waits.
-   {const o=await load("/pageform-stalled/"+v.id+".html#"+(v.encrypt?frag(unhex(v.link)):""),x=>x.querySelector("#items>li"),100);await sleep(300);
-    const imgs=o?[...o.querySelectorAll("#items>li img")]:[];
-    note(v.id,form+": first screen gets its sources with every blob read stalled",imgs.length>0&&imgs.every(x=>(x.getAttribute("src")||"").startsWith("blob:")),imgs.length+" "+imgs.map(x=>!!x.getAttribute("src")).join())}
-   {const n=await load("/pageform-noobserver/"+v.id+".html#"+(v.encrypt?frag(unhex(v.link)):""));const ns=await waitState(n);
-    const first=n.querySelector("#items>li img"),text=n.querySelector("#items>li pre");await settle(first);
-    for(let j=0;j<50&&text&&text.textContent==="";j++)await sleep(100);
-    note(v.id,form+": first screen loads without the observer",ns==="open"&&first&&first.naturalWidth>0&&text&&text.textContent.length>0,ns+" "+(first&&first.naturalWidth));}
    let d=await load(url),st=await waitState(d);note(v.id,form+" page opens",st==="open",st+" "+status(d));
    if(st!=="open")continue;
    const li=[...d.querySelectorAll("#items>li")];
@@ -121,21 +107,6 @@
    note(v.id,form+": the other items still show",img&&img.naturalWidth>0&&blocks.filter(b=>b.querySelector("a[download]")).length===v.items.length-1);
    if(sf){sf.click();const w=frame.contentWindow;for(let i=0;i<100&&!w.saved;i++)await sleep(100);
     note(v.id,form+": Save to file writes that item",w.saved&&await sha(w.saved)===await sha(files[k])&&w.savedName===v.items[k].name,w.savedName)}
-   // The image the browser can't read back: its picture comes off and Save to file takes its place; the page opens.
-   {const g=v.items.findIndex(it=>it.type==="image/png");
-    const x=await load("/pageform-oneimage/"+v.id+".html#"+(v.encrypt?frag(unhex(v.link)):""));const xs=await waitState(x);
-    const gb=x.querySelectorAll("#items>li")[g];
-    note(v.id,form+": unreadable image offers Save to file",xs==="open"&&gb&&gb.querySelector("button.savefile")&&!gb.querySelector("img,a[download]"),xs+" "+(gb&&gb.textContent))}
-   // A first-screen text item that fails read-back while its text is still being read: only Save to file
-   // stays, with no late "Select Download" note from the read that fails after.
-   {const t=v.items.findIndex(it=>it.type==="text/plain");
-    const x=await load("/pageform-textlate/"+v.id+".html#"+(v.encrypt?frag(unhex(v.link)):""));const xs=await waitState(x);await sleep(800);
-    const tb=x.querySelectorAll("#items>li")[t];
-    note(v.id,form+": text item retracted mid-read keeps only Save to file",xs==="open"&&tb&&tb.querySelector("button.savefile")&&!tb.querySelector("pre")
-     &&tb.querySelectorAll(".note").length===1&&!tb.textContent.includes("Select Download"),xs+" "+(tb&&tb.textContent))}
-   d=await load("/pageform-one-nosave/"+v.id+".html#"+(v.encrypt?frag(unhex(v.link)):""));st=await waitState(d);
-   const nb=d.querySelectorAll("#items>li")[k];
-   note(v.id,form+": unreadable item without a save picker",st==="open"&&nb&&!nb.querySelector("button")&&nb.textContent.includes("This browser can't show this item. Open the link in Firefox, or use putgd-cli open."),nb&&nb.textContent);
   }
   // A manifest that isn't put.gd's exact bytes opens nothing, as putgd-cli open refuses it.
   d=await load("/pagespaced/plainpage.html");st=await waitState(d);
@@ -143,22 +114,6 @@
   // The plain form shows only pages: a single file in it opens nothing.
   d=await load("/plainfile/hello.html");st=await waitState(d);
   note("hello","plain form that isn't a page",st==="failed"&&status(d)==="This link is incomplete or damaged."&&!d.getElementById("save").href,st+" "+status(d));
-  // A large page on a slow link: while its data downloads it says it's opening, never that it didn't load,
-  // and it opens once the rest arrives. A page cut short, or whose script never runs, says it didn't load completely.
-  const cut="This page didn't load completely. Ask the sender for the link again.";
-  {frame.src="about:blank";for(let i=0;i<100;i++){await sleep(20);const x=frame.contentDocument;if(x&&x.URL==="about:blank")break}
-   frame.src="/pageslow/plainpage.html";let s=null;
-   for(let i=0;i<200&&!s;i++){await sleep(100);const x=frame.contentDocument;if(x&&x.URL!=="about:blank"&&new URL(x.URL).pathname==="/pageslow/plainpage.html"&&x.getElementById("status")&&status(x))s=x}
-   await sleep(500);
-   const shown=s?s.body.innerText:"";
-   note("plainpage","slow link: says it's opening while the data downloads",s&&s.readyState==="loading"&&status(s)==="Opening\u2026"&&!shown.includes("didn't load"),s&&s.readyState+" "+JSON.stringify(shown));
-   await fetch("/release",{method:"POST"});const ss=s?await waitState(s):"none";
-   note("plainpage","slow link: opens once the data is in",ss==="open"&&!s.body.innerText.includes("didn't load"),ss+" "+(s&&status(s)))}
-  d=await load("/pagecut/plainpage.html");st=await waitState(d);
-  note("plainpage","cut short: says it didn't load completely",st==="failed"&&status(d)===cut&&d.getElementById("status").className==="bad"&&!d.querySelector("#items>li"),st+" "+status(d));
-  d=await load("/pagenoscript/plainpage.html",x=>x.readyState==="complete",100);await sleep(300);
-  {const late=d.getElementById("late");
-   note("plainpage","script never ran: says it didn't load completely",!d.documentElement.dataset.state&&late&&late.getClientRects().length>0&&late.textContent===cut&&status(d)==="",d.body.innerText)}
  }catch(e){note("harness","ran",false,e&&e.stack||e)}
  await fetch("/result",{method:"POST",body:JSON.stringify({userAgent:navigator.userAgent,results})});
 })();

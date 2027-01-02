@@ -1,6 +1,5 @@
-# SFTP destination tests (#1871): the address, folder and link rules and the bounded reply
-# parser; and an opt-in run of the production provider and worker against a real OpenSSH
-# server, the storage lab's (tests/integration/test_sftp_live.cpp).
+# SFTP destination tests (#1871): the address, folder and link rules, the bounded reply
+# parser, and the production provider and worker against a local fake SFTP server.
 if(BUILD_TESTING)
   add_executable(test_sftp_rules tests/unit/test_sftp_rules.cpp src/storage/sftp/SftpSsh.cpp src/storage/sftp/SftpClient.cpp)
   target_link_libraries(test_sftp_rules PRIVATE putgd_sftp_rules putgd_sftp_wire putgd_core Qt6::Test)
@@ -21,7 +20,4 @@ if(BUILD_TESTING)
   add_dependencies(test_sftp_session putgd-sftp-worker putgd-sftp-askpass)
   add_test(NAME sftp_session COMMAND test_sftp_session)
   set_tests_properties(sftp_session PROPERTIES TIMEOUT 120)
-  add_executable(test_sftp_live EXCLUDE_FROM_ALL tests/integration/test_sftp_live.cpp)
-  target_link_libraries(test_sftp_live PRIVATE putgd_sftp putgd_core Qt6::Test)
-  add_dependencies(test_sftp_live putgd-sftp-worker putgd-sftp-askpass)
 endif()

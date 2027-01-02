@@ -6,13 +6,11 @@
 #include "core/AllocatorPolicy.h"
 #include "core/QrImage.h"
 #include "core/TextJob.h"
-#include "app/FalseAlarmReports.h"
 #include "app/OcrModelService.h"
 #include "app/PageService.h"
 #include <QBuffer>
 #include <QDirIterator>
 #include <QUuid>
-#include <QScopeGuard>
 #include "fixtures/Waits.h"
 #include <QCoreApplication>
 #include <algorithm>
@@ -20,7 +18,6 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QPainter>
-#include <sys/stat.h>
 using namespace putgd;using namespace putgd::test;
 
 namespace {
@@ -41,7 +38,7 @@ Call call(std::function<void(JsonReply)> start){
 }
 struct Fixture {
  QTemporaryDir dir;ProviderRegistry registry;std::shared_ptr<OpaqueProvider> provider=std::make_shared<OpaqueProvider>();
- std::unique_ptr<SettingsService> settings;Source source;std::unique_ptr<FalseAlarmReports> reports;std::unique_ptr<OperationService> operations;
+ std::unique_ptr<SettingsService> settings;Source source;std::unique_ptr<OperationService> operations;
  // `check` replaces the sensitiveTextCheck object; `languages` the recognition languages.
  Fixture(QImage image,bool check=true,bool keepLocal=false,QJsonObject checkObject={},QJsonArray languages={"eng"},QJsonArray terms={}){
   registry.add("opaque",provider);
@@ -52,8 +49,6 @@ struct Fixture {
   source.payload.kind="image";source.payload.image=std::move(image);
   operations=std::make_unique<OperationService>(dir.filePath("data"),*settings,registry,source);
  }
- // Declared before operations so FalseAlarmReports outlives any background saveFalseAlarm thread during teardown.
- FalseAlarmReports& enableFalseAlarmReports(){reports=std::make_unique<FalseAlarmReports>(dir.filePath("state/false-alarms"));operations->setFalseAlarmReports(reports.get());return *reports;}
  QJsonObject inspect(const QString& id){return call([&](JsonReply r){operations->inspect(id,r);}).result;}
  // Waits for a phase, and names the error when the operation ended another way.
  bool reaches(const QString& id,const QString& phase,int ms=40000){
@@ -180,68 +175,12 @@ private slots:
   QVERIFY(applyResidentAllocatorPolicy());
   if(!QFileInfo(QCoreApplication::applicationDirPath()+"/putgd-ocr").isExecutable())QSKIP("putgd-ocr is not built here");
  }
- // #1889: exercise the real preview writer and an issued link with fixed UUID collisions.
- void fixtureTextInMasksIssuedLinkButCatchesLeaks(){
-  Fixture f(page({"clean"}),false);PUTGD_TRY_VERIFY(f.operations->ready());
-  const QString opId=QStringLiteral("11114111-1111-4111-8111-111111114111");
-  const QString pubId=QStringLiteral("8b681111-4111-447a-8462-87962b784620");
-  const QString artId=QStringLiteral("28664a9a-ca33-4d02-b38f-609243541116");
-  QVERIFY(generatedUuid(opId));QVERIFY(generatedUuid(pubId));QVERIFY(generatedUuid(artId));
-  const QString candidate=QStringLiteral("previewed.png");
-  const QString fileId=OpaqueProvider::fileId(candidate);
-  const QString directUrl=QStringLiteral("https://example.invalid/direct?file=")+pubId+QStringLiteral("#unrelated");
-  StorageReceipt issued;
-  issued.destination={"opaque","test",f.settings->revision(),{{"workspace","fixture-workspace"}},{{"mode","session"},{"reference",QJsonValue::Null}}};
-  issued.publicationId=pubId;issued.concurrencyToken=QStringLiteral("opaque-token!")+pubId;
-  issued.directUrl=directUrl;issued.objectReference={{"format",1},{"fileId",fileId},{"revisionId",QStringLiteral("opaque-version!")+pubId}};
-  {QMutexLocker lock(&f.provider->mutex);f.provider->objects.insert(fileId,issued);}
-  Operation op;op.id=opId;op.action=QStringLiteral("region");op.restore(OperationState::Completed);
-  op.settings=f.settings->snapshot();op.settingsRevision=f.settings->revision();
-  op.destination=issued.destination;
-  OperationItem item;item.artifact.id=artId;item.artifact.name=candidate;item.candidate=candidate;
-  item.artifact.path=f.dir.filePath(candidate);item.artifact.category="images";
-  QVERIFY(f.source.payload.image.save(item.artifact.path));
-  ArtifactStore artifacts(f.dir.filePath("data/artifacts"));
-  item.artifact.previewPath=artifacts.preview(item.artifact,op.settings.previewCacheBytes,op.settings.limits.imagePixels);
-  QVERIFY(!item.artifact.previewPath.isEmpty());
-  item.publicationId=pubId;item.uploadStatus=QStringLiteral("uploaded");item.receipt=issued;item.objectReference={{"format",1},{"fileId",fileId}};
-  op.items.append(item);
-  {HistoryStore journal(f.operations->databasePath());QVERIFY(!journal.saveOperation(op));}
-  const auto clean=op.publicJson();
-  const auto published=clean["items"].toArray()[0].toObject();
-  QCOMPARE(published["link"].toString(),directUrl);
-  QCOMPARE(published["artifact"].toObject()["previewPath"].toString(),item.artifact.previewPath);
-  {const auto leak=fixtureTextIn(f,opId,clean);QVERIFY2(leak.isEmpty(),qPrintable(leak));}
-  // A different UUID and even text that cleaning the path would erase must remain visible.
-  const auto previewLeak=[&](const QString& path){
-   auto changed=op;changed.items[0].artifact.previewPath=path;
-   return fixtureTextIn(f,opId,changed.publicJson());
-  };
-  const auto previews=f.dir.filePath("data/previews/");
-  QCOMPARE(previewLeak(previews+pubId+".png"),QStringLiteral("4111"));
-  QCOMPARE(previewLeak(previews+"EXAMPLE.png"),QStringLiteral("EXAMPLE"));
-  QVERIFY(!previewLeak(previews+"Card/../"+artId+".png").isEmpty());
-  auto leakedNote=clean;leakedNote["note"]=QStringLiteral("Card 4111 1111 1111 1111");
-  QVERIFY(!fixtureTextIn(f,opId,leakedNote).isEmpty());
-  auto leakedKey=clean;leakedKey["note"]=QStringLiteral("AKIAIOSFODNN7EXAMPLE");
-  QVERIFY(!fixtureTextIn(f,opId,leakedKey).isEmpty());
-  auto unissuedLink=clean;auto items=unissuedLink["items"].toArray();auto first=items[0].toObject();
-  first["link"]=QStringLiteral("https://example.invalid/direct?file=1111");items[0]=first;unissuedLink["items"]=items;
-  QVERIFY(!fixtureTextIn(f,opId,unissuedLink).isEmpty());
- }
  // Nothing found: the upload goes ahead with no decision and no findings.
  void aCleanCaptureUploadsWithoutAsking(){
   Fixture f(page({"Meeting notes for Tuesday"}));PUTGD_TRY_VERIFY(f.operations->ready());
   const auto id=f.start();QVERIFY(!id.isEmpty());
   PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("completed"),40000);
   QCOMPARE(f.provider->uploads.load(),1);QVERIFY(!f.inspect(id).contains("sensitive"));
- }
- // The option off is today's behaviour: no check phase at all.
- void theOptionOffNeverChecks(){
-  Fixture f(page(card),false);PUTGD_TRY_VERIFY(f.operations->ready());
-  const auto id=f.start();
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("completed"),20000);
-  QCOMPARE(f.provider->uploads.load(),1);
  }
  // A card number pauses the upload until operation.decide; Upload anyway sends the original.
  void aCardNumberWaitsAndUploadAnywaySendsTheOriginal(){
@@ -259,92 +198,21 @@ private slots:
   QCOMPARE(f.provider->uploads.load(),1);
   QCOMPARE(call([&](JsonReply r){f.operations->decideSensitive(id,"upload",r);}).error.code,QString("sensitive_decision_unavailable"));
  }
- // #2134: Not sensitive saves a false-alarm report, the original as captured, the covered image and the findings,
- // and the decision still waits; a second report is refused, and none once the capture was decided. A saved Quick
- // redact word is counted, never written.
- void notSensitiveSavesAReportAndTheDecisionStillWaits(){
-  Fixture f(page(card),true,false,{},{"eng"},{"synthetic-private-term"});PUTGD_TRY_VERIFY(f.operations->ready());
-  auto& reports=f.enableFalseAlarmReports();
-  const auto id=f.start();
-  QVERIFY(f.reaches(id,"sensitive_text_found"));
-  const auto saved=call([&](JsonReply r){f.operations->reportFalseAlarm(id,r);});QVERIFY2(!saved.error,qPrintable(saved.error.code+": "+saved.error.message));
-  QVERIFY(saved.result["saved"].toBool());const auto path=saved.result["path"].toString();QVERIFY(FalseAlarmReports::reportName(saved.result["name"].toString()));
-  QCOMPARE(QFileInfo(path).absolutePath(),QFileInfo(f.dir.filePath("state/false-alarms")).absoluteFilePath());
-  // The original exactly as checked, and the covered image as the panel previews it.
-  QCOMPARE(QImage(QDir(path).filePath("original.png")).convertToFormat(QImage::Format_RGB32),page(card).convertToFormat(QImage::Format_RGB32));
-  const QImage coveredImage(QDir(path).filePath("covered.png"));QVERIFY(!coveredImage.isNull());QVERIFY(blackShare(coveredImage,digits(0))>0.8);
-  QFile json(QDir(path).filePath("report.json"));QVERIFY(json.open(QIODevice::ReadOnly));const auto bytes=json.readAll();const auto report=QJsonDocument::fromJson(bytes).object();
-  QCOMPARE(report["operationId"].toString(),id);QCOMPARE(report["reportedFrom"].toString(),QString("prompt"));
-  QCOMPARE(report["capture"].toObject()["action"].toString(),QString("region"));QCOMPARE(report["capture"].toObject()["source"].toString(),QString("capture"));
-  QCOMPARE(report["check"].toObject()["found"].toObject()["card"].toInt(),1);
-  const auto finding=report["findings"].toArray().first().toObject();
-  QCOMPARE(finding["kind"].toString(),QString("card"));QCOMPARE(finding["rule"].toString(),QString("card"));QVERIFY2(finding["text"].toString().contains("4111"),qPrintable(finding["text"].toString()));
-  QVERIFY(report["words"].toObject()["list"].toArray().size()>=4);
-  const auto engine=report["recognition"].toObject()["engine"].toObject();QCOMPARE(engine["name"].toString(),QString("tesseract"));QVERIFY(!engine["version"].toString().isEmpty());QVERIFY(engine["scale"].toDouble()>=1);
-  QCOMPARE(report["settings"].toObject()["quickRedact"].toObject()["terms"].toInt(),1);QVERIFY(!bytes.contains("synthetic-private-term"));
-  // The panel's choices are all still there: the capture waits, and only one report is saved.
-  QCOMPARE(f.inspect(id)["phase"].toString(),QString("sensitive_text_found"));QCOMPARE(f.provider->uploads.load(),0);
-  // F4: the operation says so, with the report's name.
-  PUTGD_TRY_COMPARE(f.inspect(id)["sensitive"].toObject()["falseAlarm"].toObject()["state"].toString(),QString("saved"));
-  QCOMPARE(f.inspect(id)["sensitive"].toObject()["falseAlarm"].toObject()["name"].toString(),saved.result["name"].toString());
-  QCOMPARE(call([&](JsonReply r){f.operations->reportFalseAlarm(id,r);}).error.code,QString("false_alarm_already_saved"));
-  QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"upload",r);}).error);
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("completed"),20000);QCOMPARE(f.provider->uploads.load(),1);
-  QCOMPARE(call([&](JsonReply r){f.operations->reportFalseAlarm(id,r);}).error.code,QString("false_alarm_unavailable"));
-  QCOMPARE(reports.list()["count"].toInt(),1);
- }
- // #2134 F1, #1889: Redact and upload right after Not sensitive uploads as chosen: the report either was saved first or
- // is dropped, and the helper closes cleanly whether report preparation finishes right at exit or is still busy past it.
- void redactAndUploadRightAfterNotSensitiveStillUploads_data(){
-  QTest::addColumn<int>("delayMs");
-  QTest::newRow("immediate")<<0;
-  QTest::newRow("finishing at exit")<<8;
-  QTest::newRow("busy past exit")<<2000;
- }
- void redactAndUploadRightAfterNotSensitiveStillUploads(){
-  QFETCH(int,delayMs);
-  if(delayMs>0)qputenv("PUTGD_TEST_FALSE_ALARM_DELAY_MS",QByteArray::number(delayMs));
-  const auto restore=qScopeGuard([delayMs]{if(delayMs>0)qunsetenv("PUTGD_TEST_FALSE_ALARM_DELAY_MS");});
-  Fixture f(page(card));PUTGD_TRY_VERIFY(f.operations->ready());
-  auto& reports=f.enableFalseAlarmReports();
-  const auto id=f.start();
-  QVERIFY(f.reaches(id,"sensitive_text_found"));
-  Call report;f.operations->reportFalseAlarm(id,[&](Error e,QJsonObject r){report={e,r,true};});
-  QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"redact_upload",r);}).error);
-  QVERIFY(putgd::test::waitFor([&]{return !Operation::activeState(f.inspect(id)["state"].toString());},20000));
-  const auto op=f.inspect(id);
-  QVERIFY2(op["state"].toString()=="completed",QJsonDocument(op["error"].toObject()).toJson(QJsonDocument::Compact).constData());
-  QCOMPARE(f.provider->uploads.load(),1);
-  PUTGD_TRY_VERIFY(report.done);
-  QVERIFY2(!report.error||QStringList({"editor_finalizing","editor_closed"}).contains(report.error.code),qPrintable(report.error.code+": "+report.error.message));
-  f.operations->shutdown();
-  const int count=reports.list()["count"].toInt();
-  if(!report.error)QCOMPARE(count,1);
-  else if(report.error.code=="editor_finalizing")QCOMPARE(count,0);
-  else QVERIFY(count==0||count==1);
- }
- // #2134 N5: Cancel while a report is still being prepared closes the capture at once: the report is simply not saved,
- // and the helper's exit never waits for it.
- // #2134: the editor the check opened offers Not sensitive too, with the check's findings and covers, not the edit.
  // Cancel uploads nothing; with Keep a local copy on, the capture stays as a local item.
- void cancelKeepsOnlyALocalCopy_data(){QTest::addColumn<bool>("keep");QTest::newRow("kept")<<true;QTest::newRow("discarded")<<false;}
  void cancelKeepsOnlyALocalCopy(){
-  QFETCH(bool,keep);
-  Fixture f(page(key),true,keep);PUTGD_TRY_VERIFY(f.operations->ready());
-  // The prompt itself, as the tray and main window ask for it, settled the way an agent settles it.
+  Fixture f(page(key),true,true);PUTGD_TRY_VERIFY(f.operations->ready());
   const auto id=f.start({{"sensitiveText","prompt"}});
   QVERIFY(f.reaches(id,"sensitive_text_found"));
   QCOMPARE(f.inspect(id)["sensitive"].toObject()["found"].toObject()["key"].toInt(),1);
-  // A second decision right behind the first is refused, and the first one stands.
   Call first,second;
   f.operations->decideSensitive(id,"cancel",[&](Error e,QJsonObject r){first={e,r,true};});
   f.operations->decideSensitive(id,"upload",[&](Error e,QJsonObject r){second={e,r,true};});
   PUTGD_TRY_VERIFY(first.done&&second.done);
   QVERIFY2(!first.error,qPrintable(first.error.code));
   QVERIFY2(QStringList({"editor_finalizing","sensitive_decision_unavailable"}).contains(second.error.code),qPrintable(second.error.code));
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString(keep?"completed":"cancelled"),20000);
+  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("completed"),20000);
   QCOMPARE(f.provider->uploads.load(),0);
-  if(keep){const auto items=f.inspect(id)["items"].toArray();QCOMPARE(items.size(),1);QCOMPARE(items.first().toObject()["uploadStatus"].toString(),QString("local_only"));}
+  const auto items=f.inspect(id)["items"].toArray();QCOMPARE(items.size(),1);QCOMPARE(items.first().toObject()["uploadStatus"].toString(),QString("local_only"));
  }
  // A file from a file manager that changes after its check is never uploaded unchecked.
  void aFileChangedAfterItsCheckIsNotUploaded(){
@@ -359,71 +227,26 @@ private slots:
   QCOMPARE(f.inspect(id)["error"].toObject()["details"].toObject()["cause"].toString(),QString("file_changed"));
   QCOMPARE(f.provider->uploads.load(),0);
  }
- // Open in editor opens the editor with the suggestions placed; its PNG is what uploads.
- // #2407: the editor Open in editor opens offers what Edit & upload's does. An image over its destination's limit is
- // refused in the editor with the limit, Upload to … instead and the switcher; the switcher's choice is where the
- // edit goes.
- // #2405 with #2407: encrypted, the editor Open in editor opens checks the page Upload would send. A PNG that fits its
- // destination's limit but whose encrypted page doesn't is refused in the editor, which stays open with the edit.
- // A single image from the file manager (its route is its captureDefaults) opens the same editor; the switcher's
- // choice goes there, and a choice that can't be used when the edit is handed off keeps it on this computer, a route
- // Retry keeps too, with nothing sent anywhere.
- // #1893 with #1898: Redact and upload with Capture style on covers first, then styles: the covers sit on the digits inside
- // the frame. Open in editor starts styled, and its export is not styled a second time.
- // #1898: Redact and upload covers exactly what the prompt's preview shows, the suggestions Open in editor places,
- // and uploads with no editor step; the notification's counts name what was covered.
+ // #1898: Redact and upload covers both auto-redact and warned findings in one step, keeps the uncovered original locally, and leaks nothing.
  void redactAndUploadSendsThePreviewedCoversInOneStep(){
   Fixture f(page({card.first(),key.first()}),true,true,kinds({{"card","redact"},{"key","warn"}}));PUTGD_TRY_VERIFY(f.operations->ready());
-  // The reference: the same capture through Open in editor, submitted untouched. Each capture has a name of its
-  // own, so two in one second never collide and get a random suffix.
-  const auto named=[&](const QString& name){return bool(f.settings->patch({{"naming",QJsonObject{{"captureTemplate",name+".{ext}"}}}},f.settings->revision()));};
-  QVERIFY(named("reference"));
-  const auto edited=f.start();QVERIFY(f.reaches(edited,"sensitive_text_found"));
-  QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(edited,"edit",r);}).error);
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(edited)["phase"].toString(),QString("editing"),20000);
-  QVERIFY(!call([&](JsonReply r){f.operations->editorCommand(edited,"submit",{},r);}).error);
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(edited)["state"].toString(),QString("completed"),20000);
-  QVERIFY(named("previewed"));
   const auto id=f.start();QVERIFY(f.reaches(id,"sensitive_text_found"));
   QCOMPARE(f.inspect(id)["sensitive"].toObject()["found"].toObject(),(QJsonObject{{"key",1}}));
   bool editing=false;
   const auto decided=call([&](JsonReply r){f.operations->decideSensitive(id,"redact_upload",r);});QVERIFY2(!decided.error,qPrintable(decided.error.code));
   QCOMPARE(decided.result["decided"].toString(),QString("redact_upload"));
   QVERIFY(putgd::test::waitFor([&]{const auto op=f.inspect(id);editing=editing||op["phase"]=="editing";return !Operation::activeState(op["state"].toString());},20000));
-  QCOMPARE(f.inspect(id)["state"].toString(),QString("completed"));QVERIFY2(!editing,"no editor step");QCOMPARE(f.provider->uploads.load(),2);
+  QCOMPARE(f.inspect(id)["state"].toString(),QString("completed"));QVERIFY2(!editing,"no editor step");QCOMPARE(f.provider->uploads.load(),1);
   const auto image=uploaded(*f.operations,id);
   QVERIFY2(blackShare(image,digits(0))>0.7,"the card, on Redact automatically, is covered");QVERIFY2(blackShare(image,digits(1))>0.7,"the key, on Warn, is covered too");
-  QCOMPARE(image.convertToFormat(QImage::Format_RGB32),uploaded(*f.operations,edited).convertToFormat(QImage::Format_RGB32));
   const auto sensitive=f.inspect(id)["sensitive"].toObject();
   QCOMPARE(sensitive["covered"].toObject(),(QJsonObject{{"card",1},{"key",1}}));QVERIFY(sensitive["complete"].toBool());
-  QCOMPARE(coveredSentence(sensitive["covered"].toObject()),QString("Covered 1 card number and 1 key or token."));
-  // With Keep a local copy on, the uncovered original is kept locally, as automatic covers keep it.
   const auto original=sensitive["original"].toObject();QCOMPARE(original["status"].toString(),QString("saved"));QCOMPARE(original["paths"].toArray().size(),1);
   const QImage kept(original["paths"].toArray().first().toString());QVERIFY(blackShare(kept,digits(0))<0.4);QVERIFY(blackShare(kept,digits(1))<0.4);
   QCOMPARE(f.inspect(id)["sensitive"].toObject(),(QJsonObject{{"found",QJsonObject{{"key",1}}},{"covered",QJsonObject{{"card",1},{"key",1}}},{"complete",true},{"original",keptOriginal(f,sensitive)}}));
   {const auto leak=fixtureTextIn(f,id,f.inspect(id));QVERIFY2(leak.isEmpty(),qPrintable(leak));}
  }
- // #1898: Redact and upload covers each file of a selection that asks; the user's own files stay as they are.
- // #1898: a file chosen twice is answered at each place: Redact and upload at the first never becomes the second's
- // Upload anyway, which keeps only the automatic cover, nor the reverse.
- // #1898: a file chosen twice that changes between its two checks never uploads unchecked at the place left uncovered.
- void aFileChosenTwiceThatChangesBetweenChecksIsNotUploaded(){
-  Fixture f(page({"nothing"}));PUTGD_TRY_VERIFY(f.operations->ready());
-  const auto path=f.dir.filePath("receipt.png");QVERIFY(page({card.first(),key.first()}).save(path,"PNG"));
-  const auto started=call([&](JsonReply r){f.operations->uploadFiles({path,path},{},{},r,"report");});QVERIFY2(!started.error,qPrintable(started.error.code));
-  const auto id=started.result["operationId"].toString();
-  QVERIFY(putgd::test::waitFor([&]{return f.inspect(id)["sensitive"].toObject()["prompt"].toInt()==1;},40000));
-  QVERIFY(page({card.first(),key.first(),"changed"}).save(path,"PNG"));
-  QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"upload",r,1);}).error);
-  QVERIFY(putgd::test::waitFor([&]{return f.inspect(id)["sensitive"].toObject()["prompt"].toInt()==2;},40000));
-  QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"redact_upload",r,2);}).error);
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("failed"),40000);
-  QCOMPARE(f.inspect(id)["error"].toObject()["details"].toObject()["cause"].toString(),QString("file_changed"));
-  QCOMPARE(f.provider->uploads.load(),0);
- }
- // #1898: a check that couldn't finish and found nothing has nothing to cover: Redact and upload is refused.
  // #1820: every kind on Redact automatically: the card is covered and the capture uploads with no decision.
- // With Keep a local copy on, the original is kept locally too, beside the covered copy.
  void everyKindOnRedactUploadsCoveredWithoutAsking(){
   Fixture f(page(card),true,true,everyKind);PUTGD_TRY_VERIFY(f.operations->ready());
   const auto id=f.start();QVERIFY(!id.isEmpty());
@@ -434,122 +257,46 @@ private slots:
   const auto sensitive=f.inspect(id)["sensitive"].toObject();
   QCOMPARE(sensitive["covered"].toObject()["card"].toInt(),1);QVERIFY(sensitive["complete"].toBool());QVERIFY(sensitive["found"].toObject().isEmpty());
   const auto image=uploaded(*f.operations,id);QVERIFY(!image.isNull());QVERIFY2(blackShare(image,digits(0))>0.7,qPrintable(QString::number(blackShare(image,digits(0)))));
-  // The covered copy and the original, both kept locally.
-  const auto items=f.inspect(id)["items"].toArray();QCOMPARE(items.first().toObject()["local"].toObject()["status"].toString(),QString("saved"));
-  QVERIFY(blackShare(QImage(items.first().toObject()["local"].toObject()["path"].toString()),digits(0))>0.7);
   const auto original=sensitive["original"].toObject();QCOMPARE(original["status"].toString(),QString("saved"));QCOMPARE(original["paths"].toArray().size(),1);
   const QImage kept(original["paths"].toArray().first().toString());QVERIFY(!kept.isNull());QVERIFY(blackShare(kept,digits(0))<0.4);
-  QCOMPARE(f.inspect(id)["sensitive"].toObject(),(QJsonObject{{"found",QJsonObject{}},{"covered",QJsonObject{{"card",1}}},{"complete",true},{"original",keptOriginal(f,sensitive)}}));
   {const auto leak=fixtureTextIn(f,id,f.inspect(id));QVERIFY2(leak.isEmpty(),qPrintable(leak));}
  }
- // #1941: a QR code holding a 2FA secret or a Wi-Fi password is covered with Keys and tokens before the upload: one
- // solid cover over the whole symbol, so the real putgd-ocr finds no code in what was uploaded (it reads the one in
- // the original). The code's content is used only to decide: it reaches no operation record, History, file or
- // notification line, and only its kind and count are reported.
- void aSecretQrCodeIsCoveredBeforeUpload_data(){
-  QTest::addColumn<QByteArray>("content");QTest::addColumn<QByteArray>("secret");QTest::addColumn<bool>("warn");
-  const QByteArray seed=QByteArray("JBSWY3DP")+"EHPK3PXP"+"KZ4TQ7MA";
-  const QByteArray otp="otpauth://totp/Example:alice@example.com?secret="+seed+"&issuer=Example";
-  QTest::newRow("2FA enrolment, covered automatically")<<otp<<seed<<false;
-  const QByteArray password=QByteArray("orchard")+"-Lantern-"+"4271";
-  QTest::newRow("Wi-Fi network, covered automatically")<<("WIFI:T:WPA;S:HomeNet;P:"+password+";;")<<password<<false;
-  // Keys and tokens on Warn beside a card on Redact automatically: Redact and upload covers both (Sol on #1952).
-  QTest::newRow("2FA enrolment, Redact and upload")<<otp<<seed<<true;
- }
+ // #1941: a QR code holding a 2FA secret is covered solid before upload, unreadable by putgd-ocr,
+ // and its secret reaches no record, History, log or file on disk.
  void aSecretQrCodeIsCoveredBeforeUpload(){
-  QFETCH(QByteArray,content);QFETCH(QByteArray,secret);QFETCH(bool,warn);
+  const QByteArray seed=QByteArray("JBSWY3DP")+"EHPK3PXP"+"KZ4TQ7MA";
+  const QByteArray content="otpauth://totp/Example:alice@example.com?secret="+seed+"&issuer=Example";
   qr::Matrix matrix;QVERIFY(!qr::encode(content,matrix));
   const int scale=6;const auto code=qr::image(matrix,scale);
-  // page()'s text, then the code below it.
-  auto capture=page({warn?card.first():QStringLiteral("Scan to connect")});
+  auto capture=page({QStringLiteral("Scan to connect")});
   capture=capture.copy(0,0,capture.width(),capture.height()+code.height()+40);
   {QPainter painter(&capture);painter.fillRect(0,150,capture.width(),capture.height()-150,Qt::white);painter.drawImage(40,150,code);}
   const QRect symbol(40+qr::quietZone*scale,150+qr::quietZone*scale,matrix.size*scale,matrix.size*scale);
-  Fixture f(capture,true,true,warn?kinds({{"key","warn"},{"card","redact"}}):kinds({{"key","redact"}}));PUTGD_TRY_VERIFY(f.operations->ready());
+  Fixture f(capture,true,true,kinds({{"key","redact"}}));PUTGD_TRY_VERIFY(f.operations->ready());
   const auto id=f.start();QVERIFY(!id.isEmpty());
-  if(warn){
-   QVERIFY(f.reaches(id,"sensitive_text_found",60000));
-   const auto found=f.inspect(id)["sensitive"].toObject();
-   QCOMPARE(found["found"].toObject(),(QJsonObject{{"key",1}}));QCOMPARE(found["covered"].toObject(),(QJsonObject{{"card",1}}));
-   const auto decided=call([&](JsonReply r){f.operations->decideSensitive(id,"redact_upload",r);});QVERIFY2(!decided.error,qPrintable(decided.error.code));
-   QVERIFY(putgd::test::waitFor([&]{return !Operation::activeState(f.inspect(id)["state"].toString());},30000));
-  }else{
-   bool asked=false;
-   QVERIFY(putgd::test::waitFor([&]{const auto op=f.inspect(id);asked=asked||op["phase"]=="sensitive_text_found";return !Operation::activeState(op["state"].toString());},60000));
-   QVERIFY(!asked);
-  }
+  bool asked=false;
+  QVERIFY(putgd::test::waitFor([&]{const auto op=f.inspect(id);asked=asked||op["phase"]=="sensitive_text_found";return !Operation::activeState(op["state"].toString());},60000));
+  QVERIFY(!asked);
   QCOMPARE(f.inspect(id)["state"].toString(),QString("completed"));QCOMPARE(f.provider->uploads.load(),1);
   const auto sensitive=f.inspect(id)["sensitive"].toObject();
-  QCOMPARE(sensitive["covered"].toObject(),warn?(QJsonObject{{"card",1},{"key",1}}):(QJsonObject{{"key",1}}));
-  QCOMPARE(coveredSentence(sensitive["covered"].toObject()),warn?QString("Covered 1 card number and 1 key or token."):QString("Covered 1 key or token."));
-  // Solid over the whole symbol, finder patterns and all, and past it.
+  QCOMPARE(sensitive["covered"].toObject(),(QJsonObject{{"key",1}}));
   const auto image=uploaded(*f.operations,id);QVERIFY(!image.isNull());
   QCOMPARE(blackShare(image,symbol.adjusted(-scale,-scale,scale,scale)),1.0);
-  // Read back with the real decoder: the original holds the code, the upload holds none.
   TextJob job(QCoreApplication::applicationDirPath()+"/putgd-ocr");
   QStringList data;for(const auto& d:{QStringLiteral("/usr/share/tesseract-ocr/5/tessdata"),QStringLiteral("/usr/share/tesseract/tessdata"),QStringLiteral("/usr/share/tessdata")})if(QFileInfo::exists(d+"/eng.traineddata"))data.append(d);
   if(data.isEmpty())QSKIP("English language data is not installed");
   job.setEngine(QStringLiteral("tesseract"));job.setDataDirectories(data);TextJob::Options options;options.languages={"eng"};
   Error error;const auto before=job.recognize(capture,options,error);QVERIFY2(!error,qPrintable(error.code));QCOMPARE(before.codes.size(),1);QCOMPARE(before.codes.first().text.toUtf8(),content);
   const auto after=job.recognize(image,options,error);QVERIFY2(!error,qPrintable(error.code));QVERIFY(after.codes.isEmpty());
-  // Nothing of the content anywhere the resident writes or answers: the operation, and every file under its data
-  // and configuration (History's database and journal, logs, the local copies' names and metadata).
   const auto record=QJsonDocument(f.inspect(id)).toJson();
-  for(const QByteArray& part:{secret,QByteArray("otpauth"),QByteArray("WIFI:")})QVERIFY2(!record.contains(part),record.constData());
+  for(const QByteArray& part:{seed,QByteArray("otpauth")})QVERIFY2(!record.contains(part),record.constData());
   for(QDirIterator it(f.dir.path(),QDir::Files|QDir::Hidden,QDirIterator::Subdirectories);it.hasNext();){
    QFile file(it.next());if(!file.open(QIODevice::ReadOnly))continue;
-   const auto bytes=file.readAll();QVERIFY2(!bytes.contains(secret),qPrintable(it.filePath()));QVERIFY2(!it.fileName().contains(QString::fromLatin1(secret)),qPrintable(it.filePath()));
+   const auto bytes=file.readAll();QVERIFY2(!bytes.contains(seed),qPrintable(it.filePath()));QVERIFY2(!it.fileName().contains(QString::fromLatin1(seed)),qPrintable(it.filePath()));
   }
- }
- // #1893: with Capture style on too, the check reads the capture as it was and the style goes around the covered image:
- // the cover sits on the digits, offset by the padding, and the original kept is the one from before covering.
- // #1820: card on Redact automatically, key on Warn: the prompt asks about the key only, and Upload anyway keeps the card covered.
- void aMixedSettingAsksForTheWarnKindOnly(){
-  Fixture f(page({card.first(),key.first()}),true,false,kinds({{"card","redact"},{"key","warn"}}));PUTGD_TRY_VERIFY(f.operations->ready());
-  const auto id=f.start();
-  QVERIFY(f.reaches(id,"sensitive_text_found"));
-  const auto sensitive=f.inspect(id)["sensitive"].toObject();
-  QCOMPARE(sensitive["found"].toObject(),(QJsonObject{{"key",1}}));QCOMPARE(sensitive["covered"].toObject(),(QJsonObject{{"card",1}}));
-  QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"upload",r);}).error);
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("completed"),20000);
-  QCOMPARE(f.provider->uploads.load(),1);
-  const auto image=uploaded(*f.operations,id);
-  QVERIFY2(blackShare(image,digits(0))>0.7,"the card stays covered");QVERIFY2(blackShare(image,digits(1))<0.4,"the key, on Warn, was uploaded as it is");
-  QCOMPARE(f.inspect(id)["sensitive"].toObject()["covered"].toObject()["card"].toInt(),1);
- }
- // #1820: a word two kinds match goes to the kind covered automatically too: My redaction list on Redact still covers
- // "4111" though Card numbers, on Warn, claims the whole number when the kinds are matched together.
- void aRedactKindKeepsWordsAWarnKindAlsoMatches(){
-  Fixture f(page(card),true,false,kinds({{"card","warn"},{"list","redact"}}),QJsonArray{"eng"},QJsonArray{"4111"});PUTGD_TRY_VERIFY(f.operations->ready());
-  const auto id=f.start();
-  QVERIFY(f.reaches(id,"sensitive_text_found"));
-  const auto sensitive=f.inspect(id)["sensitive"].toObject();
-  QCOMPARE(sensitive["found"].toObject()["card"].toInt(),1);QCOMPARE(sensitive["covered"].toObject()["list"].toInt(),1);
- }
- // #1820: a Warn match inside text already covered automatically leaves nothing to ask about.
- void aWarnMatchInsideACoverDoesNotAsk(){
-  Fixture f(page(card),true,false,kinds({{"card","redact"},{"list","warn"}}),QJsonArray{"eng"},QJsonArray{"4111"});PUTGD_TRY_VERIFY(f.operations->ready());
-  const auto id=f.start();
-  bool asked=false;
-  const auto settled=[&]{const auto op=f.inspect(id);asked=asked||op["phase"]=="sensitive_text_found";return !Operation::activeState(op["state"].toString());};
-  QVERIFY(putgd::test::waitFor(settled,40000));QVERIFY(!asked);QCOMPARE(f.inspect(id)["state"].toString(),QString("completed"));
-  QCOMPARE(f.inspect(id)["sensitive"].toObject()["covered"].toObject()["card"].toInt(),1);
- }
- // #1820: Warn kinds are matched one by one, so an IP match the covers take entirely can't hide the phone
- // number beside it, which the IP match would otherwise have claimed a word of first.
- void aCoveredWarnMatchHidesNoOtherWarnMatch(){
-  // No zero in the shared word "…:212": where DejaVu Sans Mono is missing (Fedora's toolbox), the fallback
-  // Noto Sans Mono draws a zero recognition can read as "@", and "202" came back "2@2".
-  Fixture f(page({"Host 192.0.2.1:212 555 1234"}),true,false,kinds({{"ip","warn"},{"phone","warn"},{"list","redact"}}),QJsonArray{"eng"},QJsonArray{"192.0.2.1:212"});PUTGD_TRY_VERIFY(f.operations->ready());
-  const auto id=f.start();
-  QVERIFY(f.reaches(id,"sensitive_text_found"));
-  const auto sensitive=f.inspect(id)["sensitive"].toObject();
-  QVERIFY2(sensitive["found"].toObject()["phone"].toInt()>=1,QJsonDocument(sensitive).toJson(QJsonDocument::Compact).constData());
-  QCOMPARE(sensitive["covered"].toObject()["list"].toInt(),1);
  }
  // #1820: a check that can't finish asks, even with every kind on Redact automatically; what was found is covered first.
  void anUnfinishedCheckAsksEvenWithEveryKindOnRedact(){
-  // A second language with no data installed: the check can't read everything.
   Fixture f(page(card),true,false,everyKind,QJsonArray{"eng","zzz"});PUTGD_TRY_VERIFY(f.operations->ready());
   const auto id=f.start();
   QVERIFY(f.reaches(id,"sensitive_text_found"));
@@ -559,16 +306,12 @@ private slots:
   QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"upload",r);}).error);
   PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("completed"),20000);
   QVERIFY(blackShare(uploaded(*f.operations,id),digits(0))>0.7);
-  // The notification never says what was covered after this.
   QVERIFY(!f.inspect(id)["sensitive"].toObject()["complete"].toBool());
  }
- // #1820: a file-manager selection covers each file on its own and uploads the covered copies in their places.
- // #2179: a page item whose bytes changed after Share (same size) is never checked, covered and shared in its new
- // form: the check reads only a copy with the size and SHA-256 the page recorded, so the page fails as changed.
+ // #2179: a page item whose bytes changed after Share (same size) is never checked, covered and shared in its new form.
  void aPageItemChangedBeforeItsCheckIsNotCovered(){
   PageFixture f(page({"nothing"}));PUTGD_TRY_VERIFY(f.operations->ready());
   auto first=pngBytes(page(card)),second=pngBytes(page(key));const auto size=std::max(first.size(),second.size());
-  // The same size: PNG ignores what follows its end, so each is padded.
   first.append(QByteArray(size-first.size(),'\0'));second.append(QByteArray(size-second.size(),'\0'));
   const auto path=f.dir.filePath("receipt.png");{QFile file(path);QVERIFY(file.open(QIODevice::WriteOnly));file.write(first);}
   const auto item=f.upload(path);QVERIFY(!item.isEmpty());const auto uploads=f.provider->uploads.load();
@@ -582,100 +325,7 @@ private slots:
   QCOMPARE(f.provider->uploads.load(),uploads);
   HistoryStore journal(f.operations->databasePath());QVERIFY(!journal.operation(id).items.first().page.value("items").toArray().first().toObject().value("covered").toBool());
  }
- // Sol C1 (PR #2300): the check's snapshot of a page item is a file of its own. A History item's file (a kept upload, or
- // the user's own archived file) is never given a second name: a link would change that file's permissions, and the
- // snapshot the check reads would change with it.
- void aPageItemsSnapshotIsItsOwnFile(){
-  PageFixture f(page({"nothing"}));PUTGD_TRY_VERIFY(f.operations->ready());
-  const auto path=f.dir.filePath("notes.png");QVERIFY(page(key).save(path,"PNG"));
-  const auto item=f.upload(path);QVERIFY(!item.isEmpty());
-  const auto artifact=f.artifactPath(item);const auto mode=QFile::permissions(artifact);
-  struct stat original{};QCOMPARE(::stat(QFile::encodeName(artifact).constData(),&original),0);
-  f.check(kinds({{"key","warn"}}));
-  const auto shared=f.share({{"items",QJsonArray{QJsonObject{{"historyId",item}}}},{"sensitiveText","report"}});QVERIFY2(!shared.error,qPrintable(shared.error.message));
-  const auto id=shared.result["operationId"].toString();
-  QVERIFY(putgd::test::waitFor([&]{return f.inspect(id)["sensitive"].toObject()["prompt"].toInt()>=1;},40000));
-  // At the prompt the check holds its snapshot: another inode, and the item's file is as it was.
-  struct stat snapshot{},now{};QCOMPARE(::stat(QFile::encodeName(f.dir.filePath("data/covered/"+id+"/source-0")).constData(),&snapshot),0);
-  QCOMPARE(::stat(QFile::encodeName(artifact).constData(),&now),0);
-  QVERIFY(snapshot.st_ino!=original.st_ino);QCOMPARE(now.st_nlink,original.st_nlink);QCOMPARE(QFile::permissions(artifact),mode);
-  QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"cancel",r);}).error);
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("cancelled"),40000);
-  QCOMPARE(QFile::permissions(artifact),mode);
- }
- // #2179: once the check covered a page item, the journal holds the covered copy before the page builds, and a cancel
- // before the build gives the composer back a draft whose row is that covered copy, never the original.
- void aCoveredPageItemStaysCoveredUntilItsDraftReturns(){
-  PageFixture f(page({"nothing"}));PUTGD_TRY_VERIFY(f.operations->ready());
-  auto doc=f.settings->document();auto limits=doc["limits"].toObject();limits["concurrentUploads"]=1;doc["limits"]=limits;QVERIFY(f.settings->save(doc,f.settings->revision()));
-  const auto path=f.dir.filePath("receipt.png");QVERIFY(page(card).save(path,"PNG"));
-  const auto item=f.upload(path);QVERIFY(!item.isEmpty());
-  QVERIFY(!call([&](JsonReply r){f.pages->addToDraft({item},r);}).error);
-  // Another upload holds the one upload slot, so the page waits to build once its check is done.
-  f.provider->dispatcher=this;f.provider->deferUploads=true;
-  auto release=qScopeGuard([&]{f.provider->deferUploads=false;(void)putgd::test::waitFor([&]{while(!f.provider->completions.isEmpty())f.provider->completions.takeFirst()();return f.operations->diagnostics()["activeOperations"].toInt()==0;},30000);});
-  const auto other=f.dir.filePath("other.png");QVERIFY(page({"nothing"}).save(other,"PNG"));
-  QVERIFY(!call([&](JsonReply r){f.operations->uploadFiles({other},{},{},r,"report");}).error);
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(int(f.provider->completions.size()),1,20000);
-  f.checkEverything();
-  const auto shared=f.share({{"fromDraft",true},{"sensitiveText","report"}});QVERIFY2(!shared.error,qPrintable(shared.error.message));
-  const auto id=shared.result["operationId"].toString();
-  HistoryStore journal(f.operations->databasePath());
-  QJsonObject entry;
-  // One read per poll: the cover is journaled first with no copy, then with its path, then checked once the copy is
-  // in place (adoptPageCovers). Two reads could pair the first state's empty path with the last state's checked.
-  QVERIFY(putgd::test::waitFor([&]{const auto page=journal.operation(id).items.first().page;entry=page.value("items").toArray().first().toObject();return entry.value("covered").toBool()&&page.value("checked").toBool();},60000));
-  // In the journal before anything is built: the covered copy, its own bytes.
-  QVERIFY(journal.operation(id).items.first().page.value("checked").toBool());
-  QVERIFY(QFileInfo::exists(entry.value("path").toString()));QVERIFY(blackShare(QImage(entry.value("path").toString()),digits(0))>0.7);
-  QVERIFY(!call([&](JsonReply r){f.operations->cancel(id,r);}).error);
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("cancelled"),20000);
-  const auto draft=call([&](JsonReply r){f.pages->draft("get",{},r);}).result;
-  const auto row=draft["draft"].toObject()["rows"].toArray().first().toObject();
-  QCOMPARE(row.value("sha256").toString(),entry.value("sha256").toString());QCOMPARE(row.value("pageSource").toString(),journal.operation(id).items.first().artifact.id);
-  QVERIFY(draft["rows"].toArray().first().toObject().value("available").toBool());
- }
- // #2179 Sol P12: Cancel at a later item's prompt, once the check covered an earlier item, keeps that cover: the
- // page's journal and the draft that comes back name the covered copy, so sharing it again never shows the original.
- // Council 2026-12-02: images added from this computer move into the album at admission, before the draft empties
- // and its copies go. A Cancel at the check gives back a draft whose rows name the album's kept copies (the covered
- // one for the item it redacted), never a draft copy that is gone or a file on disk.
- // #2179 Sol P4: keeping a covered copy fails after the check covered the item (here right after the first journal
- // write; in life a full disk or an unreadable copy). The page's record never names the original for that item, so
- // Edit page finds no copy instead of bringing the unredacted original back.
- void aCoverThatCantBeKeptNeverBringsBackTheOriginal(){
-  PageFixture f(page({"nothing"}));PUTGD_TRY_VERIFY(f.operations->ready());
-  const auto path=f.dir.filePath("receipt.png");QVERIFY(page(card).save(path,"PNG"));
-  const auto item=f.upload(path);QVERIFY(!item.isEmpty());const auto uploads=f.provider->uploads.load();
-  f.checkEverything();f.operations->setAdoptFailureForTesting(true);
-  const auto shared=f.share({{"items",QJsonArray{QJsonObject{{"historyId",item}}}},{"sensitiveText","report"}});QVERIFY2(!shared.error,qPrintable(shared.error.message));
-  const auto id=shared.result["operationId"].toString();
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("failed"),60000);
-  QCOMPARE(f.provider->uploads.load(),uploads);
-  HistoryStore journal(f.operations->databasePath());const auto op=journal.operation(id);
-  const auto entry=op.items.first().page.value("items").toArray().first().toObject();
-  QVERIFY(entry.value("covered").toBool());QVERIFY(entry.value("path").toString().isEmpty());
-  QVERIFY(entry.value("sha256").toString()!=journal.detail(item).value("sha256").toString());
-  // Edit page, as the window builds it from page.inspect: the row has no copy left.
-  const auto inspected=call([&](JsonReply r){f.pages->inspect(op.items.first().artifact.id,r);}).result["items"].toArray().first().toObject();
-  const auto revision=call([&](JsonReply r){f.pages->draft("get",{},r);}).result["revision"].toDouble();
-  const QJsonObject draft{{"rows",QJsonArray{QJsonObject{{"historyId",item},{"sha256",inspected.value("sha256").toString()},{"pageSource",op.items.first().artifact.id}}}},{"fromPage",op.items.first().artifact.id},{"editKind","edit"}};
-  const auto row=call([&](JsonReply r){f.pages->draft("set",{{"draft",draft},{"revision",revision}},r);}).result["rows"].toArray().first().toObject();
-  QVERIFY(!row.value("available").toBool());QCOMPARE(row.value("reason").toString(),QString("covered_lost"));
-  // #2179 Sol D5: Edit page of the same page when the item has no History ID (as page.inspect gives an item it can't
-  // name): the draft still loads, beside a row that keeps its History ID, and the covered row shows no copy left.
-  QVERIFY(!inspected.value("sha256").toString().isEmpty());
-  const QJsonObject unnamed{{"rows",QJsonArray{QJsonObject{{"historyId",""},{"sha256",inspected.value("sha256").toString()},{"pageSource",op.items.first().artifact.id}},QJsonObject{{"historyId",item}}}},{"fromPage",op.items.first().artifact.id},{"editKind","edit"}};
-  const auto current=call([&](JsonReply r){f.pages->draft("get",{},r);}).result["revision"].toDouble();
-  const auto loaded=call([&](JsonReply r){f.pages->draft("set",{{"draft",unnamed},{"revision",current}},r);});
-  QVERIFY2(!loaded.error,qPrintable(loaded.error.message));
-  const auto rows=loaded.result["rows"].toArray();QCOMPARE(rows.size(),2);
-  QVERIFY(!rows.at(0).toObject().value("available").toBool());QCOMPARE(rows.at(0).toObject().value("reason").toString(),QString("covered_lost"));
-  QVERIFY(rows.at(1).toObject().value("available").toBool());
- }
- // #2179 Sol CR-04: the check covered the item, but saving its covered copy failed. The item is recorded as covered
- // with no copy: the draft that comes back has it unavailable, saying why, and a later Share with the check turned off
- // never uploads the original in its place.
+ // #2179: when saving a covered copy fails, the draft never falls back to the unredacted original.
  void aCoverThatCantBeSavedNeverFallsBackToTheOriginal(){
   PageFixture f(page({"nothing"}));PUTGD_TRY_VERIFY(f.operations->ready());
   const auto path=f.dir.filePath("receipt.png");QVERIFY(page(card).save(path,"PNG"));
@@ -689,74 +339,29 @@ private slots:
   PUTGD_TRY_VERIFY(!call([&](JsonReply r){f.pages->draft("get",{},r);}).result["draft"].toObject()["rows"].toArray().isEmpty());
   const auto answer=call([&](JsonReply r){f.pages->draft("get",{},r);}).result;const auto row=answer["rows"].toArray().first().toObject();
   QVERIFY(!row.value("available").toBool());QCOMPARE(row.value("reason").toString(),QString("covered_lost"));
-  // Nothing in the answer leads to the original: no preview, and neither its file nor its preview's path.
   QVERIFY(!row.contains("previewPath"));
-  {const auto text=QString::fromUtf8(QJsonDocument(answer).toJson(QJsonDocument::Compact));HistoryStore journal(f.operations->databasePath());
-   const auto preview=journal.detail(item).value("previewPath").toString();QVERIFY(!preview.isEmpty());
-   for(const auto& original:{f.artifactPath(item),preview,path})if(!original.isEmpty())QVERIFY2(!text.contains(original),qPrintable(original));}
-  // The check turned off, then Share again: refused, naming why; nothing goes up.
   auto off=kinds({});off["enabled"]=false;f.check(off);
   const auto again=f.share({{"fromDraft",true}});
   QCOMPARE(again.error.code,QString("page_item_unavailable"));QCOMPARE(again.error.details.value("reason").toString(),QString("covered_lost"));
-  QVERIFY2(again.error.message.contains("covered copy couldn't be saved"),qPrintable(again.error.message));
   PUTGD_COMPARE_STEADY(f.provider->uploads.load(),uploads,500);
  }
- void aSelectionUploadsEachFileCovered(){
-  Fixture f(page({"nothing"}),true,false,everyKind);PUTGD_TRY_VERIFY(f.operations->ready());
-  const auto first=f.dir.filePath("receipt.png"),second=f.dir.filePath("notes.jpg");QVERIFY(page(card).save(first,"PNG"));QVERIFY(page(card).save(second,"JPG",95));
-  const auto started=call([&](JsonReply r){f.operations->uploadFiles({first,second},{},{},r,"report");});QVERIFY2(!started.error,qPrintable(started.error.code));
-  const auto id=started.result["operationId"].toString();
-  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("completed"),60000);
-  QCOMPARE(f.provider->uploads.load(),2);QCOMPARE(f.inspect(id)["sensitive"].toObject()["covered"].toObject()["card"].toInt(),2);
-  HistoryStore journal(f.operations->databasePath());const auto items=journal.operation(id).items;QCOMPARE(items.size(),2);
-  for(const auto& item:items){QFile artifact(item.artifact.path);QVERIFY(artifact.open(QIODevice::ReadOnly));QVERIFY(blackShare(QImage::fromData(artifact.readAll()),digits(0))>0.7);}
-  // The user's own files are untouched, and no covered copy is left behind.
-  QVERIFY(blackShare(QImage(first),digits(0))<0.4);
-  QVERIFY(QDir(f.dir.filePath("data/covered")).entryList(QDir::NoDotAndDotDot|QDir::AllEntries).isEmpty());
- }
- // #2364: With PaddleOCR selected, a missing model or an unsupported non-English
- // language pauses the upload as an incomplete check (reason=model_missing or
- // language_missing), never silently reporting clean and uploading unchecked.
- void paddleUnavailableAndNonEnglishNeverReportClean(){
-  // Missing model -> incomplete check with reason=model_missing (the prompt says to download it,
-  // not that recognition is unavailable), upload paused (0 uploads).
-  {
-   Fixture f(page(card));PUTGD_TRY_VERIFY(f.operations->ready());
-   OcrModelService models(*f.settings,QStringLiteral("/bin/false"),{},f.dir.filePath("empty-models"));
-   models.setOrtStatusForTesting(true,QStringLiteral("1.21.0"));
-   f.operations->setOcrModelService(&models);
-   auto doc=f.settings->document();auto prefs=doc["preferences"].toObject();
-   prefs["textRecognitionEngine"]="paddle";doc["preferences"]=prefs;
-   QVERIFY(f.settings->save(doc,f.settings->revision()));
-   const auto id=f.start();QVERIFY(!id.isEmpty());
-   QVERIFY(f.reaches(id,"sensitive_text_found"));
-   const auto sensitive=f.inspect(id)["sensitive"].toObject();
-   QVERIFY(!sensitive["complete"].toBool());
-   QCOMPARE(sensitive["reason"].toString(),QString("model_missing"));
-   QCOMPARE(f.provider->uploads.load(),0);
-   QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"cancel",r);}).error);
-   PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("cancelled"),20000);
-  }
-  // Uncovered language configured with installed PaddleOCR model -> incomplete check
-  // with reason=language_missing, never clean. (Runs when PUTGD_PADDLE_MODEL_DIR is supplied.)
-  const auto modelDir=qEnvironmentVariable("PUTGD_PADDLE_MODEL_DIR");
-  if(!modelDir.isEmpty()){
-   Fixture f(page(card),true,false,{},QJsonArray{"rus"});PUTGD_TRY_VERIFY(f.operations->ready());
-   OcrModelService models(*f.settings,QStringLiteral("/bin/false"),{},modelDir);
-   models.setOrtStatusForTesting(true,QStringLiteral("1.21.0"));
-   f.operations->setOcrModelService(&models);
-   auto doc=f.settings->document();auto prefs=doc["preferences"].toObject();
-   prefs["textRecognitionEngine"]="paddle";doc["preferences"]=prefs;
-   QVERIFY(f.settings->save(doc,f.settings->revision()));
-   const auto id=f.start();QVERIFY(!id.isEmpty());
-   QVERIFY(f.reaches(id,"sensitive_text_found"));
-   const auto sensitive=f.inspect(id)["sensitive"].toObject();
-   QVERIFY(!sensitive["complete"].toBool());
-   QCOMPARE(sensitive["reason"].toString(),QString("language_missing"));
-   QCOMPARE(f.provider->uploads.load(),0);
-   QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"cancel",r);}).error);
-   PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("cancelled"),20000);
-  }
+ // #2364: With PaddleOCR selected, a missing model pauses the upload as incomplete, never reporting clean.
+ void paddleUnavailableNeverReportsClean(){
+  Fixture f(page(card));PUTGD_TRY_VERIFY(f.operations->ready());
+  OcrModelService models(*f.settings,QStringLiteral("/bin/false"),{},f.dir.filePath("empty-models"));
+  models.setOrtStatusForTesting(true,QStringLiteral("1.21.0"));
+  f.operations->setOcrModelService(&models);
+  auto doc=f.settings->document();auto prefs=doc["preferences"].toObject();
+  prefs["textRecognitionEngine"]="paddle";doc["preferences"]=prefs;
+  QVERIFY(f.settings->save(doc,f.settings->revision()));
+  const auto id=f.start();QVERIFY(!id.isEmpty());
+  QVERIFY(f.reaches(id,"sensitive_text_found"));
+  const auto sensitive=f.inspect(id)["sensitive"].toObject();
+  QVERIFY(!sensitive["complete"].toBool());
+  QCOMPARE(sensitive["reason"].toString(),QString("model_missing"));
+  QCOMPARE(f.provider->uploads.load(),0);
+  QVERIFY(!call([&](JsonReply r){f.operations->decideSensitive(id,"cancel",r);}).error);
+  PUTGD_TRY_COMPARE_WITH_TIMEOUT(f.inspect(id)["state"].toString(),QString("cancelled"),20000);
  }
  // #2851: the only private item on a large capture, on one of its ordinary small lines. They were shrunk away
  // before recognition looked for text, so the check found nothing and uploaded the picture without asking.

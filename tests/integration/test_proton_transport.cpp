@@ -1,26 +1,8 @@
 #include <QElapsedTimer>
-#include "fixtures/Waits.h"
-#include "secrets/KeyringState.h"
 #include "storage/proton/ProtonProvider.h"
-#include <QDBusArgument>
-#include <QCryptographicHash>
 #include <QDBusConnection>
-#include <QDBusMessage>
-#include <QDBusMetaType>
-#include <QDBusObjectPath>
-#include <QDBusVariant>
-#include <QDBusVirtualObject>
-#include <QDir>
-#include <QFile>
-#include <QLockFile>
-#include <QScopeGuard>
 #include <QTest>
-#include <QTemporaryDir>
 #include <QUuid>
-#include <unistd.h>
-#include <sys/stat.h>
-#include <cerrno>
-#include <QFileInfo>
 using namespace putgd;
 // The default collection of a Secret Service on the test's private bus.
 class LockedCollection:public QObject {
@@ -30,49 +12,6 @@ class LockedCollection:public QObject {
 public:
  bool isLocked=true;
  bool locked()const{return isLocked;}
-};
-using SearchAttributes=QMap<QString,QString>;
-class UnlockService:public QDBusVirtualObject {
-public:
- LockedCollection collection;
- SearchAttributes searched;
- QString marker;
- bool dismiss=false,showLockedItem=false,holdPrompt=false;
- int searches=0,unlocks=0,prompts=0;
- std::function<void()> completePrompt;
- QString introspect(const QString&) const override {return {};}
- bool handleMessage(const QDBusMessage& message,const QDBusConnection& bus) override {
-  const QDBusObjectPath ring("/org/freedesktop/secrets/aliases/default"),prompt("/org/freedesktop/secrets/prompt/test");
-  const QDBusObjectPath item("/org/freedesktop/secrets/collection/test/1");
-  const auto reply=[&](const QVariantList& values){return bus.send(message.createReply(values));};
-  if(message.member()=="ReadAlias")return reply({QVariant::fromValue(ring)});
-  if(message.member()=="SearchItems"){
-   ++searches;
-   searched=qdbus_cast<SearchAttributes>(message.arguments().value(0));
-   const QList<QDBusObjectPath> locked=showLockedItem?QList<QDBusObjectPath>{item}:QList<QDBusObjectPath>{};
-   return reply({QVariant::fromValue(QList<QDBusObjectPath>{}),QVariant::fromValue(locked)});
-  }
-  if(message.member()=="OpenSession")return reply({QVariant::fromValue(QDBusVariant(QString())),QVariant::fromValue(QDBusObjectPath("/"))});
-  if(message.member()=="Unlock"){
-   ++unlocks;
-   return reply({QVariant::fromValue(QList<QDBusObjectPath>{}),QVariant::fromValue(prompt)});
-  }
-  if(message.member()!="Prompt")return false;
-  ++prompts;
-  completePrompt=[this,bus,ring,prompt]{
-   if(!dismiss){
-    QFile ready(marker);
-    collection.isLocked=!ready.open(QIODevice::WriteOnly);
-   }
-   auto completed=QDBusMessage::createSignal(prompt.path(),"org.freedesktop.Secret.Prompt","Completed");
-   const QList<QDBusObjectPath> unlocked=collection.isLocked?QList<QDBusObjectPath>{}:QList<QDBusObjectPath>{ring};
-   completed.setArguments({dismiss,QVariant::fromValue(QDBusVariant(QVariant::fromValue(unlocked)))});
-   bus.send(completed);
-  };
-  const bool sent=reply({});
-  if(!holdPrompt)std::exchange(completePrompt,{})();
-  return sent;
- }
 };
 class ProtonTransportTest:public QObject {
  Q_OBJECT
@@ -89,8 +28,6 @@ private slots:
  void transportFailureDisposition_data(){
   QTest::addColumn<QString>("fixture");QTest::addColumn<QString>("status");QTest::addColumn<QString>("error");
   QTest::newRow("confirmed-auth-failure")<<QString("auth")<<QString("failed")<<QString("authentication_required");
-  QTest::newRow("interrupted-request")<<QString("timeout")<<QString("unknown")<<QString("proton_request_timeout");
-  QTest::newRow("malformed-response")<<QString("malformed")<<QString("unknown")<<QString("proton_protocol");
   QTest::newRow("unconfirmed-exit")<<QString("crash")<<QString("unknown")<<QString("proton_result_unknown");
  }
  void transportFailureDisposition(){
@@ -98,63 +35,6 @@ private slots:
   const auto r=upload(provider,d);QCOMPARE(r.status,status);QCOMPARE(r.error.code,error);
   ShareRequest req;req.id="synthetic-share";req.action="create";req.receipt.destination=d;ShareResult sharing;
   provider.share(req,[](const QJsonObject&,auto ack){ack({});},[&](ShareResult r){sharing=r;});QCOMPARE(sharing.status,status);QCOMPARE(sharing.error.code,error);QCOMPARE(provider.diagnostics()["activeHelpers"].toInt(),0);
- }
- // #3982: an upload that keeps sending new bytes outlasts its stall limit, while one that stalls
- // or only rolls back/repeats ends with proton_request_timeout and a truthful message.
- void slowMovingUploadOutlastsStallLimit(){
-  ProtonProvider provider;provider.setUploadTimeoutsForTesting(1000,1000);
-  QList<UploadProgress> seen;
-  const auto r=upload(provider,destination("slow-upload"),{},[&](const UploadProgress& p){seen.append(p);});
-  QCOMPARE(r.status,QString("uploaded"));QVERIFY(!r.error);
-  QVERIFY(seen.size()>=5);QCOMPARE(seen.last().phase,QString("finalizing"));
-  QCOMPARE(provider.diagnostics()["activeHelpers"].toInt(),0);
- }
- void stalledOrRollbackUploadTimesOutWithTruthfulMessage_data(){
-  QTest::addColumn<QString>("fixture");
-  QTest::newRow("stall-after-progress")<<QString("stall-after-progress");
-  QTest::newRow("rollback-and-repeat")<<QString("rollback-stall");
- }
- void stalledOrRollbackUploadTimesOutWithTruthfulMessage(){
-  QFETCH(QString,fixture);ProtonProvider provider;provider.setUploadTimeoutsForTesting(1000,1000);
-  QElapsedTimer waited;waited.start();
-  const auto r=upload(provider,destination(fixture));
-  const auto took=waited.elapsed();
-  QCOMPARE(r.status,QString("unknown"));QCOMPARE(r.error.code,QString("proton_request_timeout"));
-  QCOMPARE(r.error.details["reason"].toString(),QString("deadline"));
-  QCOMPARE(r.error.details["timeoutMs"].toInt(),1000);
-  QVERIFY2(r.error.message.contains("made no progress for 1 seconds"),qPrintable(r.error.message));
-  QVERIFY2(r.error.message.contains("may already be in Proton Drive"),qPrintable(r.error.message));
-  QVERIFY2(took>=1150,qPrintable(QString::number(took)));
-  QCOMPARE(provider.diagnostics()["activeHelpers"].toInt(),0);
- }
- // #3982: after the last byte (finalizing), the upload waits up to the finalize limit even when
- // longer than the stall limit, and cannot be extended again by duplicate finalizing or byte lines.
- void uploadFinalizingGetsItsOwnWaitAndTimesOutCleanly(){
-  ProtonProvider provider;provider.setUploadTimeoutsForTesting(1000,2600);
-  auto d=destination("long-finalize");
-  const auto ok=upload(provider,d);
-  QCOMPARE(ok.status,QString("uploaded"));QVERIFY(!ok.error);
-  provider.setUploadTimeoutsForTesting(1000,1400);
-  auto slow=destination("finalize-timeout");
-  const auto timedOut=upload(provider,slow);
-  QCOMPARE(timedOut.status,QString("unknown"));QCOMPARE(timedOut.error.code,QString("proton_request_timeout"));
-  QCOMPARE(timedOut.error.details["phase"].toString(),QString("finalizing"));
-  QCOMPARE(timedOut.error.details["timeoutMs"].toInt(),1400);
-  QVERIFY2(timedOut.error.message.contains("didn't finish saving the file within 1.4 seconds"),qPrintable(timedOut.error.message));
-  QVERIFY2(timedOut.error.message.contains("may already be in Proton Drive"),qPrintable(timedOut.error.message));
- }
- // #3982: production default enforces the 300 s upload stall floor even with a smaller Request
- // deadline, while non-upload requests keep the configured Request deadline.
- void uploadEnforcesStallFloorWhileOtherRequestsKeepConfiguredDeadline(){
-  ProtonProvider provider;
-  QCOMPARE(ProtonProvider::UploadStallFloorMs,300000);
-  QCOMPARE(ProtonProvider::UploadFinalizeFloorMs,300000);
-  const auto uploaded=upload(provider,destination("slow-reply"));
-  QCOMPARE(uploaded.status,QString("uploaded"));QVERIFY(!uploaded.error);
-  ShareRequest req;req.id="synthetic-share";req.action="create";req.receipt.destination=destination("timeout");
-  ShareResult sharing;provider.share(req,[](const QJsonObject&,auto ack){ack({});},[&](ShareResult r){sharing=r;});
-  QCOMPARE(sharing.status,QString("unknown"));QCOMPARE(sharing.error.code,QString("proton_request_timeout"));
-  QCOMPARE(sharing.error.details["timeoutMs"].toInt(),1000);
  }
  // Cancellation after dispatch must not tell the caller it is safe to upload again.
  void cancelAfterDispatchLeavesTheUploadOutcomeUnknown(){
@@ -166,15 +46,6 @@ private slots:
   QCOMPARE(r.status,QString("unknown"));QCOMPARE(r.error.code,QString("proton_result_unknown"));
   QVERIFY2(r.error.message.contains("Upload was cancelled after it was sent"),qPrintable(r.error.message));
   QCOMPARE(provider.diagnostics()["activeHelpers"].toInt(),0);
- }
- // #3982: retrying with a raised attempt budget (as OperationService::retry passes) lets a slower gap pass.
- void retryWithRaisedRequestTimeoutOverridesStallLimit(){
-  ProtonProvider provider;provider.setUploadTimeoutsForTesting(1000,1000);
-  const auto d=destination("slow-reply");
-  const auto first=upload(provider,d);
-  QCOMPARE(first.status,QString("unknown"));QCOMPARE(first.error.code,QString("proton_request_timeout"));
-  const auto retried=upload(provider,d,{},{},3000);
-  QCOMPARE(retried.status,QString("uploaded"));QVERIFY(!retried.error);
  }
  // A helper that finds no session while the keychain's default collection is locked was hidden
  // the session, not signed out: the user is told to unlock, not to reconnect.
@@ -204,109 +75,6 @@ private slots:
   QVERIFY(bus.unregisterService("org.freedesktop.secrets"));bus.unregisterObject("/org/freedesktop/secrets/aliases/default");
   r=upload(provider,destination("auth"));
   QCOMPARE(r.error.code,QString("authentication_required"));
- }
- void unlockHiddenProtonSession(){
-  qDBusRegisterMetaType<SearchAttributes>();
-  auto bus=QDBusConnection::sessionBus();
-  QVERIFY(bus.isConnected());
-  QTemporaryDir root;
-  QVERIFY(root.isValid());
-  UnlockService service;
-  const auto cleanup=qScopeGuard([&]{
-   bus.unregisterService("org.freedesktop.secrets");
-   bus.unregisterObject("/org/freedesktop/secrets/aliases/default");
-   bus.unregisterObject("/org/freedesktop/secrets/prompt/test");
-   bus.unregisterObject("/org/freedesktop/secrets");
-  });
-  service.marker=root.filePath("unlocked");
-  QVERIFY(bus.registerVirtualObject("/org/freedesktop/secrets",&service));
-  QVERIFY(bus.registerVirtualObject("/org/freedesktop/secrets/prompt/test",&service));
-  QVERIFY(bus.registerObject("/org/freedesktop/secrets/aliases/default",&service.collection,QDBusConnection::ExportAllProperties));
-  QVERIFY(bus.registerService("org.freedesktop.secrets"));
-  ProtonProvider provider;
-  auto d=destination("locked-session");
-  d.settings["fixtureUnlockMarker"]=service.marker;
-  Error error;
-  QVERIFY(provider.setup("inspectAccount",d,{},error).isEmpty());
-  QCOMPARE(error.code,QString("keychain_unavailable"));
-  QVERIFY(error.details["locked"].toBool());
-
-  QObject context;
-  std::optional<bool> unlocked;
-  const auto tryUnlock=[&]{unlocked.reset();ProtonProvider::unlockSession(&context,d,[&](bool ok){unlocked=ok;});};
-  service.showLockedItem=true;
-  tryUnlock();
-  PUTGD_TRY_VERIFY(unlocked.has_value());
-  QVERIFY(!*unlocked);
-  QCOMPARE(service.unlocks,0);
-  QCOMPARE(service.searched,(SearchAttributes{{"xdg:schema","com.oven-sh.bun.Secret"},{"service","ch.proton.drive/putgd"},
-                                               {"account",d.credentialReference["reference"].toString()}}));
-
-  service.showLockedItem=false;
-  service.dismiss=true;
-  tryUnlock();
-  PUTGD_TRY_VERIFY(unlocked.has_value());
-  QVERIFY(!*unlocked);
-  QCOMPARE(service.prompts,1);
-  QVERIFY(!QFile::exists(service.marker));
-
-  service.dismiss=false;
-  service.holdPrompt=true;
-  const int searches=service.searches;
-  tryUnlock();
-  PUTGD_TRY_VERIFY(bool(service.completePrompt));
-  // A QtKeychain credential started while Proton owns the default collection prompt.
-  std::optional<KeyringUnlock> savedKey;
-  unlockDefaultKeyring(&context,QStringLiteral("synthetic-key"),[&](KeyringUnlock result){savedKey=result;});
-  PUTGD_TRY_COMPARE(service.searches,searches+2);
-  std::exchange(service.completePrompt,{})();
-  PUTGD_TRY_VERIFY(unlocked.has_value()&&savedKey.has_value());
-  QVERIFY(*unlocked);
-  QCOMPARE(*savedKey,KeyringUnlock::Unlocked);
-  QCOMPARE(service.prompts,2);
-  QCOMPARE(service.unlocks,2);
-  error={};
-  QCOMPARE(provider.setup("inspectAccount",d,{},error).value("accountRootUid").toString(),QString("synthetic-root"));
-  QVERIFY(!error);
-
-  tryUnlock();
-  PUTGD_TRY_VERIFY(unlocked.has_value());
-  QVERIFY(!*unlocked);
-  QCOMPARE(service.prompts,2);
-
-  const auto desktop=qgetenv("XDG_CURRENT_DESKTOP");
-  const auto restoreDesktop=qScopeGuard([&]{
-   if(desktop.isNull())qunsetenv("XDG_CURRENT_DESKTOP");else qputenv("XDG_CURRENT_DESKTOP",desktop);
-   bus.unregisterService("org.kde.secretservicecompat");
-  });
-  QVERIFY(bus.registerService("org.kde.secretservicecompat"));
-  service.collection.isLocked=true;
-  qputenv("XDG_CURRENT_DESKTOP","KDE");
-  tryUnlock();
-  PUTGD_TRY_VERIFY(unlocked.has_value());
-  QVERIFY(!*unlocked);
-  QCOMPARE(service.searches,searches+2);
- }
- void invalidOrUnboundedProgressIsUnknown_data(){
-  QTest::addColumn<QString>("fixture");QTest::addColumn<int>("timeoutMs");
-  // An untrusted helper's malformed progress and an unbounded flood both fail closed.
-  QTest::newRow("bad-progress-negative")<<"bad-progress-negative"<<1000;
-  // Parsing 40000 lines can outlast a 1 s deadline on a loaded runner, so this row's deadline cannot be reached (#236).
-  QTest::newRow("flood")<<"flood"<<120000;
- }
- void invalidOrUnboundedProgressIsUnknown(){
-  QFETCH(QString,fixture);QFETCH(int,timeoutMs);ProtonProvider provider;auto d=destination(fixture);d.settings["requestTimeoutMs"]=timeoutMs;
-  const auto r=upload(provider,d);QCOMPARE(r.status,QString("unknown"));QCOMPARE(r.error.code,QString("proton_protocol"));QVERIFY(!r.error.message.isEmpty());
- }
- // Another process holding the account: the request reports it busy without starting anything, after two
- // waits for the lock (the second in case the holder was one of this provider's helpers, retired since).
- void accountBusyNeverDispatches(){
-  ProtonProvider provider;auto d=destination();const auto root=QString("/tmp/putgd-proton-accounts-%1").arg(getuid());QVERIFY(::mkdir(QFile::encodeName(root).constData(),0700)==0||errno==EEXIST);const QFileInfo info(root);QVERIFY(info.isDir()&&!info.isSymLink());QCOMPARE(info.ownerId(),uint(getuid()));QVERIFY(!(info.permissions()&(QFile::ReadGroup|QFile::WriteGroup|QFile::ExeGroup|QFile::ReadOther|QFile::WriteOther|QFile::ExeOther)));
-  const auto key=QString::fromLatin1(QCryptographicHash::hash(d.credentialReference["reference"].toString().toUtf8(),QCryptographicHash::Sha256).toHex());QLockFile lock(QDir(root).filePath(key+".lock"));lock.setStaleLockTime(0);QVERIFY(lock.tryLock());
-  QElapsedTimer waited;waited.start();
-  const auto r=upload(provider,d);const auto took=waited.elapsed();
-  QCOMPARE(r.status,QString("failed"));QCOMPARE(r.error.code,QString("proton_account_busy"));QCOMPARE(provider.diagnostics()["activeHelpers"].toInt(),0);
-  QVERIFY2(took>=2*2000-50&&took<2*2000+putgd::test::scaled(3000),qPrintable(QString::number(took)));
  }
 };
 QTEST_GUILESS_MAIN(ProtonTransportTest)

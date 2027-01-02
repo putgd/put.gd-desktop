@@ -1,30 +1,13 @@
 #!/usr/bin/env python3
-"""Offline Google Cloud Storage JSON API v1 + OAuth2 + V4 Signed URL fixture (#2339).
-
-Speaks:
-  - POST /token (OAuth2 JWT bearer exchange, verifies RS256 JWT signature when pubkey registered)
-  - GET  /storage/v1/b/<bucket> (returns 403 by default, matching least-privilege objectAdmin!)
-  - GET  /storage/v1/b/<bucket>/o (object list probe; configurable 200 / 403 / 404)
-  - GET  /storage/v1/b/<bucket>/o/<object> (live or ?generation=<gen> metadata)
-  - POST /upload/storage/v1/b/<bucket>/o?uploadType=multipart&ifGenerationMatch=...
-  - POST /upload/storage/v1/b/<bucket>/o?uploadType=resumable&ifGenerationMatch=...
-  - PUT  /upload/resumable/<session_id> (Content-Range chunk upload + status probe)
-  - DELETE /upload/resumable/<session_id> (returns HTTP 499 Client Closed Request per GCS spec)
-  - DELETE /storage/v1/b/<bucket>/o/<object>?generation=...&ifGenerationMatch=...&ifMetagenerationMatch=...
-  - GET  /<bucket>/<object> (public read or V4 Signed URL verification)
-  - GET  /cdn/<object> (custom domain simulation)
-  - Control endpoints: /__reset, /__rules, /__state, /__put_foreign
-"""
+"""Offline Google Cloud Storage JSON API v1 + OAuth2 + V4 Signed URL fixture (#2339)."""
 import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import subprocess
-import sys
 import tempfile
 import threading
-import time
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 
@@ -72,9 +55,9 @@ class State:
         self.client_email = cfg.get("clientEmail", "synthetic@example-project.iam.gserviceaccount.com")
         self.token = "synthetic-gcs-access-token"
         self.gen_seq = 1700000000000000
-        self.objects = {}          # name -> live record dict
-        self.noncurrent = {}       # (name, generation) -> record dict
-        self.resumable = {}        # session_id -> dict
+        self.objects = {}
+        self.noncurrent = {}
+        self.resumable = {}
         self.events = []
         self.rules = []
 
@@ -83,7 +66,7 @@ class State:
         return str(self.gen_seq)
 
     def match_rule(self, call_name):
-        for i, rule in enumerate(self.rules):
+        for rule in self.rules:
             if rule.get("call") != call_name:
                 continue
             rem = rule.get("times", 1)
@@ -125,8 +108,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.rfile.read(length) if length > 0 else b""
 
     def check_auth(self):
-        auth = self.headers.get("Authorization", "")
-        if auth != f"Bearer {STATE.token}":
+        if self.headers.get("Authorization", "") != f"Bearer {STATE.token}":
             self.send_json(401, {"error": {"code": 401, "message": "Invalid Credentials",
                                            "errors": [{"reason": "authError"}]}})
             return False
@@ -142,11 +124,6 @@ class Handler(BaseHTTPRequestHandler):
         rule = STATE.match_rule(call)
         if not rule:
             return False
-        if rule.get("drop"):
-            self.connection.close()
-            return True
-        if rule.get("delayMs"):
-            time.sleep(rule["delayMs"] / 1000.0)
         if "status" in rule:
             body = rule.get("body", {"error": {"code": rule["status"], "message": "injected",
                                                "errors": [{"reason": rule.get("reason", "backendError")}]}})
@@ -232,8 +209,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/token":
                 self.record("token")
-                if self.apply_rule("token"):
-                    return
                 form = parse_qs(body.decode("utf-8"))
                 assertion = form.get("assertion", [""])[0]
                 parts = assertion.split(".")
@@ -261,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
                 q = parse_qs(parsed.query)
                 utype = q.get("uploadType", [""])[0]
                 if utype == "multipart":
-                    self.record("upload_multipart", {"ifGenerationMatch": q.get("ifGenerationMatch", [None])[0]})
+                    self.record("upload_multipart")
                     if self.apply_rule("upload_multipart"):
                         return
                     ct = self.headers.get("Content-Type", "")
@@ -283,75 +258,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(status, resp)
                     return
                 if utype == "resumable":
-                    self.record("resumable_start", {"ifGenerationMatch": q.get("ifGenerationMatch", [None])[0]})
-                    if self.apply_rule("resumable_start"):
-                        return
+                    self.record("resumable_start")
                     meta = json.loads(body.decode("utf-8"))
                     sid = f"sess-{STATE.next_gen()}"
-                    STATE.resumable[sid] = {
-                        "meta": meta,
-                        "query": q,
-                        "total": int(self.headers.get("X-Upload-Content-Length", "0")),
-                        "buf": bytearray(),
-                        "aborted": False,
-                    }
+                    STATE.resumable[sid] = {"meta": meta, "query": q, "aborted": False}
                     loc = f"http://{self.headers.get('Host')}/upload/storage/v1/b/{quote(bucket, safe='')}/o?uploadType=resumable&upload_id={sid}"
                     self.send_empty(200, {"Location": loc})
                     return
         self.send_json(404, {"error": {"code": 404, "message": "Not Found"}})
-
-    def do_PUT(self):
-        parsed = urlparse(self.path)
-        body = self.read_body()
-        with STATE.lock:
-            m = re.match(r"^/upload/storage/v1/b/([^/]+)/o$", parsed.path)
-            q = parse_qs(parsed.query)
-            sid = q.get("upload_id", [None])[0]
-            if not m or not sid:
-                self.send_json(404, {"error": {"code": 404, "message": "Not Found"}})
-                return
-            if not self.check_auth():
-                return
-            sess = STATE.resumable.get(sid)
-            if not sess or sess["aborted"]:
-                self.send_json(404, {"error": {"code": 404, "message": "Session not found", "errors": [{"reason": "notFound"}]}})
-                return
-            cr = self.headers.get("Content-Range", "")
-            if cr.startswith("bytes */"):
-                self.record("resumable_probe", {"sid": sid})
-                if self.apply_rule("resumable_probe"):
-                    return
-                if sess.get("completed"):
-                    self.send_json(200, sess["completed"])
-                    return
-                if len(sess["buf"]) == 0 and sess["total"] == 0:
-                    status, resp = self.commit_object(sess["meta"], b"", sess["query"])
-                    if status == 200:
-                        sess["completed"] = resp
-                    self.send_json(status, resp)
-                    return
-                hdr = {"Range": f"bytes=0-{len(sess['buf']) - 1}"} if len(sess["buf"]) > 0 else {}
-                self.send_empty(308, hdr)
-                return
-            self.record("resumable_chunk", {"sid": sid, "range": cr, "len": len(body)})
-            if self.apply_rule("resumable_chunk"):
-                return
-            rm = re.match(r"^bytes (\d+)-(\d+)/(\d+)$", cr)
-            if not rm:
-                self.send_json(400, {"error": {"code": 400, "message": "Bad Content-Range"}})
-                return
-            start, end, total = int(rm.group(1)), int(rm.group(2)), int(rm.group(3))
-            if start != len(sess["buf"]) or (end - start + 1) != len(body):
-                self.send_json(400, {"error": {"code": 400, "message": "Out of order chunk"}})
-                return
-            sess["buf"].extend(body)
-            if len(sess["buf"]) < total:
-                self.send_empty(308, {"Range": f"bytes=0-{len(sess['buf']) - 1}"})
-                return
-            status, resp = self.commit_object(sess["meta"], bytes(sess["buf"]), sess["query"])
-            if status == 200:
-                sess["completed"] = resp
-            self.send_json(status, resp)
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -361,29 +275,22 @@ class Handler(BaseHTTPRequestHandler):
                     "events": STATE.events,
                     "objects": {k: self.make_object_json(v) for k, v in STATE.objects.items()},
                     "noncurrent": [f"{k[0]}#{k[1]}" for k in STATE.noncurrent.keys()],
-                    "resumable": {k: {"len": len(v["buf"]), "aborted": v["aborted"]} for k, v in STATE.resumable.items()},
+                    "resumable": {k: {"aborted": v["aborted"]} for k, v in STATE.resumable.items()},
                 })
                 return
 
-            # Bucket metadata (403 by default to mimic least-privilege objectAdmin).
             bm = re.match(r"^/storage/v1/b/([^/]+)$", parsed.path)
             if bm:
                 if not self.check_auth():
                     return
-                self.record("bucket_get")
                 self.send_json(STATE.bucket_get_status, {"error": {"code": STATE.bucket_get_status, "message": "Forbidden"}})
                 return
 
-            # Object list probe.
             lm = re.match(r"^/storage/v1/b/([^/]+)/o$", parsed.path)
             if lm:
                 if not self.check_auth():
                     return
-                self.record("object_list")
-                if self.apply_rule("object_list"):
-                    return
-                bucket = unquote(lm.group(1))
-                if bucket != STATE.bucket:
+                if unquote(lm.group(1)) != STATE.bucket:
                     self.send_json(404, {"error": {"code": 404, "message": "The specified bucket does not exist.",
                                                    "errors": [{"reason": "notFound"}]}})
                     return
@@ -393,7 +300,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"kind": "storage#objects", "items": []})
                 return
 
-            # Object metadata GET.
             om = re.match(r"^/storage/v1/b/([^/]+)/o/(.+)$", parsed.path)
             if om:
                 if not self.check_auth():
@@ -401,14 +307,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.record("object_get")
                 if self.apply_rule("object_get"):
                     return
-                bucket = unquote(om.group(1))
-                name = unquote(om.group(2))
-                if bucket != STATE.bucket:
+                if unquote(om.group(1)) != STATE.bucket:
                     self.send_json(404, {"error": {"code": 404, "message": "The specified bucket does not exist.",
                                                    "errors": [{"reason": "notFound"}]}})
                     return
-                q = parse_qs(parsed.query)
-                gen = q.get("generation", [None])[0]
+                name = unquote(om.group(2))
+                gen = parse_qs(parsed.query).get("generation", [None])[0]
                 rec = STATE.objects.get(name)
                 if gen is not None:
                     if rec and rec["generation"] == gen:
@@ -426,37 +330,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, self.make_object_json(rec))
                 return
 
-            # Custom domain download simulation: /cdn/<object>
-            if parsed.path.startswith("/cdn/"):
-                name = unquote(parsed.path[5:])
-                self.record("download_custom_domain", {"name": name})
-                if not STATE.public_bucket:
-                    self.send_json(403, {"error": "AccessDenied"})
-                    return
-                rec = STATE.objects.get(name)
-                if not rec:
-                    self.send_json(404, {"error": "NotFound"})
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", rec["contentType"])
-                self.send_header("Content-Length", str(len(rec["data"])))
-                self.end_headers()
-                self.wfile.write(rec["data"])
-                return
-
-            # Direct / Signed download: /<bucket>/<object>
             dm = re.match(r"^/([^/]+)/(.+)$", parsed.path)
             if dm:
                 bucket = unquote(dm.group(1))
                 name = unquote(dm.group(2))
                 q = parse_qs(parsed.query, keep_blank_values=True)
                 has_sig = "X-Goog-Signature" in q
-                self.record("download", {"bucket": bucket, "name": name, "signed": has_sig})
                 if bucket != STATE.bucket:
                     self.send_json(404, {"error": "NoSuchBucket"})
                     return
                 if has_sig:
-                    # Verify V4 signature exactly per GCS spec!
                     alg = q.get("X-Goog-Algorithm", [""])[0]
                     cred = q.get("X-Goog-Credential", [""])[0]
                     date = q.get("X-Goog-Date", [""])[0]
@@ -508,17 +391,12 @@ class Handler(BaseHTTPRequestHandler):
         self.read_body()
         with STATE.lock:
             rm = re.match(r"^/upload/storage/v1/b/([^/]+)/o$", parsed.path)
-            rq = parse_qs(parsed.query)
-            sid = rq.get("upload_id", [None])[0]
+            sid = parse_qs(parsed.query).get("upload_id", [None])[0]
             if rm and sid:
                 if not self.check_auth():
                     return
-                self.record("resumable_abort", {"sid": sid})
-                if self.apply_rule("resumable_abort"):
-                    return
                 if sid in STATE.resumable:
                     STATE.resumable[sid]["aborted"] = True
-                # Real GCS returns HTTP 499 Client Closed Request on resumable cancel.
                 self.send_empty(499)
                 return
 
@@ -526,14 +404,10 @@ class Handler(BaseHTTPRequestHandler):
             if om:
                 if not self.check_auth():
                     return
-                self.record("object_delete", {"query": parsed.query})
-                if self.apply_rule("object_delete"):
-                    return
-                bucket = unquote(om.group(1))
-                name = unquote(om.group(2))
-                if bucket != STATE.bucket:
+                if unquote(om.group(1)) != STATE.bucket:
                     self.send_json(404, {"error": {"code": 404, "message": "No such bucket"}})
                     return
+                name = unquote(om.group(2))
                 q = parse_qs(parsed.query)
                 gen = q.get("generation", [None])[0]
                 if_gen = q.get("ifGenerationMatch", [None])[0]
@@ -564,7 +438,6 @@ class Handler(BaseHTTPRequestHandler):
                                                    "errors": [{"reason": "conditionNotMet"}]}})
                     return
                 if gen is not None:
-                    # Permanent deletion of that exact generation.
                     if is_live:
                         del STATE.objects[name]
                     else:

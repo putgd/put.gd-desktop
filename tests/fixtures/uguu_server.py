@@ -1,29 +1,6 @@
 #!/usr/bin/env python3
-"""Scripted loopback stand-in for a self-hosted nokonoko/Uguu server. Synthetic data only.
-
-It prints its port on the first line of stdout, then serves what Uguu's upload.php (the script its own upload page posts to)
-and its nginx front serve:
-
-  POST /upload.php    multipart files[]=@file. 200 {"success":true,"files":[{hash, filename,
-                      url, size, dupe}]}; a refused extension (Uguu's default FILTER_EXTENSIONS)
-                      415 {"success":false,"errorcode":415,"description":"Filetype not allowed"};
-                      no file 400 {..."No input file(s)"}; over the size limit an nginx-style
-                      413 HTML page, as client_max_body_size answers before PHP runs.
-  GET  /upload.php    400 {"success":false,"errorcode":400,"description":"No input file(s)"}
-                      (what Test connection asks for)
-  GET  /files/<name>  a stored file. Links are http://127.0.0.1:<port>/files/<name>, as Uguu
-                      answers https://<FILE_DOMAIN>/<name> with FILE_DOMAIN = example.com/files.
-
-Control: POST /__reset, POST /__rules {rules}, POST /__limit {bytes}, GET /__state. A rule:
-  {"call": "upload" | "probe", "status", "body", "remaining",
-   "drop": true      close without a reply (after reading the request)
-   "store": true     store the file first (with drop, status or body: a reply lost after storing)
-   "stall": seconds  wait before answering}
-"body" may use {url} (the link the upload would answer with) and {size}.
-/__state answers {"uploads": [{name, field, filename, bytes, sha256, mime}], "stored": [names],
-"requests": [method and path]}.
-"""
-import hashlib, json, random, socket, sys, threading
+"""Scripted loopback stand-in for a self-hosted nokonoko/Uguu server. Synthetic data only."""
+import hashlib, json, random, socket, threading
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,7 +15,7 @@ rules = []
 def reset():
     global state, rules
     with lock:
-        state = {'uploads': [], 'requests': [], 'files': {}}
+        state = {'uploads': [], 'files': {}}
         rules = []
 
 
@@ -96,26 +73,8 @@ class Handler(BaseHTTPRequestHandler):
     def url(self, name):
         return 'http://127.0.0.1:%d/files/%s' % (self.server.server_address[1], name)
 
-    def do_GET(self):
-        with lock:
-            state['requests'].append('GET ' + self.path)
-        if self.path == '/__state':
-            with lock:
-                view = {'uploads': state['uploads'], 'requests': state['requests'], 'stored': sorted(state['files'])}
-            return self.reply(200, view)
-        if self.path == '/upload.php':
-            rule = rule_for('probe')
-            if rule and rule.get('drop'):
-                return self.drop()
-            if rule:
-                return self.reply(rule.get('status', 200), rule.get('body', ''), rule.get('contentType', 'text/html'))
-            return self.reply(400, NO_FILE)
-        return self.reply(404, '<html><body>404 Not Found</body></html>', 'text/html')
-
     def do_POST(self):
         length = int(self.headers.get('Content-Length', '0') or 0)
-        with lock:
-            state['requests'].append('POST ' + self.path)
         body = self.rfile.read(length) if length else b''
         if self.path == '/__reset':
             reset()

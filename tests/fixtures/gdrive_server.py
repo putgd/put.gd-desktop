@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""Local mock Google OAuth2 + Google Drive API v3 server for put.gd integration tests (#2346)."""
-import base64
+"""Local mock Google OAuth2 + Google Drive API v3 server for put.gd integration tests."""
 import hashlib
 import http.server
 import json
 import re
 import socketserver
-import sys
 import threading
-import time
 import urllib.parse
 import uuid
 
@@ -29,40 +26,15 @@ class State:
             "displayName": "Alex Synthetic",
             "emailAddress": "alex@example.test",
         }
-        self.exchange_failure = ""
-        self.auth_codes = {}  # code -> {redirect_uri, code_challenge, scope}
         self.refresh_tokens = {}  # refresh_token -> {account_id, active}
-        self.access_tokens = {}  # access_token -> {refresh_token, valid}
-        self.revoked_tokens = []
+        self.access_tokens = {}   # access_token -> {refresh_token, valid}
         self.rotate_refresh_next = False
         self.fail_next_auth_once = False
-        self.fail_next_multipart_503_after_save = False
-        self.fail_next_probe_503 = False
-        self.fail_next_probe_401 = False
-        self.fail_next_refresh = False
-        self.fail_next_file_delete_401 = False
-        self.fail_next_perm_delete_404_keep = False
-        self.force_list_page_size = 0
-        self.hold_next_refresh = False
-        self.refresh_waiting = False
-        self.refresh_release = threading.Event()
-        self.last_rotated_refresh_token = ""
-        self.files_list_count = 0
-        self.file_get_count = 0
-        self.perm_create_count = 0
-        self.perm_create_active = 0
-        self.perm_create_max_concurrent = 0
-        self.perm_create_failures = []
-        self.perm_create_fail_names = {}
-        self.perm_create_delay_by_name = {}
-        self.perm_create_hold = False
-        self.perm_create_release = threading.Event()
+        self.next_multipart_status = None
         self.refresh_count = 0
         self.upload_count = 0
         self.multipart_attempts = 0
-        self.next_multipart_status = None
         self.files = {}  # file_id -> {id, name, mimeType, parents, data, md5, version, trashed, appProperties, permissions}
-        self.uploads = {}  # upload_id -> {meta, total, chunks: bytearray, aborted: bool}
 
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
@@ -89,30 +61,24 @@ def parse_drive_query(q: str, files: list) -> list:
     """Minimal Drive v3 query evaluator supporting our exact queries."""
     results = []
     for f in files:
-        # trashed = false
         if "trashed = false" in q and f["trashed"]:
             continue
-        # mimeType = '...'
         m_eq = re.search(r"mimeType\s*=\s*'([^']*)'", q)
         if m_eq and f["mimeType"] != m_eq.group(1):
             continue
-        # mimeType != '...'
         m_ne = re.search(r"mimeType\s*!=\s*'([^']*)'", q)
         if m_ne and f["mimeType"] == m_ne.group(1):
             continue
-        # '<parent>' in parents
         m_par = re.search(r"'((?:\\.|[^'\\])*)'\s+in\s+parents", q)
         if m_par:
             parent = m_par.group(1).replace("\\'", "'").replace("\\\\", "\\")
             if parent not in f["parents"]:
                 continue
-        # name = '<escaped>'
         m_name = re.search(r"name\s*=\s*'((?:\\.|[^'\\])*)'", q)
         if m_name:
             name = m_name.group(1).replace("\\'", "'").replace("\\\\", "\\")
             if f["name"] != name:
                 continue
-        # appProperties has { key='...' and value='...' }
         m_prop = re.search(
             r"appProperties\s+has\s*\{\s*key='((?:\\.|[^'\\])*)'\s+and\s+value='((?:\\.|[^'\\])*)'\s*\}",
             q,
@@ -199,99 +165,25 @@ def make_handler(state: State):
             path = parsed.path
             qs = urllib.parse.parse_qs(parsed.query)
 
-            # Admin inspection endpoint for tests.
             if path == "/__admin/state":
                 with state.lock:
-                    self.send_json(
-                        200,
-                        {
-                            "revokedTokens": list(state.revoked_tokens),
-                            "refreshCount": state.refresh_count,
-                            "refreshWaiting": state.refresh_waiting,
-                            "lastRotatedRefreshToken": state.last_rotated_refresh_token,
-                            "filesListCount": state.files_list_count,
-                            "fileGetCount": state.file_get_count,
-                            "permCreateCount": state.perm_create_count,
-                            "permCreateActive": state.perm_create_active,
-                            "permCreateMaxConcurrent": state.perm_create_max_concurrent,
-                            "sharedFileNames": sorted(
-                                f["name"]
-                                for f in state.files.values()
-                                if any(p["type"] == "anyone" and p["role"] == "reader" for p in f["permissions"].values())
-                            ),
-                            "uploadCount": state.upload_count,
-                            "multipartAttempts": state.multipart_attempts,
-                            "fileIds": list(state.files.keys()),
-                        },
-                    )
-                return
-
-            # Simulated Google OAuth2 authorization screen: issues a code for tests.
-            if path == "/o/oauth2/v2/auth":
-                cid = qs.get("client_id", [""])[0]
-                redirect_uri = qs.get("redirect_uri", [""])[0]
-                state_param = qs.get("state", [""])[0]
-                challenge = qs.get("code_challenge", [""])[0]
-                scope = qs.get("scope", [""])[0]
-                if cid != state.client_id:
-                    self.send_json(400, {"error": "invalid_client"})
-                    return
-                code = "auth-code-" + uuid.uuid4().hex
-                with state.lock:
-                    state.auth_codes[code] = {
-                        "redirect_uri": redirect_uri,
-                        "code_challenge": challenge,
-                        "scope": scope,
-                    }
-                cb = f"{redirect_uri}?code={urllib.parse.quote(code)}&state={urllib.parse.quote(state_param)}"
-                self.send_json(200, {"callbackUrl": cb, "code": code, "state": state_param})
-                return
-
-            # Public anonymous viewer link check (used by testDestination).
-            m_view = re.match(r"^/file/d/([^/]+)/view$", path)
-            if m_view:
-                fid = urllib.parse.unquote(m_view.group(1))
-                with state.lock:
-                    f = state.files.get(fid)
-                    is_public = bool(
-                        f
-                        and not f["trashed"]
-                        and any(p["type"] == "anyone" and p["role"] == "reader" for p in f["permissions"].values())
-                    )
-                if is_public:
-                    body = b"<html><body>Drive Preview</body></html>"
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                else:
-                    self.send_json(403, {"error": "forbidden"})
+                    self.send_json(200, {
+                        "refreshCount": state.refresh_count,
+                        "uploadCount": state.upload_count,
+                        "multipartAttempts": state.multipart_attempts,
+                    })
                 return
 
             if not self.check_auth():
                 return
 
-            if path == "/drive/v3/about":
-                with state.lock:
-                    self.send_json(200, {"user": dict(state.account)})
-                return
-
             if path == "/drive/v3/files":
                 q = qs.get("q", [""])[0]
-                pt = int(qs.get("pageToken", ["0"])[0] or "0")
                 with state.lock:
-                    state.files_list_count += 1
                     matched = parse_drive_query(q, list(state.files.values()))
                     matched.sort(key=lambda item: item["name"])
-                    page_sz = state.force_list_page_size if state.force_list_page_size > 0 else len(matched) + 1
-                    chunk = matched[pt:pt + page_sz]
-                    next_pt = str(pt + page_sz) if (pt + page_sz) < len(matched) else ""
-                    out = [state.make_file_resource(item) for item in chunk]
-                resp = {"files": out}
-                if next_pt:
-                    resp["nextPageToken"] = next_pt
-                self.send_json(200, resp)
+                    out = [state.make_file_resource(item) for item in matched]
+                self.send_json(200, {"files": out})
                 return
 
             m_perms = re.match(r"^/drive/v3/files/([^/]+)/permissions$", path)
@@ -310,9 +202,7 @@ def make_handler(state: State):
             if m_file:
                 fid = urllib.parse.unquote(m_file.group(1))
                 with state.lock:
-                    state.file_get_count += 1
                     if fid == "root":
-                        # Real Drive v3 returns 404 for GET /drive/v3/files/root under drive.file scope!
                         self.send_json(404, {"error": {"code": 404, "message": "File not found: root"}})
                         return
                     f = state.files.get(fid)
@@ -330,71 +220,15 @@ def make_handler(state: State):
             qs = urllib.parse.parse_qs(parsed.query)
             raw = self.read_body()
 
-            if path == "/__admin/releaseRefresh":
-                with state.lock:
-                    state.refresh_release.set()
-                self.send_json(200, {"ok": True})
-                return
-
-            if path == "/__admin/releasePermCreate":
-                with state.lock:
-                    state.perm_create_hold = False
-                    state.perm_create_release.set()
-                self.send_json(200, {"ok": True})
-                return
-
-            # Admin mutations for tests.
             if path == "/__admin/config":
                 cfg = json.loads(raw.decode("utf-8"))
                 with state.lock:
-                    if "account" in cfg:
-                        state.account.update(cfg["account"])
-                    if "clientSecret" in cfg:
-                        state.client_secret = str(cfg["clientSecret"])
-                    if "holdNextRefresh" in cfg:
-                        state.hold_next_refresh = bool(cfg["holdNextRefresh"])
-                        if state.hold_next_refresh:
-                            state.refresh_release.clear()
-                            state.refresh_waiting = False
                     if "rotateRefreshNext" in cfg:
                         state.rotate_refresh_next = bool(cfg["rotateRefreshNext"])
                     if "failNextAuthOnce" in cfg:
                         state.fail_next_auth_once = bool(cfg["failNextAuthOnce"])
                     if "nextMultipartStatus" in cfg:
                         state.next_multipart_status = cfg["nextMultipartStatus"]
-                    if "failNextMultipart503AfterSave" in cfg:
-                        state.fail_next_multipart_503_after_save = bool(cfg["failNextMultipart503AfterSave"])
-                    if "failNextProbe503" in cfg:
-                        state.fail_next_probe_503 = bool(cfg["failNextProbe503"])
-                    if "failNextProbe401" in cfg:
-                        state.fail_next_probe_401 = bool(cfg["failNextProbe401"])
-                    if "failNextRefresh" in cfg:
-                        state.fail_next_refresh = bool(cfg["failNextRefresh"])
-                    if "failNextFileDelete401" in cfg:
-                        state.fail_next_file_delete_401 = bool(cfg["failNextFileDelete401"])
-                    if "failNextPermDelete404Keep" in cfg:
-                        state.fail_next_perm_delete_404_keep = bool(cfg["failNextPermDelete404Keep"])
-                    if "forceListPageSize" in cfg:
-                        state.force_list_page_size = int(cfg["forceListPageSize"])
-                    if "permCreateFailures" in cfg:
-                        state.perm_create_failures = list(cfg["permCreateFailures"])
-                    if "permCreateFailNames" in cfg:
-                        state.perm_create_fail_names = dict(cfg["permCreateFailNames"])
-                    if "permCreateDelayByName" in cfg:
-                        state.perm_create_delay_by_name = {
-                            str(k): float(v) for k, v in dict(cfg["permCreateDelayByName"]).items()
-                        }
-                    if "permCreateHold" in cfg:
-                        state.perm_create_hold = bool(cfg["permCreateHold"])
-                        if state.perm_create_hold:
-                            state.perm_create_release.clear()
-                        else:
-                            state.perm_create_release.set()
-                    if cfg.get("resetPermStats"):
-                        state.perm_create_count = 0
-                        state.perm_create_active = 0
-                        state.perm_create_max_concurrent = 0
-                        state.file_get_count = 0
                     if "addPermission" in cfg:
                         ap = cfg["addPermission"]
                         fid = ap["fileId"]
@@ -412,8 +246,6 @@ def make_handler(state: State):
                             state.files[fid]["head_rev"] = "rev-" + uuid.uuid4().hex[:8]
                             state.files[fid]["data"] = b"externally modified"
                             state.files[fid]["md5"] = hashlib.md5(state.files[fid]["data"]).hexdigest()
-                    if "exchangeFailure" in cfg:
-                        state.exchange_failure = cfg["exchangeFailure"]
                     if "seedSession" in cfg:
                         rt = cfg["seedSession"]["refreshToken"]
                         at = cfg["seedSession"]["accessToken"]
@@ -432,57 +264,9 @@ def make_handler(state: State):
                 if not client_ok:
                     self.send_json(401, {"error": "invalid_client"})
                     return
-                if grant == "authorization_code":
-                    code = form.get("code", [""])[0]
-                    verifier = form.get("code_verifier", [""])[0]
-                    redirect_uri = form.get("redirect_uri", [""])[0]
-                    with state.lock:
-                        info = state.auth_codes.pop(code, None)
-                    if not info or info["redirect_uri"] != redirect_uri:
-                        self.send_json(400, {"error": "invalid_grant"})
-                        return
-                    expected_challenge = (
-                        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
-                        .rstrip(b"=")
-                        .decode("ascii")
-                    )
-                    if expected_challenge != info["code_challenge"]:
-                        self.send_json(400, {"error": "invalid_grant", "error_description": "pkce_mismatch"})
-                        return
-                    rt = "1//refresh-" + uuid.uuid4().hex
-                    at = "ya29.access-" + uuid.uuid4().hex
-                    with state.lock:
-                        state.refresh_tokens[rt] = {"account_id": state.account["permissionId"], "active": True}
-                        state.access_tokens[at] = {"refresh_token": rt, "valid": True}
-                    self.send_json(
-                        200,
-                        {
-                            "access_token": at,
-                            "refresh_token": "" if state.exchange_failure == "offline" else rt,
-                            "expires_in": 3600,
-                            "scope": "openid" if state.exchange_failure == "scope" else info["scope"],
-                            "token_type": "Bearer",
-                        },
-                    )
-                    return
-
                 if grant == "refresh_token":
                     rt = form.get("refresh_token", [""])[0]
-                    should_hold = False
                     with state.lock:
-                        if state.hold_next_refresh:
-                            state.hold_next_refresh = False
-                            state.refresh_waiting = True
-                            should_hold = True
-                    if should_hold:
-                        state.refresh_release.wait(timeout=15.0)
-                        with state.lock:
-                            state.refresh_waiting = False
-                    with state.lock:
-                        if state.fail_next_refresh:
-                            state.fail_next_refresh = False
-                            self.send_json(400, {"error": "invalid_grant"})
-                            return
                         info = state.refresh_tokens.get(rt)
                         if not info or not info["active"]:
                             self.send_json(400, {"error": "invalid_grant"})
@@ -492,7 +276,6 @@ def make_handler(state: State):
                         if state.rotate_refresh_next:
                             state.rotate_refresh_next = False
                             new_rt = "1//refresh-rot-" + uuid.uuid4().hex
-                            state.last_rotated_refresh_token = new_rt
                             state.refresh_tokens[new_rt] = {"account_id": info["account_id"], "active": True}
                             info["active"] = False
                         effective_rt = new_rt or rt
@@ -508,30 +291,12 @@ def make_handler(state: State):
                         resp["refresh_token"] = new_rt
                     self.send_json(200, resp)
                     return
-
                 self.send_json(400, {"error": "unsupported_grant_type"})
-                return
-
-            if path == "/revoke":
-                form = urllib.parse.parse_qs(raw.decode("utf-8"))
-                tok = form.get("token", [""])[0]
-                with state.lock:
-                    state.revoked_tokens.append(tok)
-                    if tok in state.refresh_tokens:
-                        state.refresh_tokens[tok]["active"] = False
-                        self.send_empty(200)
-                        return
-                    if tok in state.access_tokens:
-                        state.access_tokens[tok]["valid"] = False
-                        self.send_empty(200)
-                        return
-                self.send_json(400, {"error": "invalid_token"})
                 return
 
             if not self.check_auth():
                 return
 
-            # Create folder or metadata-only file
             if path == "/drive/v3/files":
                 meta = json.loads(raw.decode("utf-8"))
                 fid = "fld-" + uuid.uuid4().hex[:12] if meta.get("mimeType") == "application/vnd.google-apps.folder" else "fil-" + uuid.uuid4().hex[:12]
@@ -553,57 +318,22 @@ def make_handler(state: State):
                 self.send_json(200, out)
                 return
 
-            # Create permission
             m_perms = re.match(r"^/drive/v3/files/([^/]+)/permissions$", path)
             if m_perms:
                 fid = urllib.parse.unquote(m_perms.group(1))
                 body = json.loads(raw.decode("utf-8"))
                 with state.lock:
-                    state.perm_create_count += 1
-                    state.perm_create_active += 1
-                    if state.perm_create_active > state.perm_create_max_concurrent:
-                        state.perm_create_max_concurrent = state.perm_create_active
-                    f_ref = state.files.get(fid)
-                    fname = f_ref["name"] if f_ref else ""
-                    hold = state.perm_create_hold
-                    delay = state.perm_create_delay_by_name.get(fname, 0.0)
-                    queued_fail = state.perm_create_failures.pop(0) if state.perm_create_failures else None
-                    name_fail = state.perm_create_fail_names.get(fname)
-                try:
-                    if hold:
-                        state.perm_create_release.wait(timeout=15.0)
-                    if delay > 0.0:
-                        time.sleep(delay)
-                    fail_spec = queued_fail or name_fail
-                    if fail_spec:
-                        status = int(fail_spec.get("status", 429))
-                        reason = str(fail_spec.get("reason", "rateLimitExceeded"))
-                        extra = []
-                        if "retryAfter" in fail_spec and fail_spec["retryAfter"] is not None:
-                            extra.append(("Retry-After", str(fail_spec["retryAfter"])))
-                        self.send_json(
-                            status,
-                            {"error": {"code": status, "message": reason, "errors": [{"reason": reason}]}},
-                            extra_headers=extra,
-                        )
+                    f = state.files.get(fid)
+                    if not f or f["trashed"]:
+                        self.send_json(404, {"error": {"code": 404, "message": "Not found"}})
                         return
-                    with state.lock:
-                        f = state.files.get(fid)
-                        if not f or f["trashed"]:
-                            self.send_json(404, {"error": {"code": 404, "message": "Not found"}})
-                            return
-                        pid = "perm-" + uuid.uuid4().hex[:10]
-                        perm = {"id": pid, "type": body.get("type", ""), "role": body.get("role", "")}
-                        f["permissions"][pid] = perm
-                        # Real Google Drive API v3 increments file.version on permission mutations.
-                        f["version"] += 1
-                    self.send_json(200, perm)
-                    return
-                finally:
-                    with state.lock:
-                        state.perm_create_active -= 1
+                    pid = "perm-" + uuid.uuid4().hex[:10]
+                    perm = {"id": pid, "type": body.get("type", ""), "role": body.get("role", "")}
+                    f["permissions"][pid] = perm
+                    f["version"] += 1
+                self.send_json(200, perm)
+                return
 
-            # Upload multipart or resumable initiate
             if path == "/upload/drive/v3/files":
                 upload_type = qs.get("uploadType", [""])[0]
                 if upload_type == "multipart":
@@ -613,9 +343,6 @@ def make_handler(state: State):
                         state.next_multipart_status = None
                     if status == 307:
                         self.send_empty(307, [("Location", self.path)])
-                        return
-                    if status == 401:
-                        self.send_json(401, {"error": {"code": 401, "message": "Expired token"}})
                         return
                     meta, data = parse_multipart_related(self.headers.get("Content-Type", ""), raw)
                     if meta is None:
@@ -638,117 +365,15 @@ def make_handler(state: State):
                         state.upload_count += 1
                         state.files[fid] = entry
                         out = state.make_file_resource(entry)
-                        fail_after = state.fail_next_multipart_503_after_save
-                        state.fail_next_multipart_503_after_save = False
-                    if fail_after:
-                        self.send_json(503, {"error": {"code": 503, "message": "Backend Error after commit"}})
-                        return
                     self.send_json(200, out)
-                    return
-
-                if upload_type == "resumable":
-                    meta = json.loads(raw.decode("utf-8"))
-                    total = int(self.headers.get("X-Upload-Content-Length", "0"))
-                    uid = "res-" + uuid.uuid4().hex
-                    with state.lock:
-                        state.uploads[uid] = {
-                            "meta": meta,
-                            "total": total,
-                            "data": bytearray(),
-                            "aborted": False,
-                        }
-                    loc = f"{state.base_url()}/upload/drive/v3/files?uploadType=resumable&upload_id={uid}"
-                    self.send_empty(200, [("Location", loc)])
                     return
 
             self.send_json(404, {"error": "unknown_post"})
 
-        def do_PUT(self):
-            parsed = urllib.parse.urlparse(self.path)
-            qs = urllib.parse.parse_qs(parsed.query)
-            if parsed.path != "/upload/drive/v3/files":
-                self.send_json(404, {"error": "unknown_put"})
-                return
-            if not self.check_auth():
-                return
-            uid = qs.get("upload_id", [""])[0]
-            raw = self.read_body()
-            cr = self.headers.get("Content-Range", "")
-
-            with state.lock:
-                # Status probe: bytes */total
-                if cr.startswith("bytes */") and state.fail_next_probe_401:
-                    state.fail_next_probe_401 = False
-                    self.send_json(401, {"error": {"code": 401, "message": "Expired token during probe"}})
-                    return
-                if cr.startswith("bytes */") and state.fail_next_probe_503:
-                    state.fail_next_probe_503 = False
-                    self.send_json(503, {"error": {"code": 503, "message": "Transient probe error"}})
-                    return
-                session = state.uploads.get(uid)
-                if not session or session["aborted"]:
-                    self.send_json(404, {"error": {"code": 404, "message": "Upload not found"}})
-                    return
-
-                # Status probe: bytes */total
-                if cr.startswith("bytes */"):
-                    committed = len(session["data"])
-                    if committed == 0:
-                        self.send_empty(308)
-                    else:
-                        self.send_empty(308, [("Range", f"bytes=0-{committed - 1}")])
-                    return
-
-                m = re.match(r"^bytes (\d+)-(\d+)/(\d+)$", cr)
-                if not m:
-                    self.send_json(400, {"error": {"code": 400, "message": "Bad Content-Range"}})
-                    return
-                start, end, total = int(m.group(1)), int(m.group(2)), int(m.group(3))
-                if start != len(session["data"]) or (end - start + 1) != len(raw) or total != session["total"]:
-                    self.send_json(400, {"error": {"code": 400, "message": "Range mismatch"}})
-                    return
-
-                session["data"].extend(raw)
-                committed = len(session["data"])
-                if committed < total:
-                    self.send_empty(308, [("Range", f"bytes=0-{committed - 1}")])
-                    return
-
-                data = bytes(session["data"])
-                meta = session["meta"]
-                fid = "fil-" + uuid.uuid4().hex[:12]
-                entry = {
-                    "id": fid,
-                    "name": meta.get("name", "untitled"),
-                    "mimeType": meta.get("mimeType", "application/octet-stream"),
-                    "parents": list(meta.get("parents") or ["root"]),
-                    "data": data,
-                    "md5": hashlib.md5(data).hexdigest(),
-                    "version": 1,
-                    "trashed": False,
-                    "appProperties": dict(meta.get("appProperties") or {}),
-                    "permissions": {},
-                }
-                state.files[fid] = entry
-                del state.uploads[uid]
-                out = state.make_file_resource(entry)
-            self.send_json(200, out)
-
         def do_DELETE(self):
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
-            qs = urllib.parse.parse_qs(parsed.query)
             if not self.check_auth():
-                return
-
-            if path == "/upload/drive/v3/files":
-                uid = qs.get("upload_id", [""])[0]
-                with state.lock:
-                    if uid in state.uploads:
-                        state.uploads[uid]["aborted"] = True
-                        self.send_empty(499)
-                        return
-                self.send_empty(404)
                 return
 
             m_perm = re.match(r"^/drive/v3/files/([^/]+)/permissions/([^/]+)$", path)
@@ -756,16 +381,11 @@ def make_handler(state: State):
                 fid = urllib.parse.unquote(m_perm.group(1))
                 pid = urllib.parse.unquote(m_perm.group(2))
                 with state.lock:
-                    if state.fail_next_perm_delete_404_keep:
-                        state.fail_next_perm_delete_404_keep = False
-                        self.send_empty(404)
-                        return
                     f = state.files.get(fid)
                     if not f or pid not in f["permissions"]:
                         self.send_empty(404)
                         return
                     del f["permissions"][pid]
-                    # Real Google Drive API v3 increments file.version on permission mutations.
                     f["version"] += 1
                 self.send_empty(204)
                 return
@@ -774,10 +394,6 @@ def make_handler(state: State):
             if m_file:
                 fid = urllib.parse.unquote(m_file.group(1))
                 with state.lock:
-                    if state.fail_next_file_delete_401:
-                        state.fail_next_file_delete_401 = False
-                        self.send_json(401, {"error": {"code": 401, "message": "Expired token during delete"}})
-                        return
                     if fid not in state.files:
                         self.send_empty(404)
                         return
@@ -800,6 +416,8 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

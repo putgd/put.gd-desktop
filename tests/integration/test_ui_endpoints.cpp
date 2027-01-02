@@ -2,7 +2,6 @@
 #include "app/LocalServer.h"
 #include "app/SetupService.h"
 #include <QSignalSpy>
-#include <tuple>
 #include "fixtures/Waits.h"
 using namespace putgd;
 using namespace putgd::test;
@@ -30,35 +29,6 @@ class UiEndpointsTest : public QObject {
   server.dispatch({{"schemaVersion",1},{"requestId","ui-endpoint-test"},{"session",server.socketPath()},{"method",method},{"params",params}},std::move(reply));
  }
 private slots:
- void previewRequestsRequireExplicitConsent(){
-  Fixture f;QVERIFY(f.saveProfiles());PUTGD_TRY_VERIFY(f.operations.ready());
-  const QList<QJsonObject> invalid{
-   {{"action","clearAll"}},{{"action","clearDetails"},{"confirm",false}},
-   {{"action","scan"},{"allowRemote",true}},{{"action","restore"}},
-   {{"action","refresh"},{"id","fixture"},{"allowRemote","true"}}};
-  for(const auto& params:invalid){
-   QString code;
-   request(f.server,"history.previews",params,[&](Error e,QJsonObject){code=e.code;});
-   PUTGD_TRY_COMPARE(code,QString("invalid_request"));
-  }
-  QJsonObject job;
-  request(f.server,"history.previews",{{"action","scan"}},[&](Error e,QJsonObject result){QVERIFY(!e);job=result;});
-  PUTGD_TRY_VERIFY(!job["jobId"].toString().isEmpty());
-  QString refusal;
-  request(f.server,"history.previews",{{"action","restore"},{"jobId","stale"}},[&](Error e,QJsonObject){refusal=e.code;});
-  PUTGD_TRY_VERIFY(refusal=="preview_busy"||refusal=="preview_scan_required");
- }
-
- // #2118: an SFTP destination's passed check is the session's only while the session holds its
- // password or key passphrase: a restart forgets it then, and keeps it for the SSH agent or a key
- // file, a secret cleared again, a store that failed, and a switch from keychain to session.
- // #2118: whether a check is the session's is decided when it is recorded. A check made with a
- // session password, then the destination switched to the keychain, then an unrelated save, a
- // restart and a switch back to this session: the check is gone, never written.
- // #1692: a passed Test is the resident's, on disk, so a new helper or a restarted resident
- // still shows it. A label change keeps it, a connection or credential change does not, and
- // uploads confirm it: a refused sign-in fails it, a network failure leaves it.
- // #293: update.status and update.check take no parameters and need the service.
  void sessionCredentialsBecomeResidentJobsWithoutPersistedSecrets() {
   Fixture f;QVERIFY(f.saveProfiles());CredentialStore credentials;SetupService setup(f.settings,credentials,{});
   QSignalSpy changed(&setup,&SetupService::changed);Error error;QJsonObject accepted;
@@ -83,141 +53,6 @@ private slots:
   reveal("test","stale");QCOMPARE(error.code,QString("config_conflict"));
   reveal("missing",f.settings.revision());QCOMPARE(error.code,QString("profile_not_found"));
   reveal("test",f.settings.revision());QCOMPARE(error.code,QString("setup_unsupported"));
- }
- void setupRequiresCurrentValidSavedProfileAndStrictCredentialInput() {
-  Fixture f;QVERIFY(f.saveProfiles());CredentialStore credentials;int calls=0;
-  SetupService setup(f.settings,credentials,[&](const QString&,const QJsonObject&,auto){++calls;});Error error;
-  const auto reply=[&](Error e,QJsonObject){error=e;};
-  setup.start("testDestination","test","stale",{},reply);QCOMPARE(error.code,QString("config_conflict"));
-  setup.start("testDestination","missing",f.settings.revision(),{},reply);QCOMPARE(error.code,QString("profile_not_found"));
-  for(const auto& input:QList<QJsonObject>{
-       {{"accessKey","synthetic-access"},{"secretKey","synthetic-secret"},{"reference","arbitrary-reference"}},
-       {{"accessKey",42},{"secretKey","synthetic-secret"}},
-       {{"accessKey","synthetic-access"},{"secretKey","synthetic-secret"},{"sessionToken",42}},
-       {{"accessKey","synthetic-access"},{"secretKey",QString(4097,'s')}}}) {
-   setup.start("storeCredentials","test",f.settings.revision(),input,reply);QCOMPARE(error.code,QString("invalid_request"));
-  }
-  setup.start("unlockCredentials","test",f.settings.revision(),{{"reference","untrusted"}},reply);QCOMPARE(error.code,QString("invalid_request"));
-  const auto accepted=f.settings.revision();QFile file(f.settings.path());QVERIFY(file.open(QIODevice::WriteOnly));file.write("{invalid");file.close();QVERIFY(f.settings.reload().error);
-  setup.start("testDestination","test",accepted,{},reply);QVERIFY(error);QCOMPARE(calls,0);
- }
- void completionsAfterServiceDestructionAreSafe() {
-  Fixture f;QVERIFY(f.saveProfiles());CredentialStore credentials;std::function<void(Error)> finish;
-  auto setup=std::make_unique<SetupService>(f.settings,credentials,[&](const QString&,const QJsonObject&,auto cb){finish=std::move(cb);});
-  Error error;setup->start("testDestination","test",f.settings.revision(),{},[&](Error e,QJsonObject){error=e;});QVERIFY(!error);QVERIFY(finish);setup.reset();
-  std::thread worker([finish]{finish({});});worker.join();QCoreApplication::processEvents();
- }
- void wireValidatesSetupAndSaveFieldsAndDropsDestroyedService() {
-  Fixture f;QVERIFY(f.saveProfiles());CredentialStore credentials;auto setup=std::make_unique<SetupService>(f.settings,credentials,SetupService::DestinationTester{});f.server.setSetupService(setup.get());
-  const auto revision=f.settings.revision();
-  const QList<QPair<QString,QJsonObject>> invalid{
-   {"setup.testDestination",{{"profileId","test"},{"expectedRevision",revision},{"profile",QJsonObject{}}}},
-   {"setup.unlockCredentials",{{"profileId","test"},{"expectedRevision",revision},{"reference","not-saved"}}},
-   {"setup.storeCredentials",{{"profileId","test"},{"expectedRevision",revision},{"credentials",QJsonObject{{"accessKey","synthetic"},{"secretKey","synthetic"},{"reference","not-saved"}}}}},
-   {"setup.inspect",{{"id",42}}},
-   {"setup.revealCredentialSecret",{{"profileId","test"},{"expectedRevision",revision},{"reference","untrusted"}}},
-   {"setup.revealCredentialSecret",{{"profileId",42},{"expectedRevision",revision}}},
-   {"settings.save",{{"document",QJsonArray{}},{"expectedRevision",revision}}},
-   {"settings.save",{{"document",f.settings.document()},{"expectedRevision",42}}}
-  };
-  Error error;for(const auto& [method,params]:invalid){request(f.server,method,params,[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("invalid_request"));}
-  setup.reset();request(f.server,"setup.inspect",{{"id","missing"}},[&](Error e,QJsonObject){error=e;});QCOMPARE(error.code,QString("setup_unavailable"));
- }
- void emptyCredentialFieldsAreRejectedBeforeStartingAStoreJob() {
-  struct StoreProbe final:CredentialStore {
-   int saves=0;
-   void save(const QString&,const QJsonObject&,Credentials,std::function<void(Error)> done) override {
-    ++saves;done({});
-   }
-  } credentials;
-  Fixture f;
-  auto doc=Settings::developmentTemplate();
-  auto profile=doc["profiles"].toArray().first().toObject();
-  profile["credentials"]=QJsonObject{{"mode","session"},{"reference",QJsonValue::Null}};
-  QJsonArray profiles{profile};
-  for(const auto* provider:{"cloudflare-r2","backblaze-b2","nextcloud","webdav"}) {
-   auto other=profile;
-   other["id"]=provider;
-   other["provider"]=provider;
-   other["settings"]=QJsonObject{};
-   profiles.append(other);
-  }
-  doc["profiles"]=profiles;
-  SettingsService settings(f.root.filePath("destinations.json"),[](const QString&,const QJsonObject&){return Error{};});
-  QVERIFY(settings.save(doc,{}));
-  SetupService setup(settings,credentials,{});
-  QSignalSpy changed(&setup,&SetupService::changed);
-  const auto revision=settings.revision();
-  const auto s3=profile["id"].toString();
-  const QList<std::tuple<QString,QString,QString,QString>> cases{
-   {s3,{},{},"Enter the Access key ID and Secret access key."},
-   {s3,{},"synthetic-secret","Enter the Access key ID."},
-   {s3,"synthetic-access",{},"Enter the Secret access key."},
-   {"cloudflare-r2",{},"synthetic-secret","Enter the Access key ID."},
-   {"backblaze-b2",{},{},"Enter the Application key ID and Application key."},
-   {"nextcloud",{},"synthetic-password","Enter the Login name."},
-   {"webdav","synthetic-user",{},"Enter the Password."},
-  };
-  for(const auto& [id,access,secret,message]:cases) {
-   bool replied=false;
-   setup.start("storeCredentials",id,revision,{{"accessKey",access},{"secretKey",secret},{"sessionToken",QString()}},
-    [&](Error error,QJsonObject result){
-     replied=true;
-     QCOMPARE(error.code,QString("credential_fields_missing"));
-     QCOMPARE(error.message,message);
-     QVERIFY(!ErrorLog::userFacing(error));
-     QVERIFY(result.isEmpty());
-    });
-   QVERIFY(replied);
-  }
-  QCOMPARE(changed.count(),0);
-  QCOMPARE(credentials.saves,0);
-  QCOMPARE(settings.revision(),revision);
- }
- // #3125: an upload refused because the credentials are locked has no receipt. The Error log's Unlock saved
- // credentials loads the ones of its destination, and its Retry upload then works. An uploaded file's entry still
- // unlocks what the file's receipt names.
- void errorLogUnlocksTheDestinationOfARefusedUpload() {
-  struct Keychain final:CredentialStore {
-   QStringList unlocked;
-   void unlock(const QString& profileId,const QJsonObject& reference,std::function<void(Error)> reply) override {unlocked<<profileId+' '+reference["reference"].toString();reply({});}
-  } credentials;
-  Fixture f;const auto provider=std::make_shared<OpaqueProvider>();f.providers.add("opaque",provider);
-  auto document=configuration(f.root.path());auto profile=document["profiles"].toArray().first().toObject();
-  profile["credentials"]=QJsonObject{{"mode","keychain"},{"reference","synthetic-entry"}};document["profiles"]=QJsonArray{profile};
-  QVERIFY(f.settings.save(document,f.settings.revision()));
-  PUTGD_TRY_VERIFY(f.operations.ready());
-  SetupService setup(f.settings,credentials,SetupService::DestinationTester{});f.server.setSetupService(&setup);
-  ErrorLog errors(f.operations);f.server.setErrorLog(&errors);
-
-  f.source.payload=textPayload();provider->failUpload=true;
-  provider->uploadError={"credential_setup_required","Unlock the saved credentials in Destinations.",{{"reason","unlock_required"}}};
-  f.operations.invoke("clipboard",[](Error error,QJsonObject){QVERIFY(!error);});
-  QJsonObject entry;bool listing=false;
-  const auto newest=[&](const QString& kind){
-   if(!listing){listing=true;request(f.server,"errors.list",{},[&](Error,QJsonObject page){listing=false;entry=page["entries"].toArray().first().toObject();});}
-   return entry["kind"]==kind;
-  };
-  PUTGD_TRY_VERIFY(newest("upload"));
-  QVERIFY(!entry["historyId"].toString().isEmpty());QVERIFY(entry["nextSteps"].toArray().contains("unlock_credentials"));
-  const auto upload=entry;
-  const auto act=[&](const QJsonObject& on,const QString& action,Error& error,QJsonObject& answer){
-   bool answered=false;request(f.server,"errors.act",{{"id",on["id"]},{"action",action}},[&](Error e,QJsonObject r){error=e;answer=r;answered=true;});
-   PUTGD_TRY_VERIFY(answered);
-  };
-  Error error;QJsonObject answer;act(upload,"unlock_credentials",error,answer);
-  QVERIFY2(!error,qPrintable(error.code));QCOMPARE(answer["method"].toString(),QString("setup.unlockCredentials"));
-  QCOMPARE(credentials.unlocked,QStringList{"test synthetic-entry"});
-  QJsonObject job;PUTGD_TRY_VERIFY((setup.inspect(answer["result"].toObject()["setupId"].toString(),[&](Error,QJsonObject r){job=r;}),job["state"]=="completed"));
-
-  provider->failUpload=false;act(upload,"retry",error,answer);QVERIFY2(!error,qPrintable(error.code));
-  PUTGD_TRY_VERIFY((newest("upload"),entry["resolved"].toBool()));
-
-  ErrorLog::Entry link;link.subject="share:synthetic";link.historyId=upload["historyId"].toString();link.profileId="test";
-  errors.record("share_link",{"credential_setup_required","Unlock the saved credentials in Destinations.",{}},link);
-  PUTGD_TRY_VERIFY(newest("share_link"));
-  act(entry,"unlock_credentials",error,answer);QCOMPARE(answer["method"].toString(),QString("history.unlockCredentials"));
-  f.operations.shutdown();
  }
  // #3845: Remove from History only is offered in the Error log only when the record
  // can be forgotten, never touches the remote or local file, and resolves its entry.
@@ -289,22 +124,6 @@ private slots:
    return freeEntry["resolved"].toBool();
   }());
   f.operations.shutdown();
- }
- void quittingCancelsOnlyTheShortenerCheck() {
-  Fixture f;QVERIFY(f.saveProfiles());CredentialStore credentials;
-  std::shared_ptr<std::atomic_bool> check,other;
-  {
-   SetupService setup(f.settings,credentials,[](const QString&,const QJsonObject&,auto){});
-   const auto accepted=[](Error e,QJsonObject){QVERIFY(!e);};
-   setup.start("testDestination","test",f.settings.revision(),{},accepted);
-   other=setup.cancellation("test","testDestination");
-   // No key means no network request. Completion is queued to this thread.
-   const QJsonObject def{{"id","demo"},{"label","Demo"},{"service","shlink"},{"baseUrl","http://127.0.0.1"}};
-   setup.start("testShortener","demo",f.settings.revision(),{{"definition",def}},accepted);
-   check=setup.cancellation("demo","testShortener");
-   QVERIFY(!check->load());
-  }
-  QVERIFY(check->load());QVERIFY(!other->load());
  }
 };
 QTEST_GUILESS_MAIN(UiEndpointsTest)

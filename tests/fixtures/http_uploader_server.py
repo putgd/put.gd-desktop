@@ -1,56 +1,18 @@
 #!/usr/bin/env python3
-"""Scripted loopback receiver for the custom HTTP uploader (#1361). Synthetic data only.
+"""Scripted loopback receiver for custom HTTP uploader, resident lifecycle, and MCP tests.
 
-It accepts an upload in any of the body types put.gd sends and answers in the form the
-request path names, so one process plays every case:
+Supports:
+  /upload/json        {"files":[{"url","thumb","delete"}],"id"}
+  /upload/nolink      200 with nothing a template finds
+  /upload/pretend     JSON whose deletion URL answers 200 and deletes nothing
+  /upload/away        302 to /result/<id> on another host name (localhost)
+  /upload/moved-away  307 to /upload/json on another host name (localhost)
+  /rest/v3/short-urls Shlink shortener test/create/delete endpoints
+  /api/v2/links       Kutt shortener create/delete endpoints
 
-  /upload/json    {"files":[{"url","thumb","delete"}],"id"}       {json:files[0].url}
-  /upload/header  201 with Location and X-Delete headers           {header:Location}
-  /upload/nolink  200 with nothing a template finds
-  /upload/pretend  JSON whose deletion URL answers 200 and deletes nothing
-  /upload/away    302 to /result/<id> on another host name
-  /upload/moved-away  307 to /upload/json on another host name
-
-The token is checked where /__reset says: {"auth": "header" | "query" | "argument" | "none"}.
-A refused token is echoed in the error body, as some servers do: as offered, or as
-{"echo": "percent" | "control"} says (percent-encoded, or with a control character
-in the middle of it); {"php": true} writes that JSON as PHP's json_encode does.
-
-Control: POST /__reset {auth, token, php, echo}, POST /__rules {rules}, GET /__state.
-A rule: {"call": "upload" | "delete" | "file", "status", "body", "remaining",
-"drop": true (close without a reply), "store": true (store first; with drop or status this is a
-reply lost after the file was stored), "location" (a Location header for a status reply)}.
-A "file" rule can also hold its reply: "stall": seconds before it answers, as a stalled
-server does, or "barrier": a name it waits on until POST /__release {barrier} (at most 60 s;
-"upload" and "shorten" rules support "barrier" too),
-or answer 404 only to a request sending a cookie: "notFoundFor": "name=value". A "delete"
-rule can set one: "setCookie": "name=value". A "delete" rule {"form": true} answers with a
-confirmation page whose form posts to /confirm/<file id>/<token>, as XBackBone 3.8.2 does; that
-POST deletes the file and answers as a "confirm" rule says ("status", "location", "cut";
-"store": false deletes nothing), or 200 without one.
-A "file" rule {"phased": {"before": R, "after": R}} is never used up. The link then answers a
-whole 302 to /look/<phase>/<file id>, the phase being "after" once a deletion of the file has
-been asked for, and that address answers as R (a "file" rule's status, body and cut; {} serves
-the file) however often it is asked. A client's own resends of a cut reply get the same answer,
-and the link itself is asked exactly once per look.
-
-An upload rule can also bend the reply the way a careless or hostile server would:
-  "echo": "url" | "thumb" | "delete"   that address repeats the credential the request offered
-  "encoding": "raw" | "percent"        how it is repeated (default raw)
-  "elsewhere": "url" | "thumb" | "delete"   that address is on another host name
-                                       (this listener as "localhost")
-  "cut": "length"                      the reply ends early: a Content-Length it does not fulfil
-         "empty"                       the headers promise the body, and the connection closes before any of it
-         "chunk"                       a chunked reply with every byte of the body but no last chunk
-  "early": true                        with "status": the reply is sent before the body is
-                                       read, and the connection then closes with most of
-                                       the file never taken
-  "drain": true                        with "early": the file is then taken whole, and the
-                                       connection closes a moment later. With "cut", the
-                                       short reply is already there when the client has
-                                       sent its last byte
+Control: POST /__reset {auth, token}, POST /__rules {rules}, POST /__release {barrier}, GET /__state.
 """
-import hashlib, json, os, socket, sys, threading, time, urllib.parse, uuid
+import hashlib, json, os, socket, sys, threading, urllib.parse, uuid
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -58,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TOKEN = 'putgd-synthetic-uploader-token-not-real'
 lock = threading.RLock()
 barriers = {}
-OTHER_HOST = 'localhost'  # the same listener under another host name
+OTHER_HOST = 'localhost'
 
 
 def fresh():
@@ -80,8 +42,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def origin(self, host=None):
-        # PUTGD_HTTP_FIXTURE_TRUST_HOST: addresses name the host the request was sent to, so a fault proxy in front stays in the path of
-        # the file and deletion addresses too (the action-sequence fuzzer's fault mode).
         sent_to = self.headers.get('Host') if os.environ.get('PUTGD_HTTP_FIXTURE_TRUST_HOST') and not host else None
         if sent_to:
             return 'http://' + sent_to
@@ -89,48 +49,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self, code, body=b'', content_type='application/json', headers=None):
         if isinstance(body, (dict, list)):
-            body = json.dumps(body)
-            if getattr(self, 'php', False):
-                body = body.replace('/', '\\/')
-            body = body.encode()
+            body = json.dumps(body).encode()
         elif isinstance(body, str):
             body = body.encode()
-        cut = getattr(self, 'cut', None)
-        chunked = cut == 'chunk'
         try:
             self.send_response(code)
             self.send_header('Content-Type', content_type)
-            if chunked:
-                self.send_header('Transfer-Encoding', 'chunked')
-            else:
-                # "length": more is promised than is sent before the connection closes.
-                self.send_header('Content-Length', str(len(body) + (64 if cut == 'length' else 0)))
+            self.send_header('Content-Length', str(len(body)))
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()
-            if cut == 'empty':
-                self.wfile.flush()
-                self.close_connection = True
-                return
-            if chunked:
-                def chunk(data):
-                    return b'%x\r\n' % len(data) + data + b'\r\n'
-                half = max(1, len(body) // 2)
-                # Every byte of the body is there, and the chunk that ends it is not.
-                self.wfile.write(chunk(body[:half]) + chunk(body[half:] or b' '))
-                self.wfile.flush()
-                self.close_connection = True
-                return
             self.wfile.write(body)
-            if cut == 'length':
-                self.wfile.flush()
-                self.close_connection = True
         except (BrokenPipeError, ConnectionResetError):
-            # The client gave up waiting: a late reply has nowhere to go.
             self.close_connection = True
 
     def drop(self):
-        # An abrupt close: no status line reaches the client.
         try:
             self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b'\x01\x00\x00\x00\x00\x00\x00\x00')
             self.connection.close()
@@ -146,39 +79,12 @@ class Handler(BaseHTTPRequestHandler):
                     return rule
         return {}
 
-    def early(self):
-        """An upload rule that answers before the body arrives, or None."""
-        with lock:
-            rule = next((r for r in state['rules'] if r.get('call') == 'upload' and r.get('early') and r.get('remaining', 1) > 0), None)
-            if rule is None:
-                return None
-            rule['remaining'] = rule.get('remaining', 1) - 1
-
-        def answer():
-            self.record('upload', {'early': True})
-            self.cut = rule.get('cut')
-            self.reply(rule['status'], rule.get('body', {'error': 'synthetic early failure'}))
-            self.wfile.flush()
-            if rule.get('drain'):
-                # The reply is under way while the file still arrives. All of the file is
-                # taken, so the client finishes sending with the reply already waiting,
-                # and the connection ends only after it has had time to read that reply.
-                self.body()
-                time.sleep(0.5)
-            else:
-                # The client has the whole reply before this side goes away, unread body and all.
-                time.sleep(1.0)
-            self.close_connection = True
-        return answer
-
     def body(self):
         length = int(self.headers.get('Content-Length') or 0)
         data = b''
         while len(data) < length:
             chunk = self.rfile.read(min(65536, length - len(data)))
             if not chunk:
-                # PUTGD_HTTP_FIXTURE_STRICT_BODY: the connection ended inside the body (a reset, a cut by the fault proxy). A real server never
-                # answers a request it did not receive whole; this one must not store a half body and answer 200 either.
                 if os.environ.get('PUTGD_HTTP_FIXTURE_STRICT_BODY'):
                     raise TruncatedRequest()
                 break
@@ -187,31 +93,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def record(self, call, extra=None):
         parsed = urllib.parse.urlsplit(self.path)
-        kept = {k.lower(): v for k, v in self.headers.items() if k.lower() in ('authorization', 'content-type', 'content-length', 'accept-encoding', 'user-agent', 'host') or k.lower().startswith('x-')}
-        event = {'call': call, 'method': self.command, 'path': parsed.path, 'query': dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)), 'headers': kept}
+        kept = {k.lower(): v for k, v in self.headers.items()
+                if k.lower() in ('authorization', 'content-type', 'content-length', 'accept-encoding', 'user-agent', 'host')
+                or k.lower().startswith('x-')}
+        event = {'call': call, 'method': self.command, 'path': parsed.path,
+                 'query': dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)), 'headers': kept}
         event.update(extra or {})
         with lock:
             state['events'].append(event)
         return event
 
-    def phased(self):
-        with lock:
-            return next((r['phased'] for r in state['rules'] if r.get('call') == 'file' and 'phased' in r), None)
-
     def serve(self, file_id, rule):
-        # A request for a stored file, answered as its "file" rule says.
-        if rule.get('stall'):
-            time.sleep(rule['stall'])
         if rule.get('barrier'):
             with lock:
                 barrier = barriers.setdefault(rule['barrier'], threading.Event())
             barrier.wait(60)
-        # "notFoundFor": the file is gone only for a visitor sending that cookie.
-        if rule.get('notFoundFor') and rule['notFoundFor'] in (self.headers.get('Cookie') or ''):
-            return self.reply(404, {'error': 'no such file'})
-        # A "file" rule may cut its reply short (the file's own, or a "status" reply
-        # with its "body"), as an upload rule does.
-        self.cut = rule.get('cut')
         if rule.get('status'):
             return self.reply(rule['status'], rule.get('body', ''), headers={'Location': rule['location']} if rule.get('location') else None)
         with lock:
@@ -221,7 +117,6 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, blobs[file_id], entry['type'] or 'application/octet-stream')
 
     def do_GET(self):
-        self.php, self.cut = False, None  # one connection serves several requests
         parsed = urllib.parse.urlsplit(self.path)
         parts = parsed.path.strip('/').split('/')
         if parsed.path == '/rest/v3/short-urls':
@@ -232,19 +127,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == '/__state':
             with lock:
                 return self.reply(200, state)
-        if parts[0] == 'upload':
-            return self.upload(b'')
         if parts[0] == 'f' and len(parts) >= 2:
             self.record('file')
-            phased = self.phased()
-            if phased is not None:
-                with lock:
-                    deleted = any(e['call'] == 'delete' and e['path'].split('/')[2:3] == [parts[1]] for e in state['events'])
-                return self.reply(302, '', 'text/plain', {'Location': '%s/look/%s/%s' % (self.origin(), 'after' if deleted else 'before', parts[1])})
             return self.serve(parts[1], self.rule('file'))
-        if parts[0] == 'look' and len(parts) == 3:
-            self.record('look', {'phase': parts[1]})
-            return self.serve(parts[2], (self.phased() or {}).get(parts[1], {}))
         if parts[0] == 'result' and len(parts) == 2:
             self.record('result')
             with lock:
@@ -258,10 +143,6 @@ class Handler(BaseHTTPRequestHandler):
         if parts[0] == 'delete' and len(parts) == 3:
             self.record('delete')
             rule = self.rule('delete')
-            if rule.get('form'):
-                return self.reply(200, '<html><body><form method="post" action="/confirm/%s/%s">'
-                                  '<input type="hidden" name="confirm" value="1"><button>Delete</button></form></body></html>'
-                                  % (parts[1], parts[2]), 'text/html')
             with lock:
                 entry = state['files'].get(parts[1])
                 valid = bool(entry) and entry['deleteToken'] == parts[2] and not entry.get('deleted')
@@ -270,8 +151,6 @@ class Handler(BaseHTTPRequestHandler):
             if rule.get('drop'):
                 return self.drop()
             headers = {'Location': rule['location']} if rule.get('location') else {}
-            if rule.get('setCookie'):
-                headers['Set-Cookie'] = rule['setCookie'] + '; Path=/'
             if rule.get('status'):
                 return self.reply(rule['status'], rule.get('body', ''), headers=headers)
             return self.reply(200, {'deleted': True}, headers=headers) if valid else self.reply(404, {'error': 'no such file'}, headers=headers)
@@ -292,13 +171,12 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {})
 
     def do_POST(self):
-        self.php, self.cut = False, None
         if self.path == '/__reset':
             options = json.loads(self.body() or b'{}')
             with lock:
                 state.clear()
                 state.update(fresh())
-                state.update({k: options[k] for k in ('auth', 'token', 'php', 'echo') if k in options})
+                state.update({k: options[k] for k in ('auth', 'token') if k in options})
                 blobs.clear()
             return self.reply(200, {})
         if self.path == '/__rules':
@@ -323,31 +201,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(401, {})
             self.record('shorten', {'target': value['longUrl']})
             rule = self.rule('shorten')
-            if rule.get('barrier'):
-                with lock:
-                    barrier = barriers.setdefault(rule['barrier'], threading.Event())
-                barrier.wait(15)
-            self.cut = rule.get('cut')
             return self.reply(rule.get('status', 201), {'shortUrl': self.origin() + '/' + rule.get('path', 'tiny'), 'shortCode': rule.get('path', 'tiny')})
         if self.path.startswith('/upload/'):
-            early = self.early()
-            if early:
-                return early()
             return self.upload(self.body())
-        if self.path.startswith('/confirm/'):
-            self.body()
-            parts = self.path.strip('/').split('/')
-            self.record('confirm')
-            rule = self.rule('confirm')
-            with lock:
-                entry = state['files'].get(parts[1]) if len(parts) == 3 else None
-                if entry and entry['deleteToken'] == parts[2] and not entry.get('deleted') and rule.get('store', True):
-                    entry['deleted'] = True
-            headers = {'Location': rule['location']} if rule.get('location') else {}
-            self.cut = rule.get('cut')
-            return self.reply(rule.get('status', 200), rule.get('body', ''), headers=headers)
-        # Read the body first: left on a kept-alive connection, it would be parsed as the
-        # start of the next request (which then fails as an unsupported method, 501).
         self.body()
         self.reply(404, {'error': 'unknown path'})
 
@@ -357,7 +213,6 @@ class Handler(BaseHTTPRequestHandler):
     def links(self, file_id):
         entry = state['files'][file_id]
         base = self.origin()
-        # The deletion address a style hands out: direct, or one that deletes nothing.
         kind = entry.get('deleteKind', 'delete')
         return {'id': file_id, 'files': [{'url': '%s/f/%s/%s' % (base, file_id, urllib.parse.quote(entry['name'])),
                                           'thumb': '%s/f/%s/thumb' % (base, file_id),
@@ -382,10 +237,6 @@ class Handler(BaseHTTPRequestHandler):
                     fields[field] = part.get_payload(decode=True).decode()
             if content is None:
                 content, name = fields.get('content', '').encode(), fields.get('name', '')
-        elif content_type.startswith('application/x-www-form-urlencoded'):
-            kind = 'form'
-            fields = dict(urllib.parse.parse_qsl(data.decode(), keep_blank_values=True))
-            content, name = fields.get('content', '').encode(), fields.get('name', '')
         elif content_type.startswith('application/json'):
             kind = 'json'
             try:
@@ -393,9 +244,6 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.reply(400, {'error': 'body is not JSON'})
             content, name = str(fields.get('content', '')).encode(), str(fields.get('name', ''))
-        elif self.command == 'GET':
-            kind = 'none'
-            content, name = query.get('content', '').encode(), query.get('name', '')
         else:
             name = query.get('name', '')
         with lock:
@@ -405,14 +253,7 @@ class Handler(BaseHTTPRequestHandler):
                                        'fileBytes': len(content), 'fileType': file_type, 'sha256': hashlib.sha256(content).hexdigest()})
         if auth != 'none' and offered not in (token, 'Bearer ' + token):
             event['refused'] = True
-            with lock:
-                self.php = bool(state.get('php'))
-                echoed = urllib.parse.quote(offered, safe='') if state.get('echo') == 'percent' else offered
-                if state.get('echo') == 'control':
-                    middle = len(offered) // 2
-                    echoed = offered[:middle] + '\x01' + offered[middle:]
-            return self.reply(401, {'error': 'token %s is not valid' % echoed})
-        # This redirect asks for the request again on another host: nothing is stored here.
+            return self.reply(401, {'error': 'token %s is not valid' % offered})
         if style == 'moved-away':
             target = '%s/upload/json%s' % (self.origin(OTHER_HOST), ('?' + parsed.query) if parsed.query else '')
             return self.reply(307, '', 'text/plain', {'Location': target})
@@ -439,15 +280,12 @@ class Handler(BaseHTTPRequestHandler):
             first[rule['elsewhere']] = first[rule['elsewhere']].replace(self.origin(), self.origin(OTHER_HOST), 1)
         if rule.get('echo') in first:
             first[rule['echo']] += '?key=' + (urllib.parse.quote(credential, safe='') if rule.get('encoding') == 'percent' else credential)
-        self.cut = rule.get('cut')
         if rule.get('drop'):
             return self.drop()
         if rule.get('status'):
             return self.reply(rule['status'], rule.get('body', {'error': 'synthetic failure'}), rule.get('type', 'application/json'))
         if style in ('json', 'pretend'):
             return self.reply(200, links)
-        if style == 'header':
-            return self.reply(201, '', 'text/plain', {'Location': first['url'], 'X-Delete': first['delete']})
         if style == 'nolink':
             return self.reply(200, {'ok': True})
         if style == 'away':

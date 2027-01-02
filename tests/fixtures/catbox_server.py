@@ -1,29 +1,6 @@
 #!/usr/bin/env python3
-"""Scripted loopback stand-in for the Catbox and Litterbox APIs. Synthetic data only.
-
-One process plays both services. It prints its port on the first line of stdout, then serves:
-
-  POST /user/api.php                      Catbox: reqtype=fileupload [userhash] fileToUpload,
-                                          reqtype=deletefiles userhash files
-  POST /resources/internals/api.php       Litterbox: reqtype=fileupload time fileToUpload
-  GET  /                                  the site's front page (what Test connection asks for)
-  GET  /<name>                            a stored file
-
-A successful upload answers 200 with the stored file's link on this listener
-(http://127.0.0.1:<port>/<6 letters>.<ext>), as Catbox answers with https://files.catbox.moe/....
-A deletion answers 200 "Files successfully deleted." for files stored with that userhash.
-
-Control: POST /__reset, POST /__rules {rules}, GET /__state. A rule:
-  {"call": "upload" | "delete" | "site", "status", "body", "remaining",
-   "drop": true      close without a reply (after reading the request)
-   "store": true     store the file first (with drop or status: a reply lost after storing)
-   "stall": seconds  wait before answering}
-"body" may use {link}, the link the upload would have answered with.
-/__state answers {"uploads": [{name, reqtype, userhash, time, filename, bytes, sha256, mime}],
-"deletes": [{userhash, files}], "stored": {name: {userhash, bytes}}, "requests": [paths]}.
-Every userhash the fixture saw is kept as sent, so a test can prove which requests carried one.
-"""
-import hashlib, json, random, socket, string, sys, threading
+"""Scripted loopback stand-in for the Catbox and Litterbox APIs. Synthetic data only."""
+import hashlib, json, random, socket, string, threading
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +13,7 @@ rules = []
 def reset():
     global state, rules
     with lock:
-        state = {'uploads': [], 'deletes': [], 'stored': {}, 'requests': [], 'files': {}}
+        state = {'uploads': [], 'stored': {}, 'files': {}}
         rules = []
 
 
@@ -101,20 +78,14 @@ class Handler(BaseHTTPRequestHandler):
         return 'http://127.0.0.1:%d/%s' % (self.server.server_address[1], name)
 
     def do_GET(self):
-        with lock:
-            state['requests'].append('GET ' + self.path)
         if self.path == '/__state':
             with lock:
                 view = {k: v for k, v in state.items() if k != 'files'}
                 return self.reply(200, json.dumps(view), 'application/json')
-        if self.path == '/':
-            return self.reply(200, 'catbox fixture', 'text/html')
         return self.reply(404, 'not found')
 
     def do_POST(self):
         body = self.read_body()
-        with lock:
-            state['requests'].append('POST ' + self.path)
         if self.path == '/__reset':
             reset()
             return self.reply(200, '{}', 'application/json')
@@ -126,8 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ('/user/api.php', '/resources/internals/api.php'):
             return self.reply(404, 'not found')
         fields, upload = parse_form(self, body)
-        reqtype = fields.get('reqtype')
-        if reqtype == 'fileupload':
+        if fields.get('reqtype') == 'fileupload':
             return self.upload(fields, upload, litter)
         return self.reply(412, 'No request type given.')
 

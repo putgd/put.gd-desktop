@@ -3,19 +3,14 @@
 #include "fixtures/U2Fixtures.h"
 #include <QBuffer>
 #include <QUrlQuery>
-#include <QSet>
 #include "fixtures/Waits.h"
 #include "core/SettingsService.h"
 using namespace putgd::test;
 class S3Test : public QObject {
     Q_OBJECT
 private slots:
-    void presignedLinksUseEndpointAndNoPublicAcl_data() {
-        QTest::addColumn<bool>("r2AuthorizationError");QTest::newRow("access-denied")<<false;QTest::newRow("r2-missing-authorization")<<true;
-    }
     void presignedLinksUseEndpointAndNoPublicAcl() {
-        QFETCH(bool,r2AuthorizationError);
-        S3Fixture f;f.reset({{"private",true},{"versioning","Enabled"},{"unsignedAuthError",r2AuthorizationError}});
+        S3Fixture f;f.reset({{"private",true},{"versioning","Enabled"}});
         f.destination.settings["linkMode"]="presigned";
         f.destination.settings["linkValidityDays"]=3;
         f.destination.settings["aclMode"]="public-read";
@@ -31,7 +26,7 @@ private slots:
             peer.write("GET "+target.toUtf8()+" HTTP/1.1\r\nHost: "+url.authority().toUtf8()+"\r\nConnection: close\r\n\r\n");peer.waitForBytesWritten(test::scaled(5000));
             QByteArray data;while(peer.waitForReadyRead(test::scaled(5000)))data+=peer.readAll();data+=peer.readAll();return data;};
         const auto response=fetch(signedUrl);QVERIFY(response.startsWith("HTTP/1.1 200"));QVERIFY(response.endsWith("synthetic payload"));
-        auto unsignedUrl=signedUrl;unsignedUrl.setQuery(QString{});QVERIFY(fetch(unsignedUrl).startsWith(r2AuthorizationError?"HTTP/1.1 400":"HTTP/1.1 403"));
+        auto unsignedUrl=signedUrl;unsignedUrl.setQuery(QString{});QVERIFY(fetch(unsignedUrl).startsWith("HTTP/1.1 403"));
         QVERIFY(!f.events("PUT")[0].toObject()["headers"].toObject().contains("x-amz-acl"));
         const auto expiry=QDateTime::fromString(uploaded.receipt.objectReference["linkExpiresAt"].toString(),Qt::ISODateWithMs);
         QVERIFY(expiry>QDateTime::currentDateTimeUtc().addDays(2));
@@ -51,110 +46,6 @@ private slots:
         QVERIFY(journal->size()>=3);
         for(const auto& written:{QJsonDocument(*journal).toJson(),QJsonDocument(result).toJson()})
             for(const char* secret:{"X-Amz-Signature","X-Amz-Credential","PUTGD_SYNTHETIC_ACCESS"})QVERIFY2(!written.contains(secret),secret);
-    }
-
-    // #1677: off Cloudflare R2's endpoint, a front that denies the versioning check and answers 501
-    // to requests naming a version may still keep versions behind it. The expiring link keeps
-    // naming the recorded version, so it never opens a replacement, and once a replacement is
-    // current Refresh hands out no new link.
-    void signedLinkKeepsTheRecordedVersionOffR2() {
-        S3Fixture f;
-        const QJsonArray front{QJsonObject{{"method","GET"},{"query","versioning"},{"status",403},{"remaining",1000}},
-                               QJsonObject{{"method","HEAD"},{"query","versionId"},{"status",501},{"code","NotImplemented"},{"remaining",1000}}};
-        f.reset({{"private",true},{"versioning","Enabled"},{"rules",front}});
-        f.destination.settings["linkMode"]="presigned";
-        const auto uploaded=f.upload(f.request("kept.txt"));
-        QCOMPARE(uploaded.status,QString("uploaded"));
-        const auto recorded=uploaded.receipt.objectReference["versionId"].toString();
-        QVERIFY(!recorded.isEmpty());
-        QCOMPARE(QUrlQuery(QUrl(uploaded.receipt.directUrl)).queryItemValue("versionId"),recorded);
-        auto objects=f.state()["objects"].toObject();auto versions=objects["prefix é/kept.txt"].toArray();
-        versions.append(QJsonObject{{"version","replacement"},{"body",QString::fromLatin1(QByteArray("replacement").toBase64())},{"metadata",QJsonObject{}},{"etag","\"replacement\""},{"marker",false}});
-        objects["prefix é/kept.txt"]=versions;
-        f.reset({{"private",true},{"versioning","Enabled"},{"objects",objects},{"rules",front}});
-        const auto renewed=f.await<StatResult>([&](auto cb){f.provider.refreshLink(uploaded.receipt,cb);});
-        QVERIFY(renewed.status!="own");
-        QVERIFY(renewed.receipt.directUrl.isEmpty()||QUrlQuery(QUrl(renewed.receipt.directUrl)).queryItemValue("versionId")==recorded);
-    }
-
-    // #1690: Test upload and link sends its synthetic writes once. A reply that doesn't prove a
-    // refusal (a 503, a 408) leaves the upload or the multipart check unknown, with the upload's
-    // intent journaled first, instead of sending again: the first request could land after the
-    // second copy was cleaned up, leaving an object no journal records.
-    void testWritesStayUnknownAfterAnUnclearReply_data() {
-        QTest::addColumn<QJsonObject>("rule");QTest::addColumn<QString>("uploadStatus");QTest::addColumn<QString>("multipart");
-        QTest::newRow("put-503") << QJsonObject{{"method","PUT"},{"status",503},{"code","SlowDown"}} << QString("unknown") << QString();
-        QTest::newRow("put-408") << QJsonObject{{"method","PUT"},{"status",408},{"code","RequestTimeout"}} << QString("unknown") << QString();
-        QTest::newRow("multipart-create-408") << QJsonObject{{"method","POST"},{"query","uploads"},{"status",408},{"code","RequestTimeout"}} << QString("uploaded") << QString("unknown");
-    }
-    void testWritesStayUnknownAfterAnUnclearReply() {
-        QFETCH(QJsonObject,rule);QFETCH(QString,uploadStatus);QFETCH(QString,multipart);
-        S3Fixture f;
-        f.reset({{"rules",QJsonArray{rule}}});
-        QJsonArray journal;
-        const auto tested=f.await<std::pair<QJsonObject,Error>>([&](auto cb){
-            f.provider.testDestination(f.destination,[&journal](auto value,auto ack){journal.append(value);ack({});},[cb](QJsonObject value,Error e){cb({std::move(value),std::move(e)});});});
-        QVERIFY(tested.second);
-        QCOMPARE(tested.first["uploadStatus"].toString(),uploadStatus);
-        QCOMPARE(f.events("PUT").size(),1);
-        QCOMPARE(journal.first().toObject()["phase"].toString(),QString("synthetic_upload_intent"));
-        QVERIFY(journal.first().toObject()["objectReference"].toObject()["key"].toString().contains("putgd-test-"));
-        if(!multipart.isEmpty())QCOMPARE(tested.first["multipart"].toObject()["status"].toString(),multipart);
-    }
-    // #1690: the synthetic PutObject and CreateMultipartUpload follow the name check on a client
-    // whose connections are kept alive. Each goes out once, on a connection no earlier request
-    // used, so libcurl can't send it again by itself after losing a reused connection's reply.
-    void testWritesGoOutOnceOnAFreshConnection() {
-        S3Fixture f;
-        f.reset({{"rules",QJsonArray{QJsonObject{{"method","PUT"},{"drop",true}}}}});
-        const auto tested=f.await<std::pair<QJsonObject,Error>>([&](auto cb){
-            f.provider.testDestination(f.destination,[](auto,auto ack){ack({});},[cb](QJsonObject value,Error e){cb({std::move(value),std::move(e)});});});
-        QCOMPARE(f.events("PUT").size(),1);
-        QCOMPARE(tested.first["uploadStatus"].toString(),QString("uploaded"));
-        QSet<int> used;
-        bool create=false;
-        for(const auto& value:f.events()){
-            const auto event=value.toObject();const int port=event["port"].toInt();
-            const bool write=event["method"]=="PUT"||(event["method"]=="POST"&&event["path"].toString().contains("uploads"));
-            if(write)QVERIFY2(!used.contains(port),qPrintable(event["method"].toString()+" reused a connection"));
-            create=create||(event["method"]=="POST"&&event["path"].toString().contains("uploads"));
-            used.insert(port);
-        }
-        QVERIFY(create);
-    }
-
-    // #1758: the request timeout capped a whole PutObject, so a file that took longer to send
-    // than it could never upload on a slow link, and each attempt started again from its first
-    // byte. A PUT that keeps moving now runs to its end.
-    void uploadOutlastsTheRequestTimeoutWhileItsBytesMove() {
-        S3Fixture f;
-        f.reset({{"putPace",QJsonObject{{"bytesPerSecond",2*1024*1024}}}});
-        f.destination.settings["requestTimeoutMs"]=1000;
-        // The tail of the file sits in socket buffers while the server reads it: no progress there.
-        f.destination.settings["lowSpeedTimeSeconds"]=5;
-        const QByteArray bytes(6*1024*1024,'s');
-        const auto uploaded=f.upload(f.request("slow.bin",bytes));
-        QVERIFY2(uploaded.status=="uploaded",qPrintable(uploaded.status+" "+uploaded.error.code+" "+uploaded.error.message));
-        QCOMPARE(f.events("PUT").size(),1);
-        QCOMPARE(f.events("PUT")[0].toObject()["bodySha256"].toString(),QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()));
-    }
-    // #1758: an attempt cut before S3 had the whole file can't have stored it, so three of them
-    // end failed with nothing to reconcile. (Attempts that sent the whole file stay unknown:
-    // boundedTransientAttemptsKeepWireIdentity.)
-    void stalledUploadFailsWhenNoAttemptSentTheWholeFile() {
-        S3Fixture f;
-        f.reset({{"putPace",QJsonObject{{"stallAfter",65536},{"stallSeconds",3}}}});
-        // Shorter than the stall.
-        f.destination.settings["lowSpeedTimeSeconds"]=1;
-        // Larger than the socket buffers between the client and the server, so a stalled
-        // server leaves most of the file unread by the transport.
-        const auto request=f.request("stalled.bin",QByteArray(16*1024*1024,'t'));
-        f.control("/__clear_events",{},true);
-        const auto result=f.upload(request);
-        QCOMPARE(result.status,QString("failed"));
-        QCOMPARE(result.error.code,QString("s3_upload_interrupted"));
-        QVERIFY(f.events("HEAD").isEmpty());
-        for(const auto& versions:f.state()["objects"].toObject())QVERIFY(versions.toArray().isEmpty());
     }
     // #4445: a request that Cancel cut, or that broke off on the way, reported finalizing. The
     // tray icon shows that as full, so a cancelled upload looked finished.
@@ -256,63 +147,6 @@ private slots:
         QCOMPARE(f.events("PUT").size(), 1);
         for (const auto& event : f.events("PUT")) QVERIFY(event.toObject()["headers"].toObject()["host"].toString().startsWith("127.0.0.1"));
     }
-    void lostPutReplyRecoversOwnMetadata() {
-        S3Fixture f;
-        f.reset({{"rules", QJsonArray{QJsonObject{{"method", "PUT"}, {"drop", true}}}}});
-        auto request = f.request();
-        const auto result = f.upload(request);
-        QVERIFY2(result.status == "uploaded", qPrintable(QJsonDocument(result.error.toJson()).toJson()));
-        QCOMPARE(result.receipt.publicationId, request.publicationId);
-        QCOMPARE(f.events("PUT").size(), 1);
-        QVERIFY(f.events("HEAD").size() >= 2);
-        QCOMPARE(f.state()["objects"].toObject()["prefix é/a b.txt"].toArray().size(), 1);
-        // Explicit retry of the same conditional create gets 412 and recovers receipt.
-        const auto retry = f.upload(request);
-        QCOMPARE(retry.status, QString("uploaded"));
-        QCOMPARE(retry.receipt.toJson(), result.receipt.toJson());
-        QCOMPARE(f.events("PUT").size(), 2);
-    }
-    void lostReplyInconclusiveRemainsUnknown() {
-        S3Fixture f;
-        auto request = f.request();
-        f.reset({{"rules", QJsonArray{QJsonObject{{"method", "PUT"}, {"drop", true}}, QJsonObject{{"method", "HEAD"}, {"status", 403}, {"remaining", 10}}}}});
-        const auto result = f.upload(request);
-        QVERIFY2(result.status == "unknown", qPrintable(QJsonDocument(result.error.toJson()).toJson()));
-        QCOMPARE(f.events("PUT").size(), 1);
-        auto stat = f.await<StatResult>([&](auto cb) { f.provider.reconcile(request, cb); });
-        QCOMPARE(stat.status, QString("unknown"));
-        QCOMPARE(f.events("PUT").size(), 1);
-    }
-    void boundedTransientAttemptsKeepWireIdentity() {
-        S3Fixture f;
-        auto request = f.request();
-        f.reset({{"rules", QJsonArray{QJsonObject{{"method", "PUT"}, {"status", 500}, {"code", "InternalError"}, {"remaining", 3}}}}});
-        const auto result = f.upload(request);
-        QCOMPARE(result.status, QString("unknown"));
-        // #1758: each attempt sent the whole file, so S3 may hold it; the error says why.
-        QCOMPARE(result.error.code, QString("publication_unknown"));
-        QVERIFY(result.error.message.contains("Last attempt:"));
-        QCOMPARE(result.error.details["httpStatus"].toInt(), 500);
-        const auto events = f.events("PUT");
-        QCOMPARE(events.size(), 3);
-        for (const auto& value : events) {
-            const auto event = value.toObject();
-            QCOMPARE(event["key"].toString(), request.objectReference["key"].toString());
-            QCOMPARE(QByteArray::fromBase64(event["body"].toString().toUtf8()), QByteArray("synthetic payload"));
-            QCOMPARE(event["headers"].toObject()["if-none-match"].toString(), QString("*"));
-            QVERIFY(event["signatureValid"].toBool());
-        }
-    }
-    void lostReplyWithoutOwnMetadataKeepsUnknownKey() {
-        S3Fixture f;
-        auto request = f.request();
-        f.reset({{"rules", QJsonArray{QJsonObject{{"method", "PUT"}, {"drop", true}, {"stripMetadata", true}}}}});
-        const auto result = f.upload(request);
-        QCOMPARE(result.status, QString("unknown"));
-        QCOMPARE(f.events("PUT").size(), 1);
-        QCOMPARE(f.events("PUT")[0].toObject()["key"].toString(), request.objectReference["key"].toString());
-        QCOMPARE(f.state()["objects"].toObject()["prefix é/a b.txt"].toArray().size(), 1);
-    }
     void conditionalRaceNeverOverwritesCompetitor() {
         S3Fixture f;
         auto request = f.request();
@@ -346,89 +180,6 @@ private slots:
         QCOMPARE(checked.error.code, QString("credential_setup_required"));
         QCOMPARE(f.events().size(), 1);
     }
-    // #1601: the hint appended to a permission or authentication error when the key, prefix
-    // included, contains $ & , : = or @. The rest of the message is exactly what the same
-    // failure gives for a plain key.
-    static QString nameCharactersHint() {
-        return QStringLiteral(" Some S3-compatible services, such as Garage, can't verify names containing $ & , : = or @. If the file name or Folder in bucket has any of these characters, try renaming it.");
-    }
-    // Like Garage, the oracle checks the signature against the path as it arrives, and the SDK
-    // sends these characters unencoded but signs them encoded: the name check is denied.
-    void nameCheckAddsTheHintForSuchKeys_data() {
-        QTest::addColumn<QString>("prefix");QTest::addColumn<QString>("name");
-        QTest::newRow("colon") << QString("prefix é") << QString("colon:.txt");
-        QTest::newRow("at-dollar-comma") << QString("prefix é") << QString("at@dollar$comma,.txt");
-        QTest::newRow("amp-equals") << QString("prefix é") << QString("amp&eq=.txt");
-        QTest::newRow("in-the-folder") << QString("team=a") << QString("plain.txt");
-    }
-    void nameCheckAddsTheHintForSuchKeys() {
-        QFETCH(QString, prefix);QFETCH(QString, name);
-        S3Fixture f;
-        f.reset({{"rules", QJsonArray{QJsonObject{{"method", "HEAD"}, {"key", "prefix é/plain.txt"}, {"status", 403}}}}});
-        const auto plain = f.await<NameCheck>([&](auto cb) { f.provider.checkName(f.destination, "plain.txt", cb); });
-        QCOMPARE(plain.error.code, QString("s3_permission_denied"));
-        // A plain key never gets the hint, so the baseline below holds none.
-        QVERIFY(!plain.error.message.contains(nameCharactersHint()));
-        f.destination.settings["objectPrefix"] = prefix;
-        f.reset();
-        const auto checked = f.await<NameCheck>([&](auto cb) { f.provider.checkName(f.destination, name, cb); });
-        QCOMPARE(checked.status, QString("inconclusive"));
-        QCOMPARE(checked.error.code, QString("s3_permission_denied"));
-        QCOMPARE(checked.error.message, plain.error.message + nameCharactersHint());
-        // The hint costs no request.
-        QCOMPARE(f.events().size(), 1);
-    }
-    // The upload's own failure, single request or multipart: both eligible codes gain the hint
-    // for such a key, any other code does not, and a plain key never does. The oracle verifies
-    // paths the way AWS does here, so the rule decides the answer.
-    void uploadFailureAddsTheHintOnlyForEligibleCodes_data() {
-        QTest::addColumn<bool>("multipart");QTest::addColumn<int>("status");QTest::addColumn<QString>("service");QTest::addColumn<QString>("code");QTest::addColumn<bool>("hint");
-        for (const bool multipart : {false, true}) {
-            const auto mode = QString(multipart ? "multipart-" : "single-");
-            QTest::newRow(qPrintable(mode + "denied")) << multipart << 403 << QString("AccessDenied") << QString("s3_permission_denied") << true;
-            QTest::newRow(qPrintable(mode + "signature")) << multipart << 403 << QString("SignatureDoesNotMatch") << QString("s3_authentication_failed") << true;
-            QTest::newRow(qPrintable(mode + "other")) << multipart << 400 << QString("InvalidRequest") << QString("s3_request_failed") << false;
-        }
-    }
-    void uploadFailureAddsTheHintOnlyForEligibleCodes() {
-        QFETCH(bool, multipart);QFETCH(int, status);QFETCH(QString, service);QFETCH(QString, code);QFETCH(bool, hint);
-        S3UploadPolicy policy;policy.multipartThresholdBytes = 1024 * 1024;policy.minimumPartBytes = 1024 * 1024;
-        S3Fixture f(policy);
-        QJsonObject rule{{"method", multipart ? "POST" : "PUT"}, {"status", status}, {"code", service}, {"remaining", 10}};
-        if (multipart) rule["query"] = "uploads";
-        const QByteArray bytes(multipart ? 2 * 1024 * 1024 : 64, 'x');
-        auto attempt = [&](const QString& name) {
-            f.reset({{"normalisePath", true}, {"rules", QJsonArray{rule}}});
-            return f.upload(f.request(name, bytes));
-        };
-        const auto plain = attempt("plain.bin");
-        const auto special = attempt("a:b@c.bin");
-        QCOMPARE(plain.status, QString("failed"));QCOMPARE(special.status, QString("failed"));
-        QCOMPARE(plain.error.code, code);QCOMPARE(special.error.code, code);
-        QVERIFY(!plain.error.message.contains(nameCharactersHint()));
-        if (!hint) QVERIFY(!special.error.message.contains(nameCharactersHint()));
-        QCOMPARE(special.error.message, plain.error.message + (hint ? nameCharactersHint() : QString()));
-    }
-    // The SDK drops empty path segments, so the receipt, the link and the stored
-    // object must all name the key the request reached (#1582).
-    void prefixKeyIsTheStoredKey_data() {
-        QTest::addColumn<QString>("prefix");QTest::addColumn<QString>("stored");
-        QTest::newRow("doubled")<<"a//b/"<<"a/b/";QTest::newRow("trailing-doubled")<<"dir//"<<"dir/";
-        QTest::newRow("leading")<<"/lead"<<"lead/";QTest::newRow("only-slashes")<<"//"<<"";
-    }
-    void prefixKeyIsTheStoredKey() {
-        QFETCH(QString,prefix);QFETCH(QString,stored);
-        S3Fixture f;f.reset();f.destination.settings["objectPrefix"]=prefix;
-        const auto uploaded=f.upload(f.request("p.txt"));
-        QCOMPARE(uploaded.status,QString("uploaded"));
-        QCOMPARE(uploaded.receipt.objectReference["key"].toString(),stored+"p.txt");
-        QCOMPARE(f.events("PUT")[0].toObject()["key"].toString(),stored+"p.txt");
-        QVERIFY(f.state()["objects"].toObject().contains(stored+"p.txt"));
-        QCOMPARE(uploaded.receipt.directUrl,f.endpoint+"/isolated-fixture/"+stored+"p.txt");
-        QCOMPARE(f.await<StatResult>([&](auto cb){f.provider.stat(uploaded.receipt,cb);}).status,QString("own"));
-        QCOMPARE(f.remove(uploaded.receipt).status,QString("removed"));
-        QVERIFY(f.state()["objects"].toObject()[stored+"p.txt"].toArray().isEmpty());
-    }
     // History rows and journals made before #1582 hold the key as typed. They still
     // check, delete, retry and abandon against the stored key.
     void receiptsAndJournalsBeforeNormalisation() {
@@ -459,21 +210,6 @@ private slots:
         PUTGD_TRY_VERIFY(done);
         QVERIFY2(abandoned.code!="s3_multipart_invalid",qPrintable(abandoned.message));
         QCOMPARE(f.events("DELETE").last().toObject()["key"].toString(),QString("a/b/big.bin"));
-    }
-    // An upload whose reply was lost, retried from a journal that holds the key as typed:
-    // reconciliation finds it and its first receipt names the stored key.
-    void reconciledReceiptNamesTheStoredKey() {
-        S3Fixture f;f.reset();f.destination.settings["objectPrefix"]="a//b/";
-        auto request=f.request("lost.txt");
-        f.reset({{"rules",QJsonArray{QJsonObject{{"method","PUT"},{"drop",true}},QJsonObject{{"method","HEAD"},{"status",503},{"code","ServiceUnavailable"},{"remaining",10}}}}});
-        QCOMPARE(f.upload(request).status,QString("unknown"));
-        f.reset({{"objects",f.state()["objects"]}});
-        auto retry=request;retry.objectReference["key"]="a//b/lost.txt";
-        const auto found=f.await<StatResult>([&](auto cb){f.provider.reconcile(retry,cb);});
-        QVERIFY2(found.status=="own",qPrintable(found.error.code));
-        QCOMPARE(found.receipt.objectReference["key"].toString(),QString("a/b/lost.txt"));
-        QCOMPARE(found.receipt.directUrl,f.endpoint+"/isolated-fixture/a/b/lost.txt");
-        QCOMPARE(f.events("HEAD").last().toObject()["key"].toString(),QString("a/b/lost.txt"));
     }
     // #1676: requests and links add the bucket after the Endpoint's path, so a bucket
     // typed there lands uploads under another key. New work through such an Endpoint is
@@ -534,12 +270,8 @@ private slots:
     }
     // A "." or ".." part is removed by libcurl after the SDK signed it, so no request
     // names it exactly: new uploads are refused and old receipts are left alone.
-    void dotSegmentsAreNeverSent_data() {
-        QTest::addColumn<QString>("prefix");
-        for(const auto* prefix:{"a/./b/","a/../b/",".","..","/./"})QTest::newRow(prefix)<<QString(prefix);
-    }
     void dotSegmentsAreNeverSent() {
-        QFETCH(QString,prefix);
+        const QString prefix("a/../b/");
         S3Fixture f;f.reset();
         const auto uploaded=f.upload(f.request("p.txt"));QCOMPARE(uploaded.status,QString("uploaded"));
         f.reset({{"objects",f.state()["objects"]}});

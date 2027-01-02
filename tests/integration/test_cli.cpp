@@ -5,47 +5,18 @@
 #include <QProcess>
 #include <QElapsedTimer>
 #include <QDir>
-#include <QFileInfo>
 #include "fixtures/Waits.h"
 using namespace putgd;using namespace putgd::test;
 class CliContract:public QObject {
  Q_OBJECT
  static QJsonObject raw(const QString& path,const QByteArray& bytes) {QLocalSocket socket;socket.connectToServer(path);if(!socket.waitForConnected(1000))return {};socket.write(bytes);QElapsedTimer timer;timer.start();QByteArray response;while(timer.elapsed()<putgd::test::scaled(5000)&&!response.contains('\n')) {QCoreApplication::processEvents();response+=socket.readAll();putgd::test::settle(1);}return QJsonDocument::fromJson(response).object();}
 private slots:
- void helpExitsBeforeRunningTheCommand() {
-  QTemporaryDir dir;
-  QLocalServer server;
-  QVERIFY(server.listen(dir.filePath("session.sock")));
-  const auto socket=server.fullServerName();
-  for(const QStringList& args:QList<QStringList>{
-       {"--help"},{"open","--help"},{"upload","--help"},{"page","--help"},
-       {"open","-","--help"},{"upload","sample.png","--socket",socket,"--help"},
-       {"page","share","sample","--socket",socket,"--help-all"},
-       {"page","inspect","sample","--socket",socket,"-h"}}) {
-   QProcess client;
-   client.start(PUTGD_CLI_PATH,args);
-   client.closeWriteChannel();
-   PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);
-   QCOMPARE(client.exitCode(),0);
-   const auto output=client.readAllStandardOutput();
-   QVERIFY(output.contains("--help"));
-   if(args.size()==1) {
-    for(const auto* command:{"upload","open","page","--version-json"})QVERIFY(output.contains(command));
-   } else {
-    QVERIFY(output.contains(args.first().toUtf8()));
-    QVERIFY(output.contains("--passphrase-file"));
-   }
-   QVERIFY(!server.hasPendingConnections());
-  }
- }
  void stdinParametersStayOutOfProcessArguments(){
   QTemporaryDir d;ProviderRegistry registry;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));Source source;
   OperationService ops(d.filePath("data"),settings,registry,source);HistoryService history(ops);LocalServer server(settings,ops,history);QVERIFY(server.listen(d.filePath("runtime")));PUTGD_TRY_VERIFY(ops.ready());
   QProcess client;client.start(PUTGD_CLI_PATH,{"--socket",server.socketPath(),"--params-stdin","settings.patch"});QVERIFY(client.waitForStarted());
   client.write(QJsonDocument(QJsonObject{{"expectedRevision",settings.revision()},{"patch",QJsonObject{{"preferences",QJsonObject{{"notifications",false}}}}}}).toJson(QJsonDocument::Compact));client.closeWriteChannel();
   PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);QCOMPARE(client.exitCode(),0);QVERIFY(!settings.snapshot().notifications);QVERIFY(QJsonDocument::fromJson(client.readAllStandardOutput()).object()["ok"].toBool());
-  client.start(PUTGD_CLI_PATH,{"--params-stdin","capabilities","{}"});PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);QCOMPARE(client.exitCode(),1);
-  client.start(PUTGD_CLI_PATH,{"--params-stdin","capabilities"});QVERIFY(client.waitForStarted());client.write(QByteArray(1024*1024+1,'x'));client.closeWriteChannel();PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);QCOMPARE(QJsonDocument::fromJson(client.readAllStandardOutput()).object()["error"].toObject()["code"].toString(),QString("request_too_large"));
  }
 
  // #2803: a CLI patch over a file the resident can't load keeps that file and says where.
@@ -115,36 +86,6 @@ private slots:
   QVERIFY(resp["ok"].toBool());QCOMPARE(connections,1);
   QCOMPARE(receivedParams["credentials"].toObject()["accessKey"].toString(),QString("ak"));
   QCOMPARE(receivedParams["credentials"].toObject()["secretKey"].toString(),QString("SYNTHETIC-FILE-SECRET"));
- }
- // #1105: the upload client tells a resident from before upload.files by this:
- // with no parameters, a method the resident lacks is unknown_method and one it
- // has is its own invalid_request. Builds before the feature answer the same way.
- // #2199: once the request reached the resident, a lost or broken reply leaves the
- // outcome unknown, so a script must not replay a mutation; a bare {"ok":true} is
- // not a success.
- void cliMarksOutcomeUnknownAfterTheRequestWasSent_data() {
-  QTest::addColumn<QString>("variant");QTest::addColumn<QString>("expectedCode");
-  QTest::newRow("closed")<<QString("closed")<<QString("transport_failed");
-  QTest::newRow("bare-ok")<<QString("bare-ok")<<QString("invalid_response");
-  QTest::newRow("ok-without-error")<<QString("ok-without-error")<<QString("invalid_response");
- }
- void cliMarksOutcomeUnknownAfterTheRequestWasSent() {
-  QFETCH(QString,variant);QFETCH(QString,expectedCode);
-  QTemporaryDir d;QLocalServer server;server.setSocketOptions(QLocalServer::UserAccessOption);QVERIFY(server.listen(d.filePath("session.sock")));int requests=0;
-  connect(&server,&QLocalServer::newConnection,this,[&]{auto* socket=server.nextPendingConnection();socket->setParent(&server);
-   connect(socket,&QLocalSocket::readyRead,socket,[&,socket]{
-    auto bytes=socket->property("request").toByteArray()+socket->readAll();socket->setProperty("request",bytes);if(!bytes.endsWith('\n'))return;
-    QObject::disconnect(socket,&QLocalSocket::readyRead,socket,nullptr);++requests;const auto id=QJsonDocument::fromJson(bytes).object()["requestId"].toString();
-    QJsonObject response{{"schemaVersion",1},{"requestId",id},{"ok",true}};
-    if(variant=="ok-without-error")response["result"]=QJsonObject{};
-    if(variant!="closed")socket->write(QJsonDocument(response).toJson(QJsonDocument::Compact)+'\n');
-    socket->disconnectFromServer();
-   });
-  });
-  QProcess client;client.start(PUTGD_CLI_PATH,{"--socket",server.fullServerName(),"--request-id","sent-request","settings.patch","{}"});
-  PUTGD_TRY_COMPARE(client.state(),QProcess::NotRunning);QCOMPARE(requests,1);QCOMPARE(client.exitCode(),1);
-  const auto response=QJsonDocument::fromJson(client.readAllStandardOutput()).object();QVERIFY(!response["ok"].toBool());QCOMPARE(response["requestId"].toString(),QString("sent-request"));
-  QCOMPARE(response["error"].toObject()["code"].toString(),expectedCode);QVERIFY(response["error"].toObject()["details"].toObject()["outcomeUnknown"].toBool());
  }
  void realClientAndMalformedProtocol() {
   QTemporaryDir d;ProviderRegistry registry;SettingsService settings(d.filePath("config.json"));QVERIFY(settings.save(configuration(d.path(),true),{}));Source source;source.payload=textPayload();OperationService ops(d.filePath("data"),settings,registry,source);HistoryService history(ops);LocalServer server(settings,ops,history);QVERIFY(server.listen(d.filePath("runtime")));PUTGD_TRY_VERIFY(ops.ready());

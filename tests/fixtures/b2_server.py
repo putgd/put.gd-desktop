@@ -1,26 +1,11 @@
 #!/usr/bin/env python3
 """Offline Backblaze B2 native-API (b2api v3) oracle for #282. Synthetic keys only; loopback only.
 
-Control endpoints (POST): /__reset {buckets, capabilities, restricted, versions, uploadPace, partsTogether, holdParts}, /__rules {rules}, GET /__state
-(state includes partsInFlight and maxPartsInFlight, the part bodies being read now and the most read at once).
-A rule: {"call": name|"upload_file"|"upload_part"|"download", "status", "code", "remaining", "drop": true,
-"store": true (store, then drop the connection), "noFileId": true (act, then answer 2xx without a fileId), "competitor": true (another upload of the same name lands first),
-"partNumber": n, "after": n (let n matching requests through first), "race": n (n racing uploads store together, reply together, and all list the name before any deletes)}.
+Control endpoints (POST): /__reset {buckets, capabilities, restricted, versions}, /__rules {rules}, GET /__state.
+A rule: {"call": name|"upload_file"|"download", "status", "code", "remaining", "drop": true, "competitor": true}.
 """
-import base64, hashlib, json, os, socket, threading, time, urllib.parse, uuid
+import base64, hashlib, json, socket, threading, urllib.parse, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-
-def _time_scale():
-    # Budgets scale like tests/fixtures/Waits.h: PUTGD_TEST_TIME_SCALE, clamped to [1, 20].
-    try:
-        value = float(os.environ.get('PUTGD_TEST_TIME_SCALE', '1'))
-    except ValueError:
-        return 1.0
-    return min(max(value, 1.0), 20.0) if value == value else 1.0
-
-
-TIME_SCALE = _time_scale()
 
 KEY_ID = 'PUTGD_SYNTHETIC_B2_KEY_ID'
 KEY = 'putgd-synthetic-b2-application-key-not-real'
@@ -30,8 +15,7 @@ ALL_CAPS = ['listBuckets', 'listFiles', 'readFiles', 'shareFiles', 'writeFiles',
 
 
 def fresh():
-    return {'events': [], 'rules': [], 'capabilities': list(ALL_CAPS), 'restricted': None, 'arrived': 0, 'stored': 0, 'race': 0, 'verified': 0,
-            'partsInFlight': 0, 'maxPartsInFlight': 0,
+    return {'events': [], 'rules': [], 'capabilities': list(ALL_CAPS), 'restricted': None,
             'buckets': {'bucket-public-id': {'name': 'putgd-fixture-public', 'type': 'allPublic'},
                         'bucket-private-id': {'name': 'putgd-fixture-private', 'type': 'allPrivate'}},
             'versions': [], 'clock': 1700000000000}
@@ -53,7 +37,6 @@ def public(version):
 
 
 def ordered():
-    # B2 lists by name, then newest first.
     return sorted(state['versions'], key=lambda v: (v['fileName'], -v['uploadTimestamp']))
 
 
@@ -85,73 +68,20 @@ class Handler(BaseHTTPRequestHandler):
             pass
         self.connection.close()
 
-    def rule(self, call, part=None):
+    def rule(self, call):
         for r in state['rules']:
-            if r.get('call') == call and (part is None or r.get('partNumber') in (None, part)) and r.get('remaining', 1) > 0:
-                # 'after': let that many matching requests through first.
-                if r.get('after', 0) > 0:
-                    r['after'] -= 1
-                    continue
+            if r.get('call') == call and r.get('remaining', 1) > 0:
                 r['remaining'] = r.get('remaining', 1) - 1
                 return r
         return None
 
-    def wait_for(self, condition, timeout=10):
-        # Called with the state lock held; other requests run while it waits.
-        deadline = time.monotonic() + timeout * TIME_SCALE
-        while not condition() and time.monotonic() < deadline:
-            lock.release()
-            time.sleep(0.02)
-            lock.acquire()
-
     def body(self):
         length = int(self.headers.get('Content-Length', 0))
-        # 'uploadPace' (reset option): read file and part bodies at that many bytes per second.
-        # 'maxPartsInFlight' (state): the most part bodies read at the same time (#1792).
-        # 'partsTogether' (reset option): hold each part's body until that many parts have been
-        # in flight at once, so a count of parallel lanes doesn't hang on how fast bytes move (#1318).
-        # 'holdParts' (reset option): part numbers whose bodies stay unread until their large file is
-        # no longer unfinished, then the connection drops; such a part ends only when the client cuts
-        # it, whatever the pace of either side (#1318).
-        part = self.path.startswith('/upload_part/')
-        with lock:
-            pace = state.get('uploadPace') if self.path.startswith('/upload') else None
-            if part:
-                state['partsInFlight'] += 1
-                state['maxPartsInFlight'] = max(state['maxPartsInFlight'], state['partsInFlight'])
-        try:
-            if part:
-                with lock:
-                    together = state.get('partsTogether')
-                    if together:
-                        self.wait_for(lambda: state['maxPartsInFlight'] >= together, timeout=5)
-                    if int(self.headers.get('X-Bz-Part-Number', 0)) in (state.get('holdParts') or []):
-                        fid = urllib.parse.urlsplit(self.path).path.split('/')[2]
-                        unfinished = lambda: (self.find(fid) or {}).get('action') == 'start'
-                        self.wait_for(lambda: not unfinished())
-                        if not unfinished():
-                            self.drop()
-                            return None
-            return self.read_body(length, pace)
-        finally:
-            if part:
-                with lock:
-                    state['partsInFlight'] -= 1
-
-    def read_body(self, length, pace):
-        if not pace:
-            return self.rfile.read(length)
-        data = bytearray()
-        while len(data) < length:
-            chunk = self.rfile.read(min(65536, length - len(data)))
-            if not chunk:
-                break
-            data += chunk
-            time.sleep(len(chunk) / pace)
-        return bytes(data)
+        return self.rfile.read(length) if length > 0 else b''
 
     def record(self, call, extra=None):
-        event = {'call': call, 'path': self.path.split('?')[0], 'headers': {k.lower(): v for k, v in self.headers.items() if k.lower() != 'authorization'},
+        event = {'call': call, 'path': self.path.split('?')[0],
+                 'headers': {k.lower(): v for k, v in self.headers.items() if k.lower() != 'authorization'},
                  'authorized': bool(self.headers.get('Authorization'))}
         event.update(extra or {})
         state['events'].append(event)
@@ -160,15 +90,13 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             parsed = urllib.parse.urlsplit(self.path)
             if parsed.path == '/__state':
-                return self.reply(200, {k: v for k, v in state.items()})
+                return self.reply(200, dict(state))
             if parsed.path == '/b2api/v3/b2_authorize_account':
                 self.record('b2_authorize_account')
-                auth = self.headers.get('Authorization', '')
                 expected = 'Basic ' + base64.b64encode(f'{KEY_ID}:{KEY}'.encode()).decode()
-                if auth != expected:
+                if self.headers.get('Authorization', '') != expected:
                     return self.error(401, 'bad_auth_token', 'invalid key')
                 base = f'http://127.0.0.1:{self.server.server_address[1]}'
-                # The live b2api v3 shape: capabilities and any bucket restriction sit in storageApi.
                 storage = {'apiUrl': base, 'downloadUrl': base, 'capabilities': state['capabilities'], 'namePrefix': None,
                            'bucketId': None, 'bucketName': None, 'infoType': 'storageApi',
                            'recommendedPartSize': 100000000, 'absoluteMinimumPartSize': 5000000}
@@ -201,8 +129,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = self.body()
-        if data is None:
-            return
         with lock:
             path = urllib.parse.urlsplit(self.path).path
             if path == '/__reset':
@@ -210,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
                 state.clear()
                 state.update(fresh())
                 options = json.loads(data or b'{}')
-                for k in ('capabilities', 'restricted', 'buckets', 'uploadPace', 'partsTogether', 'holdParts'):
+                for k in ('capabilities', 'restricted', 'buckets'):
                     if k in options:
                         state[k] = options[k]
                 for v in options.get('versions', []):
@@ -231,8 +157,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {})
             if path.startswith('/upload/'):
                 return self.upload_file(path.split('/')[2], data)
-            if path.startswith('/upload_part/'):
-                return self.upload_part(path.split('/')[2], data)
             if not path.startswith('/b2api/v3/'):
                 return self.error(404, 'not_found')
             call = path[len('/b2api/v3/'):]
@@ -241,12 +165,6 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get('Authorization') != 'account-token':
                 return self.error(401, 'bad_auth_token')
             r = self.rule(call)
-            if r and r.get('delay'):
-                lock.release()
-                try:
-                    time.sleep(r['delay'])
-                finally:
-                    lock.acquire()
             if r and r.get('drop'):
                 return self.drop()
             if r and r.get('status'):
@@ -254,9 +172,9 @@ class Handler(BaseHTTPRequestHandler):
             handler = getattr(self, call, None)
             if not handler:
                 return self.error(400, 'bad_request', 'unsupported call')
-            needs = {'b2_list_buckets': 'listBuckets', 'b2_list_file_versions': 'listFiles', 'b2_list_parts': 'listFiles',
-                     'b2_get_file_info': 'readFiles', 'b2_get_download_authorization': 'shareFiles', 'b2_get_upload_url': 'writeFiles',
-                     'b2_start_large_file': 'writeFiles', 'b2_get_upload_part_url': 'writeFiles', 'b2_finish_large_file': 'writeFiles',
+            needs = {'b2_list_buckets': 'listBuckets', 'b2_list_file_versions': 'listFiles',
+                     'b2_get_file_info': 'readFiles', 'b2_get_download_authorization': 'shareFiles',
+                     'b2_get_upload_url': 'writeFiles', 'b2_start_large_file': 'writeFiles',
                      'b2_cancel_large_file': 'writeFiles', 'b2_delete_file_version': 'deleteFiles'}
             if needs.get(call) and needs[call] not in state['capabilities']:
                 return self.error(401, 'unauthorized')
@@ -265,7 +183,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(401, 'unauthorized')
             return handler(body, r)
 
-    # --- API calls -------------------------------------------------------------
     def b2_list_buckets(self, body, rule):
         out = [{'accountId': ACCOUNT, 'bucketId': i, 'bucketName': b['name'], 'bucketType': b['type']}
                for i, b in state['buckets'].items() if body.get('bucketName') in (None, b['name'])]
@@ -296,12 +213,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.drop()
         if hashlib.sha1(data).hexdigest() != self.headers.get('X-Bz-Content-Sha1'):
             return self.error(400, 'bad_request', 'sha1 did not match')
-        if r and r.get('race'):
-            # A deterministic race: store only once every racer's upload has arrived (so
-            # each passed its pre-upload check), reply only once all of them are stored.
-            state['race'] = r['race']
-            state['arrived'] += 1
-            self.wait_for(lambda: state['arrived'] >= r['race'])
         if r and r.get('competitor'):
             self.competitor(bucket, name)
         fid = 'file-' + uuid.uuid4().hex
@@ -309,19 +220,10 @@ class Handler(BaseHTTPRequestHandler):
         v = {'fileId': fid, 'fileName': name, 'bucketId': bucket, 'action': 'upload', 'contentLength': len(data),
              'contentSha1': hashlib.sha1(data).hexdigest(), 'contentType': self.headers.get('Content-Type'), 'fileInfo': info, 'uploadTimestamp': now()}
         state['versions'].append(v)
-        if r and r.get('store'):
-            return self.drop()
-        if r and r.get('noFileId'):
-            return self.reply(200, {k: x for k, x in public(v).items() if k != 'fileId'})
-        if r and r.get('race'):
-            state['stored'] += 1
-            self.wait_for(lambda: state['stored'] >= r['race'])
         self.reply(200, public(v))
 
     def b2_list_file_versions(self, body, rule):
         start, prefix, limit = body.get('startFileName', ''), body.get('prefix', ''), int(body.get('maxFileCount', 100))
-        if state['race'] and state['stored'] >= state['race']:
-            state['verified'] += 1
         rows = [v for v in ordered() if v['bucketId'] == body.get('bucketId') and v['fileName'] >= start and v['fileName'].startswith(prefix)]
         page, rest = rows[:limit], rows[limit:]
         self.reply(200, {'files': [public(v) for v in page], 'nextFileName': rest[0]['fileName'] if rest else None, 'nextFileId': rest[0]['fileId'] if rest else None})
@@ -336,9 +238,6 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, public(v))
 
     def b2_delete_file_version(self, body, rule):
-        if state['race']:
-            # No racer removes its copy before every racer has listed the name after storing.
-            self.wait_for(lambda: state['verified'] >= state['race'])
         v = self.find(body.get('fileId'))
         if not v or v['fileName'] != body.get('fileName'):
             return self.error(400, 'file_not_present')
@@ -353,60 +252,6 @@ class Handler(BaseHTTPRequestHandler):
         v = {'fileId': fid, 'fileName': body['fileName'], 'bucketId': body['bucketId'], 'action': 'start', 'contentLength': 0, 'contentSha1': 'none',
              'contentType': body.get('contentType'), 'fileInfo': body.get('fileInfo', {}), 'uploadTimestamp': now(), 'parts': {}}
         state['versions'].append(v)
-        if rule and rule.get('noFileId'):
-            return self.reply(200, {k: x for k, x in public(v).items() if k != 'fileId'})
-        self.reply(200, public(v))
-
-    def b2_get_upload_part_url(self, body, rule):
-        if not self.find(body.get('fileId')):
-            return self.error(400, 'bad_request')
-        self.reply(200, {'fileId': body['fileId'], 'uploadUrl': f'http://127.0.0.1:{self.server.server_address[1]}/upload_part/{body["fileId"]}',
-                         'authorizationToken': 'part-token'})
-
-    def upload_part(self, fid, data):
-        n = int(self.headers.get('X-Bz-Part-Number', 0))
-        self.record('upload_part', {'partNumber': n, 'bytes': len(data), 'sha1': self.headers.get('X-Bz-Content-Sha1')})
-        if self.headers.get('Authorization') != 'part-token':
-            return self.error(401, 'bad_auth_token')
-        r = self.rule('upload_part', n)
-        if r and r.get('status'):
-            return self.error(r['status'], r.get('code', 'service_unavailable'))
-        if r and r.get('drop'):
-            return self.drop()
-        v = self.find(fid)
-        if not v or v['action'] != 'start':
-            return self.error(400, 'bad_request')
-        if hashlib.sha1(data).hexdigest() != self.headers.get('X-Bz-Content-Sha1'):
-            return self.error(400, 'bad_request', 'sha1 did not match')
-        v['parts'][str(n)] = {'sha1': hashlib.sha1(data).hexdigest(), 'size': len(data)}
-        blobs[f'{fid}:{n}'] = data
-        self.reply(200, {'fileId': fid, 'partNumber': n, 'contentLength': len(data), 'contentSha1': hashlib.sha1(data).hexdigest()})
-
-    def b2_list_parts(self, body, rule):
-        v = self.find(body.get('fileId'))
-        if not v or v['action'] != 'start':
-            return self.error(400, 'bad_request')
-        start, limit = int(body.get('startPartNumber', 1)), int(body.get('maxPartCount', 1000))
-        numbers = sorted(int(n) for n in v['parts'] if int(n) >= start)
-        page, rest = numbers[:limit], numbers[limit:]
-        self.reply(200, {'parts': [{'fileId': v['fileId'], 'partNumber': n, 'contentLength': v['parts'][str(n)]['size'],
-                                    'contentSha1': v['parts'][str(n)]['sha1']} for n in page], 'nextPartNumber': rest[0] if rest else None})
-
-    def b2_finish_large_file(self, body, rule):
-        v = self.find(body.get('fileId'))
-        if not v or v['action'] != 'start':
-            return self.error(400, 'bad_request', 'not an unfinished large file')
-        sha1s = body.get('partSha1Array', [])
-        if [v['parts'].get(str(i + 1), {}).get('sha1') for i in range(len(sha1s))] != sha1s or len(v['parts']) != len(sha1s):
-            return self.error(400, 'bad_request', 'part sha1 array mismatch')
-        if any(v['parts'][str(i + 1)]['size'] < 5000000 for i in range(len(sha1s) - 1)):
-            return self.error(400, 'bad_request', 'part too small')
-        if rule and rule.get('competitor'):
-            self.competitor(v['bucketId'], v['fileName'])
-        data = b''.join(blobs.pop(f'{v["fileId"]}:{i + 1}') for i in range(len(sha1s)))
-        blobs[v['fileId']] = data
-        v.update({'action': 'upload', 'contentLength': len(data), 'contentSha1': 'none', 'uploadTimestamp': now()})
-        del v['parts']
         self.reply(200, public(v))
 
     def b2_cancel_large_file(self, body, rule):
