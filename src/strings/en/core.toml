@@ -2703,3 +2703,7 @@ context = "Sharing method shown in the selector for a capture encrypted before u
 [core.destination_keys.save_hint]
 text = "Saves a file without changing the clipboard"
 context = "Outcome shown while selecting a local-only region."
+
+[core.destination_keys.test_again]
+text = "Test the destination again before using this hotkey."
+context = "A directed encrypted capture was refused before selection."

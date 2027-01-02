@@ -1408,6 +1408,11 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
    }
    qWarning("Action rejected: %s", qPrintable(error.code));
    if (error.code != "busy_selecting") guard->logError(ErrorLog::kindForAction(action),error,"action.invoke:"+action,action);
+   if(error.code=="encrypt_check_required"&&!error.details.value("profileId").toString().isEmpty()){
+    guard->showView("encryptedLinks:"+error.details.value("profileId").toString());
+    guard->notifyFailure(error,true);
+    return;
+   }
    // A second Copy text press while one runs: say so and change nothing else.
    if (error.code == "text_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("text_busy", putgd::strings::tray::tray_controller::copy_text(), error.message, false); return; }
    if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", Settings::actionLabel(action), error.message, false); return; }

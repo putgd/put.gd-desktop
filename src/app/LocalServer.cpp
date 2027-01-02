@@ -4,6 +4,7 @@
 #include "core/LinkFormat.h"
 #include "core/StorageReceipt.h"
 #include "LocalServer.h"
+#include "core/DestinationKeys.h"
 #include "OperationService.h"
 #include "RecordingBackend.h"
 #include "ScrollBackend.h"
@@ -1012,7 +1013,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  }
  if(method=="shortcuts.restore"||method=="shortcuts.clear") {
   const auto action=p["action"].toString();
-  if(!fields(p,{"action"})||!string(p,"action",32)||!check("action",Settings::shortcutOrder().contains(action))){reply(invalid(),{});return;}
+  if(!fields(p,{"action"})||!string(p,"action",320)||!check("action",Settings::shortcutOrder().contains(action)||destinationkeys::assigned(settings_.document()).contains(action))){reply(invalid(),{});return;}
   if(!shortcutControl_){reply({"unsupported",putgd::strings::resident::local_server::resident_has_no_shortcut_backend(),{}},{});return;}
   shortcutControl_(method=="shortcuts.restore"?QStringLiteral("restore"):QStringLiteral("clear"),action,std::move(reply));return;
  }

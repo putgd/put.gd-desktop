@@ -696,7 +696,8 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
   if(!destinationKey.isEmpty()&&encryptValue.toBool()){
    const auto check=encryptOptions(op);
    if(!check["available"].toBool()){
-    reply({"encrypt_check_required",check["reason"].toString(),{{"profileId",route.profileId}}},{});return;
+    const auto message=check["checkRequired"].toBool()?strings::core::destination_keys::test_again():check["reason"].toString();
+    reply({"encrypt_check_required",message,{{"profileId",route.profileId}}},{});return;
    }
   }
   // The upload's own choice, else the destination's Encrypted links setting.

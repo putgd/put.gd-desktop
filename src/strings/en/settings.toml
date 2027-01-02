@@ -8129,10 +8129,6 @@ context = "Effect of a destination key whose upload is encrypted."
 text = "The local copy is not encrypted."
 context = "A copy kept on the computer is saved in plain form."
 
-[settings.destination_keys.test_again]
-text = "Test the destination again before using this hotkey."
-context = "A saved key remains editable when a test expires."
-
 [settings.destination_keys.index]
 text = "Destination hotkeys"
 context = "Hotkeys overview of keys whose settings live under Destinations."

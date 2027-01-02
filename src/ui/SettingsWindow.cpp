@@ -2143,7 +2143,7 @@ void SettingsWindow::updateDestinationKeys(){
   visible<<key;
   auto hint=kind=="edit"?trkeys::edit(label):protect?trkeys::protected_upload(label):trkeys::upload(label);
   if(protect&&archive["keepUploads"].toBool())hint+=" "+trkeys::plain_copy();
-  if(!passed||(protect&&!encPassed))hint+=" "+trkeys::test_again();
+  if(!passed||(protect&&!encPassed))hint+="  ·  "+strings::settings::settings_window::state::needs_testing();
   hints[key]=hint;
  }
  destinationKeys_->describeOutputs(hints,visible);
@@ -2161,10 +2161,10 @@ void SettingsWindow::openDestinationKeys(const QString& id,bool local){
  if(!id.isEmpty())selectDestination(id);
  refreshDestinationList();
  QTimer::singleShot(0,this,[this]{
-  if(!keyCard_||!keyCard_->isVisible())return;
+  if(!keyCard_||!destinationKeys_||!keyCard_->isVisible())return;
   destinationBody_->layout()->activate();
   destinationScroll_->ensureWidgetVisible(keyCard_,0,space(Space::l));
-  if(auto* first=keyCard_->findChild<QPushButton*>("record"+QStringLiteral("To_region_")+QString::fromLatin1(keysProfile_.toUtf8().toHex())+"Shortcut"))
+  if(auto* first=destinationKeys_->findChild<QPushButton*>("recordTo_region_"+QString::fromLatin1(keysProfile_.toUtf8().toHex())+"Shortcut"))
    first->setFocus(Qt::OtherFocusReason);
  });
 }
@@ -2193,11 +2193,16 @@ void SettingsWindow::updateKeyIndex(){
  for(const auto& item:profiles){
   const auto profile=item.toObject();
   const auto id=profile["id"].toString(),name=profile["label"].toString();
-  if(firstTested.isEmpty()&&checkState(profile)=="passed")firstTested=id;
+  const bool passed=checkState(profile)=="passed";
+  if(firstTested.isEmpty()&&passed)firstTested=id;
+  const auto enc=settings_.destinationStatus().value(id).toObject().value("encrypt").toObject();
+  const bool encPassed=enc["state"]=="passed"&&(!enc.contains("fingerprint")||enc["fingerprint"].toString()==destinationcheck::fingerprint(profile));
   for(const auto& action:destinationkeys::captures()){
    const auto binding=destinationkeys::keyId(id,action);
    const bool protect=action=="regionencrypted"||destinationkeys::encrypted(profile);
-   append(binding,keys.value(binding),protect?trkeys::encrypted(name):name,id,false);
+   auto place=protect?trkeys::encrypted(name):name;
+   if(!passed||(protect&&!encPassed))place+=" · "+strings::settings::settings_window::state::needs_testing();
+   append(binding,keys.value(binding),place,id,false);
   }
  }
  append(destinationkeys::saveId(),keys.value(destinationkeys::saveId()),trkeys::computer(),{},true);
@@ -2241,7 +2246,7 @@ void SettingsWindow::updateKeyIndex(){
   arrow->setAttribute(Qt::WA_TransparentForMouseEvents);
   arrow->setPixmap(Ui::chromeIcon("chevron-right").pixmap(Ui::scaled(14),Ui::scaled(14)));
   line->addWidget(arrow);
-  button->setMinimumHeight(Ui::scaled(42));
+  button->setMinimumHeight(qMax(Ui::scaled(42),line->minimumSize().height()));
   list->addWidget(button);
   connect(button,&QPushButton::clicked,this,[this,entry]{openDestinationKeys(entry.profile,entry.local);});
  }
@@ -6119,7 +6124,7 @@ void SettingsWindow::refreshDestinationList(const QJsonObject& document){
   }
   start->setVisible(empty&&!computer);
   destinationRail_->setVisible(true);
-  destinationList_->setVisible(!empty);
+  destinationList_->setVisible(true);
   updateDestinationKeys();
   updateKeyIndex();
  }

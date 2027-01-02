@@ -114,9 +114,10 @@ bool encryptDraft(const QJsonValue& value){
  return QStringList{"off","on","passphrase"}.contains(encrypt["mode"].toString())&&(!encrypt.contains("passphraseCredentials")||scalars(encrypt["passphraseCredentials"],{"mode","reference"}));
 }
 bool safeProfile(const QJsonValue& value){
- if(!fields(value,{"id","label","provider","settings","credentials","encrypt","otherUploads","shortener"}))return false;
+ if(!fields(value,{"id","label","provider","settings","credentials","encrypt","otherUploads","shortener","hotkeys"}))return false;
  const auto profile=value.toObject();const auto provider=profile["provider"].toString();
  return profile["id"].isString()&&profile["label"].isString()&&QStringList{"s3","proton-drive","backblaze-b2","cloudflare-r2","custom-http","nextcloud","webdav","sftp","gcs","google-drive","dropbox","uguu","catbox","litterbox","imgur"}.contains(provider)
+  &&(!profile.contains("hotkeys")||scalars(profile["hotkeys"],{"region","regionencrypted","window","monitor","desktop","scroll","edit"},true))
   &&(!profile.contains("shortener")||profile["shortener"].isString())&&providerSettings(provider,profile["settings"])&&scalars(profile["credentials"],{"mode","reference"})&&(!profile.contains("encrypt")||encryptDraft(profile["encrypt"]))&&(!profile.contains("otherUploads")||profile["otherUploads"].isString());
 }
 bool safeDocument(const QJsonValue& value){
@@ -132,7 +133,8 @@ bool safeDocument(const QJsonValue& value){
  for(auto action:d["actions"].toObject())if(!scalars(action,{"destination","profileId","shortcut","publicationMode"}))return false;
  if(!d["profiles"].isArray()||d["profiles"].toArray().size()>32)return false;
  for(auto v:d["profiles"].toArray())if(!safeProfile(v))return false;
- if(!fields(d["archive"],{"root","keepUploads","folders"}))return false;
+ if(!fields(d["archive"],{"root","keepUploads","folders","saveShortcut"}))return false;
+ if(d["archive"].toObject().contains("saveShortcut")&&!d["archive"].toObject().value("saveShortcut").isString())return false;
  const auto archive=d["archive"].toObject();if(!archive["root"].isString()||!archive["keepUploads"].isBool()||!scalars(archive["folders"],{"images","videos","text","other"}))return false;
  return scalars(d["naming"],{"mode","collisionPolicy","fileTemplate","captureTemplate","imageTemplate","textTemplate","recordingTemplate","randomStyle","randomLength","randomUppercase","randomDigits"})&&scalars(d["limits"],limitKeys())&&scalars(d["retention"],retentionKeys())&&preferencesDraft(d["preferences"]);
 }
