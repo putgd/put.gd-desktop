@@ -771,8 +771,8 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
     }
     // While holding is armed for a step whose wheel has not been sent yet,
     // pre-wheel approach frames belong to rest or a late paint from before —
-    // do not attribute the upcoming step's pending_ to them.
-    if (holdingStep_ && holdWheelAt_ < 0) return {};
+    // keep the hint chain known at zero movement without consuming pending_.
+    if (holdingStep_ && holdWheelAt_ < 0) return TrackerHint{true, 0, 4};
     // On snap-scrolling feeds where one wheel notch jumps nearly a full
     // viewport with an eased animation, a tight linear hint fights the curve
     // and can trigger strict off-hint rejection on playing video (#2510).
