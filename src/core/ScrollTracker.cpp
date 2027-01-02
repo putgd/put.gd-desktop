@@ -4495,9 +4495,87 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
         std::vector<int> freePageMoved(size_t(C), 0);
         for (int i = 0; i < R * C; ++i)
           if (pageMoved_[size_t(i)] && !pinned_[size_t(i)] && !closed_[size_t(i)]) ++freePageMoved[size_t(i % C)];
-        std::vector<uint8_t> rowBuf(size_t(width_) * 4);
+        std::vector<uint8_t> rowBuf(size_t(width_) * 4), aboveBuf(size_t(width_) * 4);
         const int xL = b.c0 * P, xR = std::min(width_, (b.c1 + 1) * P);
         const int yLo = std::max(0, end * BR), yHi = std::min(height_, (b.r1 + 1) * BR);
+        const int yAboveLo = std::max(b.r0 * BR, pageRow0 <= pageRow1 ? pageRow0 * BR : 0);
+        // Reject a colour that already runs across the same edge where the side
+        // menu is still showing (a tinted menu's own padding background beside
+        // columns that moved earlier under a scrolling hero header, S5).
+        std::vector<uint32_t> rejectedL, rejectedR;
+        const auto runsAbove = [&](uint32_t v, int edgeX, int inDir) {
+          auto& rej = inDir < 0 ? rejectedR : rejectedL;
+          for (uint32_t rCol : rej)
+            if (sameColour(v, rCol)) return true;
+          const int inStart = inDir < 0 ? edgeX - 1 : edgeX;
+          const int outStart = inDir < 0 ? edgeX : edgeX - 1;
+          int hits = 0;
+          for (int yUp = yAboveLo; yUp < yLo && hits < BR; ++yUp) {
+            bool hit = false;
+            const int yt = yUp + sh;
+            if (yt >= 0 && yt < height_) {
+              const int rt = std::min(yt / BR, R - 1);
+              const auto topHas = [&](int x) { return topCopy_.tag[size_t(rt) * C + size_t(x / P)] == topCopy_.serial; };
+              const auto topPx = [&](int x) { return px(&topCopy_.px[(size_t(yt) * width_ + size_t(x)) * 4]); };
+              int inRun = 0;
+              for (int x = inStart; x >= xL && x < xR && inRun < 2 * P; x += inDir) {
+                if (!topHas(x) || !sameColour(topPx(x), v)) break;
+                ++inRun;
+              }
+              if (inRun >= 2 * P) {
+                int outPagePx = 0;
+                for (int x = outStart; x >= 0 && x < width_; x -= inDir) {
+                  if (!topHas(x) || !sameColour(topPx(x), v)) break;
+                  if (freePageMoved[size_t(x / P)] >= 4 && ++outPagePx >= 2 * P) {
+                    hit = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (!hit) {
+              const long long pu = bottomCopy_.pos + yUp;
+              if (pu >= top_ && pu < bottom_) {
+                const int ru = std::min(yUp / BR, R - 1);
+                const bool hc = canvas_.readRow(pu, aboveBuf.data());
+                const auto fc = [&](int c) {
+                  const size_t bi = size_t(ru) * C + size_t(c);
+                  return bottomCopy_.tag[bi] == bottomCopy_.serial ||
+                         (haveBottomBeyond && bottomCopy_.beyond[bi] == bottomCopy_.serial);
+                };
+                const auto hp = [&](int x) {
+                  const int c = x / P;
+                  return fc(c) || (hc && (store_->level(pu, c) > 0 || store_->plain(pu, c)));
+                };
+                const auto gp = [&](int x) {
+                  const int c = x / P;
+                  return fc(c) ? px(&bottomCopy_.px[(size_t(yUp) * width_ + size_t(x)) * 4]) : px(&aboveBuf[size_t(x) * 4]);
+                };
+                int inRun = 0;
+                for (int x = inStart; x >= xL && x < xR && inRun < 2 * P; x += inDir) {
+                  if (!hp(x) || !sameColour(gp(x), v)) break;
+                  ++inRun;
+                }
+                if (inRun >= 2 * P) {
+                  int outPagePx = 0;
+                  for (int x = outStart; x >= 0 && x < width_; x -= inDir) {
+                    if (!hp(x) || !sameColour(gp(x), v)) break;
+                    if (freePageMoved[size_t(x / P)] >= 4 && ++outPagePx >= 2 * P) {
+                      hit = true;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+            hits += hit;
+          }
+          if (hits >= BR) {
+            rej.push_back(v);
+            return true;
+          }
+          return false;
+        };
         for (int y = yLo; y < yHi && !proved; ++y) {
           const long long p = bottomCopy_.pos + y;
           if (p < top_ || p >= bottom_) continue;
@@ -4534,7 +4612,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
               if (!hasPx(x) || !sameColour(getPx(x), v)) break;
               const int c = x / P;
               if (freePageMoved[size_t(c)] >= 4) {
-                if (++outPagePx >= 2 * P) return true;
+                if (++outPagePx >= 2 * P) return !runsAbove(v, edgeX, inDir);
               }
             }
             return false;
