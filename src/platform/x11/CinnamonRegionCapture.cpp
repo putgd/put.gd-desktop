@@ -136,7 +136,7 @@ void CinnamonRegionCapture::pollFiles(){
 void CinnamonRegionCapture::decode(int index,const QString& path){
  const auto expected=frames_[index].nativeRect.size();
  struct Decoded {QImage image;QString code,message,check;QJsonObject details;};auto decoded=std::make_shared<Decoded>();
- auto* worker=QThread::create([decoded,path,expected]{
+ auto* worker=QThread::create([decoded,path,expected,limits=limits_]{
   auto reject=[&](const char* code,const QString& message,const char* check,QJsonObject details={}){decoded->code=code;decoded->message=message;decoded->check=check;decoded->details=std::move(details);};
   QFile file(path);const qint64 raw=qint64(expected.width())*expected.height()*4;
   if(!file.open(QIODevice::ReadOnly)){reject("capture_failed",putgd::strings::platform::cinnamon_region_capture::cannot_open_the_cinnamon_png(),"png_open");return;}
@@ -152,7 +152,7 @@ void CinnamonRegionCapture::decode(int index,const QString& path){
   // format unless detection is off; the PNG signature was checked above.
   file.seek(0);QImageReader reader(&file,"PNG");reader.setAutoDetectImageFormat(false);
   if(const auto size=reader.size();size!=expected){reject("capture_geometry",putgd::strings::platform::cinnamon_region_capture::cinnamons_captured_size_doesnt_match(),"png_dimensions",{{"width",size.width()},{"height",size.height()}});return;}
-  if(admitImageReader(reader,limits_.imagePixels,limits_.imageBytes)!=ImageReaderAdmission::Ok){reject("input_excessive",putgd::strings::platform::cinnamon_region_capture::cinnamon_capture_exceeds_the_image(),"frame_budget");return;}
+  if(admitImageReader(reader,limits.imagePixels,limits.imageBytes)!=ImageReaderAdmission::Ok){reject("input_excessive",putgd::strings::platform::cinnamon_region_capture::cinnamon_capture_exceeds_the_image(),"frame_budget");return;}
   decoded->image=reader.read();decoded->image.setDevicePixelRatio(1);
   if(decoded->image.isNull()){reject("capture_failed",putgd::strings::platform::cinnamon_region_capture::cannot_decode_cinnamon_desktop_capture(),"png_decode",{{"reader",QString::number(int(reader.error()))}});return;}
   if(decoded->image.sizeInBytes()>raw){reject("input_excessive",putgd::strings::platform::cinnamon_region_capture::cinnamon_capture_exceeds_the_image(),"frame_budget",{{"imageBytes",decoded->image.sizeInBytes()}});decoded->image={};}
