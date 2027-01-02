@@ -289,7 +289,7 @@ TrayController::TrayController(OperationService& operations,
   if(operations_.scroll().active())return;
   holdNotices_=false;
 #ifdef Q_OS_LINUX
-  for(const auto& n:std::exchange(heldTrayMessages_,{}))sendTrayMessage(n.title,n.message,n.warning,n.actions);
+  for(const auto& n:std::exchange(heldTrayMessages_,{}))sendTrayMessage(n.title,n.message,n.warning,n.actions,n.link);
 #endif
   for(const auto& managers:std::exchange(heldFileManagerNotices_,{}))notifyFileManagerMenu(managers);
   // A prompt announced during the capture, if it still waits (#1829).
@@ -470,7 +470,7 @@ TrayController::TrayController(OperationService& operations,
    QUrl link;
 #ifdef Q_OS_LINUX
    const auto items=operation["items"].toArray();
-   if(guard->native_&&items.size()==1) {
+   if(items.size()==1) {
     // The link the operation gives out (Operation::publicJson): only one safe to open (#2436).
     if(const auto given=items.first().toObject()["link"].toString();!given.isEmpty())link=QUrl(given);
    }
@@ -841,7 +841,6 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   if(!hasLink&&items.size()==1){const auto receipt=items.first().toObject()["receipt"].toObject();const auto place=receipt["objectReference"].toObject()["location"].toString();if(receipt["destination"].toObject()["providerId"]=="sftp"&&!place.isEmpty())parts.append(strings::tray::completion::saved_to(place));}
   // #2436: a page whose link wasn't given out (plain http) says why, once.
   for(const auto& value:items)if(const auto error=value.toObject()["error"].toObject();error["code"]==QLatin1String("page_link_insecure")){parts.append(error["message"].toString());break;}
-  if(hasLink)parts.append(strings::tray::completion::click_to_open());
   return parts.join(' ');
  }
  // Failed or partial: the first item error names the failure; the operation's own
@@ -909,7 +908,6 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
  if(!copied.isEmpty())text<<copied;
  // #2436: an uploaded page whose link wasn't given out says why here too, in a batch that partly failed.
  for(const auto& value:items)if(const auto item=value.toObject();item["uploadStatus"]=="uploaded"&&item["error"].toObject()["code"]==QLatin1String("page_link_insecure")){text<<item["error"].toObject()["message"].toString();break;}
- if(hasLink)text<<strings::tray::completion::click_to_open();
  return text.join(' ');
 }
 
@@ -1464,12 +1462,14 @@ int TrayController::closeOwnNotifications(std::function<void()> gone,int plasmaP
  return 0;
 #endif
 }
-void TrayController::notifyMessage(const QString& code, const QString& title, const QString& message, bool warning,const QUrl& link,const QString& diagnosticsOperation,const QString& revealPath,const QString& diagnosticsLabel,const QString& chooseProfile,const QString& historyItem,const QString& revealKey) {
+void TrayController::notifyMessage(const QString& code, const QString& title, const QString& text, bool warning,const QUrl& link,const QString& diagnosticsOperation,const QString& revealPath,const QString& diagnosticsLabel,const QString& chooseProfile,const QString& historyItem,const QString& revealKey) {
  Q_UNUSED(link);Q_UNUSED(diagnosticsOperation);Q_UNUSED(revealPath);Q_UNUSED(diagnosticsLabel);Q_UNUSED(historyItem);Q_UNUSED(revealKey);
  if(holdNotices_&&operations_.scroll().active()){
-  if(heldNotices_.size()<32)heldNotices_.append({code,title,message,warning,link,diagnosticsOperation,revealPath,diagnosticsLabel,chooseProfile,historyItem,revealKey});
+  if(heldNotices_.size()<32)heldNotices_.append({code,title,text,warning,link,diagnosticsOperation,revealPath,diagnosticsLabel,chooseProfile,historyItem,revealKey});
   return;
  }
+ const auto hint=!link.isEmpty()&&code.startsWith("operation_")?' '+strings::tray::completion::click_to_open():QString{};
+ const auto message=text+hint;
  // Each toast, so "a toast appeared" can be matched to its cause (#250). The
  // text can name files: diagnostics packages hash it unless --include-names.
  QJsonObject fields{{"notificationId",qint64(++notifications_)},{"summary",code},{"title",title},{"notificationText",message},{"warning",warning}};
@@ -1493,7 +1493,7 @@ void TrayController::notifyMessage(const QString& code, const QString& title, co
    guard->showView(view);};
   native_->notify(title, message, warning,link,actions,std::move(undelivered));
  }
- else if (tray_) showTrayMessage(title, message, warning, actions);
+ else if (tray_) showTrayMessage(title, text, warning, actions, {link,hint});
 #else
  if (tray_) tray_->showMessage(title, message, warning ? QSystemTrayIcon::Warning : QSystemTrayIcon::Information);
 #endif
@@ -1534,16 +1534,16 @@ void TrayController::trayNotificationClosed(uint id,uint reason) {
   if(trayKnownClosed_.size()>256)trayKnownClosed_.removeFirst();
  }
 }
-void TrayController::showTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
+void TrayController::showTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, const TrayLink& link) {
  if(!trayMessagesInFlight_&&!trayClosesInFlight_)trayKnownClosed_.clear();
  auto bus=QDBusConnection::sessionBus();
  if(!trayClosedConnected_&&bus.isConnected())trayClosedConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","NotificationClosed",this,SLOT(trayNotificationClosed(uint,uint)));
- askCapabilities(title,message,warning,actions);
+ askCapabilities(title,message,warning,actions,link);
 }
-void TrayController::askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
+void TrayController::askCapabilities(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, const TrayLink& link) {
  auto bus=QDBusConnection::sessionBus();
  const bool button=std::any_of(actions.cbegin(),actions.cend(),[](const NotificationAction& action){return action.key!=NativeTray::openWindowKey;});
- if(!bus.isConnected()||(!button&&!trayServer_.isEmpty())){sendTrayMessage(title,message,warning,actions);return;}
+ if(!bus.isConnected()||(!button&&link.url.isEmpty()&&!trayServer_.isEmpty())){sendTrayMessage(title,message,warning,actions,link);return;}
  if(!trayServerWatcher_){
   // A server that is gone took its notices along: their numbers mean other apps' notices to the next one.
   trayServerWatcher_=new QDBusServiceWatcher("org.freedesktop.Notifications",bus,QDBusServiceWatcher::WatchForOwnerChange,this);
@@ -1551,21 +1551,21 @@ void TrayController::askCapabilities(const QString& title, const QString& messag
  }
  // The server's name says how long it needs to show a notice with buttons, and whether a click on it can open put.gd.
  auto* named=new QDBusPendingCallWatcher(bus.asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetServerInformation")),this);
- connect(named,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
+ connect(named,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions,link](QDBusPendingCallWatcher* p) {
   p->deleteLater();
   const QDBusPendingReply<QString,QString,QString,QString> server=*p;trayServer_=server.isValid()?server.argumentAt<0>():QString();
   // A server with no buttons, like UKUI's, would keep the notice up with nothing to press.
   auto* asked=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","GetCapabilities")),this);
-  connect(asked,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions](QDBusPendingCallWatcher* p) {
+  connect(asked,&QDBusPendingCallWatcher::finished,this,[this,title,message,warning,actions,link](QDBusPendingCallWatcher* p) {
    p->deleteLater();
    const QDBusPendingReply<QStringList> capabilities=*p;
    trayTakesActions_=!capabilities.isValid()||capabilities.value().contains("actions");
-   sendTrayMessage(title,message,warning,trayTakesActions_?actions:QList<NotificationAction>{});
+   sendTrayMessage(title,message,warning,trayTakesActions_?actions:QList<NotificationAction>{},link);
   });
  });
 }
-void TrayController::sendTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions) {
- if(holdNotices_){if(heldTrayMessages_.size()<32)heldTrayMessages_.append({title,message,warning,actions});return;}
+void TrayController::sendTrayMessage(const QString& title, const QString& message, bool warning, const QList<NotificationAction>& actions, const TrayLink& link) {
+ if(holdNotices_){if(heldTrayMessages_.size()<32)heldTrayMessages_.append({title,message,warning,actions,link});return;}
  static constexpr int balloonMs=30000;
  const auto fallback=[this,tray=QPointer<QSystemTrayIcon>(tray_),title,message,warning,actions]{
   if(!tray||holdNotices_)return;
@@ -1596,7 +1596,12 @@ void TrayController::sendTrayMessage(const QString& title, const QString& messag
  auto bus=QDBusConnection::sessionBus();
  if(!bus.isConnected()){fallback();return;}
  if(trayMessagesInFlight_>=8)return;
- const auto notice=NativeTray::notice(trayServer_,title,message,warning,{},actions,trayTakesActions_);const auto values=notice.values;
+ const auto target=trayTakesActions_?link.url:QUrl{};
+ const auto body=target.isEmpty()?message:message+link.hint;
+ const auto notice=NativeTray::notice(trayServer_,title,body,warning,target,actions,trayTakesActions_);
+ // NativeTray tracks links separately. The Qt tray consumes the default action with the other actions for this id.
+ auto values=notice.values;
+ if(!target.isEmpty())values.insert("default","open-link\n"+target.toString(QUrl::FullyEncoded));
  if(!values.isEmpty()&&!trayActionsConnected_)trayActionsConnected_=bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked",this,SLOT(trayNotificationAction(uint,QString)));
  const auto generation=trayNoticeGeneration_;
  ++trayMessagesInFlight_;
@@ -1628,7 +1633,8 @@ void TrayController::trayNotificationAction(uint id,const QString& key) {
  close<<id;QDBusConnection::sessionBus().asyncCall(close);
  if(key=="default"){
   const auto chosen=value.section('\n',0,0),argument=value.section('\n',1);
-  if(chosen==chooseOtherUploadsKey)chooseOtherUploads(argument);
+  if(chosen=="open-link")openNotificationLink(QUrl(argument),{});
+  else if(chosen==chooseOtherUploadsKey)chooseOtherUploads(argument);
   else if(chosen=="show-sensitive")operations_.raiseSensitivePrompt(argument,{});
   else if(chosen==NativeTray::openWindowKey)showHistoryItem(argument);
   return;
