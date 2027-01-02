@@ -11,6 +11,7 @@ namespace putgd::scroll {
 
 void ScrollTracker::expire(long long nowMs) {
   if (!waiting_.empty() && nowMs - waitingSince_ >= opts_.halfDrawnMs) placeWaiting(waitingSince_ + opts_.halfDrawnMs);
+  if (restPending_ && restAt_ >= 0 && nowMs - restAt_ >= kRestSettleMs) promoteRest();
   if (state_ == TrackState::Lost || capped_ || skipRun_ < opts_.lostAfterSkips) return;
   if (settledAt_ < 0 || nowMs - settledAt_ >= opts_.lostAfterMs) state_ = TrackState::Lost;
 }
