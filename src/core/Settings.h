@@ -201,6 +201,7 @@ struct Settings {
     struct ExtraHotkey {
         QString id, action, output, profileId, shortcut; // output: upload, copy or local
         bool encrypt = false;
+        QString removed = {}; // the output's words, kept when its destination is removed
         QJsonObject toJson() const;
     };
     static constexpr int maximumExtraHotkeys = 16;

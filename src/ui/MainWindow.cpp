@@ -567,6 +567,7 @@ SettingsWindow* MainWindow::settings(){
  connect(settings_,&SettingsWindow::actionRequested,this,&MainWindow::actionRequested);
  connect(settings_,&SettingsWindow::quitRequested,this,&MainWindow::quitRequested);
  connect(settings_,&SettingsWindow::destinationsRequested,this,[this]{navigate("destinations");});
+ connect(settings_,&SettingsWindow::encryptedLinksRequested,this,[this](const QString& id){showDestination(id);settings_->showEncryptedLinks(id);});
  connect(settings_,&SettingsWindow::localCopiesRequested,this,&MainWindow::showLocalCopySettings);
  connect(settings_,&SettingsWindow::destinationSettingsRequested,this,&MainWindow::showDestination);
  connect(settings_,&SettingsWindow::historyItemRequested,this,[this](const QString& historyId){navigate("history");history_->showItem(historyId);});

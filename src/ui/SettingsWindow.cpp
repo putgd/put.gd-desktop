@@ -1736,10 +1736,10 @@ void SettingsWindow::buildOutputPage(){
  auto* exceptionBody=new QWidget;exceptionBody->setObjectName("captureExceptions");auto* exceptionBox=new QVBoxLayout(exceptionBody);exceptionBox->setContentsMargins(0,0,0,0);exceptionBox->setSpacing(space(Space::m));qobject_cast<QVBoxLayout*>(PreferenceRows::sectionFor(captureDefaults)->layout())->addWidget(exceptionBody);exceptionBox->setContentsMargins(0,space(Space::xs),0,0);exceptionBody->hide();
  auto* exceptionRows=captureExceptionRows_=new QGridLayout;exceptionRows->setContentsMargins(0,0,0,0);exceptionRows->setHorizontalSpacing(space(Space::m));exceptionRows->setVerticalSpacing(space(Space::s));exceptionBox->addLayout(exceptionRows);auto* addException=new QToolButton;addException->setObjectName("addCaptureException");addException->setText(putgd::strings::settings::settings_window::add_an_exception());addException->setIcon(Ui::icon("add"));addException->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);Ui::role(addException,"quiet");addException->setProperty("uiFlush",true);addException->setProperty("preferenceAddRow",true);addException->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);addException->setProperty("alignLeft",true);addException->setProperty("noChevron",true);addException->setPopupMode(QToolButton::InstantPopup);auto* exceptionMenu=new QMenu(addException);addException->setMenu(exceptionMenu);captureDefaults->addRow(addException);addException->hide();
  // #2514: this section gives an action another output; several outputs for one action are hotkeys.
- auto* several=new QWidget;several->setObjectName("severalOutputs");several->setProperty("preferenceRow",true);auto* severalLine=new QHBoxLayout(several);severalLine->setContentsMargins(0,0,0,0);severalLine->setSpacing(space(Space::m));auto* severalText=Ui::label(putgd::strings::settings::settings_window::several_outputs(),"secondary");auto* openHotkeys=new QPushButton(putgd::strings::settings::settings_window::open_hotkeys());openHotkeys->setObjectName("openHotkeysForOutputs");Ui::role(openHotkeys,"textAction");openHotkeys->setProperty("uiFlush",true);severalLine->addWidget(severalText);severalLine->addWidget(openHotkeys,0,Qt::AlignVCenter);severalLine->addStretch(1);captureDefaults->addRow(several);several->hide();
+ auto* several=new QWidget;several->setObjectName("severalOutputs");several->setProperty("preferenceRow",true);auto* severalLine=new QHBoxLayout(several);severalLine->setContentsMargins(0,0,0,0);severalLine->setSpacing(space(Space::m));auto* severalText=severalOutputs_=Ui::label(putgd::strings::settings::settings_window::several_outputs(),"secondary");auto* openHotkeys=new QPushButton(putgd::strings::settings::settings_window::open_hotkeys());openHotkeys->setObjectName("openHotkeysForOutputs");Ui::role(openHotkeys,"textAction");openHotkeys->setProperty("uiFlush",true);severalLine->addWidget(severalText);severalLine->addWidget(openHotkeys,0,Qt::AlignVCenter);severalLine->addStretch(1);captureDefaults->addRow(several);several->hide();
  connect(openHotkeys,&QPushButton::clicked,this,[this]{ensurePage("Shortcuts");showPage("Shortcuts");revealAndFocus(shortcuts_->findChild<QWidget*>("addExtraHotkey"));});
 
- connect(captureExceptions_,&QToolButton::toggled,this,[=,this](bool open){bool overrides=false;for(auto* inherit:std::as_const(useCaptureDefault_))overrides|=!inherit->isChecked();exceptionBody->setVisible(open&&overrides);addException->setVisible(open);several->setVisible(open);emit viewStateChanged();});
+ connect(captureExceptions_,&QToolButton::toggled,this,[=,this](bool open){bool overrides=false;for(auto* inherit:std::as_const(useCaptureDefault_))overrides|=!inherit->isChecked();exceptionBody->setVisible(open&&overrides);addException->setVisible(open);if(open)describeSeveralOutputs();several->setVisible(open);emit viewStateChanged();});
  for(const auto& action:Settings::presentationOrder()){
   auto* inherit=useCaptureDefault_[action]=new QCheckBox(action=="record"?putgd::strings::settings::settings_window::use_capture_region_output():putgd::strings::settings::settings_window::use_default(),exceptionBody);inherit->setObjectName("useDefault"+title(action));inherit->setAccessibleName(actionLabel(action)+(action=="record"?putgd::strings::settings::settings_window::region_output_suffix():putgd::strings::settings::settings_window::use_output()));inherit->hide();
   auto* line=new QWidget;line->setObjectName("captureRow"+title(action));auto* lineLayout=new QHBoxLayout(line);lineLayout->setContentsMargins(0,0,0,0);lineLayout->setSpacing(space(Space::m));
@@ -2068,6 +2068,7 @@ void SettingsWindow::buildShortcutsPage(){
  for(const auto& action:Settings::shortcutOrder())if(auto* edit=shortcuts_->editors().value(action))bind(edit,"/actions/"+action+"/shortcut");
  shortcuts_->setExtrasChanged([this]{if(!loading_&&!resetting_&&typingPause_)queueGlobal("/extraHotkeys",{"/extraHotkeys"},shortcuts_);});
  shortcuts_->setOpenOutput([this](const QString& action){showCaptureSettings({action});});
+ shortcuts_->setOpenCheck([this](const QString& profileId){emit encryptedLinksRequested(profileId);});
  finishPreferencePage("Shortcuts",scroll,shortcutsPage,{},true);
  {const QScopedValueRollback quiet(loading_,true);populateShortcuts();}
  refreshDiagnosticsShortcuts();
@@ -4849,10 +4850,13 @@ QJsonObject SettingsWindow::applyOperation(QJsonObject doc,const SaveOperation& 
   doc["profiles"]=ordered;return doc;
  }
  if(op.kind==Kind::Remove){
+  const auto before=doc;
   if(const int index=indexOf(op.id);index>=0){profiles.removeAt(index);doc["profiles"]=profiles;}
   // The routes that still name it fall back to no destination, as the form shows them.
   auto actions=doc.value("actions").toObject();for(auto it=actions.begin();it!=actions.end();++it){auto action=it.value().toObject();if(action.value("profileId")==QJsonValue(op.id)){action["destination"]="local";action["profileId"]=QJsonValue::Null;it.value()=action;}}doc["actions"]=actions;
   if(auto capture=doc.value("captureDefaults").toObject();capture.value("profileId")==QJsonValue(op.id)){capture["destination"]="local";capture["profileId"]=QJsonValue::Null;doc["captureDefaults"]=capture;}
+  // #2514: a hotkey that used it says which output it lost.
+  if(doc.contains("extraHotkeys")){QJsonArray extras;for(auto extra:Settings::extraHotkeys(doc)){if(extra.output=="upload"&&extra.profileId==op.id&&extra.removed.isEmpty())extra.removed=commandtext::extraOutputName(before,extra);extras.append(extra.toJson());}doc["extraHotkeys"]=extras;}
  }
  QJsonValue value=doc;for(auto it=op.values.cbegin();it!=op.values.cend();++it)value=withValue(value,pathParts(it.key()),0,it.value());
  auto result=value.toObject();
@@ -5102,6 +5106,12 @@ bool SettingsWindow::showPage(const QString& key){
  }
  return true;
 }
+void SettingsWindow::describeSeveralOutputs(){
+ if(!severalOutputs_)return;
+ const int count=int(acceptedDocument().value("extraHotkeys").toArray().size());
+ severalOutputs_->setText(count?putgd::strings::settings::settings_window::hotkeys_with_outputs(count):putgd::strings::settings::settings_window::several_outputs());
+}
+void SettingsWindow::showHotkeys(){ensurePage("Shortcuts");showPage("Shortcuts");}
 void SettingsWindow::showCaptureSettings(const QStringList& affectedActions){
  ensurePage("Output");
  outputRecoveryActions_=affectedActions;updateCaptureInheritance();

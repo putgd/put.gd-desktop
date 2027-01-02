@@ -969,6 +969,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         // The resident resolves System/Dark/Light and supplies the app tokens.
         const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         const style = RegionSelection.pillStyle(appearance.tokens ?? RegionSelection.pillTokens(settings.get_string('color-scheme')));
+        this._namesOutput = outcome.startsWith('\u2063');
         this._hint = new St.Label({reactive: false, text: outcome.startsWith('\u2063') ? `${outcome.slice(1)} · ${RegionSelection.hint}` : RegionSelection.hint, style});
         this.add_child(this._hint);
         this._size = new St.Label({reactive: false, visible: false, text: '', style});
@@ -1052,6 +1053,8 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
             }
             if (event.get_button() === Clutter.BUTTON_PRIMARY) {
                 this._keyboardMonitor = null;
+                if (this._namesOutput)
+                    this._hint.opacity = 0;
                 this._start = event.get_coords().map(Math.floor);
                 this._update(this._start);
             }
@@ -1162,7 +1165,8 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
                     str('gnome.bridge.cannot_acquire_selection_grab'));
                 // A timer, not ease()'s delay: with animations off the Shell drops
                 // the delay as well, and the hint went before it was drawn (#2861).
-                this._hintTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RegionSelection.hintHoldMs, () => {
+                // #2514: a hint that names the output stays until the drag starts.
+                if (!this._namesOutput) this._hintTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RegionSelection.hintHoldMs, () => {
                     this._hintTimer = 0;
                     this._hint.ease({opacity: 0, duration: RegionSelection.hintFadeMs, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
                     return GLib.SOURCE_REMOVE;

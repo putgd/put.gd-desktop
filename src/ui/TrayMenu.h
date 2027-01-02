@@ -21,6 +21,7 @@ struct State {
  QString attentionLabel;
  QString output;                        // the output submenu's title
  QStringList outputRows;                // its disabled detail rows (commandtext::OutputSummary::rows)
+ int hotkeyRows = 0;                    // the last of them that name an extra hotkey (#2514); these open Hotkeys
  int delay = 0;                         // the capture delay in seconds
  bool hotkeysDelay = false;             // preferences.captureDelayShortcuts
  QString update;                        // "Update: <version>"; empty hides the row

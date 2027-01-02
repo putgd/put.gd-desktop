@@ -606,7 +606,7 @@ void OperationService::invoke(const QString& action,JsonReply reply,const QJsonO
  if(!hotkey.isEmpty()){
   const auto snapshot=settings_.snapshot();const auto extra=Settings::extraHotkey(snapshot.document,hotkey);
   if(extra.id.isEmpty()||extra.action!=action){reply({"invalid_action",putgd::strings::resident::operation_service::unknown_sharing_action(),{}},{});return;}
-  if(extra.output=="upload"&&!snapshot.profiles.contains(extra.profileId)){reply({"hotkey_destination_removed",putgd::strings::resident::operation_service::hotkey_destination_removed(commandtext::hotkeyText(extra.shortcut)),{{"hotkey",hotkey}}},{});return;}
+  if(extra.output=="upload"&&!snapshot.profiles.contains(extra.profileId)){reply({"hotkey_destination_removed",extra.removed.isEmpty()?putgd::strings::resident::operation_service::hotkey_destination_removed(commandtext::hotkeyText(extra.shortcut)):putgd::strings::resident::operation_service::hotkey_output_removed(commandtext::hotkeyText(extra.shortcut),commandtext::extraOutputName(snapshot.document,extra)),{{"hotkey",hotkey}}},{});return;}
   if(extra.output=="copy"){copyRegionImage(stripped,std::move(reply),Settings::imageCopyActionName(),action);return;}
   const auto settings=snapshot.withOutput(action,extra.output,extra.profileId);
   if(!session)captureOutput_=settings;

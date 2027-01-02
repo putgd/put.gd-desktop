@@ -1921,6 +1921,11 @@ context = "An extra hotkey's output: a file in the local folder and no upload."
 text = "Destination removed"
 context = "An extra hotkey's output when its destination no longer exists."
 
+[core.command_text.removed_output]
+text = "%{output} (removed)"
+params = {output = "string"}
+context = "An extra hotkey's output whose destination was removed. Example: Encrypted link · Work S3 (removed)."
+
 [core.command_text.extra_hotkey]
 text = "%{capture} (%{output})"
 params = {capture = "string", output = "string"}

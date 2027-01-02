@@ -54,6 +54,7 @@ public:
  bool hasUnsavedEdits()const;
  // Output settings (#2151: Settings → Save & share): Capture output, focused on the affected
  // actions' exceptions when they have their own output, or Local copies' Keep a local copy.
+ void showHotkeys();
  void showCaptureSettings(const QStringList& affectedActions={});void showLocalCopySettings();
  // #2151: pages by stable ASCII key, never by index: General, Capture, Output (Save & share),
  // Text (Text & redaction), Shortcuts (Hotkeys), Advanced and Errors (Error log).
@@ -151,6 +152,8 @@ signals:
  void quitRequested();
  // Capture's "Add a destination…" when none exists: the main window shows Destinations.
  void destinationsRequested();
+ // #2514: a hotkey's destination still needs its Encrypted links check.
+ void encryptedLinksRequested(const QString& profileId);
  void localCopiesRequested();
  // The Error log's Open destination settings and Show in History (#1753).
  void destinationSettingsRequested(const QString& profileId);
@@ -233,6 +236,8 @@ private:
  static qint64 displayUnit(const QString&);
  bool chooseOutputFolder(QLineEdit* field);void outputFolderChosen(QLineEdit* field,const FileDialog::Result&);
  FileDialog* folderChooser_=nullptr;QHash<QLineEdit*,QWidget*> chooserFailures_;
+ void describeSeveralOutputs();
+ QLabel* severalOutputs_=nullptr;
  void queueCaptureEdit(QWidget*);void updateCaptureInheritance();
  QString destinationDefaultSharing(const QString& profileId)const;QJsonObject captureRoutingState()const;QString outputSummary(QComboBox* profile,QComboBox* sharing)const;
  QComboBox *captureProfile_=nullptr,*captureSharing_=nullptr;

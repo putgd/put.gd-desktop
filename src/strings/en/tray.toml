@@ -222,6 +222,10 @@ context = "Lowercase reason inserted into a tray notification sentence about a f
 text = "Action failed"
 context = "Text shown to users in the tray menu and desktop notifications."
 
+[tray.tray_controller.hotkey_has_no_destination]
+text = "This hotkey has no destination"
+context = "Notification title: an extra hotkey was pressed whose destination was removed."
+
 [tray.tray_controller.capture_failed]
 text = "Capture failed"
 context = "Text shown to users in the tray menu and desktop notifications."
@@ -554,9 +558,9 @@ params = {types = "string"}
 context = "Output submenu row: the one destination takes only these file types (\"PNG, JPEG and GIF\", \"Images\")."
 
 [tray.menu.hotkey_output]
-text = "%{hotkey}: %{output}"
-params = {hotkey = "string", output = "string"}
-context = "Tray's Output submenu, information only: an extra hotkey and where its captures go. Example: Ctrl+Shift+Print: Encrypted link · Work S3."
+text = "%{capture} (%{hotkey}): %{output}"
+params = {capture = "string", hotkey = "string", output = "string"}
+context = "Tray's Output submenu: an extra hotkey and where its captures go. Opens Hotkeys. Example: Capture region (Ctrl+Shift+Print): Encrypted link · Work S3."
 
 [tray.menu.other_uploads]
 text = "Other uploads: %{other}"
@@ -833,6 +837,13 @@ context = "Notification sentence: several files uploaded; count is 2 or more."
 [tray.completion.uploaded]
 text = "Uploaded."
 context = "Notification sentence: one file uploaded."
+
+[tray.menu.added_hotkeys]
+one = "%{count} added hotkey…"
+other = "%{count} added hotkeys…"
+count = "count"
+params = {count = "int"}
+context = "Tray's Output submenu: stands for the hotkeys with their own output when there are more than four. Opens Hotkeys."
 
 [tray.completion.uploaded_to]
 text = "Uploaded to %{destination}."

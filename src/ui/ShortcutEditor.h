@@ -17,6 +17,7 @@
 class QFormLayout;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPushButton;
 class QToolButton;
 
@@ -51,6 +52,7 @@ public:
  QJsonArray extraHotkeys() const;
  bool extraHotkeysTouched() const { return extrasTouched_; }
  void setExtrasChanged(std::function<void()> changed) { extrasChanged_ = std::move(changed); }
+ void setOpenCheck(std::function<void(const QString& profileId)> open) { openCheck_ = std::move(open); }
  void setOpenOutput(std::function<void(const QString& action)> open) { openOutput_ = std::move(open); }
  void setCommandReadiness(const QJsonObject& capabilities);
 
@@ -112,6 +114,8 @@ private:
  void fillAddRow();
  void outputNoteFor(Row* row, const QString& key);
  bool encrypts(const Settings::ExtraHotkey& extra) const;
+ bool needsCheck(const Settings::ExtraHotkey& extra) const;
+ QString sameOutput(const Row* row) const;
  bool destinationKnown(const QString& profileId) const;
  QString freeExtraId() const;
 
@@ -150,7 +154,8 @@ private:
  QWidget* undoRow_ = nullptr;
  QJsonObject document_;
  std::function<void()> extrasChanged_;
- std::function<void(const QString&)> openOutput_;
+ std::function<void(const QString&)> openOutput_, openCheck_;
+ QMenu* addMenu_ = nullptr;
  std::optional<Settings::ExtraHotkey> removed_; // the line Undo brings back
  int removedAt_ = 0;
  bool extrasTouched_ = false;

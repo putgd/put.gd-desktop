@@ -49,6 +49,7 @@ QString extraOutputName(const QJsonObject& document, const QString& output, cons
 // The same words for a capture's own output, without the local copy.
 QString actionOutputName(const QJsonObject& document, const QString& action);
 // "Capture region (Encrypted link · Work S3)", as messages, diagnostics and the desktop name it.
+QString extraOutputName(const QJsonObject& document, const Settings::ExtraHotkey& hotkey); // also once its destination is removed
 QString extraHotkeyName(const QJsonObject& document, const Settings::ExtraHotkey& hotkey);
 OutputSummary outputSummary(const QJsonObject& document);
 

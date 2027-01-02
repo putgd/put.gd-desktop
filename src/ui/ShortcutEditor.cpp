@@ -680,9 +680,10 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
    addRow_->setProperty("alignLeft", true);
    addRow_->setProperty("noChevron", true);
    addRow_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-   addRow_->setPopupMode(QToolButton::InstantPopup);
-   addRow_->setMenu(new QMenu(addRow_));
-   connect(addRow_->menu(), &QMenu::aboutToShow, this, [this] { if (!recordingAction_.isEmpty()) cancelRecording(); });
+   addMenu_ = new QMenu(addRow_);
+   // Above its row, which stays readable: on Wayland the menu can't tell how much room is below.
+   connect(addRow_, &QToolButton::clicked, this, [this] { addMenu_->popup(addRow_->mapToGlobal(QPoint(0, -addMenu_->sizeHint().height()))); });
+   connect(addMenu_, &QMenu::aboutToShow, this, [this] { if (!recordingAction_.isEmpty()) cancelRecording(); });
    form->addRow(addRow_);
   }
  }
@@ -726,6 +727,7 @@ ShortcutEditor::Row* ShortcutEditor::makeRow(const QString& action, const QStrin
  auto* rowBox = new QVBoxLayout(r->wrapper);
  rowBox->setContentsMargins(space(Space::l) + (extra ? space(Space::l) : 0), space(Space::s), space(Space::l), space(Space::s));
  rowBox->setSpacing(space(Space::xs));
+ if (extra) r->wrapper->setProperty("separatorInset", 2 * space(Space::l));
 
  r->line = new QBoxLayout(QBoxLayout::LeftToRight);
  r->line->setContentsMargins(0, 0, 0, 0);
@@ -792,6 +794,7 @@ ShortcutEditor::Row* ShortcutEditor::makeRow(const QString& action, const QStrin
   if (!recordingAction_.isEmpty()) cancelRecording();
   auto* row = rows_.value(action);
   if (!extra) { if (openOutput_) openOutput_(action); return; }
+  if (row && !row->outputBefore && needsCheck(row->extra)) { if (openCheck_) openCheck_(row->extra.profileId); return; }
   if (!row || !row->outputBefore) return;
   row->extra = *row->outputBefore;
   row->outputBefore.reset();
@@ -909,9 +912,9 @@ void ShortcutEditor::fillAddRow() {
  const bool full = extras_.size() >= Settings::maximumExtraHotkeys;
  addRow_->setText(full ? putgd::strings::settings::shortcut_editor::extra_hotkeys_limit(Settings::maximumExtraHotkeys) : putgd::strings::settings::shortcut_editor::add_another_hotkey());
  addRow_->setEnabled(!full && !wholePageUnavailable());
- if (!addRow_->menu()->isEmpty()) return;
+ if (!addMenu_->isEmpty()) return;
  for (const auto& action : Settings::extraHotkeyActions())
-  connect(addRow_->menu()->addAction(Settings::actionLabel(action).replace('&', QLatin1String("&&"))), &QAction::triggered, this, [this, action] { addExtra(action); });
+  connect(addMenu_->addAction(Settings::actionLabel(action).replace('&', QLatin1String("&&"))), &QAction::triggered, this, [this, action] { addExtra(action); });
 }
 
 // One entry per result, in the order Destinations has them, then the two without an upload.
@@ -941,7 +944,7 @@ void ShortcutEditor::fillOutputs(Row* r) {
   if (!always) add(QStringLiteral("upload"), r->extra.profileId, true);
   at = current(!always);
  }
- r->output->setPlaceholderText(at < 0 && !r->extra.output.isEmpty() ? putgd::strings::core::command_text::destination_removed() : putgd::strings::settings::shortcut_editor::choose_an_output());
+ r->output->setPlaceholderText(at < 0 && !r->extra.output.isEmpty() ? commandtext::extraOutputName(document_, r->extra) : putgd::strings::settings::shortcut_editor::choose_an_output());
  r->output->setCurrentIndex(at);
 }
 
@@ -1029,6 +1032,7 @@ void ShortcutEditor::chooseExtra(const QString& id) {
  next.output = data[0];
  next.profileId = data[1];
  next.encrypt = !data[2].isEmpty();
+ next.removed.clear();
  const auto same = [](const Settings::ExtraHotkey& a, const Settings::ExtraHotkey& b) { return a.output == b.output && a.profileId == b.profileId && a.encrypt == b.encrypt; };
  if (!first && same(next, r->extra)) return;
  if (!recordingAction_.isEmpty()) cancelRecording();
@@ -1096,10 +1100,11 @@ void ShortcutEditor::removeExtra(const QString& id, bool offerUndo) {
   return;
  }
  // Where the line was, its key and Undo, until the page is left.
- const auto said = putgd::strings::settings::shortcut_editor::removed_hotkey(removed_->shortcut.isEmpty() ? Settings::actionLabel(removed_->action) : commandtext::hotkeyText(removed_->shortcut));
+ const auto said = putgd::strings::settings::shortcut_editor::removed_hotkey(removed_->shortcut.isEmpty() ? Settings::actionLabel(removed_->action) : commandtext::hotkeyText(removed_->shortcut), commandtext::extraOutputName(document_, *removed_));
  undoRow_ = new QWidget(captureCard_);
  undoRow_->setObjectName("removedHotkey");
  undoRow_->setProperty("preferenceRow", true);
+ undoRow_->setProperty("separatorInset", 2 * space(Space::l));
  auto* undoBox = new QVBoxLayout(undoRow_);
  undoBox->setContentsMargins(2 * space(Space::l), space(Space::s), space(Space::l), space(Space::s));
  auto* undoNote = new BindingNoteWidget(undoRow_);
@@ -1136,6 +1141,27 @@ void ShortcutEditor::undoRemove() {
  if (auto* r = rows_.value(extra.id)) r->keyButton->setFocus(Qt::OtherFocusReason);
 }
 
+// An encrypted output whose destination hasn't passed its check: the key captures nothing yet.
+bool ShortcutEditor::needsCheck(const Settings::ExtraHotkey& extra) const {
+ if (!encrypts(extra)) return false;
+ const auto check = capabilities_.value("encryptable").toObject().value(extra.profileId).toObject();
+ return check.contains("passed") && !check["passed"].toBool();
+}
+
+// Another key of the same capture that does exactly the same; empty without one.
+QString ShortcutEditor::sameOutput(const Row* r) const {
+ if (r->bridge->text().isEmpty()) return {};
+ const auto mine = commandtext::extraOutputName(document_, r->extra);
+ const auto* main = rows_.value(r->extra.action);
+ if (main && !main->bridge->text().isEmpty() && commandtext::actionOutputName(document_, r->extra.action) == mine) return main->bridge->text();
+ for (const auto& id : extras_) {
+  const auto* other = rows_.value(id);
+  if (other == r) break;
+  if (other && other->extra.action == r->extra.action && !other->bridge->text().isEmpty() && commandtext::extraOutputName(document_, other->extra) == mine) return other->bridge->text();
+ }
+ return {};
+}
+
 // The line about the output: what changed, what is wrong, and, where a capture has several hotkeys, what the main one does.
 void ShortcutEditor::outputNoteFor(Row* r, const QString& key) {
  if (!r->output) {
@@ -1152,8 +1178,13 @@ void ShortcutEditor::outputNoteFor(Row* r, const QString& key) {
   r->outputNote->setContent(putgd::strings::settings::shortcut_editor::choose_another_output(), QStringLiteral("danger"), {});
   return;
  }
+ if (needsCheck(r->extra) && !r->outputBefore) {
+  r->outputNote->setContent(putgd::strings::settings::shortcut_editor::needs_encrypted_links_check(), QStringLiteral("danger"), putgd::strings::settings::shortcut_editor::open_destinations());
+  return;
+ }
  QString text;
- if (r->outputBefore) text = putgd::strings::settings::shortcut_editor::key_now_uses(key, commandtext::extraOutputName(document_, r->extra.output, r->extra.profileId, r->extra.encrypt));
+ if (r->outputBefore) text = putgd::strings::settings::shortcut_editor::key_no_longer_uses(key, commandtext::extraOutputName(document_, *r->outputBefore));
+ else if (const auto twin = sameOutput(r); !twin.isEmpty()) text = putgd::strings::settings::shortcut_editor::same_output_as(commandtext::hotkeyText(twin));
  if (encrypts(r->extra) && document_.value("archive").toObject()["keepUploads"].toBool()) {
   const auto copy = putgd::strings::settings::shortcut_editor::local_copy_not_encrypted();
   text = text.isEmpty() ? copy : putgd::strings::storage::common::two_sentences(text, copy);
@@ -1386,13 +1417,6 @@ ShortcutEditor::RowPresentation ShortcutEditor::computeRow(const QString& action
    cmdReason = QStringLiteral("no_destination");
   }
  }
- if (const auto* r = rows_.value(action); r && r->output && encrypts(r->extra)) {
-  const auto check = capabilities_.value("encryptable").toObject().value(r->extra.profileId).toObject();
-  if (check.contains("passed") && !check["passed"].toBool()) {
-   cmdNote = putgd::strings::settings::shortcut_editor::finish_the_encrypted_links_check();
-   cmdReason = QStringLiteral("encrypt_check_required");
-  }
- }
  // Every other routed command: what its destination can't take ("Other uploads go to", OperationService routes).
  const auto route = capabilities_["routes"].toObject().value(action).toObject();
  if (cmdNote.isEmpty() && !route.value("reason").toString().isEmpty()) {
@@ -1430,7 +1454,8 @@ ShortcutEditor::RowPresentation ShortcutEditor::computeRow(const QString& action
     p.bindingNote = recordingRefusal_;
     p.bindingTone = QStringLiteral("danger");
    } else {
-    p.bindingNote = putgd::strings::settings::shortcut_editor::press_then_release();
+    const auto* recordingRow = rows_.value(action);
+    p.bindingNote = recordingRow && recordingRow->unfinished ? putgd::strings::settings::shortcut_editor::press_then_release_new() : putgd::strings::settings::shortcut_editor::press_then_release();
     p.bindingTone = QStringLiteral("muted");
    }
   }

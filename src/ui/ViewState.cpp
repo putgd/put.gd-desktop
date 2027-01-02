@@ -124,7 +124,7 @@ bool safeDocument(const QJsonValue& value){
  const auto d=value.toObject();
  if(d.contains("extraHotkeys")){
   if(!d["extraHotkeys"].isArray()||d["extraHotkeys"].toArray().size()>16)return false;
-  for(const auto& extra:d["extraHotkeys"].toArray())if(!scalars(extra,{"id","action","output","profileId","encrypt","shortcut"}))return false;
+  for(const auto& extra:d["extraHotkeys"].toArray())if(!scalars(extra,{"id","action","output","profileId","encrypt","shortcut","removed"}))return false;
  }
  if(d.contains("clipboardShortener")&&!d["clipboardShortener"].isNull()&&!d["clipboardShortener"].isString())return false;
  if(d.contains("shorteners")){

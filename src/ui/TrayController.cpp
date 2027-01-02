@@ -826,7 +826,8 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   // Whole sentences, said in order.
   QStringList parts{page?strings::tray::completion::album_uploaded():items.size()>1?strings::tray::completion::files_uploaded(items.size()):strings::tray::completion::uploaded()};
   // #2514: with more than one key per capture, say where this one went.
-  if(!page&&items.size()==1)if(const auto place=Settings::extraHotkeyDestination(operation["destination"].toObject()["profileId"].toString());!place.isEmpty())parts.first()=strings::tray::completion::uploaded_to(place);
+  const auto place=!page&&items.size()==1?Settings::extraHotkeyDestination(operation["destination"].toObject()["profileId"].toString()):QString();
+  if(!place.isEmpty())parts.first()=strings::tray::completion::uploaded_to(place);
   // Image-only council 2026-12-08: an upload its own destination sent to the linked one says where and why.
   if(const auto request=operation["request"].toObject();request.contains("routedFrom")){
    const auto to=request["label"].toString(),from=request["routedFrom"].toObject()["label"].toString();const auto because=request["because"].toString();
@@ -840,7 +841,8 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   // #1820: what the sensitive text check covered on its own, never after a check that couldn't finish.
   if(const auto sensitive=operation["sensitive"].toObject();sensitive["complete"].toBool(false))if(const auto covered=coveredSentence(sensitive["covered"].toObject());!covered.isEmpty())parts.append(covered);
   if(!originalNote.isEmpty())parts.append(originalNote);
-  if(!copied.isEmpty())parts.append(copied);
+  // #2514: the title "Encrypted link copied" is enough beside the destination.
+  if(!copied.isEmpty()&&!(parts.size()==1&&!place.isEmpty()&&completionTitle(operation)==strings::tray::completion::encrypted_link_copied()))parts.append(copied);
   // #1871: an SFTP upload without a Link address says where the file went; the clipboard is left as it was.
   if(!hasLink&&items.size()==1){const auto receipt=items.first().toObject()["receipt"].toObject();const auto place=receipt["objectReference"].toObject()["location"].toString();if(receipt["destination"].toObject()["providerId"]=="sftp"&&!place.isEmpty())parts.append(strings::tray::completion::saved_to(place));}
   // #2436: a page whose link wasn't given out (plain http) says why, once.
@@ -1004,8 +1006,14 @@ void TrayController::refreshMenu() {
    if(output.mixed)state.outputRows.append(row);else state.outputRows.insert(qMin(at++,int(state.outputRows.size())),row);
   }}
  // #2514: each hotkey with an output of its own, by its key, after what the captures themselves do.
- for(const auto& extra:Settings::extraHotkeys(settings.document))if(!extra.shortcut.isEmpty()&&state.outputRows.size()<9)
-  state.outputRows.append(strings::tray::menu::hotkey_output(commandtext::hotkeyText(extra.shortcut),commandtext::extraOutputName(settings.document,extra.output,extra.profileId,extra.encrypt)));
+ // A click opens Hotkeys. More than four are one row.
+ {QStringList extras;for(const auto& extra:Settings::extraHotkeys(settings.document))if(!extra.shortcut.isEmpty())
+   extras.append(strings::tray::menu::hotkey_output(Settings::actionLabel(extra.action),commandtext::hotkeyText(extra.shortcut),commandtext::extraOutputName(settings.document,extra)));
+  if(extras.size()>4)extras={strings::tray::menu::added_hotkeys(int(extras.size()))};
+  while(!extras.isEmpty()&&state.outputRows.size()+extras.size()>9)state.outputRows.removeLast();
+  state.hotkeyRows=int(extras.size());state.outputRows.append(extras);
+  // "All actions" would no longer be true.
+  if(!extras.isEmpty()&&!output.mixed&&!state.outputRows.isEmpty())state.outputRows.first()=state.outputRows.first()==strings::core::command_text::all_actions_no_local_copy(output.defaultName)?strings::core::command_text::default_no_local_copy(output.defaultName):strings::core::command_text::default_row(output.defaultName);}
  state.delay=settings.captureDelaySeconds;state.hotkeysDelay=settings.captureDelayShortcuts;state.update=updateLabel_;
  // #2118: the row also shows when the destination encrypts by default but its check no longer passes;
  // selecting it then opens that destination's Encrypted links card instead of capturing.
@@ -1246,6 +1254,7 @@ void TrayController::runCommand(const QString& action) {
  // No destination can show an album: Destinations, to add one or link one for other uploads.
  else if (action == "album-host") showView("destinations");
  else if (action == "capture-settings") showView("captureSettings");
+ else if (action == "hotkeys") showView("hotkeys");
  else if (action == "settings") showSettings();
  else if (action == "history") showHistory();
  // A click on the icon brings a waiting sensitive text prompt forward before History (#1804).
@@ -1762,7 +1771,7 @@ void TrayController::notifyFailure(const Error& error,bool logged) {
  if(!logged)logError("other",error,"notice:"+error.code);
  if(error)latchFailure(error);
  const auto title=error.code=="helper_outdated"&&error.details["loginRequired"].toBool()
-  ?strings::tray::completion::gnome_extension_updated():strings::tray::tray_controller::action_failed();
+  ?strings::tray::completion::gnome_extension_updated():error.code=="hotkey_destination_removed"?strings::tray::tray_controller::hotkey_has_no_destination():strings::tray::tray_controller::action_failed();
  if (error) notifyMessage(error.code,title, error.message, true);
 }
 void TrayController::notifyRefusal(const Error& error) {

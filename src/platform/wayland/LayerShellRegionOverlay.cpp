@@ -283,7 +283,7 @@ void LayerShellRegionOverlay::pointerEntered(int screen){
  if(finished_||std::exchange(screenChosen_,true))return;
  keyboardScreen_=hintScreen_=screen;for(auto* surface:surfaces_)surface->updateSelection();
 }
-void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;if(tool_.active()){tool_.press(p);repaint();return;}inputReceived();screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
+void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;if(tool_.active()){tool_.press(p);repaint();return;}inputReceived();hint_.dragStarted();screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
 void LayerShellRegionOverlay::move(QPointF p){if(tool_.active()&&!finished_){if(tool_.move(p))repaint();return;}if(!dragging_||finished_)return;const auto endpoint=waylandRegionEdge(p);selection_=QRectF(anchor_,endpoint).normalized();++stats_.moves;for(auto* surface:surfaces_)surface->updateSelection();}
 void LayerShellRegionOverlay::release(QPointF p){if(tool_.active()&&!finished_){if(tool_.release(p)){accept();}else repaint();return;}if(!dragging_||finished_)return;
  selection_=QRectF(anchor_,waylandRegionEdge(p)).normalized();

@@ -126,8 +126,10 @@ QHash<QString, QString>& extraActions() { static QHash<QString, QString> actions
 QHash<QString, QString>& extraDestinations() { static QHash<QString, QString> labels; return labels; }
 }
 QJsonObject Settings::ExtraHotkey::toJson() const {
-    return {{"id", id}, {"action", action}, {"output", output}, {"profileId", profileId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(profileId)},
+    QJsonObject entry{{"id", id}, {"action", action}, {"output", output}, {"profileId", profileId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(profileId)},
         {"encrypt", encrypt}, {"shortcut", shortcut}};
+    if (!removed.isEmpty()) entry["removed"] = removed;
+    return entry;
 }
 QStringList Settings::extraHotkeyIds() {
     static const QStringList ids = [] { QStringList out; for (int i = 1; i <= maximumExtraHotkeys; ++i) out << QStringLiteral("extra%1").arg(i); return out; }();
@@ -138,7 +140,7 @@ QList<Settings::ExtraHotkey> Settings::extraHotkeys(const QJsonObject& document)
     QList<ExtraHotkey> out;
     for (const auto& value : document["extraHotkeys"].toArray()) {
         const auto entry = value.toObject();
-        out << ExtraHotkey{entry["id"].toString(), entry["action"].toString(), entry["output"].toString(), entry["profileId"].toString(), entry["shortcut"].toString(), entry["encrypt"].toBool()};
+        out << ExtraHotkey{entry["id"].toString(), entry["action"].toString(), entry["output"].toString(), entry["profileId"].toString(), entry["shortcut"].toString(), entry["encrypt"].toBool(), entry["removed"].toString()};
     }
     return out;
 }
@@ -592,7 +594,9 @@ Error Settings::validate(const QJsonObject& original, const ProfileValidator& va
         bool ok = doc["extraHotkeys"].isArray() && entries.size() <= maximumExtraHotkeys;
         // A profileId may name a destination that was removed: the hotkey then refuses, and never uses another one.
         for (const auto& value : entries) {
-            const auto entry = value.toObject();
+            auto entry = value.toObject();
+            ok = ok && (!entry.contains("removed") || text(entry["removed"], 1, 256));
+            entry.remove("removed");
             ok = ok && keys(entry, {"id", "action", "output", "profileId", "encrypt", "shortcut"}) && extraHotkeyIds().contains(entry["id"].toString()) && !used.contains(entry["id"].toString()) &&
                 choice(entry["action"], extraHotkeyActions()) && choice(entry["output"], {"upload", "copy", "local"}) && entry["encrypt"].isBool() && text(entry["shortcut"], 0, 128) &&
                 (entry["output"] == "upload" ? identifier(entry["profileId"]) : entry["profileId"].isNull());

@@ -3154,6 +3154,11 @@ text = "%{reason} Upload it without encryption."
 params = {reason = "string"}
 context = "An encrypted upload refused where encrypting can't work: reason is the refusal's sentence."
 
+[resident.operation_service.hotkey_output_removed]
+text = "%{key} used %{output}. Choose another output in Settings → Hotkeys."
+params = {key = "string", output = "string"}
+context = "Notification body: an extra hotkey was pressed and its destination no longer exists. Nothing was captured. Example: Ctrl+Shift+Print used Encrypted link · Work S3 (removed)."
+
 [resident.operation_service.hotkey_destination_removed]
 text = "The destination of %{key} was removed. Choose another in Settings → Hotkeys."
 params = {key = "string"}

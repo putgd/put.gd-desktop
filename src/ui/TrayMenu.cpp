@@ -46,12 +46,12 @@ constexpr Row rows[] {
  /*21*/ {Kind::Separator, "", nullptr, 0, "trayStatusSeparator"},
  /*22*/ {Kind::Command, "failed-uploads", nullptr, 0, "trayFailedUploads"},
  /*23*/ {Kind::Submenu, "", nullptr, 0, "trayOutputSummary"},
- /*24*/ {Kind::Info, "", nullptr, 23, "trayOutputRow0"},
- /*25*/ {Kind::Info, "", nullptr, 23, "trayOutputRow1"},
- /*26*/ {Kind::Info, "", nullptr, 23, "trayOutputRow2"},
- /*27*/ {Kind::Info, "", nullptr, 23, "trayOutputRow3"},
- /*28*/ {Kind::Info, "", nullptr, 23, "trayOutputRow4"},
- /*29*/ {Kind::Info, "", nullptr, 23, "trayOutputRow5"},
+ /*24*/ {Kind::Info, "hotkeys", nullptr, 23, "trayOutputRow0"},
+ /*25*/ {Kind::Info, "hotkeys", nullptr, 23, "trayOutputRow1"},
+ /*26*/ {Kind::Info, "hotkeys", nullptr, 23, "trayOutputRow2"},
+ /*27*/ {Kind::Info, "hotkeys", nullptr, 23, "trayOutputRow3"},
+ /*28*/ {Kind::Info, "hotkeys", nullptr, 23, "trayOutputRow4"},
+ /*29*/ {Kind::Info, "hotkeys", nullptr, 23, "trayOutputRow5"},
  /*30*/ {Kind::Command, "capture-settings", [](){return strings::tray::menu::change_output();}, 23, "trayChangeOutput"},
  // #1363, from 31.
  /*31*/ {Kind::Command, "monitor", nullptr, 58, "monitor"},
@@ -61,16 +61,16 @@ constexpr Row rows[] {
  /*35*/ {Kind::Choice, "delay-3", nullptr, 33, "trayCaptureDelay3"},
  /*36*/ {Kind::Choice, "delay-5", nullptr, 33, "trayCaptureDelay5"},
  /*37*/ {Kind::Choice, "delay-10", nullptr, 33, "trayCaptureDelay10"},
- /*38*/ {Kind::Info, "", nullptr, 23, "trayOutputRow6"},
+ /*38*/ {Kind::Info, "hotkeys", nullptr, 23, "trayOutputRow6"},
  /*39*/ {Kind::Command, "scroll", nullptr, 58, "scroll"},
- /*40*/ {Kind::Info, "", nullptr, 23, "trayOutputRow7"},
+ /*40*/ {Kind::Info, "hotkeys", nullptr, 23, "trayOutputRow7"},
  // 41, Copy text (#1428).
  /*41*/ {Kind::Command, "text", nullptr, 59, "text"},
  // 42 was trayRecordingStatus; retired (#2342) as 43 carries the phase in-place over 16.
  /*42*/ {Kind::Info, "", nullptr, retired, ""},
  /*43*/ {Kind::Command, "show-recording", [](){return strings::tray::menu::show_recording();}, 0, "trayShowRecording"},
  /*44*/ {Kind::Info, "", nullptr, 33, "trayDelayHotkeys"},
- /*45*/ {Kind::Info, "", nullptr, 23, "trayOutputRow8"},
+ /*45*/ {Kind::Info, "hotkeys", nullptr, 23, "trayOutputRow8"},
  /*46*/ {Kind::Separator, "", nullptr, 23, "trayOutputSeparator"},
  /*47*/ {Kind::Separator, "", nullptr, 0, "traySeparatorClipboard"},
  /*48*/ {Kind::Separator, "", nullptr, 0, "traySeparatorSettings"},
@@ -178,7 +178,7 @@ Shown shown(int id, const State& state) {
  default: break;
  }
  if (r.kind == Kind::Choice) { const int seconds = command.mid(6).toInt(); s.label = commandtext::delayChoice(seconds); s.toggle = seconds == state.delay ? 1 : 0; }
- if (const int index = outputIndex(id); index >= 0) { s.label = state.outputRows.value(index); s.conditional = true; s.visible = index < state.outputRows.size(); }
+ if (const int index = outputIndex(id); index >= 0) { s.label = state.outputRows.value(index); s.conditional = true; s.visible = index < state.outputRows.size(); s.enabled = s.visible && index >= state.outputRows.size() - state.hotkeyRows; }
  return s;
 }
 

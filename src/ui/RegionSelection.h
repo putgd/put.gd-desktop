@@ -14,6 +14,7 @@
 #include <QWidget>
 #include <algorithm>
 #include <optional>
+#include <utility>
 #include <functional>
 #include <QElapsedTimer>
 #include <QTimer>
@@ -258,20 +259,22 @@ public:
         timer_.setInterval(33);
         QObject::connect(&timer_,&QTimer::timeout,&timer_,[this]{const auto now=opacity();if(now!=last_){last_=now;repaint_();}if(now<=0)timer_.stop();});
     }
-    void start(){clock_.start();expired_=false;last_=1;timer_.start();}
+    // #2514: a hint that names the output stays until the drag starts.
+    void start(){clock_.start();expired_=false;last_=1;held_=!regionHintOutput().isEmpty();if(!held_)timer_.start();}
+    void dragStarted(){if(std::exchange(held_,false))expire();}
     void stop(){timer_.stop();}
     // Hide at once (tests, and selectors that close).
     void expire(){expired_=true;timer_.stop();}
     // Synthetic captures choose a fade phase independently of renderer speed.
     static void setElapsedForTesting(qint64 elapsed=-1){testElapsedMs_=elapsed;}
-    qreal opacity()const{return expired_?0:testElapsedMs_>=0?regionHintOpacity(testElapsedMs_):clock_.isValid()?regionHintOpacity(clock_.elapsed()):1;}
+    qreal opacity()const{return expired_?0:held_?1:testElapsedMs_>=0?regionHintOpacity(testElapsedMs_):clock_.isValid()?regionHintOpacity(clock_.elapsed()):1;}
     bool visible()const{return opacity()>0;}
 private:
     std::function<void()> repaint_;
     QElapsedTimer clock_;
     QTimer timer_;
     qreal last_=1;
-    bool expired_=false;
+    bool expired_=false,held_=false;
     inline static qint64 testElapsedMs_=-1;
 };
 }

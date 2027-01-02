@@ -2006,7 +2006,7 @@ void Surface::paintEvent(QPaintEvent*) {
             if (!item || !item->widget() || !form->isRowVisible(row)) continue;
             const auto* field = item->widget();
             const int y = field->mapTo(this, QPoint()).y();
-            if (previous >= 0) { p.setPen(Theme::preferenceSeparator()); p.drawLine(space(Space::l), y, width() - space(Space::l), y); }
+            if (previous >= 0) { p.setPen(Theme::preferenceSeparator()); p.drawLine(qMax(space(Space::l), field->property("separatorInset").toInt()), y, width() - space(Space::l), y); }
             previous = y;
         }
         return;

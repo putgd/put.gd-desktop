@@ -75,8 +75,16 @@ QString extraOutputName(const QJsonObject& document, const QString& output, cons
  return reach(document, {{"destination", "upload"}, {"profileId", profileId}, {"publicationMode", "default"}}, encrypt);
 }
 QString actionOutputName(const QJsonObject& document, const QString& action) { return reach(document, Settings::effectiveAction(document, action), false); }
+QString extraOutputName(const QJsonObject& document, const Settings::ExtraHotkey& hotkey) {
+ if (hotkey.output == "upload" && !hotkey.removed.isEmpty()) {
+  bool known = false;
+  for (const auto& value : document["profiles"].toArray()) known |= value.toObject()["id"] == hotkey.profileId;
+  if (!known) return putgd::strings::core::command_text::removed_output(hotkey.removed);
+ }
+ return extraOutputName(document, hotkey.output, hotkey.profileId, hotkey.encrypt);
+}
 QString extraHotkeyName(const QJsonObject& document, const Settings::ExtraHotkey& hotkey) {
- return putgd::strings::core::command_text::extra_hotkey(Settings::actionLabel(hotkey.action), extraOutputName(document, hotkey.output, hotkey.profileId, hotkey.encrypt));
+ return putgd::strings::core::command_text::extra_hotkey(Settings::actionLabel(hotkey.action), extraOutputName(document, hotkey));
 }
 
 OutputSummary outputSummary(const QJsonObject& document) {
