@@ -110,6 +110,8 @@ else:
     def test_native_uses_only_one_sudo_step(self):
         for distro, version, package, manager, extension in (
                 ('ubuntu', '24.04', 'ubuntu24.04', 'apt', 'deb'),
+                ('ubuntu', '26.10', 'ubuntu26.04', 'apt', 'deb'),
+                ('kubuntu', '26.10', 'ubuntu26.04', 'apt', 'deb'),
                 ('debian', '13', 'debian13', 'apt', 'deb'),
                 ('fedora', '44', 'fedora44', 'dnf', 'rpm')):
             with self.subTest(distro=distro):

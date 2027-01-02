@@ -54,7 +54,7 @@ HELP
         else
             case "$ID:$VERSION_ID" in
                 ubuntu:24.04|kubuntu:24.04|linuxmint:22|linuxmint:22.*) package=ubuntu24.04 ;;
-                ubuntu:26.04|kubuntu:26.04) package=ubuntu26.04 ;;
+                ubuntu:26.04|kubuntu:26.04|ubuntu:26.10|kubuntu:26.10) package=ubuntu26.04 ;;
                 debian:13|debian:13.*) package=debian13 ;;
                 hml:*)
                     # Hannah Montana Linux reports its Debian base in DEBIAN_VERSION_FULL.
