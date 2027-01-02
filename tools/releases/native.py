@@ -93,6 +93,8 @@ def require_runtime_packages(metadata: dict, package_target: str | None = None) 
     requires = metadata["requires"]
     entries = requires.split(",") if isinstance(requires, str) else requires
     names = {alternative.split()[0] for entry in entries for alternative in entry.split("|") if alternative.strip()}
+    if package_target == "ubuntu26.04" and any(name.startswith("libzxing") for name in names):
+        raise ValueError("The shared Ubuntu 26 DEB must not depend on a distro ZXing ABI")
     expected = RUNTIME_PACKAGES[metadata["format"]] + TARGET_RUNTIME_PACKAGES.get(package_target or "", ())
     missing = [name for name in expected if name not in names]
     if missing:
@@ -151,6 +153,20 @@ def main():
             raise ValueError("Native package name/version differs from compiled build manifest")
         extracted = output / "extracted"
         extract_package(package, args.format, extracted)
+        manifest = extracted / "usr/share/putgd/zxing.json"
+        if args.package_target == "ubuntu26.04":
+            reader = json.loads(manifest.read_text())
+            lock = Path(__file__).resolve().parents[2] / "packaging/appimage/tools.lock.json"
+            pin = json.loads(lock.read_text())["buildInputs"]["zxing"]
+            if reader["source"] != pin or reader["version"] != pin["release"]:
+                raise ValueError("Bundled ZXing differs from the pinned reader")
+            notices = extracted / "usr/share/doc/putgd/bundled-licenses/zxing"
+            if not all((notices / name).stat().st_size for name in ("LICENSE", "PUTGD-THIRD-PARTY-NOTICES.txt")):
+                raise ValueError("Missing ZXing license notices")
+            if reader["id"] != "zxing" or "libZXing" in command(["readelf", "-d", str(extracted / "usr/bin/putgd-ocr")]):
+                raise ValueError("Expected a statically linked ZXing reader")
+        elif manifest.exists():
+            raise ValueError("Unexpected bundled ZXing reader")
         proton_expected = json.loads(args.proton_manifest.read_text()) if args.proton_manifest else None
         ort_expected = json.loads(args.ort_manifest.read_text()) if args.ort_manifest else None
         result = audit_tree(extracted, expected, require_kde=args.require_kde,

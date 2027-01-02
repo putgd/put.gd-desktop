@@ -12,6 +12,8 @@ Apache-2.0 (the AWS SDK for C++) and, with the Proton Drive helper, GPL-3.0-or-l
     PaddlePaddle/PP-OCRv6_tiny_rec_onnx @ 2612ab37152ae0a677521bae4e1e3d4fb4cf7c30
   ONNX Runtime C API headers v@ort_header_release@        MIT                 onnxruntime-LICENSE
   ONNX Runtime CPU v@ort_release@ (if bundled)     MIT                 onnxruntime-ThirdPartyNotices.txt
+  ZXing-cpp (if bundled)                    Apache-2.0          bundled-licenses/zxing/LICENSE
+  libzueci 1.0.1 (in bundled ZXing-cpp)     BSD-3-Clause AND MIT  bundled-licenses/zxing/PUTGD-THIRD-PARTY-NOTICES.txt
   wayscrollshot and mark-shot band matcher  MIT                 scroll-tracker-LICENSE, and below
     (ported, in putgd-record)
   IBM Plex Sans Regular, Medium, SemiBold    OFL-1.1             fonts/OFL-sans.txt
