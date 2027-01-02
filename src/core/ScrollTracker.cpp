@@ -3030,7 +3030,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         // scroll by itself is still then.
         // Rows that are nearly all alike look still, too: not where the move
         // agrees everywhere and standing still does not.
-        const bool mayPass = stepOk && frameAt_ >= 0 &&
+        const bool mayPass = (owedStep(c) || ((hint.settledStep || passingSettled_) && stepOk)) && frameAt_ >= 0 &&
                              (!still || (share < 1.0 && c.cells >= 1.0 && c.bands >= 1.0 && changedInMostRows()));
         if (mayPass && (passingAt_ < 0 || frameAt_ < passingAt_)) passingAt_ = frameAt_;
         if (mayPass && hint.settledStep) passingSettled_ = true;
