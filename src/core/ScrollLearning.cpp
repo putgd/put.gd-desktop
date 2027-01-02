@@ -305,13 +305,16 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
   // step (not raw pixels in one frame), excluding video that belongs to the
   // scrolling page and our own bar (#3844, #3759).
   const int edge = std::max(1, H / 12);
+  const int midR0 = (edge - 1) / R + 1, midR1 = (H - edge) / R;
+  if (!viewMoved_) lastLearnStep_ = d;
   for (int c = 0; !viewMoved_ && c < C; ++c) {
-    int independent = 0, rawAstray = 0, scrolling = 0, stayTex = 0, stayAll = 0, flatMove = 0;
+    int independent = 0, rawAstray = 0, scrolling = 0, stayTex = 0, midStayTex = 0, stayAll = 0, flatMove = 0;
     for (int r = 0; r < blockRowCount_; ++r) {
       const size_t i = size_t(r) * C + c;
       if (excl_[i] || exclRef_[i] || ghost_[i]) continue;
       scrolling += move[i];
       stayTex += stay[i];
+      if (r >= midR0 && r < midR1) midStayTex += stay[i];
       stayAll += stay[i] + stayFlat[i];
       if (astray[i] && !blockOnDynPage(i)) {
         rawAstray += astray[i];
@@ -366,6 +369,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       m.movedLast = false;
     } else if ((stayTex >= 6 || (stayAll >= 6 && stayTex >= 3)) && stayTex > scrolling + rawAstray) {
       ++m.stay;
+      if (midStayTex >= 6) ++m.midStay;
       m.movedLast = false;
     }
   }

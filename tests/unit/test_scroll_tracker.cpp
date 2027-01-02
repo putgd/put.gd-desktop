@@ -1075,19 +1075,22 @@ void testLiveChatSnapshot() {
     }
   }
   // A sticky header button (alone or paired with a floating corner button) over
-  // a plain margin with coloured bands or a short plain footer arriving in one
+  // a plain margin with coloured bands or a flat/textured footer arriving in one
   // large step must not be misread as a changing full-height pane (#3759).
-  struct PlainMarginCase { int stride, steps; bool bothEnds, hasBand; };
+  struct PlainMarginCase { int stride, steps; bool bothEnds, hasBand, texFooter; };
   constexpr PlainMarginCase marginCases[] = {
-      {60, 10, false, true}, {60, 10, true, true}, {120, 6, true, false},
+      {60, 10, false, true, false}, {60, 10, true, true, false}, {120, 6, true, false, true},
   };
-  for (const auto& [stride, steps, bothEnds, hasBand] : marginCases) {
+  for (const auto& [stride, steps, bothEnds, hasBand, texFooter] : marginCases) {
     constexpr int H = 560;
     const int total = H + steps * stride;
     Buf page = makePage(W, total);
     fillBox(page, left, 0, W, total, 0xffffff);
     if (hasBand) fillBox(page, left, 420, W, 560, 0xdbeafe);
     fillBox(page, left, total - 110, W, total, 0x1e2430);
+    if (texFooter)
+      for (int fy = total - 104; fy < total - 12; fy += 20)
+        drawLetters(page, left + 16, fy, "FOOTERLINK", 0xf8fafc, 16, 16);
     MemoryCanvas canvas(W);
     ScrollTracker tracker(canvas);
     Buf frame;
@@ -1105,19 +1108,23 @@ void testLiveChatSnapshot() {
     const auto t = tracker.finish(&screen);
     const auto out = canvas.image(t.top, t.bottom);
     check("sticky header button keeps plain footer intact",
-          out[(size_t(total - 80) * W + size_t(left + 80)) * 4 + 2] == 0x1e);
+          out[(size_t(total - 80) * W + size_t(left + 80)) * 4 + 2] == 0x1e ||
+              out[(size_t(total - 80) * W + size_t(left + 80)) * 4 + 2] == 0xf8);
     if (hasBand)
       check("sticky header button keeps plain band intact",
             out[(size_t(490) * W + size_t(left + 80)) * 4 + 2] == 0xdb);
   }
-  // A sticky header button above a short right rail that scrolls away leaving
-  // blank margin must not trigger the ambiguous-chat warning (#3759).
-  {
-    constexpr int H = 560, stride = 60, steps = 10, total = H + steps * stride;
+  // A sticky header button (alone or with a bottom corner button) above a short
+  // right rail that scrolls away leaving blank margin must not trigger the
+  // ambiguous-chat warning (#3759).
+  for (const bool bothEnds : {false, true}) {
+    constexpr int H = 560, steps = 8;
+    const int stride = bothEnds ? 224 : 60, total = H + steps * stride;
     Buf page = makePage(W, total);
     fillBox(page, left, 0, W, total, 0xffffff);
-    for (int j = 0; j < 6; ++j)
-      drawLetters(page, left + 24, 60 + j * 32, "RAIL" + std::to_string(j), 0x222222, 16, 16);
+    const int railY = bothEnds ? 320 : 60;
+    for (int j = 0; j < 5; ++j)
+      drawLetters(page, left + 24, railY + j * 32, "RAIL" + std::to_string(j), 0x222222, 16, 16);
     MemoryCanvas canvas(W);
     ScrollTracker tracker(canvas);
     Buf frame;
@@ -1125,6 +1132,10 @@ void testLiveChatSnapshot() {
       frame = cropFrame(page, k * stride, H);
       fillBox(frame, left + 24, 8, left + 168, 40, 0x2563eb);
       drawLetters(frame, left + 36, 16, "SIGNUP", 0xffffff, 16, 16);
+      if (bothEnds) {
+        fillBox(frame, left + 24, H - 48, left + 168, H - 16, 0x2563eb);
+        drawLetters(frame, left + 36, H - 40, "HELP", 0xffffff, 16, 16);
+      }
       tracker.addFrame(frame.view(), {}, k * 200);
     }
     const auto screen = frame.view();

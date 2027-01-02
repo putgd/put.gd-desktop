@@ -738,8 +738,12 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
     if (!screen || !screen->data || screen->width != W || screen->height != H) return 0;
     const int cx0 = c * P, cx1 = std::min(W, cx0 + P);
     const int tx0 = std::max(0, cx0 - 1), tx1 = std::min(W, cx1 + 1);
+    // Ignore rows newly uncovered by the last step so a textured footer or
+    // header arriving in a single large step never counts as an in-place change.
+    const int yLo = lastLearnStep_ < 0 ? std::min(H, -lastLearnStep_) : 0;
+    const int yHi = lastLearnStep_ > 0 ? std::max(0, H - lastLearnStep_) : H;
     int rows = 0;
-    for (int y = 0; y < H; ++y) {
+    for (int y = yLo; y < yHi; ++y) {
       const uint8_t* now = screen->row(y);
       const uint8_t* was = &first.px[size_t(y) * W * 4];
       bool diff = false;
@@ -886,7 +890,7 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
     int run = 0;
     for (int c = 0; c < C; ++c) {
       const ColMotion& m = colMotion_[size_t(c)];
-      if (!staticCols[size_t(c)] && m.edgeStayMidMove && m.stay >= 4 && m.move <= 2 && m.stay >= 2 * m.move) {
+      if (!staticCols[size_t(c)] && m.edgeStayMidMove && m.midStay >= 4 && m.move <= 2 && m.stay >= 2 * m.move) {
         if (++run >= 4) {
           ++totals_.mismatched;
           break;

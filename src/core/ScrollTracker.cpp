@@ -1804,6 +1804,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     stayed_.assign(blocks, 0);
     liveSteps_.assign(size_t(cells_), 0);
     colMotion_.assign(size_t(cells_), {});
+    lastLearnStep_ = 0;
     wandering_.assign(blocks, 0);
     wanderingAt_.assign(blocks, 0);
     stationaryForComposition_.assign(blocks, 0);
