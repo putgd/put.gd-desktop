@@ -1642,7 +1642,12 @@ void testInsideMarginAvoidsCenteredBoxes() {
       Buf pane = makePage(96, 1400);
       RunPoint pointer{};
       int paneAt = 0, startSteps = 0, centreSteps = 0;
-      bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
+      bool movePointer(int x, int y) override {
+        pointer = {x, y};
+        // Simulate a frame arriving during the centre approach before step 2 scrolls the main page.
+        if (x == 160 && paneAt > 0 && at == 0) sent.clear();
+        return true;
+      }
       bool scroll(int n) override {
         if (pointer.x >= 224) paneAt = std::clamp(paneAt + 80 * n, 0, pane.h - height);
         else at = std::clamp(at + 80 * n, 0, page.h - height);

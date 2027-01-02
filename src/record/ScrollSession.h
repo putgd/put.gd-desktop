@@ -426,6 +426,7 @@ private:
     Phase phase_ = Phase::Off;
     bool movedYet_ = false;      // a frame has been placed that moved
     bool movedDown_ = false;     // auto-scroll has moved the page in its direction
+    bool sidePaneStep_ = false;  // step 1 in an inside margin moved only a side pane (#4556)
     int64_t nextStepAt_ = 0, stepSentAt_ = -1, stepFirstMoveAt_ = -1, lastMoveAt_ = -1;
     int64_t answerLateMs_ = 0;   // how much later stepSentAt_ is than the wheel: a late pointer answer's
     int stepNotches_ = 0, stillSteps_ = 0, patience_ = 1, wheelAt_ = 0, triesHere_ = 0;

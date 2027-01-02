@@ -705,6 +705,7 @@ void ScrollSession::feed(const RunFrame& frame) {
             digestRows(view, scratchDigest_);
             if (differingRows(scratchDigest_, marginDigest_) > samePictureRows &&
                 centreDifferingRows(scratchDigest_, marginDigest_) <= samePictureRows) {
+                sidePaneStep_ = true;
                 return;
             }
         }
@@ -1759,6 +1760,15 @@ void ScrollSession::stillStep(int64_t now) {
                 wheelAt_ = 0;
                 handBack(HandBack::NoMovement);
                 return;
+            }
+            // Step 1 in an inside margin moved only a side pane (#4556): re-anchor the
+            // tracker on the current screen so the shifted side pane is never stitched
+            // as vertical movement before the centre step turns the main page.
+            if (std::exchange(sidePaneStep_, false) && tracker_->totals().placed <= 1) {
+                canvas_.clear();
+                tracker_ = std::make_unique<scroll::ScrollTracker>(canvas_, opts_.tracker);
+                if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);
+                if (const auto fresh = source_.freshFrame(2000)) feedTracker(fresh->view, fresh->timestampMs);
             }
         }
         stillSince_ = triesHere_ > 0;  // another wheel point says nothing of this one
