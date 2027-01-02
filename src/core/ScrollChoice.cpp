@@ -183,7 +183,7 @@ int ScrollTracker::decide(std::vector<Candidate>& cands, int expected, int uncer
   std::vector<Candidate> all(std::make_move_iterator(extra), std::make_move_iterator(cands.end()));
   cands.erase(extra, cands.end());
   const int pick = choose(cands, expected, uncertainty, hinted, byExpectation, why, unexplainedPick, rejectEdgePhantom,
-                          cur && ref);
+                          cur && ref, cur, ref);
   // One that agrees nearly everywhere it can has nothing that speaks against
   // it. Places found in the image are not compared: their offsets are not
   // those of a pair of frames.
@@ -200,7 +200,7 @@ int ScrollTracker::decide(std::vector<Candidate>& cands, int expected, int uncer
   for (Candidate& c : cands) c.accepted = false;
   cands.push_back(std::move(step));
   *why = SkipReason::None;
-  return choose(cands, expected, uncertainty, hinted, byExpectation, why, unexplainedPick, rejectEdgePhantom, true);
+  return choose(cands, expected, uncertainty, hinted, byExpectation, why, unexplainedPick, rejectEdgePhantom, true, cur, ref);
 }
 
 // The decision among the candidates: the best by cells; equal ones (content
@@ -208,7 +208,8 @@ int ScrollTracker::decide(std::vector<Candidate>& cands, int expected, int uncer
 // out, otherwise the frame is skipped. Returns the index, or -1.
 int ScrollTracker::choose(std::vector<Candidate>& cands, int expected, int uncertainty, bool hinted,
                           bool* byExpectation, SkipReason* why, int* unexplainedPick,
-                          bool rejectEdgePhantom, bool pair) const {
+                          bool rejectEdgePhantom, bool pair,
+                          const Signature* cur, const Signature* ref) const {
   *byExpectation = false;
   if (unexplainedPick) *unexplainedPick = -1;
   std::vector<int> ok;
@@ -605,11 +606,23 @@ int ScrollTracker::choose(std::vector<Candidate>& cands, int expected, int uncer
     if (nearest.cells < 1.0 &&
         (skipRun_ > 0 || (disagreesInMostRows(nearest.rowVerdicts) &&
                           std::any_of(tied.begin(), tied.end(), [&](int i) { return cands[size_t(i)].cells >= 1.0; })))) {
-      *why = SkipReason::Ambiguous;
-      return -1;
+      if (hinted) {
+        *why = SkipReason::Ambiguous;
+        return -1;
+      }
+    } else {
+      *byExpectation = true;
+      return tied[0];
     }
-    *byExpectation = true;
-    return tied[0];
+  }
+  if (!hinted && cur && ref) {
+    int unique = -1, count = 0;
+    for (int i : tied) {
+      if (!distinctiveStep(*cur, *ref, cands[size_t(i)].d, &cands)) continue;
+      unique = i;
+      ++count;
+    }
+    if (count == 1) return unique;
   }
   *why = SkipReason::Ambiguous;
   return -1;

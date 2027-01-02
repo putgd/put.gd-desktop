@@ -274,16 +274,8 @@ bool ScrollTracker::movedByRows(const Signature& cur, const Signature& ref, cons
   return false;
 }
 
-// True when the frame has repeating rows (rowStep > 0) and `c`'s moving
-// overlap lacks enough agreeing distinctive (non-repeating) cells to prove
-// the offset (#3510). Repeating boilerplate that agrees proves nothing;
-// repeating cells that genuinely disagree (not a <=1 px vertical blend such as
-// subpixel-rounded icons, e.g. a tens digit on a 10-row shift) still count
-// against the placement.
-bool ScrollTracker::lacksDistinctiveRows(const Signature& cur, const Signature& ref, const Candidate& c) const {
-  const int H = cur.h, C = cur.cells, B = cur.bands;
-  if (std::abs(c.d) < kSamePlaceRows || std::abs(c.d) >= H) return false;
-  // Fast band-level prefilter so non-repeating pages never pay findRowStep().
+int ScrollTracker::repeatingRowStep(const Signature& cur) const {
+  const int H = cur.h, B = cur.bands;
   bool maybeList = (rowStepOf_ == &cur && rowStep_ > 0);
   if (!maybeList) {
     std::vector<uint16_t> open(size_t(blockRowCount_) * size_t(B));
@@ -302,17 +294,31 @@ bool ScrollTracker::lacksDistinctiveRows(const Signature& cur, const Signature& 
       if (inf >= unsigned(opts_.minEvidenceRows) && double(ag) >= kRowsAlike * double(inf)) maybeList = true;
     }
   }
-  if (!maybeList) return false;
-  const int step = rowStep(cur, closed16_.data());
-  if (step <= 0) return false;
-  const int y0 = std::max(0, -c.d), y1 = std::min(H, H - c.d);
+  return maybeList ? rowStep(cur, closed16_.data()) : 0;
+}
+
+// Scores `off` on non-repeating cells that tell rows apart (plus genuine
+// non-subpixel mismatches on repeating cells). When `moving` is set, only its
+// moving tiles vote (#3510); otherwise the whole unpinned voting overlap votes
+// and <=1 px (<=2 px on scaled rows) vertical blends are skipped (#2822).
+ScrollTracker::DistinctiveScore ScrollTracker::scoreDistinctive(const Signature& cur, const Signature& ref, int off,
+                                                                int step, const std::vector<uint8_t>* moving,
+                                                                std::vector<uint8_t>* curRep,
+                                                                std::vector<uint8_t>* refRep) const {
+  const int H = cur.h, C = cur.cells, B = cur.bands;
   const unsigned tol = unsigned(opts_.cellTolerance);
+  const int shiftMax = step >= 64 ? 2 : 1;
+  const bool sameRef = (&ref == last_.get());
+  const long long refPos = sameRef ? lastPos_ : prevPos_;
   const auto block = [&](int y) { return size_t(std::min(y / opts_.blockRows, blockRowCount_ - 1)) * size_t(C); };
   const auto refBlocked = [&](int y, int col) {
     const size_t at = block(y) + size_t(col);
-    return (closed_[at] | ghost_[at] | exclRef_[at]) != 0;
+    return sameRef ? ((closed_[at] | ghost_[at] | exclRef_[at]) != 0) : (closed16_[at] != 0);
   };
-  const auto repeatsIn = [&](const Signature& sig, int yy, int col, int band, long long sigPos, bool isRef) {
+  const auto repeatsIn = [&](const Signature& sig, int yy, int col, int band, long long sigPos, bool isRef,
+                             std::vector<uint8_t>* cache) {
+    const size_t idx = size_t(yy) * size_t(C) + size_t(col);
+    if (cache && (*cache)[idx]) return (*cache)[idx] == 2;
     int chk = 0, mat = 0;
     for (int m : {1, 2})
       for (int zz : {yy - m * step, yy + m * step}) {
@@ -322,40 +328,98 @@ bool ScrollTracker::lacksDistinctiveRows(const Signature& cur, const Signature& 
         ++chk;
         mat += absDiff(sig.cellRow(yy)[col], sig.cellRow(zz)[col]) <= tol;
       }
-    return chk > 0 && mat * 2 >= chk;
+    const bool rep = chk > 0 && mat * 2 >= chk;
+    if (cache) (*cache)[idx] = rep ? 2 : 1;
+    return rep;
   };
   const auto between = [&](unsigned v, unsigned a, unsigned b) {
     return v + tol >= std::min(a, b) && v <= std::max(a, b) + tol;
   };
-  unsigned distAg = 0, distInf = 0;
+  DistinctiveScore s;
+  const int y0 = std::max(0, -off), y1 = std::min(H, H - off);
+  int lastTile = -1;
   for (int y = y0; y < y1; y += 2) {
-    const int yr = y + c.d;
+    const int yr = y + off;
     const size_t tr = size_t(y / kTileRows) * size_t(B);
     const uint16_t* pc = &closed16_[block(y)];
     const uint16_t* ic = &cellIncl_[size_t(y) * size_t(C)];
     const uint16_t* ir = &refCellIncl_[size_t(yr) * size_t(C)];
+    bool rowAgree = false;
     for (int k = 0; k < B; ++k) {
-      if (tr + size_t(k) >= c.moving.size() || c.moving[tr + size_t(k)] != 1) continue;
+      if (moving && (tr + size_t(k) >= moving->size() || (*moving)[tr + size_t(k)] != 1)) continue;
       for (int col = cur.bandLo[size_t(k)]; col < cur.bandLo[size_t(k) + 1]; ++col) {
         if (pc[col] || refBlocked(yr, col) || !ic[col] || !ir[col]) continue;
         if (!(cur.cellTexRow(y)[col] | ref.cellTexRow(yr)[col])) continue;
-        const unsigned vCur = cur.cellRow(y)[col], vRef = ref.cellRow(yr)[col];
-        const bool ag = absDiff(vCur, vRef) <= tol;
-        if (repeatsIn(cur, y, col, k, lastPos_ + c.d, false) && repeatsIn(ref, yr, col, k, lastPos_, true)) {
-          if (ag) continue;
-          const bool subpixel =
-              (yr > 0 && between(vCur, vRef, ref.cellRow(yr - 1)[col])) ||
-              (yr + 1 < H && between(vCur, vRef, ref.cellRow(yr + 1)[col])) ||
-              (y > 0 && between(vRef, vCur, cur.cellRow(y - 1)[col])) ||
-              (y + 1 < H && between(vRef, vCur, cur.cellRow(y + 1)[col]));
+        const unsigned a = cur.cellRow(y)[col], b = ref.cellRow(yr)[col];
+        const bool ag = absDiff(a, b) <= tol;
+        const bool rep = repeatsIn(cur, y, col, k, refPos + off, false, curRep) &&
+                         repeatsIn(ref, yr, col, k, refPos, true, refRep);
+        if (rep && ag) continue;
+        if (!ag && !moving) {
+          bool subpixel = false;
+          for (int s = 1; s <= shiftMax && !subpixel; ++s)
+            subpixel = (yr >= s && between(a, b, ref.cellRow(yr - s)[col])) ||
+                       (yr + s < H && between(a, b, ref.cellRow(yr + s)[col])) ||
+                       (y >= s && between(b, a, cur.cellRow(y - s)[col])) ||
+                       (y + s < H && between(b, a, cur.cellRow(y + s)[col]));
           if (subpixel) continue;
         }
-        ++distInf;
-        distAg += ag;
+        ++s.inf;
+        s.agree += ag;
+        rowAgree |= ag;
+      }
+    }
+    if (rowAgree) {
+      if (s.firstY < 0) s.firstY = y;
+      s.lastY = y;
+      if (y / kTileRows != lastTile) {
+        ++s.tileRows;
+        lastTile = y / kTileRows;
       }
     }
   }
-  return distAg < 4u || distAg * 4u < distInf * 3u;
+  return s;
+}
+
+bool ScrollTracker::lacksDistinctiveRows(const Signature& cur, const Signature& ref, const Candidate& c) const {
+  if (std::abs(c.d) < kSamePlaceRows || std::abs(c.d) >= cur.h) return false;
+  const int step = repeatingRowStep(cur);
+  if (step <= 0) return false;
+  const DistinctiveScore s = scoreDistinctive(cur, ref, c.d, step, &c.moving, nullptr, nullptr);
+  return s.agree < 4u || s.agree * 4u < s.inf * 3u;
+}
+
+// True when repeating rows have distinctive cells that agree at `d` across
+// multiple periods while `0`, rivals, and row-multiples disagree (#2822).
+bool ScrollTracker::distinctiveStep(const Signature& cur, const Signature& ref, int d,
+                                    const std::vector<Candidate>* cands) const {
+  const int H = cur.h;
+  if (d == 0 || std::abs(d) >= H) return false;
+  const int step = repeatingRowStep(cur);
+  if (step <= 0 || H - std::abs(d) < std::max(sliverRows(opts_, H), 2 * step)) return false;
+  std::vector<uint8_t> curRep(hasDyn_ ? 0 : size_t(H) * size_t(cur.cells), 0);
+  std::vector<uint8_t> refRep(size_t(H) * size_t(ref.cells), 0);
+  std::vector<uint8_t>* curCache = hasDyn_ ? nullptr : &curRep;
+  const DistinctiveScore own = scoreDistinctive(cur, ref, d, step, nullptr, curCache, &refRep);
+  if (own.agree < 16u || own.agree * 100u < own.inf * 88u || own.tileRows < 4 || own.lastY - own.firstY < 2 * step)
+    return false;
+  const DistinctiveScore still = scoreDistinctive(cur, ref, 0, step, nullptr, curCache, &refRep);
+  if (still.inf == 0 || still.agree * 4u >= still.inf * 3u) return false;
+  if (cands) {
+    for (const Candidate& c : *cands) {
+      if ((!c.accepted && c.bandsKept < opts_.acceptBandsWithCells) || std::abs(c.d - d) < kSamePlaceRows) continue;
+      const DistinctiveScore rival = scoreDistinctive(cur, ref, c.d, step, nullptr, curCache, &refRep);
+      if (rival.inf == 0 ? (H - std::abs(c.d) >= 2 * step) : (rival.agree * 4u >= rival.inf * 3u)) return false;
+    }
+  }
+  const int unit = (step % 2 == 0 && step / 2 >= kSamePlaceRows) ? step / 2 : step;
+  for (int sign : {-1, 1})
+    for (int off = d + sign * unit; H - std::abs(off) >= opts_.minOverlapRows; off += sign * unit) {
+      if (off == 0) continue;
+      const DistinctiveScore rival = scoreDistinctive(cur, ref, off, step, nullptr, curCache, &refRep);
+      if (rival.inf >= 4u && rival.agree * 4u >= rival.inf * 3u) return false;
+    }
+  return true;
 }
 
 }  // namespace putgd::scroll

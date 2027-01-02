@@ -2575,6 +2575,15 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (c.accepted) peerPool.push_back(c);
   std::vector<std::pair<int, bool>> repeatCache;
   std::vector<std::pair<int, bool>> jointRepeatCache;
+  std::vector<std::pair<int, bool>> distinctiveCache;
+  const auto cachedDistinctive = [&](int step) {
+    if (hinted || step == 0) return false;
+    for (const auto& [k, v] : distinctiveCache)
+      if (k == step) return v;
+    const bool v = distinctiveStep(cur, ref, step, &cands);
+    distinctiveCache.emplace_back(step, v);
+    return v;
+  };
   // The only step that fits, with the lit row in and without it, has to repeat both ways.
   const auto repeats = [&](int step, const std::vector<int>* peers) {
     bool v = overlapRepeats(cur, ref, step, nullptr, peers);
@@ -2583,6 +2592,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       v = overlapRepeats(cur, ref, step, nullptr, peers);
       std::swap(litRows, front_);
     }
+    if (v && cachedDistinctive(step)) v = false;
     return v;
   };
   const auto cachedRepeats = [&](int step, bool joint = false) {
@@ -2624,6 +2634,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     pairShareCache.clear();
     repeatCache.clear();
     jointRepeatCache.clear();
+    distinctiveCache.clear();
   };
   // After pruning a repeating match, refuse a survivor when another accepted
   // non-repeating match in the same columns covers a strictly larger overlap
@@ -2696,7 +2707,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
           }
         }
         if (hasSameCol) {
-          pick = decide(cands, expected, uncertainty, hinted, &byExp, &why, nullptr, dropPhantom);
+          pick = decide(cands, expected, uncertainty, hinted, &byExp, &why, nullptr, dropPhantom, &cur, &ref);
           if (pick >= 0 && (!sameColumns(cands[size_t(pick)], dropped) ||
                             cands[size_t(pick)].cells < repeatFloor - opts_.tieCells ||
                             cachedRepeats(cands[size_t(pick)].d, true) || !outranksPruned(cands[size_t(pick)].d) ||
@@ -2727,7 +2738,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         if (pruned) {
           repeatRejected = true;
           repeatFloor = bestAcc;
-          pick = decide(cands, expected, uncertainty, hinted, &byExp, &why, nullptr, dropPhantom);
+          pick = decide(cands, expected, uncertainty, hinted, &byExp, &why, nullptr, dropPhantom, &cur, &ref);
           if (pick >= 0 && (cands[size_t(pick)].cells < repeatFloor - opts_.tieCells ||
                             cachedRepeats(cands[size_t(pick)].d, true) || !outranksPruned(cands[size_t(pick)].d) ||
                             largerNonRepeatingInCols(cands[size_t(pick)]))) {
@@ -2910,7 +2921,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     }
   }
   if (stillish && !wholeMove && (!repeatRejected || repeatFloor < share + kStillMargin) &&
-      (pick < 0 || cands[size_t(pick)].cells < share + kStillMargin)) {
+      (pick < 0 || (cands[size_t(pick)].cells < share + kStillMargin && !cachedDistinctive(cands[size_t(pick)].d)))) {
     // Not still where a move agrees in every cell and band and standing
     // still disagrees in most rows of tiles: a page of rows alike
     // but for their numbers, moved by six of them while the hint said 0,
@@ -3018,6 +3029,23 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       why = SkipReason::Ambiguous;
       repeatRejected = true;
       repeatFloor = std::max(repeatFloor, narrowRepeatFloor);
+    }
+  }
+  if (pick < 0 && why == SkipReason::NoMatch && !hinted && !still && share < opts_.stillFallback && !viewMoved_) {
+    int unique = -1, count = 0;
+    for (size_t i = 0; i < cands.size(); ++i) {
+      const Candidate& c = cands[i];
+      if (c.d != 0 && c.area >= opts_.minArea && c.coverage >= opts_.minRowCoverage &&
+          c.rows >= opts_.minEvidenceRows && c.bandsKept >= opts_.acceptBandsWithCells &&
+          c.cellsKept >= opts_.acceptCells && cachedDistinctive(c.d)) {
+        unique = int(i);
+        ++count;
+      }
+    }
+    if (count == 1) {
+      pick = unique;
+      byExp = false;
+      why = SkipReason::None;
     }
   }
   bool redrawPick = false;
@@ -3270,9 +3298,10 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     // c.cells (whole overlap) here too, so a repeating look-alike that drops
     // disagreeing columns out of c.cellsKept cannot slip past the hint (#2721).
     const bool offHint = hinted && !hintSays(c.d) && 2 * std::abs(c.d) > height_;
-    return pendingWeak ||
-           (strict && ((found ? c.cells : c.cellsKept) < opts_.recoverCells || 3 * inside < height_)) ||
-           (known && !hintSays(c.d) && c.cells < opts_.recoverCells) ||
+    const bool lowCells = ((strict && (found ? c.cells : c.cellsKept) < opts_.recoverCells) ||
+                           (known && !hintSays(c.d) && c.cells < opts_.recoverCells)) &&
+                          !(!found && cachedDistinctive(c.d));
+    return pendingWeak || lowCells || (strict && 3 * inside < height_) ||
            (offHint && c.cells < opts_.recoverCells) ||
            contradicted(cur, at, strict ? std::max(opts_.keepShare, opts_.recoverKeepShare * c.area) : opts_.keepShare);
   };
@@ -3430,7 +3459,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
           otherLayers.push_back(lastPos_ + c.d);
         }
       }
-      if (rival || lookAlike(cur, pos, otherLayers)) {
+      if ((rival || lookAlike(cur, pos, otherLayers)) && !cachedDistinctive(d)) {
         pick = -1;
         why = SkipReason::Ambiguous;
         reverseRefused = true;
@@ -3488,7 +3517,8 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // was ruled out since then for repeating counts as well: so does the first.
   // A hand-scrolled step on a repeating list must rest on agreeing distinctive
   // cells rather than repeating row boilerplate alone (#3510).
-  if (pick >= 0 && !hinted && !mark && !expMayStand() && lacksDistinctiveRows(cur, ref, cands[size_t(pick)])) {
+  if (pick >= 0 && !hinted && !mark && !expMayStand() && lacksDistinctiveRows(cur, ref, cands[size_t(pick)]) &&
+      !cachedDistinctive(cands[size_t(pick)].d)) {
     pick = -1;
     why = SkipReason::Ambiguous;
     lookAlikeRefused = true;
@@ -3503,7 +3533,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     };
     const double repeats = p.bandsKept - kLookAlikeMargin;
     if ((second(cands) || (numbersDiffer && second(peerPool))) && selfRepeat(cur, y0, y1, pos, &p) >= repeats &&
-        selfRepeat(ref, y0 + p.d, y1 + p.d, lastPos_, &p, p.d) >= repeats) {
+        selfRepeat(ref, y0 + p.d, y1 + p.d, lastPos_, &p, p.d) >= repeats && !cachedDistinctive(p.d)) {
       pick = -1;
       why = SkipReason::Ambiguous;
       lookAlikeRefused = true;
@@ -3603,13 +3633,15 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // min(H, H - d)), the reference's those plus d.
   if (pick >= 0 && skipsSincePlaced_ > 0 && !hinted) {
     const int dd = cands[size_t(pick)].d, y0 = std::max(0, -dd), y1 = std::min(height_, height_ - dd);
-    if (std::max(selfRepeat(cur, y0, y1, pos), selfRepeat(ref, y0 + dd, y1 + dd, lastPos_)) >= cands[size_t(pick)].bands - kRepeatMargin) {
+    if (std::max(selfRepeat(cur, y0, y1, pos), selfRepeat(ref, y0 + dd, y1 + dd, lastPos_)) >= cands[size_t(pick)].bands - kRepeatMargin &&
+        !cachedDistinctive(dd)) {
       pick = -1;
       why = SkipReason::Ambiguous;
       pairD = INT_MIN;  // the image lookup does not confirm it either: there it is a place found again
     }
   }
-  if (pick >= 0 && skipRun_ > 0 && !hintSays(d) && (pairLookAlike() || lookAlike(cur, pos, pairPlaces))) {
+  if (pick >= 0 && skipRun_ > 0 && !hintSays(d) && (pairLookAlike() || lookAlike(cur, pos, pairPlaces)) &&
+      !cachedDistinctive(d)) {
     pick = -1;
     why = SkipReason::Ambiguous;
   }
@@ -3867,8 +3899,9 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       SkipReason reason = SkipReason::None;
       double prevShare = 0;
       stillFrame(cur, *prev_, prevPos_, &prevShare);
-      const int i = decide(pair, 0, 0, false, &byExpectation, &reason, nullptr, prevShare < opts_.stillFallback);
-      agrees = i >= 0 && !byExpectation && pair[size_t(i)].cells >= opts_.recoverCells &&
+      const int i = decide(pair, 0, 0, false, &byExpectation, &reason, nullptr, prevShare < opts_.stillFallback, &cur, prev_.get());
+      agrees = i >= 0 && !byExpectation &&
+               (pair[size_t(i)].cells >= opts_.recoverCells || distinctiveStep(cur, *prev_, pair[size_t(i)].d, &pair)) &&
                prevPos_ + pair[size_t(i)].d == pos && !recoveryConflict(cur, pos, prev_.get(), pair[size_t(i)].d);
       computeExcluded(cur, ref, lastPos_);
     }
@@ -3899,8 +3932,10 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     comparedAt_ = atMs;
     wrong = mismatches(imageFit(cur, pos, &ref, d));
   }
-  // Not a step that verifiedRedraw() proved: only one place fits it.
-  if (!wrong && !r.onHint && !redrawPick) wrong = doubtfulStep(cur, ref, d, r.confidence);
+  // Not a step that verifiedRedraw() or a pair distinctiveStep() proved: only one place fits it.
+  if (!wrong && !r.onHint && !redrawPick && doubtfulStep(cur, ref, d, r.confidence) &&
+      !(!recovered && cachedDistinctive(d)))
+    wrong = true;
   // Only placed frames can damage the join. If the slower stretch now
   // stands still while the page moves, it was a bar reaching the edge.
   if (pendingSplit_.row >= 0 && d != 0) {
