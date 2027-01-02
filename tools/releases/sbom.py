@@ -304,6 +304,17 @@ def embedded_scope_properties(root, module, entry):
             ('putgd:toolsAbsent', str(not runtime and not compiled).lower())]
 
 
+def zxing_embedded(item):
+    source = item['source']
+    found = []
+    for embedded in item.get('embedded', []):
+        found.append(component(embedded['name'], embedded['version'],
+                               generic_purl(embedded['name'], embedded['version']), 'bundled',
+                               license=embedded['license'], repository=source['repository'].removesuffix('.git'),
+                               commit=source['commit'], properties=[('putgd:embeddedIn', 'zxing-cpp')]))
+    return found
+
+
 def appimage_components(root):
     inventory = json.loads((root / 'usr/share/doc/putgd/bundled-components.json').read_text())
     found = []
@@ -330,11 +341,7 @@ def appimage_components(root):
                                license=item.get('license'), repository=(source.get('repository') or '').removesuffix('.git') or None,
                                commit=source.get('commit'), properties=appimage_scope_properties(root, item)))
         if identifier == 'zxing':
-            for embedded in item.get('embedded', []):
-                found.append(component(embedded['name'], embedded['version'],
-                                       generic_purl(embedded['name'], embedded['version']), 'bundled',
-                                       license=embedded['license'], repository=source['repository'].removesuffix('.git'),
-                                       commit=source['commit'], properties=[('putgd:embeddedIn', 'zxing-cpp')]))
+            found += zxing_embedded(item)
         if key == 'qt':
             found += [entry for entry in (qt_embedded(identifier, embedded, embedded_scope_properties(root, item, embedded))
                                           for embedded in item.get('embedded', [])) if entry]
@@ -386,6 +393,14 @@ def native_components(root):
     found += qr_components(lock)
     found += paddle_components(root)
     found += ort_components(root, lock)
+    reader = root / 'usr/share/putgd/zxing.json'
+    if reader.is_file():
+        item = json.loads(reader.read_text())
+        source = item['source']
+        found.append(component('zxing-cpp', item['version'], generic_purl('zxing-cpp', item['version']), 'bundled',
+                               license=item['license'], repository=source['repository'].removesuffix('.git'),
+                               commit=source['commit'], properties=[('putgd:embeddedIn', 'putgd-ocr')]))
+        found += zxing_embedded(item)
     found += proton_components(root / 'usr/libexec/putgd/proton/THIRD-PARTY-NOTICES.txt')
     return found
 
