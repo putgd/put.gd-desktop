@@ -10,6 +10,7 @@ generate: Syft's catalog of one extracted package, completed with the components
 scan:     Grype over each SBOM against the imported database.
 report:   classify the findings with packaging/sbom/policy.json, write the job
           summary, and fail only where the policy blocks this channel.
+issue:    keep one tracking issue current for flagged stable or nightly scans.
 """
 import argparse
 import datetime
@@ -25,6 +26,7 @@ from urllib.parse import quote
 import urllib.request
 import uuid
 
+from github_api import GitHub
 import http_retry
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -634,6 +636,127 @@ def report(sbom_dir, grype_dir, receipts, policy, mode, database, today):
     return items, flagged, blocks
 
 
+ISSUE_TITLE_SUFFIX = ': bundled components with fixed critical or high CVEs'
+PACKAGING_LABEL = 'area: packaging'
+
+
+def is_flagged(item):
+    return item.get('status', '').startswith(('blocking', 'flagged'))
+
+
+def flagged_rows_in_issue(body):
+    """Flagged (id, component, package) tuples from a vulnerability-summary table in an issue body."""
+    found = set()
+    for line in (body or '').splitlines():
+        stripped = line.strip()
+        if not (stripped.startswith('|') and stripped.endswith('|')):
+            continue
+        cells = [cell.strip() for cell in stripped[1:-1].split('|')]
+        if len(cells) != 8 or not cells[7].startswith(('blocking', 'flagged')):
+            continue
+        vuln_id, _, component, _, _, _, packages, _ = cells
+        for package in (p.strip() for p in packages.split(',') if p.strip()):
+            found.add((vuln_id, component, package))
+    return found
+
+
+def list_open_packaging_issues(api):
+    pages = api.json('issues?state=open&labels=' + quote(PACKAGING_LABEL, safe='') + '&per_page=100', paginate=True)
+    return [issue for page in pages for issue in page if 'pull_request' not in issue]
+
+
+def plan_issue(channel_name, tag, report_data, summary_md, run_url, open_issues):
+    """Decide whether to create, update, close or skip a vulnerability tracking issue."""
+    if channel_name not in ('stable', 'nightly'):
+        raise ValueError('Unsupported issue channel: ' + channel_name)
+    if report_data.get('releaseTag') and report_data['releaseTag'] != tag:
+        raise ValueError(f'Report releaseTag {report_data["releaseTag"]!r} differs from tag {tag!r}')
+    flagged = [item for item in report_data.get('findings', []) if is_flagged(item)]
+    ordered = sorted(open_issues, key=lambda issue: issue['number'])
+    title = (f'Stable {tag}' if channel_name == 'stable' else 'Nightly') + ISSUE_TITLE_SUFFIX
+    labels = [PACKAGING_LABEL, 'needs-patrick'] if channel_name == 'stable' else [PACKAGING_LABEL]
+    existing = next((issue for issue in ordered if issue.get('title') == title), None)
+    covered_issues = []
+    uncovered = flagged
+    if channel_name == 'nightly':
+        stable_flagged = {}
+        for issue in ordered:
+            issue_title = issue.get('title', '')
+            if issue_title.startswith('Stable ') and issue_title.endswith(ISSUE_TITLE_SUFFIX):
+                for key in flagged_rows_in_issue(issue.get('body', '')):
+                    stable_flagged.setdefault(key, issue['number'])
+        uncovered, seen_stable = [], set()
+        for item in flagged:
+            match = next((stable_flagged[(vid, item['component'], item['package'])]
+                          for vid in (item['id'], *item.get('aliases', ()))
+                          if (vid, item['component'], item['package']) in stable_flagged), None)
+            if match is not None:
+                seen_stable.add(match)
+            else:
+                uncovered.append(item)
+        covered_issues = sorted(seen_stable)
+    if channel_name == 'stable':
+        header = (f"The daily re-scan of `{tag}`'s published SBOMs ([run]({run_url})) flags {len(flagged)} finding(s).\n"
+                  'Policy: `packaging/sbom/policy.json`; re-release policy: #420; '
+                  'docs/release/release.md, "SBOMs and vulnerability scans".\n\n')
+    else:
+        also = (' Also tracked in open stable issue(s): ' + ', '.join(f'#{n}' for n in covered_issues) + '.'
+                if covered_issues else '')
+        header = (f'The vulnerability scan of published nightly `{tag}` ([run]({run_url})) '
+                  f'flags {len(flagged)} finding(s).{also}\n'
+                  'Policy: `packaging/sbom/policy.json`; docs/release/release.md, "SBOMs and vulnerability scans".\n\n')
+    body = header + summary_md
+    comment = None
+    if channel_name == 'stable':
+        if existing:
+            action, reason = 'update', f'Update #{existing["number"]} for {tag} ({len(flagged)} flagged).'
+        elif flagged:
+            action, reason = 'create', f'Open tracking issue for {tag} ({len(flagged)} flagged).'
+        else:
+            action, reason = 'noop', f'No flagged findings for {tag}; nothing to open.'
+    elif uncovered:
+        if existing:
+            action, reason = 'update', f'Update #{existing["number"]} for {tag} ({len(flagged)} flagged, {len(uncovered)} new to nightly).'
+        else:
+            action, reason = 'create', f'Open nightly tracking issue for {tag} ({len(flagged)} flagged, {len(uncovered)} not in open stable issues).'
+    elif existing:
+        action = 'close'
+        if flagged:
+            refs = ', '.join(f'#{n}' for n in covered_issues)
+            comment = f'All {len(flagged)} flagged finding(s) in `{tag}` ([run]({run_url})) are tracked in {refs}. Closing.'
+            reason = f'Close #{existing["number"]} for {tag}: all {len(flagged)} flagged finding(s) are tracked in {refs}.'
+        else:
+            comment = f'No bundled critical or high findings with a fix remain flagged in `{tag}` ([run]({run_url})). Closing.'
+            reason = f'Close #{existing["number"]} for {tag}: nothing flagged.'
+    elif flagged:
+        refs = ', '.join(f'#{n}' for n in covered_issues)
+        action, reason = 'noop', f'{len(flagged)} flagged finding(s) in {tag} already tracked in {refs}; not opening a duplicate issue.'
+    else:
+        action, reason = 'noop', f'No flagged findings for {tag}; nothing to open.'
+    return {'action': action, 'channel': channel_name, 'tag': tag, 'title': title, 'labels': labels,
+            'number': existing['number'] if existing else None, 'flagged': len(flagged), 'uncovered': len(uncovered),
+            'coveredBy': covered_issues, 'reason': reason, 'comment': comment, 'body': body}
+
+
+def sync_issue(api, channel_name, tag, report_dir, run_url, *, dry_run=False):
+    report_data = json.loads((report_dir / 'vulnerability-report.json').read_text())
+    summary_md = (report_dir / 'vulnerability-summary.md').read_text()
+    plan = plan_issue(channel_name, tag, report_data, summary_md, run_url, list_open_packaging_issues(api))
+    if not dry_run:
+        if plan['action'] == 'create':
+            created = api.json('issues', method='POST',
+                               data={'title': plan['title'], 'body': plan['body'], 'labels': plan['labels']})
+            plan['number'] = created['number']
+            plan['url'] = created.get('html_url')
+        elif plan['action'] == 'update':
+            api.json(f'issues/{plan["number"]}', method='PATCH', data={'body': plan['body']})
+        elif plan['action'] == 'close':
+            api.json(f'issues/{plan["number"]}/comments', method='POST', data={'body': plan['comment']})
+            api.json(f'issues/{plan["number"]}', method='PATCH',
+                     data={'body': plan['body'], 'state': 'closed', 'state_reason': 'completed'})
+    return plan
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -658,6 +781,14 @@ def main():
     scan_command.add_argument('--summary', type=Path)
     scan_command.add_argument('--released', action='store_true',
                               help="Re-scan a published release's SBOMs: report and flag, never block")
+    issue_command = commands.add_parser('issue', help='Keep one vulnerability tracking issue current')
+    issue_command.add_argument('--channel', choices=('stable', 'nightly'), required=True)
+    issue_command.add_argument('--tag', required=True)
+    issue_command.add_argument('--report', type=Path, required=True, help='Directory with vulnerability-report.json and vulnerability-summary.md')
+    issue_command.add_argument('--run-url', required=True)
+    issue_command.add_argument('--repository', default=os.environ.get('GITHUB_REPOSITORY', ''))
+    issue_command.add_argument('--summary', type=Path)
+    issue_command.add_argument('--dry-run', action='store_true', help='Print the planned issue action without writing to GitHub')
     args = parser.parse_args()
     if args.command == 'tools':
         print(json.dumps(fetch_tools(args.output), indent=2))
@@ -693,6 +824,18 @@ def main():
                                        args.timestamp, version)
         (args.output / 'sbom-receipts.json').write_text(json.dumps({'schemaVersion': 1, 'sboms': receipts}, indent=2) + '\n')
         print(json.dumps(receipts, indent=2))
+    elif args.command == 'issue':
+        if not args.repository:
+            parser.error('--repository or GITHUB_REPOSITORY is required')
+        plan = sync_issue(GitHub(args.repository), args.channel, args.tag, args.report, args.run_url,
+                          dry_run=args.dry_run)
+        if args.summary:
+            with open(args.summary, 'a') as stream:
+                stream.write(plan['reason'] + '\n')
+        output = {key: value for key, value in plan.items() if key != 'body'}
+        if args.dry_run and plan['action'] != 'noop':
+            output['body'] = plan['body']
+        print(json.dumps(output, indent=2))
     else:
         receipts = (published_receipts(args.sboms) if args.released
                     else json.loads((args.sboms / 'sbom-receipts.json').read_text())['sboms'])
