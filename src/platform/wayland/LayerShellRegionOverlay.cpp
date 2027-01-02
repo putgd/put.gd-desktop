@@ -85,6 +85,7 @@ public:
   frame.nativeRect=native;
   return true;
  }
+ bool needsClearFrame()const{return drewContent_&&logicalRect_.intersects(owner_.selection_);}
  bool paintClearFrame(){
   cleared_=false;
   repaint();
@@ -112,11 +113,12 @@ protected:
    return;
   }
   const auto clipped=owner_.selection_.intersected(logicalRect_);
-  if(!clipped.isEmpty())paintSelectionOutline(p,clipped.translated(-logicalRect_.topLeft()));
+  if(!clipped.isEmpty()){drewContent_=true;paintSelectionOutline(p,clipped.translated(-logicalRect_.topLeft()));}
   QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);
   if(!pillsReady()){if(!fontWaiters.contains(&owner_))fontWaiters.append(&owner_);}
   else{
    // The hint may move to another monitor before the next update, which then has to erase it here.
+   if(own==owner_.hintScreen_&&owner_.hint_.visible())drewContent_=true;
    if(painted_.isEmpty())painted_=chromeArea();
    paintRegionChrome(p,rect(),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_,owner_.hint_.opacity(),regionLabelDisplay(displays,owner_.selection_)==own);
   }
@@ -164,7 +166,7 @@ protected:
   }
  }
  void closeEvent(QCloseEvent* e) override{owner_.cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::the_compositor_dismissed_a_selection(),{}});e->accept();}
-private:LayerShellRegionOverlay& owner_;QRectF logicalRect_;QString identity_;QRegion painted_;bool fresh_=true,cleared_=false;
+private:LayerShellRegionOverlay& owner_;QRectF logicalRect_;QString identity_;QRegion painted_;bool fresh_=true,cleared_=false,drewContent_=false;
 };
 LayerShellRegionOverlay::LayerShellRegionOverlay(QList<CaptureFrame> frames,QObject* parent,bool recording,QString outcome,bool frozen):QObject(parent),frames_(std::move(frames)),outcome_(std::move(outcome)),recording_(recording),frozen_(frozen){
  explicitScale_.reserve(frames_.size());
@@ -292,12 +294,16 @@ void LayerShellRegionOverlay::accept(){
   // Qt Wayland shares a pending frame callback across commits. Drain any
   // outstanding drag frame before committing the transparent one (#4697).
   for(auto* surface:surfaces_){
+   // ScreenShot2 only reads the outputs touched by the final rectangle.
+   // A blank or unrelated surface need not hold up the capture.
+   if(!surface->needsClearFrame())continue;
    auto* window=surface->windowHandle();
    if(!window){cancel();return;}
    awaitingPrevious_.insert(window,surface);
    window->installEventFilter(this);
    window->requestUpdate();
   }
+  if(awaitingPrevious_.isEmpty()){dismiss();return;}
   // A hidden output can withhold callbacks indefinitely. Keep the capture
   // in that case, with the usual unmap round trip but no frame guarantee.
   QTimer::singleShot(10000,this,[this]{
