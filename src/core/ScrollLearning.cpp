@@ -16,9 +16,12 @@ namespace {
 // smooth cells only look alike) and not where the page moved it; move where
 // it is where the page moved it and not where it was. bd: ref's row y + d,
 // ad: cur's row y - d (null outside the frame); xd, xa: 1 where those rows
-// are under the excluded rectangle, where neither test can tell anything.
+// are under the excluded rectangle, where neither test can tell anything;
+// sd, sa: 1 where those rows are untrusted (excluded, or in a separate
+// pinned/suspect region) so disagreeing with them cannot vote stay/astray.
 void votes(const uint16_t* a, const uint16_t* b, const uint16_t* ta, const uint16_t* tb, const uint16_t* bd,
-           const uint16_t* ad, const uint16_t* xd, const uint16_t* xa, int n, unsigned tol, unsigned strict, unsigned page,
+           const uint16_t* ad, const uint16_t* xd, const uint16_t* xa, const uint16_t* sd, const uint16_t* sa,
+           int n, unsigned tol, unsigned strict, unsigned page,
            uint16_t* stay, uint16_t* stayFlat, uint16_t* move, uint16_t* astray) {
   int k = 0;
 #if defined(__SSE2__)
@@ -29,6 +32,8 @@ void votes(const uint16_t* a, const uint16_t* b, const uint16_t* ta, const uint1
     const __m128i diff = absd(va, vb);
     const __m128i same = le(diff, t), exact = le(diff, ts);
     const __m128i okD = bd ? _mm_cmpeq_epi16(ld(xd + k), zero) : zero, okA = ad ? _mm_cmpeq_epi16(ld(xa + k), zero) : zero;
+    const __m128i trustD = bd ? _mm_cmpeq_epi16(ld(sd + k), zero) : zero,
+                  trustA = ad ? _mm_cmpeq_epi16(ld(sa + k), zero) : zero;
     const __m128i here = bd ? _mm_and_si128(okD, le(absd(va, ld(bd + k)), t)) : zero;
     const __m128i there = ad ? _mm_and_si128(okA, le(absd(vb, ld(ad + k)), t)) : zero;
     const __m128i tex = _mm_cmpeq_epi16(_mm_or_si128(ld(ta + k), ld(tb + k)), one);
@@ -37,7 +42,7 @@ void votes(const uint16_t* a, const uint16_t* b, const uint16_t* ta, const uint1
     // of the page that line up by chance must not, and two grey code
     // blocks that do count toward pinning only, not toward this pair.
     const __m128i coloured = _mm_andnot_si128(le(absd(va, _mm_set1_epi16(short(page))), t), _mm_cmpeq_epi16(zero, zero));
-    const __m128i away = _mm_and_si128(_mm_andnot_si128(_mm_or_si128(here, there), exact), _mm_or_si128(okD, okA));
+    const __m128i away = _mm_and_si128(_mm_andnot_si128(_mm_or_si128(here, there), exact), _mm_or_si128(trustD, trustA));
     // Stays only where both frames show something: a blank cell beside a
     // line of text over a blank part of the frame before stood nowhere.
     const __m128i both = _mm_cmpeq_epi16(_mm_and_si128(ld(ta + k), ld(tb + k)), one);
@@ -46,7 +51,7 @@ void votes(const uint16_t* a, const uint16_t* b, const uint16_t* ta, const uint1
     const __m128i m = _mm_andnot_si128(same, _mm_and_si128(here, _mm_cmpeq_epi16(ld(ta + k), one)));
     // Neither where it was nor where the page moved it, where that can be
     // told: something that changes at its own place.
-    const __m128i x = bd ? _mm_and_si128(okD, _mm_andnot_si128(_mm_or_si128(_mm_or_si128(here, there), same), tex)) : zero;
+    const __m128i x = bd ? _mm_and_si128(trustD, _mm_andnot_si128(_mm_or_si128(_mm_or_si128(here, there), same), tex)) : zero;
     st(stay + k, _mm_sub_epi16(ld(stay + k), s));
     st(stayFlat + k, _mm_sub_epi16(ld(stayFlat + k), sf));
     st(move + k, _mm_sub_epi16(ld(move + k), m));
@@ -58,13 +63,14 @@ void votes(const uint16_t* a, const uint16_t* b, const uint16_t* ta, const uint1
     const bool tex = ta[k] | tb[k];
     const bool coloured = absDiff(a[k], page) > tol;
     const bool okD = bd && !xd[k], okA = ad && !xa[k];
+    const bool trustD = bd && !sd[k], trustA = ad && !sa[k];
     const bool here = okD && absDiff(a[k], bd[k]) <= tol;
     const bool there = okA && absDiff(b[k], ad[k]) <= tol;
-    const bool away = diff <= strict && !here && !there && (okD || okA);
+    const bool away = diff <= strict && !here && !there && (trustD || trustA);
     if (away && (ta[k] & tb[k])) ++stay[k];
     else if (away && !tex && coloured) ++stayFlat[k];
     else if (diff > tol && here && ta[k]) ++move[k];
-    else if (okD && tex && diff > tol && !here && !there) ++astray[k];
+    else if (trustD && tex && diff > tol && !here && !there) ++astray[k];
   }
 }
 
@@ -81,11 +87,23 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     // back (a banner's flat inside does not become the page between steps).
     return;
   }
+  const size_t blocks = size_t(blockRowCount_) * C;
+  // A neighbour block that is itself pinned or suspect cannot testify that a
+  // separate row d pixels away is fixed or changing in place (otherwise a
+  // mid-screen pinned bar or hover row echo-pins clean rows at y ± d, #4481).
+  // Blocks inside the same contiguous stationary region (a tall header or side
+  // bar, with no clean block between y and y ± d) still vote as before.
+  std::vector<uint8_t> suspect(blocks, 0);
+  for (size_t i = 0; i < blocks; ++i)
+    suspect[i] = closed_[i] || excl_[i] || ghost_[i] || blocked_[i] || stayed_[i] > 0 || wandering_[i] >= 2;
+  std::vector<uint16_t> cleanPrefix(size_t(blockRowCount_ + 1) * size_t(C), 0);
+  for (int r = 0; r < blockRowCount_; ++r)
+    for (int c = 0; c < C; ++c)
+      cleanPrefix[size_t(r + 1) * C + c] = uint16_t(cleanPrefix[size_t(r) * C + c] + (suspect[size_t(r) * C + c] ? 0 : 1));
   std::fill(stillNow_.begin(), stillNow_.end(), 0);
   std::fill(stationaryForComposition_.begin(), stationaryForComposition_.end(), 0);
   ++learnedSteps_;
   using Votes = std::vector<uint16_t>;
-  const size_t blocks = size_t(blockRowCount_) * C;
   Votes stay(blocks, 0), stayFlat(blocks, 0), move(blocks, 0), astray(blocks, 0);
   const unsigned tol = unsigned(opts_.cellTolerance);
   // After a step over half the page's height, the page's middle rows land only
@@ -98,6 +116,16 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
   const auto onPage = [&](int y) { return y >= 0 && y < H && !beyond[size_t(std::min(y / R, blockRowCount_ - 1))]; };
   std::array<Votes, 4> apart;
   const unsigned bgCellStart = pageSwitched_ ? activeBgCell_ : pageCell_;
+  std::vector<uint16_t> sdRow(size_t(C), 0), saRow(size_t(C), 0);
+  int cachedBrD = -1, cachedNbD = -1, cachedBrA = -1, cachedNbA = -1;
+  const auto fillUntrusted = [&](int br, int nb, std::vector<uint16_t>& out) {
+    const int lo = std::min(br, nb), hi = std::max(br, nb);
+    const size_t nbBase = size_t(nb) * size_t(C);
+    const uint16_t* prefLo = &cleanPrefix[size_t(lo) * size_t(C)];
+    const uint16_t* prefHi = &cleanPrefix[size_t(hi + 1) * size_t(C)];
+    for (int c = 0; c < C; ++c)
+      out[size_t(c)] = uint16_t(excl_[nbBase + size_t(c)] || (suspect[nbBase + size_t(c)] && prefHi[c] > prefLo[c]));
+  };
   for (int y = 0; y < H; ++y) {
     const bool fwd = y + d >= 0 && y + d < H, back = y - d >= 0 && y - d < H;
     // Where neither frame shows where the page moved this row, a cell that
@@ -110,11 +138,29 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     const bool useFwd = fwd && (!page || middle || onPage(y + d));
     const bool useBack = back && (!page || middle || onPage(y - d));
     if (middle && apart[0].empty()) apart.fill(Votes(blocks, 0));
-    const size_t base = size_t(std::min(y / R, blockRowCount_ - 1)) * C;
+    const int br = std::min(y / R, blockRowCount_ - 1);
+    const size_t base = size_t(br) * C;
     const auto exclAt = [&](int yy) { return &exclLane16_[size_t(std::min(yy / R, blockRowCount_ - 1)) * C]; };
+    if (useFwd) {
+      const int nbD = std::min((y + d) / R, blockRowCount_ - 1);
+      if (br != cachedBrD || nbD != cachedNbD) {
+        fillUntrusted(br, nbD, sdRow);
+        cachedBrD = br;
+        cachedNbD = nbD;
+      }
+    }
+    if (useBack) {
+      const int nbA = std::min((y - d) / R, blockRowCount_ - 1);
+      if (br != cachedBrA || nbA != cachedNbA) {
+        fillUntrusted(br, nbA, saRow);
+        cachedBrA = br;
+        cachedNbA = nbA;
+      }
+    }
     votes(cur.cellRow(y), ref.cellRow(y), cur.cellTexRow(y), ref.cellTexRow(y), useFwd ? ref.cellRow(y + d) : nullptr,
-          useBack ? cur.cellRow(y - d) : nullptr, useFwd ? exclAt(y + d) : nullptr, useBack ? exclAt(y - d) : nullptr, C, tol,
-          tol / 8, bgCellStart, &(middle ? apart[0] : stay)[base], &(middle ? apart[1] : stayFlat)[base],
+          useBack ? cur.cellRow(y - d) : nullptr, useFwd ? exclAt(y + d) : nullptr, useBack ? exclAt(y - d) : nullptr,
+          useFwd ? sdRow.data() : nullptr, useBack ? saRow.data() : nullptr, C, tol, tol / 8,
+          bgCellStart, &(middle ? apart[0] : stay)[base], &(middle ? apart[1] : stayFlat)[base],
           &(middle ? apart[2] : move)[base], &(middle ? apart[3] : astray)[base]);
   }
   // They count in the columns whose other rows do not show text moving with
