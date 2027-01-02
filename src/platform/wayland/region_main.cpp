@@ -27,6 +27,7 @@
 #include <cerrno>
 #include <utility>
 #if defined(PUTGD_HAVE_LAYER_SHELL) && QT_VERSION >= QT_VERSION_CHECK(6,5,0)
+#include "platform/wayland/QtWaylandApplication.h"
 #include <wayland-client.h>
 #define PUTGD_REGION_TEARDOWN_FENCE 1
 #endif
@@ -148,7 +149,7 @@ int main(int argc,char** argv) {
 #ifdef PUTGD_REGION_TEARDOWN_FENCE
   // Destruction queues hide/destroy requests on the SAME Qt connection that
   // created the layer surfaces. A different client's sync cannot certify this.
-  auto* native=app.nativeInterface<QNativeInterface::QWaylandApplication>();
+  auto* native=putgd::qtWaylandApplication();
   if(!native){completeTeardown(false);return;}
   teardownFence=wl_display_sync(native->display());
   if(!teardownFence){completeTeardown(false);return;}

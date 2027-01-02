@@ -25,6 +25,7 @@
 #include "putgd/strings/platform.h"
 #if defined(PUTGD_HAVE_LAYER_SHELL) && QT_VERSION >= QT_VERSION_CHECK(6,5,0)
 #include <LayerShellQt/Window>
+#include "platform/wayland/QtWaylandApplication.h"
 #include <wayland-client.h>
 #define PUTGD_NATIVE_REGION 1
 #endif
@@ -297,7 +298,7 @@ void LayerShellRegionOverlay::dismiss(){
  finish();
  // Order the capture after KWin has processed the unmaps. D-Bus and Wayland are
  // separate transports, so merely hiding the widgets is not enough.
- auto* native=qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+ auto* native=putgd::qtWaylandApplication();
  if(!native){emit cancelled({"region_unavailable",putgd::strings::platform::layer_shell_region_overlay::qt_has_no_native_wayland(),{}});return;}
  static const wl_callback_listener listener{[](void* data,wl_callback* callback,uint32_t){
   auto* owner=static_cast<LayerShellRegionOverlay*>(data);wl_callback_destroy(callback);owner->dismissal_=nullptr;
@@ -374,7 +375,7 @@ private:
  void unmap(){
   if(unmapped_)return;
   unmapped_=true;pill_.hide();
-  auto* native=qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+  auto* native=putgd::qtWaylandApplication();
   fence_=native?wl_display_sync(native->display()):nullptr;
   if(!fence_){finish(false);return;}
   static const wl_callback_listener listener{[](void* data,wl_callback*,uint32_t){static_cast<CountdownDismissal*>(data)->finish(true);}};
