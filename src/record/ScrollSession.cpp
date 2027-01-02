@@ -310,6 +310,7 @@ SessionEnd ScrollSession::run(const std::atomic<bool>& stop, const std::atomic<b
         stats_.elapsedMs = clock_.nowMs() - start_;
         if (end != SessionEnd::Discarded) {
             if (holdingStep_) releaseHeld(false);
+            std::vector<uint8_t>{}.swap(holdPixels_);
             if (landing_) beginImage();
             // At the end of the page and at the cap the image is all there is.
             finishTracker(end != SessionEnd::PageEnd && end != SessionEnd::Capped);
@@ -407,6 +408,7 @@ SessionEnd ScrollSession::run(const std::atomic<bool>& stop, const std::atomic<b
 // brings them.
 void ScrollSession::takeScreenAtDone() {
     if (holdingStep_) releaseHeld(false);
+    std::vector<uint8_t>{}.swap(holdPixels_);
     const bool toTop = phase_ == Phase::ToTop || landing_;
     if (phase_ == Phase::Prove) phase_ = Phase::Settle, afterProof_ = true;  // the image takes this frame
     if (opts_.freshAtDoneMs <= 0 || source_.lost() || (!toTop && tracker_->totals().placed == 0)) return;
@@ -576,6 +578,7 @@ void ScrollSession::takeBehindBar() {
 void ScrollSession::finishTracker(bool mayEndHere) {
     // No frame comes after this one: skipped frames still pending are Lost.
     expireSkips(LLONG_MAX);
+    std::vector<uint8_t>{}.swap(holdPixels_);
     stats_.endedLost = tracker_->state() == TrackState::Lost;
     stats_.lostToVideo = lostToVideo();
     takeBehindBar();
@@ -647,8 +650,8 @@ void ScrollSession::feed(const RunFrame& frame) {
         // The page as it was, perhaps with a tooltip under the resting pointer.
         if (phase_ == Phase::Prove || (!first && changedAt_ < 0)) return;
     }
-    if (holdingStep_) {
-        if (holdWheelAt_ >= 0) observeHeld(view, frame.timestampMs);
+    if (holdingStep_ && holdWheelAt_ >= 0) {
+        observeHeld(view, frame.timestampMs);
         return;
     }
     feedTracker(view, frame.timestampMs);
@@ -1000,6 +1003,7 @@ void ScrollSession::applyRequests() {
     }
     if (phase_ == Phase::ToTop) endToTop(false, putgd::strings::record::scroll_session::scroll_was_turned_off_on().toStdString());
     if (holdingStep_) releaseHeld(false);
+    std::vector<uint8_t>{}.swap(holdPixels_);
     if (auto_) checkOwnWay();  // before the person scrolls
     auto_ = false;
     phase_ = Phase::Off;
@@ -1117,6 +1121,7 @@ void ScrollSession::handBack(HandBack why) {
     if (!auto_) return;
     if (phase_ == Phase::ToTop) endToTop(false, why == HandBack::Pointer ? putgd::strings::record::scroll_session::the_way_to_the_top().toStdString() : putgd::strings::record::scroll_session::top_interrupted().toStdString());
     if (holdingStep_) releaseHeld(false);
+    std::vector<uint8_t>{}.swap(holdPixels_);
     checkOwnWay();  // before the person scrolls
     auto_ = false;
     phase_ = Phase::Off;
@@ -1260,7 +1265,14 @@ bool ScrollSession::visit(int notches) {
     // What the pointer lit up on its way in is no movement either.
     toTopChanged_ = toTopMaskScrolled_ = false;
     if (!injected(injector_.scroll(notches))) return finishVisit(false);
-    if (holdingStep_) holdWheelAt_ = clock_.nowMs();
+    if (holdingStep_) {
+        if (tracker_->state() != TrackState::Following || tracker_->hasLate() || stepFirstMoveAt_ >= 0 || lastFedDigest_.empty()) {
+            holdingStep_ = false;
+        } else {
+            holdWheelAt_ = clock_.nowMs();
+            holdBaseDigest_ = lastFedDigest_;
+        }
+    }
     sentOwn(notches);
     toTopTurned_ = phase_ == Phase::ToTop;
     // A late frame can arrive during the next pointer approach, before
@@ -1349,6 +1361,7 @@ void ScrollSession::autoTick() {
         holdingStep_ = notches > 0 && stats_.pxPerNotch > 0 && height_ > 0 &&
                        !lastFedDigest_.empty() &&
                        notches * stats_.pxPerNotch <= 0.5 * height_ &&
+                       !tracker_->repeatsAt(int(std::lround(notches * stats_.pxPerNotch))) &&
                        !heldContinuous_ && !tracker_->hasLate() &&
                        tracker_->state() == TrackState::Following &&
                        stillSteps_ == 0 && !afterProof_ && !provesEnd_ && restedBefore_ &&
@@ -1384,6 +1397,7 @@ void ScrollSession::autoTick() {
             if (stillChanging || now - stepSentAt_ >= opts_.stepTimeoutMs) {
                 if (stillChanging && ++holdStillChangeRun_ >= 2) heldContinuous_ = true;
                 releaseHeld(false);
+                if (heldContinuous_) std::vector<uint8_t>{}.swap(holdPixels_);
             } else if ((rested || quiet) && (!opts_.blindVisits || now > blindUntil_)) {
                 if (!holdBaseDigest_.empty() && !holdPrevDigest_.empty() &&
                     differingRows(holdPrevDigest_, holdBaseDigest_) <= samePictureRows) {
@@ -1394,6 +1408,10 @@ void ScrollSession::autoTick() {
                 }
                 holdStillChangeRun_ = 0;
                 releaseHeld(true);
+                if (upPending_ && auto_ && !capped_ && !sizeChanged_ && !stopping()) {
+                    if (auto fresh = source_.freshFrame(2000)) feed(*fresh);
+                    if (upPending_ || !auto_) return;
+                }
             } else {
                 return;
             }
