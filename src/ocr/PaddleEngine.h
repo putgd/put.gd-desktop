@@ -134,6 +134,7 @@ struct PaddleCtcToken {
  int startStep = 0;       // inclusive timestep index
  int endStep = 0;         // exclusive timestep index
  bool nearlyZero = false; // an "O" the model found hardly likelier than a "0"
+ bool spaceBefore = false;
 };
 
 // Positioned CTC token in source-crop pixel coordinates [x0, x1] (for chunk merging & slicing).
@@ -144,6 +145,7 @@ struct PaddleSpanToken {
  double x1 = 0.0;
  double stepWidth = 1.0;  // crop-local pixels per CTC timestep
  bool nearlyZero = false; // as in PaddleCtcToken
+ bool spaceBefore = false;
 };
 
 namespace paddle {

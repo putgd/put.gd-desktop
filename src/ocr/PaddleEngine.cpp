@@ -1568,6 +1568,8 @@ QList<PaddleCtcToken> decodeCtcGreedy(const float* output,
  // #3098: the classes of the letter O and the digit 0, looked up at the first O.
  int letterClass = -2, zeroClass = -2;
 
+ const int space = spaceClass > 0 ? spaceClass : int(vocab.indexOf(QStringLiteral(" ")));
+ bool spaceBefore = false;
  int prevClass = 0;
  for (int t = 0; t < timesteps; ++t) {
   const float* row = output + size_t(t) * size_t(numClasses);
@@ -1619,6 +1621,10 @@ QList<PaddleCtcToken> decodeCtcGreedy(const float* output,
   }
 
   if (bestClass == 0) {
+   // A blank can edge out a space between narrow letters. Keep the hint
+   // from probability outputs only, without changing the decoded words.
+   if (space > 0 && space < numClasses && minVal >= 0.0f && bestVal <= 1.0f &&
+       std::isfinite(row[space]) && row[space] >= 0.10f) spaceBefore = true;
    prevClass = 0;
    continue;
   }
@@ -1667,7 +1673,8 @@ QList<PaddleCtcToken> decodeCtcGreedy(const float* output,
    if (zeroClass == -2) zeroClass = int(vocab.indexOf(QStringLiteral("0")));
    zero = nearlyZero();
   }
-  tokens.append({std::move(text), prob, t, t + 1, zero});
+  tokens.append({std::move(text), prob, t, t + 1, zero, spaceBefore});
+  spaceBefore = false;
  }
  return tokens;
 }
@@ -1694,7 +1701,7 @@ QList<PaddleSpanToken> tokensToCropSpans(const QList<PaddleCtcToken>& tokens,
   if (rawX0 >= double(cropWidth)) continue;
   const double x0 = std::clamp(rawX0, 0.0, double(cropWidth));
   const double x1 = std::clamp(std::max(rawX1, x0 + pxPerStep * 0.25), x0, double(cropWidth));
-  spans.append({tok.text, tok.confidence, cropOffsetX + x0, cropOffsetX + x1, pxPerStep, tok.nearlyZero});
+  spans.append({tok.text, tok.confidence, cropOffsetX + x0, cropOffsetX + x1, pxPerStep, tok.nearlyZero, tok.spaceBefore});
  }
  return spans;
 }
@@ -1718,6 +1725,7 @@ QList<Word> sliceSpanWords(const QList<PaddleSpanToken>& spans,
   double stepWidth = 1.0;
   bool whitespace = false;
   bool nearlyZero = false;
+  bool spaceBefore = false;
  };
  QList<Piece> pieces;
  pieces.reserve(spans.size());
@@ -1737,7 +1745,7 @@ QList<Word> sliceSpanWords(const QList<PaddleSpanToken>& spans,
    }
   }
   if (!hasSpace) {
-   pieces.append({clean, s.confidence, s.x0, s.x1, s.stepWidth, false, s.nearlyZero});
+   pieces.append({clean, s.confidence, s.x0, s.x1, s.stepWidth, false, s.nearlyZero, s.spaceBefore});
    continue;
   }
   // Rare case: token itself contains internal whitespace; partition span proportionally.
@@ -1920,6 +1928,7 @@ QList<Word> sliceSpanWords(const QList<PaddleSpanToken>& spans,
    sym.rect = symRect;
    sym.confidence = std::clamp(tok.confidence * 100.0f, 0.0f, 100.0f);
    sym.length = int(tok.text.size());
+   sym.spaceBefore = tok.spaceBefore;
 
    word.text += tok.text;
    word.symbols.append(sym);

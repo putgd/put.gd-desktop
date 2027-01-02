@@ -1275,6 +1275,35 @@ private:
  QString startFailedLanguage_;
 };
 
+// Split only the copy. Quick redact needs the original readings and boxes.
+bool restoreSpaceAfterI(QList<Word>& words) {
+ QList<Word> split;
+ for (qsizetype i = 0; i < words.size(); ++i) {
+  const auto& word = std::as_const(words)[i];
+  const auto& text = word.text;
+  if (!word.kept || word.attach || text.size() < 2 || text[0] != u'I' || text[1] < u'a' || text[1] > u'z' ||
+      word.symbols.size() != text.size() || !word.symbols[1].spaceBefore) {
+   if (!split.isEmpty()) split.append(word);
+   continue;
+  }
+  if (split.isEmpty()) split = words.mid(0, i);
+  Word pronoun = word;
+  pronoun.text = text.left(1);
+  pronoun.symbols = {word.symbols.first()};
+  pronoun.rect = word.symbols.first().rect;
+  split.append(std::move(pronoun));
+  Word rest = word;
+  rest.text = text.mid(1);
+  rest.symbols = word.symbols.mid(1);
+  rest.rect = {};
+  for (const auto& symbol : std::as_const(rest.symbols)) rest.rect |= symbol.rect;
+  split.append(std::move(rest));
+ }
+ if (split.isEmpty()) return false;
+ words = std::move(split);
+ return true;
+}
+
 } // namespace
 
 JobResult recognizeImage(const GreyView& image, const JobOptions& options) {
@@ -1431,6 +1460,8 @@ JobResult recognizeImage(const GreyView& image, const JobOptions& options, Recog
      restorePlainLetters(copied.words, image, [&] { return options.budgetMs > 0 && total.elapsed() >= options.budgetMs; }) > 0) {
   result.ordered = copied.words;
  }
+ if (activeBackend->name() == QLatin1String("paddle") && options.languages == QStringList{QStringLiteral("eng")} &&
+     restoreSpaceAfterI(copied.words)) result.ordered = copied.words;
  QList<QRect> columns = std::move(backendOut.copyPanels);
  if (options.panels && activeBackend->name() == QLatin1String("paddle") && result.recognition.panels == 1 &&
      !result.recognition.lines.isEmpty() && qint64(image.width) * image.height >= options.limits.largeInputPixels) {
