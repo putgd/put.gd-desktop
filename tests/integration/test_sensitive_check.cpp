@@ -73,7 +73,7 @@ QJsonObject keptOriginal(const Fixture& f,const QJsonObject& sensitive){
 }
 // The operation's JSON with each value put.gd or the fixture generated for it put aside, at its own place and only
 // when it equals what was learned elsewhere: the id from the start call; the artifact and publication ids from the
-// journal, the artifact id only as a v4 UUID and the publication id only as the provider issued it; the PNG's size and SHA-256 from the file; the revisions from the settings; the file id, revision id,
+// journal, the artifact id only as a v4 UUID and the publication id only as the provider issued it; each PNG's size and SHA-256 from disk; the revisions from the settings; the file id, revision id,
 // tokens and link from the receipt the fixture's provider issued for a v4 publication id; the file id from the
 // fixture's name check of the candidate; and the fixture's folder at the start of each path. They are random hex or numbers and hold 4111 by
 // chance (#1889). A value that matches nothing stays, and is scanned with the rest.
@@ -83,6 +83,11 @@ QString withoutGeneratedValues(Fixture& f,const QString& id,QJsonObject operatio
  const QJsonValue generated(QStringLiteral("(generated)"));
  const auto mask=[&](QJsonObject& o,const QString& key,const QJsonValue& known){
   if(!(known.isString()&&known.toString().isEmpty())&&!known.isUndefined()&&o.contains(key)&&o.value(key)==known)o[key]=generated;};
+ const auto maskFile=[&](QJsonObject& o,const QString& path){
+  QFile file(path);if(path.isEmpty()||!file.open(QIODevice::ReadOnly))return;
+  const auto bytes=file.readAll();if(file.error()!=QFileDevice::NoError)return;
+  mask(o,"bytes",double(bytes.size()));mask(o,"sha256",QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()));
+ };
  const auto within=[&](QJsonObject& parent,const QString& key,const std::function<void(QJsonObject&)>& change){
   if(!parent.value(key).isObject())return;auto o=parent.value(key).toObject();change(o);parent[key]=o;};
  const auto root=f.dir.path()+QLatin1Char('/');
@@ -103,10 +108,7 @@ QString withoutGeneratedValues(Fixture& f,const QString& id,QJsonObject operatio
     // Match exactly what ArtifactStore writes. Cleaning the inspected path could erase leaked text.
     mask(a,"previewPath",f.dir.filePath("data/previews/"+known.artifact.id+".png"));
    }
-   if(!known.artifact.path.isEmpty()){
-    QFile file(known.artifact.path);
-    if(file.open(QIODevice::ReadOnly)){const auto bytes=file.readAll();mask(a,"bytes",double(bytes.size()));mask(a,"sha256",QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()));}
-   }
+   maskFile(a,known.artifact.path);
   });
   mask(item,"publicationId",issued.publicationId);mask(item,"concurrencyToken",issued.concurrencyToken);mask(item,"link",issued.directUrl);
   within(item,"objectReference",[&](QJsonObject& r){mask(r,"fileId",OpaqueProvider::fileId(known.candidate));});
@@ -120,7 +122,21 @@ QString withoutGeneratedValues(Fixture& f,const QString& id,QJsonObject operatio
  }
  if(!items.isEmpty())operation["items"]=items;
  within(operation,"sensitive",[&](QJsonObject& s){within(s,"original",[&](QJsonObject& o){
-  if(!o.value("paths").isArray())return;auto paths=o.value("paths").toArray();for(qsizetype i=0;i<paths.size();++i)paths[i]=relative(paths[i]);o["paths"]=paths;});});
+  auto paths=o.value("paths").toArray();
+  auto files=o.value("files").toArray();
+  for(qsizetype i=0;i<files.size();++i){
+   if(!files[i].isObject())continue;
+   auto file=files[i].toObject();
+   if(i<record.items.size()&&generatedUuid(record.items[i].artifact.id))mask(file,"itemId",record.items[i].artifact.id);
+   const auto path=file.value("path").toString();
+   if(i<paths.size()&&paths.at(i)==path&&QFileInfo(path).absolutePath()==f.dir.filePath("archive/images")&&path.endsWith("-original.png")&&!QFileInfo(path).isSymLink())
+    maskFile(file,path);
+   file["path"]=relative(file.value("path"));files[i]=file;
+  }
+  if(!files.isEmpty())o["files"]=files;
+  for(qsizetype i=0;i<paths.size();++i)paths[i]=relative(paths[i]);
+  if(!paths.isEmpty())o["paths"]=paths;
+ });});
  return QString::fromUtf8(QJsonDocument(operation).toJson(QJsonDocument::Compact));
 }
 // The first piece of the fixture's text left in the operation once the generated values are put aside: either digit
