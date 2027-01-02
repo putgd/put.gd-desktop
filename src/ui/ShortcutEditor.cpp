@@ -617,7 +617,6 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
  statusAction_->setObjectName("refreshShortcutSupport");
  connect(statusAction_, &QPushButton::clicked, this, [this] {
   if (checking_) return;
-  if (removed_) { undoRemove(); return; }
   triggerCheck();
  });
  statusSlot_->hide();
@@ -912,7 +911,7 @@ void ShortcutEditor::fillAddRow() {
  addRow_->setEnabled(!full && !wholePageUnavailable());
  if (!addRow_->menu()->isEmpty()) return;
  for (const auto& action : Settings::extraHotkeyActions())
-  connect(addRow_->menu()->addAction(Settings::actionLabel(action)), &QAction::triggered, this, [this, action] { addExtra(action); });
+  connect(addRow_->menu()->addAction(Settings::actionLabel(action).replace('&', QLatin1String("&&"))), &QAction::triggered, this, [this, action] { addExtra(action); });
 }
 
 // One entry per result, in the order Destinations has them, then the two without an upload.
@@ -963,14 +962,14 @@ void ShortcutEditor::setExtraHotkeys(const QJsonArray& extras) {
  for (const auto& extra : wanted) ids << extra.id;
  for (const auto& id : QStringList(extras_))
   if (!ids.contains(id) && !rows_[id]->unfinished) removeExtra(id, false);
+ QHash<QString, QWidget*> before; // the line each capture's next one goes under
  for (const auto& extra : wanted) {
   auto* r = rows_.value(extra.id);
   if (r && r->extra.action != extra.action) { removeExtra(extra.id, false); r = nullptr; }
   if (!r) {
    r = makeRow(extra.id, rows_[extra.action]->group, captureCard_, captureForm_);
    r->extra = extra;
-   int at = rowOf(captureForm_, rows_[extra.action]->wrapper);
-   for (const auto& id : std::as_const(extras_)) if (rows_[id]->extra.action == extra.action) at = qMax(at, rowOf(captureForm_, rows_[id]->wrapper));
+   const int at = rowOf(captureForm_, before.value(extra.action, rows_[extra.action]->wrapper));
    captureForm_->insertRow(at + 1, r->wrapper);
    extras_ << extra.id;
   }
@@ -978,8 +977,11 @@ void ShortcutEditor::setExtraHotkeys(const QJsonArray& extras) {
   r->extra = extra;
   r->unfinished = false;
   r->bridge->setText(extra.shortcut);
+  before[extra.action] = r->wrapper;
   fillOutputs(r);
  }
+ for (const auto& id : std::as_const(extras_)) if (!ids.contains(id)) ids << id; // a line being made
+ extras_ = ids;
  noteNames();
  fillAddRow();
  refreshAll();
@@ -990,7 +992,7 @@ void ShortcutEditor::addExtra(const QString& base) {
  const auto id = freeExtraId();
  if (id.isEmpty() || !rows_.contains(base) || wholePageUnavailable()) return;
  cancelRecording();
- removed_.reset();
+ dropUndo();
  auto* r = makeRow(id, rows_[base]->group, captureCard_, captureForm_);
  r->extra.id = id;
  r->extra.action = base;
@@ -1066,6 +1068,7 @@ void ShortcutEditor::removeExtra(const QString& id, bool offerUndo) {
  r->unfinished = false;
  if (!recordingAction_.isEmpty()) cancelRecording();
  if (offerUndo && !unfinished) {
+  dropUndo();
   removed_ = r->extra;
   removed_->shortcut = r->bridge->text();
   removedAt_ = int(extras_.indexOf(id));
@@ -1077,6 +1080,7 @@ void ShortcutEditor::removeExtra(const QString& id, bool offerUndo) {
  pendingSince_.remove(id);
  prepareErrors_.remove(id);
  if (pendingAnnouncement_.action == id) pendingAnnouncement_ = {};
+ const int at = rowOf(captureForm_, r->wrapper);
  const auto taken = captureForm_->takeRow(r->wrapper);
  delete taken.labelItem;
  delete taken.fieldItem;
@@ -1091,15 +1095,39 @@ void ShortcutEditor::removeExtra(const QString& id, bool offerUndo) {
   addRow_->setFocus(Qt::OtherFocusReason);
   return;
  }
+ // Where the line was, its key and Undo, until the page is left.
+ const auto said = putgd::strings::settings::shortcut_editor::removed_hotkey(removed_->shortcut.isEmpty() ? Settings::actionLabel(removed_->action) : commandtext::hotkeyText(removed_->shortcut));
+ undoRow_ = new QWidget(captureCard_);
+ undoRow_->setObjectName("removedHotkey");
+ undoRow_->setProperty("preferenceRow", true);
+ auto* undoBox = new QVBoxLayout(undoRow_);
+ undoBox->setContentsMargins(2 * space(Space::l), space(Space::s), space(Space::l), space(Space::s));
+ auto* undoNote = new BindingNoteWidget(undoRow_);
+ undoNote->restoreButton()->setObjectName("undoRemoveHotkey");
+ undoNote->setContent(said, QStringLiteral("neutral"), putgd::strings::settings::shortcut_editor::undo());
+ connect(undoNote->restoreButton(), &QPushButton::clicked, this, [this] { undoRemove(); });
+ undoBox->addWidget(undoNote);
+ captureForm_->insertRow(at, undoRow_);
  extrasEdited();
- statusAction_->setFocus(Qt::OtherFocusReason);
- announce(putgd::strings::settings::shortcut_editor::removed_hotkey(removed_->shortcut.isEmpty() ? Settings::actionLabel(removed_->action) : commandtext::hotkeyText(removed_->shortcut)));
+ undoNote->restoreButton()->setFocus(Qt::OtherFocusReason);
+ announce(said);
+}
+
+void ShortcutEditor::dropUndo() {
+ removed_.reset();
+ if (!undoRow_) return;
+ const auto taken = captureForm_->takeRow(undoRow_);
+ delete taken.labelItem;
+ delete taken.fieldItem;
+ undoRow_->hide();
+ undoRow_->deleteLater();
+ undoRow_ = nullptr;
 }
 
 void ShortcutEditor::undoRemove() {
  if (!removed_) return;
  auto extra = *removed_;
- removed_.reset();
+ dropUndo();
  if (!findDuplicateAction(extra.id, extra.shortcut).isEmpty()) extra.shortcut.clear();
  auto all = extraHotkeys();
  all.insert(qMin(removedAt_, int(all.size())), extra.toJson());
@@ -1888,9 +1916,6 @@ void ShortcutEditor::refreshAll() {
   if (checking_) {
    statusAction_->setAccessibleDescription(putgd::strings::settings::shortcut_editor::checking_desktop_hotkeys());
    statusNote->setContent(putgd::strings::settings::shortcut_editor::checking_desktop_hotkeys_status(), QStringLiteral("muted"), {});
-  } else if (removed_) {
-   statusAction_->setAccessibleDescription({});
-   statusNote->setContent(putgd::strings::settings::shortcut_editor::removed_hotkey(removed_->shortcut.isEmpty() ? Settings::actionLabel(removed_->action) : commandtext::hotkeyText(removed_->shortcut)), QStringLiteral("neutral"), putgd::strings::settings::shortcut_editor::undo());
   } else if (!checkError_.isEmpty()) {
    statusAction_->setAccessibleDescription(putgd::strings::settings::shortcut_editor::recheck_registered_desktop_hotkeys());
    statusNote->setContent(checkError_, QStringLiteral("danger"), putgd::strings::settings::shortcut_editor::check_again());
@@ -1935,6 +1960,7 @@ void ShortcutEditor::updateThemeColors() {
   holder_->setPalette(pal);
  }
  static_cast<BindingNoteWidget*>(statusSlot_)->applyColors();
+ if (undoRow_) for (auto* child : undoRow_->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) if (auto* note = dynamic_cast<BindingNoteWidget*>(child)) note->applyColors();
  for (auto* r : std::as_const(rows_)) {
   r->bindingNote->applyColors();
   r->outputNote->applyColors();
@@ -2411,7 +2437,7 @@ bool ShortcutEditor::eventFilter(QObject* object, QEvent* event) {
   }
   // Undo lasts until the page is left.
   if (object == this && !event->spontaneous()) {
-   removed_.reset();
+   dropUndo();
    for (const auto& id : std::as_const(extras_)) if (auto* r = rows_.value(id)) r->outputBefore.reset();
    QTimer::singleShot(0, this, [this] { refreshAll(); });
   }

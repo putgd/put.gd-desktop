@@ -5545,7 +5545,7 @@ context = "Accessible name of the bin next to an added hotkey."
 [settings.shortcut_editor.removed_hotkey]
 text = "Removed %{key}."
 params = {key = "string"}
-context = "Hotkeys page status after an added hotkey was removed. Undo follows."
+context = "Hotkeys page, in place of an added hotkey that was removed. Undo follows."
 
 [settings.shortcut_editor.undo]
 text = "Undo"

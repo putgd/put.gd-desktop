@@ -104,6 +104,7 @@ private:
  void chooseExtra(const QString& id);
  void removeExtra(const QString& id, bool offerUndo = true);
  void undoRemove();
+ void dropUndo();
  void keepUnfinished(const QString& id);
  void extrasEdited();
  void noteNames();
@@ -146,6 +147,7 @@ private:
  QFormLayout* captureForm_ = nullptr;
  QWidget* captureCard_ = nullptr;
  QToolButton* addRow_ = nullptr;
+ QWidget* undoRow_ = nullptr;
  QJsonObject document_;
  std::function<void()> extrasChanged_;
  std::function<void(const QString&)> openOutput_;

@@ -104,7 +104,7 @@ def revision():
 
 
 def uploader(place, accepts):
-    return {'id': f'mock-{place}', 'label': PLACES[place], 'provider': 'custom-http',
+    return {'id': f'mock-{place}', **({'otherUploads': 'mock-files'} if place == 'pictures' else {}), 'label': PLACES[place], 'provider': 'custom-http',
             'credentials': {'mode': 'session', 'reference': None},
             'settings': {'accepts': accepts, 'allowInsecureHttp': False, 'arguments': [], 'body': 'multipart', 'connectTimeoutMs': 10000,
                          'data': '', 'dataSecret': False, 'deletionUrl': '{json:delete}', 'errorMessage': '', 'fileFormName': 'file',
@@ -131,8 +131,8 @@ def main():
 
     actions = cli('settings.get')['document']['actions']
     for name, action in actions.items():
-        if action.get('destination') == 'upload':
-            action['profileId'] = 'mock-pictures'
+        if 'destination' in action:
+            action.update(destination='default', profileId=None)
     # Keys that a browser showing this desktop passes on, and that no desktop here uses.
     actions['region']['shortcut'] = 'Ctrl+Alt+1'
     for name in ('window', 'desktop'):
@@ -140,6 +140,7 @@ def main():
     actions.setdefault('repeat', {})['shortcut'] = 'Ctrl+Alt+9'
     cli('settings.patch', expectedRevision=revision(), patch={
         'profiles': [uploader('pictures', ['image']), uploader('files', ['image', 'text', 'file'])],
+        'captureDefaults': {'destination': 'upload', 'profileId': 'mock-pictures', 'publicationMode': 'default'},
         'actions': actions, 'archive': {'keepUploads': True},
         'extraHotkeys': [
             {'id': 'extra1', 'action': 'region', 'output': 'upload', 'profileId': 'mock-files', 'encrypt': True, 'shortcut': 'Ctrl+Alt+2'},
@@ -147,7 +148,13 @@ def main():
     check('mock-pictures')
     check('mock-files')
     if os.environ.get('MOCK_BROWSER', '1') == '1':
-        subprocess.Popen(['firefox', '--new-window', f'http://127.0.0.1:{PORT}/'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        profile = pathlib.Path('/tmp/mock-firefox')
+        profile.mkdir(exist_ok=True)
+        (profile / 'user.js').write_text(''.join(f'user_pref("{name}", {value});\n' for name, value in {
+            'browser.aboutwelcome.enabled': 'false', 'browser.preonboarding.enabled': 'false', 'datareporting.policy.dataSubmissionEnabled': 'false',
+            'browser.startup.homepage_override.mstone': '"ignore"', 'browser.shell.checkDefaultBrowser': 'false',
+            'termsofuse.bypassNotification': 'true', 'browser.toolbars.bookmarks.visibility': '"never"'}.items()))
+        subprocess.Popen(['firefox', '--profile', str(profile), '--new-window', f'http://127.0.0.1:{PORT}/'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(6)
     cli('ui.show', view='settings')
     time.sleep(1.5)
