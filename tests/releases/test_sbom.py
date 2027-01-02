@@ -163,6 +163,39 @@ class Policy(unittest.TestCase):
             self.assertRegex(tool['sha256'], r'^[0-9a-f]{64}$')
             self.assertTrue(tool['url'].startswith('https://github.com/' + tool['repository'] + '/releases/download/' + tool['release'] + '/'))
 
+    def test_tracking_issue_updates_closes_and_deduplicates_against_stable(self):
+        tag, url = 'v27.102.13430-nightly', 'https://github.com/putgd/put.gd-desktop/actions/runs/53285866520'
+        flagged = self.finding(id='CVE-2026-159452', component='sqlite', version='3.54.1', fixedIn=['3.55.0'], status='flagged')
+        reported = self.finding(id='CVE-2026-151019', component='ffmpeg', version='9.1', fixState='not-fixed', fixedIn=[], status='reported')
+        summary = ('| ID | Severity | Component | Version | Fixed in | Origin | Packages | Status |\n'
+                   '| --- | --- | --- | --- | --- | --- | --- | --- |\n'
+                   '| CVE-2026-159452 | High | sqlite | 3.54.1 | 3.55.0 | bundled | appimage | flagged |\n'
+                   '| CVE-2026-151019 | High | ffmpeg | 9.1 |  | bundled | appimage | reported |\n')
+        report = {'releaseTag': tag, 'findings': [flagged, reported]}
+        created = sbom.plan_issue('nightly', tag, report, summary, url, [])
+        self.assertEqual((created['action'], created['title'], created['labels']),
+                         ('create', 'Nightly: bundled components with fixed critical or high CVEs', ['area: packaging']))
+        for token in ('CVE-2026-159452', 'sqlite', '3.54.1', '3.55.0', 'appimage'):
+            self.assertIn(token, created['body'])
+        open_nightly = [{'number': 5000, 'title': created['title'], 'body': created['body']}]
+        self.assertEqual(sbom.plan_issue('nightly', tag, report, summary, url, open_nightly)['action'], 'update')
+        # A reported-only row in a stable issue never suppresses a flagged nightly finding; a flagged one does.
+        stable_reported = [{'number': 4759, 'title': 'Stable v27.101.13331: bundled components with fixed critical or high CVEs',
+                            'body': summary.replace('| flagged |', '| reported |')}]
+        self.assertEqual(sbom.plan_issue('nightly', tag, report, summary, url, stable_reported)['action'], 'create')
+        stable_flagged = [{'number': 4759, 'title': 'Stable v27.101.13331: bundled components with fixed critical or high CVEs',
+                           'body': summary}]
+        self.assertEqual(sbom.plan_issue('nightly', tag, report, summary, url, stable_flagged)['action'], 'noop')
+        self.assertEqual(sbom.plan_issue('nightly', tag, report, summary, url, open_nightly + stable_flagged)['action'], 'close')
+        clean = {'releaseTag': 'v27.103.13440-nightly', 'findings': [reported]}
+        self.assertEqual(sbom.plan_issue('nightly', 'v27.103.13440-nightly', clean, '', url, open_nightly)['action'], 'close')
+        self.assertEqual(sbom.plan_issue('stable', 'v27.101.13331', {'releaseTag': 'v27.101.13331', 'findings': [flagged]},
+                                         summary, url, [])['labels'], ['area: packaging', 'needs-patrick'])
+        self.assertEqual(sbom.plan_issue('stable', 'v27.101.13331', {'releaseTag': 'v27.101.13331', 'findings': []},
+                                         '', url, stable_flagged)['action'], 'update')
+        with self.assertRaises(ValueError):
+            sbom.plan_issue('nightly', 'v27.102.99999-nightly', report, summary, url, [])
+
 
 if __name__ == '__main__':
     unittest.main()

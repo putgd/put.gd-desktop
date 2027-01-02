@@ -914,7 +914,7 @@ downloads the seven packages, pins Syft and Grype by version and SHA-256
 
 | Finding | Pull request and nightly | Stable tag |
 | --- | --- | --- |
-| Critical or high, in bundled code, with a fixed version | flagged: warning annotation and summary row | blocks: the `sbom` job fails, so `collect` and the draft don't run |
+| Critical or high, in bundled code, with a fixed version | flagged: warning annotation, summary row, and a tracking issue when a nightly publishes | blocks: the `sbom` job fails, so `collect` and the draft don't run |
 | Critical or high with no fix yet, or medium and below | reported | reported |
 | Accepted in `policy.json` and not expired | reported as accepted | reported as accepted |
 
@@ -1011,6 +1011,17 @@ that; close it by hand once a new stable ships or every finding is accepted.
 Whether a finding calls for a new stable release is the re-release policy in
 [#420](https://github.com/putgd/put.gd-desktop/issues/420). Releases
 before the first with SBOMs are skipped.
+
+**Published nightlies.** After `nightly.yml` publishes a nightly (and after
+`stable-scan` finishes), `nightly-scan` downloads the published nightly's
+`vulnerability-report` artifact (from the reused push-CI run or the current run)
+and calls the same `sbom.py issue` command. It never gates or delays
+publication. When at least one flagged finding is not already listed as flagged
+in an open stable tracking issue, it opens or updates one issue titled
+"Nightly: bundled components with fixed critical or high CVEs" (labelled
+`area: packaging`) with the package, component, version, fixed version and CVE
+table. When a later published nightly has no remaining flagged findings outside
+open stable issues, `nightly-scan` updates and closes that issue with a note.
 
 To scan a published release yourself, download its SBOM and run any CycloneDX
 scanner, for example
