@@ -1570,6 +1570,40 @@ void testHeldSmoothGlideLearns() {
 
 }  // namespace session_end
 
+void testMovingScreenOpeningVideo() {
+  // #3674: opening video above a cookie banner (~29% box) with a brief still
+  // beat before look 5 is recognized; a stopped animation or pause-then-slow-
+  // scroll after Lost is not.
+  constexpr int W = 480, H = 320;
+  auto boxFrame = [&](int x0, int y0, int bw, int bh, int tick) {
+    std::vector<uint8_t> px(size_t(W) * H * 4, 240);
+    for (int y = y0; y < y0 + bh; ++y) {
+      uint8_t* row = px.data() + size_t(y) * W * 4;
+      for (int x = x0; x < x0 + bw; ++x)
+        row[4 * x + 0] = row[4 * x + 1] = row[4 * x + 2] = uint8_t(40 + ((x + y + tick * 3) % 160));
+    }
+    return px;
+  };
+  MovingScreen msHero;  // 7x4 = 28/96 (29.2% < old 40%), still beat at look 2
+  for (int i = 0; i < 8; ++i) {
+    auto f = boxFrame(100, 40, 260, 150, i == 2 ? 1 : i);
+    msHero.frame(FrameView{f.data(), W, H, std::ptrdiff_t(W) * 4}, i * 200LL, i >= 1);
+  }
+  check("opening video above a cookie banner with a brief beat is recognized", msHero.seen());
+  MovingScreen msInline;  // 58% inline video still playing past 2 s, then Lost
+  for (int i = 0; i < 16; ++i) {
+    auto f = boxFrame(60, 20, 340, 210, i);
+    msInline.frame(FrameView{f.data(), W, H, std::ptrdiff_t(W) * 4}, i * 200LL, i >= 12);
+  }
+  check("still-playing inline video followed by later loss is not called full-screen", !msInline.seen());
+  MovingScreen msSlowBack;  // Lost, quiet pause (>400 ms), then slow scroll back
+  for (int i = 0; i < 8; ++i) {
+    auto f = boxFrame(0, 0, W, H, i);
+    msSlowBack.frame(FrameView{f.data(), W, H, std::ptrdiff_t(W) * 4}, i < 2 ? i * 200LL : 1000LL + i * 200LL, true);
+  }
+  check("pause then slow scrolling after loss is not called a video", !msSlowBack.seen());
+}
+
 void testLoss() {
   testForwardAndStaticAndScrollBack();
   testInvalidInputsAndHeightCap();
@@ -1579,6 +1613,7 @@ void testLoss() {
   testFollowingRepeatingTable();
   testRepeatedStrip();
   testImageMismatch();
+  testMovingScreenOpeningVideo();
 }
 
 void testRedraw() {

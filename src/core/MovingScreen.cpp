@@ -13,24 +13,32 @@ constexpr int stillMs = 400;  // no frame for this long: the screen stood still
 constexpr int columns = 12, rows = 8;
 constexpr int levels = 2;           // brightness steps a pixel must change by
 constexpr double tileShare = 0.01;  // of a tile's pixels, for the tile to have changed
-// A video whose camera stands still changes only here and there from one look to
-// the next. What says that it is large is how far apart those tiles are.
-constexpr double leastShare = 0.20;
-// The box around them, as a share of the screen. While the tracker still follows
-// the page, a video beside other content isn't what will lose it.
-constexpr double largeBox = 0.40, fullBox = 0.75;
+// A video whose camera stands still or sits on a studio background changes
+// only part of the screen from one look to the next. What says that it is
+// large is how far apart those tiles are. Keep the stricter 20% tile share for
+// the full-screen route (while still followed) so scattered widgets cannot span
+// a 75% box.
+constexpr double leastShare = 0.12, fullShare = 0.20;
+// The box around them, as a share of the screen. While the tracker still
+// follows the page (or after the opening window), a smaller video beside other
+// content isn't what loses it, so only the fullBox route applies.
+constexpr double largeBox = 0.25, fullBox = 0.75;
 // How far the changed tiles of two frames in a row agree, as a correlation. Most
 // frames of a video reach 0.7 to 0.98; on a page that scrolls too fast to follow
 // most stay under 0.45.
 constexpr double alike = 0.60;
 constexpr int enoughLooks = 5;
+constexpr int openingWindowLooks = 8;
+constexpr int maxLostLooks = 8;
+constexpr int maxQuietInRow = 1;
+constexpr int maxBeatsPerRun = 2;
 
 struct Tile {
   int64_t pixels = 0, changed = 0, a = 0, b = 0, aa = 0, bb = 0, ab = 0;
 };
 struct Change {
   int tiles = 0, box = 0;  // the changed tiles and the box around them
-  double likeness = 0;  // of nothing to compare: a blank screen
+  double likeness = 0;     // of nothing to compare: a blank screen
 };
 
 Change compare(const std::vector<uint8_t>& was, const std::vector<uint8_t>& is, int w, int h) {
@@ -89,6 +97,7 @@ void MovingScreen::frame(const FrameView& frame, long long atMs, bool lost) {
   const bool first = look_.empty() || w != width_ || h != height_;
   const long long quiet = first ? 0 : atMs - frameAt_;
   frameAt_ = atMs;
+  const auto resetRun = [&] { changes_ = alike_ = large_ = full_ = quiet_ = beats_ = 0; };
   now_.resize(size_t(w) * size_t(h));
   for (int y = 0; y < h; ++y) {
     const uint8_t* from = frame.row(y * step);
@@ -100,8 +109,11 @@ void MovingScreen::frame(const FrameView& frame, long long atMs, bool lost) {
     height_ = h;
     lookedAt_ = atMs;
     looks_ += quiet / everyMs;
-    changes_ = alike_ = large_ = full_ = 0;
+    resetRun();
     look_ = before_ = now_;
+    // Any quiet pause after Lost ends the decision so later slow scrolling
+    // back cannot look like a video.
+    if (!first && lost) verdict_ = Verdict::Unknown;
     return;
   }
   constexpr double all = columns * rows;
@@ -113,17 +125,33 @@ void MovingScreen::frame(const FrameView& frame, long long atMs, bool lost) {
   if (atMs - lookedAt_ < everyMs) return;
   lookedAt_ = atMs;
   ++looks_;
+  if (lost) {
+    if (lostLooks_ == 0) lostEarly_ = looks_ <= openingWindowLooks;
+    ++lostLooks_;
+  }
   const Change change = compare(look_, now_, w, h);
   look_ = now_;
   if (change.tiles >= leastShare * all && change.box >= largeBox * all) {
     ++large_;
-    full_ = change.box >= fullBox * all ? full_ + 1 : 0;
+    quiet_ = 0;
+    full_ = (change.tiles >= fullShare * all && change.box >= fullBox * all) ? full_ + 1 : 0;
+  } else if (large_ > 0 && quiet_ < maxQuietInRow && beats_ < maxBeatsPerRun) {
+    // Tolerate a brief still beat (up to 2 total per run) without wiping the
+    // accumulated streak.
+    ++quiet_;
+    ++beats_;
+    full_ = 0;
   } else {
-    changes_ = alike_ = large_ = full_ = 0;
+    resetRun();
+    if (lost) {
+      verdict_ = Verdict::Unknown;
+      return;
+    }
   }
-  const bool lostAtOnce = lost && looks_ == enoughLooks && large_ >= enoughLooks;
-  if ((lostAtOnce || full_ >= enoughLooks) && 2 * alike_ >= changes_) verdict_ = Verdict::Moving;
-  else if (lost && looks_ >= enoughLooks) verdict_ = Verdict::Unknown;
+  const bool videoLike = changes_ > 0 && 2 * alike_ >= changes_;
+  const bool lostOnVideo = lost && lostEarly_ && lostLooks_ <= maxLostLooks && large_ >= enoughLooks;
+  if ((lostOnVideo || full_ >= enoughLooks) && videoLike) verdict_ = Verdict::Moving;
+  else if (lost && (!lostEarly_ || lostLooks_ >= maxLostLooks)) verdict_ = Verdict::Unknown;
 }
 
 }  // namespace putgd::scroll
