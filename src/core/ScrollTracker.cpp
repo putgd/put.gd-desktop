@@ -372,6 +372,7 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
   copy.px.resize(size_t(width_) * height_ * 4);
   copy.tag.resize(size_t(R) * C, 0);
   copy.beyond.resize(size_t(R) * C, 0);
+  copy.weak.resize(size_t(R) * C, 0);
   ++copy.serial;
   copy.pos = pos;
   copy.bgCell = activeBgCell_;
@@ -480,7 +481,7 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
     // A side menu that sticks lies loose at the top of the page, and so do
     // the gaps between its entries: its columns are kept whole (#4365).
     return (blocked_[bi] || closed_[bi] || (!bottomSide && sideColumn_[size_t(c)])) && !excl_[bi] && !ghost_[bi] &&
-           !(bottomSide && weakHold_[bi] && !closed_[bi] && !stillNow_[bi] && !hasBottomClosed(r, c));
+           !(bottomSide && weakHold_[bi] && !closed_[bi] && !stillNow_[bi] && !hasBottomClosed(r, c) && !sideColumn_[size_t(c)]);
   };
   for (int r = std::max(0, fromRow) / BR; r < R; ++r)
     for (int c = 0; c < C;) {
@@ -491,7 +492,13 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
         continue;
       }
       int e = c;
-      while (e < C && keepBlk(r, e)) copy.tag[size_t(r) * C + e++] = copy.serial;
+      while (e < C && keepBlk(r, e)) {
+        const size_t ei = size_t(r) * C + size_t(e);
+        copy.tag[ei] = copy.serial;
+        if (bottomSide && weakHold_[ei] && !closed_[ei] && !stillNow_[ei] && !hasBottomClosed(r, e))
+          copy.weak[ei] = copy.serial;
+        ++e;
+      }
       const int x0 = c * P, x1 = std::min(width_, e * P);
       for (int y = r * BR; y < std::min(height_, (r + 1) * BR); ++y)
         std::memcpy(&copy.px[(size_t(y) * width_ + x0) * 4], f.row(y) + size_t(x0) * 4, size_t(x1 - x0) * 4);
@@ -1808,6 +1815,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     wanderingPage_.assign(blocks, 0);
     wanderingEdge_.assign(blocks, 0);
     pageMoved_.assign(blocks, 0);
+    pinnedMovedPos_.assign(blocks, LLONG_MIN);
     pinned_.assign(blocks, 0);
     closed_.assign(blocks, 0);
     stillNow_.assign(blocks, 0);
@@ -3742,6 +3750,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // Equal digits can accumulate stationary votes. A later small step
       // must not pin the digits again on the strength of those votes.
       pageMoved_[i] = 1;
+      pinnedMovedPos_[i] = LLONG_MIN;
       stayed_[i] = thinStayed_[i] = stillNow_[i] = wandering_[i] = everWandering_[i] = 0;
       wanderingPage_[i] = wanderingEdge_[i] = 0;
       wanderingMinPos_[i] = wanderingMaxPos_[i] = wanderingEdgePos_[i] = 0;
@@ -4404,6 +4413,219 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
     for (int k = 0; k < B; ++k)
       for (int c = k == 0 ? 0 : bandLo_[size_t(k)]; c < (k == B - 1 ? C : bandLo_[size_t(k) + 1]); ++c) bandOfCell[size_t(c)] = k;
   }
+  // A narrow top-anchored side column whose lower end disappeared on the
+  // bottommost screen (for example a page footer rising over a sticky side
+  // menu on large wheel steps, #4427): its upper part still matches topCopy_,
+  // while the rows below no longer show the column and never wandered in place.
+  // Allow bottomCopy_ to fill holes there and keep drawStaticColumns() from
+  // overwriting those columns (#4374).
+  std::vector<int> coveredBelow(parts.size(), -1);
+  std::vector<int> coveredRow(size_t(C), -1);
+  if (bottomCopy_.pos > topCopy_.pos && !topCopy_.tag.empty() && !bottomCopy_.tag.empty()) {
+    if (topCells.empty()) topCells = cellsOf(topCopy_);
+    if (bottomCells.empty()) bottomCells = cellsOf(bottomCopy_);
+    const unsigned tol = unsigned(opts_.cellTolerance), cellTex = unsigned(opts_.cellTexture);
+    const auto hasTex = [&](const std::vector<int>& cells, int y, int c) {
+      const int v = cells[size_t(y) * C + c];
+      if (v < 0) return false;
+      if (y > 0 && cells[size_t(y - 1) * C + c] >= 0 && absDiff(unsigned(v), unsigned(cells[size_t(y - 1) * C + c])) >= cellTex)
+        return true;
+      return y + 1 < height_ && cells[size_t(y + 1) * C + c] >= 0 &&
+             absDiff(unsigned(v), unsigned(cells[size_t(y + 1) * C + c])) >= cellTex;
+    };
+    std::vector<Part> gBox(parts.size());
+    for (size_t i = 0; i < parts.size(); ++i) {
+      Part& b = gBox[size_t(find(int(i)))];
+      b.r0 = std::min(b.r0, parts[i].r0);
+      b.r1 = std::max(b.r1, parts[i].r1);
+      b.c0 = std::min(b.c0, parts[i].c0);
+      b.c1 = std::max(b.c1, parts[i].c1);
+    }
+    for (size_t g = 0; g < parts.size(); ++g) {
+      if (find(int(g)) != int(g) || !topAnchored[g]) continue;
+      const Part& b = gBox[g];
+      if (b.r1 < b.r0 || (b.c1 - b.c0 + 1) * 3 >= C) continue;
+      std::vector<int> all(size_t(R), 0), shown(size_t(R), 0);
+      const int sh = shiftOf[g];
+      for (int r = b.r0; r <= b.r1; ++r)
+        for (int c = b.c0; c <= b.c1; ++c) {
+          const size_t bi = size_t(r) * C + size_t(c);
+          if (excl_[bi] || label[bi] < 0 || find(label[bi]) != int(g)) continue;
+          for (int y = r * BR; y < std::min(height_, (r + 1) * BR); ++y) {
+            const int yt = y + sh;
+            if (yt < 0 || yt >= height_ || !hasTex(topCells, yt, c) || bottomCells[size_t(y) * C + c] < 0) continue;
+            ++all[size_t(r)];
+            if (hasTex(bottomCells, y, c) && absDiff(unsigned(bottomCells[size_t(y) * C + c]), unsigned(topCells[size_t(yt) * C + c])) <= tol)
+              ++shown[size_t(r)];
+          }
+        }
+      int end = b.r1, gone = 0, goneShown = 0;
+      for (; end >= b.r0; --end) {
+        if (all[size_t(end)] > 0 && shown[size_t(end)] >= 4 && 5 * shown[size_t(end)] >= all[size_t(end)]) break;
+        gone += all[size_t(end)];
+        goneShown += shown[size_t(end)];
+      }
+      if (end < b.r0 || end == b.r1 || gone < kLooseCells || 5 * goneShown >= gone) continue;
+      int keptAll = 0, keptShown = 0;
+      for (int r = b.r0; r <= end; ++r) {
+        keptAll += all[size_t(r)];
+        keptShown += shown[size_t(r)];
+      }
+      if (keptAll < kLooseCells || keptShown < kPictureKeep * keptAll) continue;
+      int tailBlocks = 0, tailEver = 0, tailNow = 0, tailMoved = 0;
+      for (int r = end + 1; r <= b.r1; ++r)
+        for (int c = b.c0; c <= b.c1; ++c) {
+          const size_t bi = size_t(r) * C + size_t(c);
+          if (label[bi] < 0 || find(label[bi]) != int(g)) continue;
+          ++tailBlocks;
+          tailEver += everWandering_[bi] != 0;
+          tailNow += wandering_[bi] != 0 && wanderingAt_[bi] == frameSerial_;
+          tailMoved += pinnedMovedPos_[bi] >= bottomCopy_.pos - height_ && pinnedMovedPos_[bi] <= bottomCopy_.pos;
+        }
+      if ((tailEver >= 3 && tailEver * 10 >= tailBlocks) || (tailNow >= 3 && tailNow * 10 >= tailBlocks)) continue;
+      // Require positive proof that the page took over the rows below `end`
+      // (so a sticky menu whose last entry merely gained a highlight or changed
+      // in place keeps nightly's behaviour): either blocks inside the cleared
+      // tail moved with the page near bottomCopy_, or a non-page-background
+      // horizontal band/rule continues unbroken from inside [b.c0..b.c1] into
+      // moving page columns outside the side column.
+      bool proved = tailMoved >= 2;
+      if (!proved) {
+        const bool haveBottomBeyond = pageRow0 <= pageRow1 && bottomCopy_.beyond.size() == size_t(R) * C;
+        std::vector<int> freePageMoved(size_t(C), 0);
+        for (int i = 0; i < R * C; ++i)
+          if (pageMoved_[size_t(i)] && !pinned_[size_t(i)] && !closed_[size_t(i)]) ++freePageMoved[size_t(i % C)];
+        std::vector<uint8_t> rowBuf(size_t(width_) * 4), aboveBuf(size_t(width_) * 4);
+        const int xL = b.c0 * P, xR = std::min(width_, (b.c1 + 1) * P);
+        const int yLo = std::max(0, end * BR), yHi = std::min(height_, (b.r1 + 1) * BR);
+        const int yAboveLo = std::max(b.r0 * BR, pageRow0 <= pageRow1 ? pageRow0 * BR : 0);
+        // Reject a colour that already runs across the same edge where the side
+        // menu is still showing (a tinted menu's own padding background beside
+        // columns that moved earlier under a scrolling hero header, S5).
+        std::vector<uint32_t> rejectedL, rejectedR;
+        const auto runsAbove = [&](uint32_t v, int edgeX, int inDir) {
+          auto& rej = inDir < 0 ? rejectedR : rejectedL;
+          for (uint32_t rCol : rej)
+            if (sameColour(v, rCol)) return true;
+          const int inStart = inDir < 0 ? edgeX - 1 : edgeX;
+          const int outStart = inDir < 0 ? edgeX : edgeX - 1;
+          int hits = 0;
+          for (int yUp = yAboveLo; yUp < yLo && hits < BR; ++yUp) {
+            bool hit = false;
+            const int yt = yUp + sh;
+            if (yt >= 0 && yt < height_) {
+              const int rt = std::min(yt / BR, R - 1);
+              const auto topHas = [&](int x) { return topCopy_.tag[size_t(rt) * C + size_t(x / P)] == topCopy_.serial; };
+              const auto topPx = [&](int x) { return px(&topCopy_.px[(size_t(yt) * width_ + size_t(x)) * 4]); };
+              int inRun = 0;
+              for (int x = inStart; x >= xL && x < xR && inRun < 2 * P; x += inDir) {
+                if (!topHas(x) || !sameColour(topPx(x), v)) break;
+                ++inRun;
+              }
+              if (inRun >= 2 * P) {
+                int outPagePx = 0;
+                for (int x = outStart; x >= 0 && x < width_; x -= inDir) {
+                  if (!topHas(x) || !sameColour(topPx(x), v)) break;
+                  if (freePageMoved[size_t(x / P)] >= 4 && ++outPagePx >= 2 * P) {
+                    hit = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (!hit) {
+              const long long pu = bottomCopy_.pos + yUp;
+              if (pu >= top_ && pu < bottom_) {
+                const int ru = std::min(yUp / BR, R - 1);
+                const bool hc = canvas_.readRow(pu, aboveBuf.data());
+                const auto fc = [&](int c) {
+                  const size_t bi = size_t(ru) * C + size_t(c);
+                  return bottomCopy_.tag[bi] == bottomCopy_.serial ||
+                         (haveBottomBeyond && bottomCopy_.beyond[bi] == bottomCopy_.serial);
+                };
+                const auto hp = [&](int x) {
+                  const int c = x / P;
+                  return fc(c) || (hc && (store_->level(pu, c) > 0 || store_->plain(pu, c)));
+                };
+                const auto gp = [&](int x) {
+                  const int c = x / P;
+                  return fc(c) ? px(&bottomCopy_.px[(size_t(yUp) * width_ + size_t(x)) * 4]) : px(&aboveBuf[size_t(x) * 4]);
+                };
+                int inRun = 0;
+                for (int x = inStart; x >= xL && x < xR && inRun < 2 * P; x += inDir) {
+                  if (!hp(x) || !sameColour(gp(x), v)) break;
+                  ++inRun;
+                }
+                if (inRun >= 2 * P) {
+                  int outPagePx = 0;
+                  for (int x = outStart; x >= 0 && x < width_; x -= inDir) {
+                    if (!hp(x) || !sameColour(gp(x), v)) break;
+                    if (freePageMoved[size_t(x / P)] >= 4 && ++outPagePx >= 2 * P) {
+                      hit = true;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+            hits += hit;
+          }
+          if (hits >= BR) {
+            rej.push_back(v);
+            return true;
+          }
+          return false;
+        };
+        for (int y = yLo; y < yHi && !proved; ++y) {
+          const long long p = bottomCopy_.pos + y;
+          if (p < top_ || p >= bottom_) continue;
+          const int r = std::min(y / BR, R - 1);
+          const bool hasCanvas = canvas_.readRow(p, rowBuf.data());
+          const auto fromCopy = [&](int c) {
+            const size_t bi = size_t(r) * C + size_t(c);
+            return bottomCopy_.tag[bi] == bottomCopy_.serial ||
+                   (haveBottomBeyond && bottomCopy_.beyond[bi] == bottomCopy_.serial);
+          };
+          const auto hasPx = [&](int x) {
+            const int c = x / P;
+            return fromCopy(c) || (hasCanvas && (store_->level(p, c) > 0 || store_->plain(p, c)));
+          };
+          const auto getPx = [&](int x) {
+            const int c = x / P;
+            return fromCopy(c) ? px(&bottomCopy_.px[(size_t(y) * width_ + size_t(x)) * 4]) : px(&rowBuf[size_t(x) * 4]);
+          };
+          const auto bridges = [&](int edgeX, int inDir) {
+            const int inStart = inDir < 0 ? edgeX - 1 : edgeX;
+            const int outStart = inDir < 0 ? edgeX : edgeX - 1;
+            if (inStart < xL || inStart >= xR || outStart < 0 || outStart >= width_) return false;
+            if (!hasPx(inStart) || !hasPx(outStart)) return false;
+            const uint32_t v = getPx(inStart);
+            if (nearRgb(v, pageColour_, 4) || (pageSwitched_ && nearRgb(v, activeBgColour_, 4))) return false;
+            int inRun = 0;
+            for (int x = inStart; x >= xL && x < xR && inRun < 2 * P; x += inDir) {
+              if (!hasPx(x) || !sameColour(getPx(x), v)) break;
+              ++inRun;
+            }
+            if (inRun < 2 * P) return false;
+            int outPagePx = 0;
+            for (int x = outStart; x >= 0 && x < width_; x -= inDir) {
+              if (!hasPx(x) || !sameColour(getPx(x), v)) break;
+              const int c = x / P;
+              if (freePageMoved[size_t(c)] >= 4) {
+                if (++outPagePx >= 2 * P) return !runsAbove(v, edgeX, inDir);
+              }
+            }
+            return false;
+          };
+          if ((b.c1 + 1 < C && bridges(xR, -1)) || (b.c0 > 0 && bridges(xL, 1))) proved = true;
+        }
+      }
+      if (!proved) continue;
+      coveredBelow[g] = end;
+      for (int c = std::max(0, b.c0 - 1); c <= std::min(C - 1, b.c1 + 1); ++c)
+        coveredRow[size_t(c)] = coveredRow[size_t(c)] < 0 ? end : std::max(coveredRow[size_t(c)], end);
+    }
+  }
   for (const FrameCopy* copy : {&topCopy_, &bottomCopy_}) {
     const bool topSide = copy == &topCopy_;
     const std::vector<int> owner = ownersIn(*copy, topSide ? topCells : bottomCells, topSide);
@@ -4442,8 +4664,13 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
           const bool held = copy->tag[size_t(r) * C + cc] == copy->serial ||
                             (beyondRow && copy->beyond[size_t(r) * C + cc] == copy->serial &&
                              !(hasDyn_ && store_->isDyn(p, bandOfCell[size_t(cc)])));
-          const bool dropWeak = !topSide && weakHold_[size_t(r) * C + cc] && !isBottomBarBorder(r, cc);
-          if (!held || dropWeak || (l >= 0 && bool(topAnchored[size_t(l)]) != topSide) ||
+          const bool uncovered =
+              !topSide && ((coveredRow[size_t(cc)] >= 0 && r > coveredRow[size_t(cc)]) ||
+                           (l >= 0 && coveredBelow[size_t(find(l))] >= 0 && r > coveredBelow[size_t(find(l))]));
+          const size_t bi = size_t(r) * C + size_t(cc);
+          const bool weak = weakHold_[bi] || (copy->weak.size() == size_t(R) * C && copy->weak[bi] == copy->serial);
+          const bool dropWeak = !topSide && weak && !isBottomBarBorder(r, cc) && !uncovered;
+          if (!held || dropWeak || (l >= 0 && bool(topAnchored[size_t(l)]) != topSide && !uncovered) ||
               store_->lead(p, cc) >= 3)
             return false;
           const int level = store_->level(p, cc);
@@ -4811,6 +5038,12 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
     std::vector<uint8_t> anchored(size_t(R) * C, 0);
     for (size_t i = 0; i < anchored.size(); ++i)
       if (label[i] >= 0) anchored[i] = topAnchored[size_t(label[i])] ? 1 : 2;
+    if (!watchCols_.empty()) {
+      const size_t beforeStatic = staticCols_.size(), beforeWatch = watchCols_.size();
+      std::erase_if(staticCols_, [&](int c) { return coveredRow[size_t(c)] >= 0; });
+      std::erase_if(watchCols_, [&](int c) { return coveredRow[size_t(c)] >= 0; });
+      if (staticCols_.size() != beforeStatic || watchCols_.size() != beforeWatch) staticRuns();
+    }
     drawStaticColumns(anchored, fromFrames, gaps, &staticCols);
     // Restore verified/provisional page-side sub-pixels of blocked non-static
     // edge cells (e.g. a terminal's scroll-highlight bar sharing cell 0 with
