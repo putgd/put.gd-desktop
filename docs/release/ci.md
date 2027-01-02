@@ -230,9 +230,8 @@ by side on each release:
   programs its tests use ([sharing out the tests](#sharing-out-the-tests)).
 
 The tests run as an unprivileged user, with private temporary paths and
-saved socket preflight, JUnit, test logs and build identity. Waits and test timeouts scale by 3
-and a failed integration test is retried once and reported (see
-[flaky tests](#flaky-tests)). Hosted Xvfb and
+saved socket preflight, JUnit, test logs and build identity. Waits and test timeouts scale by 3.
+Each test runs once. See [failed tests](#failed-tests) for the logs. Hosted Xvfb and
 offscreen contracts do not establish compositor support or physical memory
 acceptance. The Release-preset compile happens in the package builders, not here.
 
@@ -248,16 +247,14 @@ before uploading the `ui-catalog` artifact.
 `-fsanitize=address,undefined`, compiled with clang) in an Ubuntu 26.04 container and
 runs the tests selected by the `clang-asan` preset, including core contracts,
 storage and session integration tests, scroll tracking and fuzz tests.
-Both ASan and UBSan reports are fatal. Waits and test timeouts scale by 5,
-and the same
-[retry policy](#flaky-tests) applies. When the sanitizer jobs are selected, `CI` needs all of them to pass.
+Both ASan and UBSan reports are fatal. Waits and test timeouts scale by 5.
+When the sanitizer jobs are selected, `CI` needs all of them to pass.
 The Linux jobs of each release and the sanitizer preset run every `scroll_tracker_contract_`
-group as an independent unit test. In Debug builds, `test_scroll_tracker`
+group as an independent test. In Debug builds, `test_scroll_tracker`
 compiles its replay fixtures and its own copies of the tracker sources with
 `-O2`. Assertions and debug information stay enabled. The sanitizer build
 also keeps ASan, UBSan and frame pointers. This setting affects only the
-test executable. CTest can run groups in parallel, and a
-failed group is never retried. Running `test_scroll_tracker` without a group
+test executable. CTest can run groups in parallel. Running `test_scroll_tracker` without a group
 runs all cases in one process. The contract in `tests/ci/test_release_channels.py`
 compares every group name in the C++ table with the CTest registrations and
 checks that the sanitizer preset selects each one.
@@ -553,9 +550,7 @@ Dependabot for the workflow pins.
 **Workflow actions.** `.github/dependabot.yml` has Dependabot update the
 `uses: owner/action@<sha> # vX` pins in `.github/workflows` weekly (Mondays
 04:47 UTC), against `nightly`, in one grouped pull request labelled
-`dependencies` and `area: ci`. Dependabot's pull requests start CI on their own, with a
-read-only token; the flaky-test tracker then logs a warning instead of
-updating its issues.
+`dependencies` and `area: ci`. Dependabot pull requests start CI with a read-only token.
 
 **Checking a change to this setup.** A pull request that changes
 `.github/renovate.json`, `renovate.yml` or the two maintenance scripts runs the
@@ -624,7 +619,7 @@ The subset leaves most tests unchecked: the first run of the whole set (#2065) f
 heap-use-after-free in the image editor (#2067), in a test the per-PR job doesn't run. So
 `nightly.yml` runs the `clang-asan-all` test preset whenever the read-only
 `plan` finds work. This includes tests labelled `nightly`, with the Linux
-job's CPU pool and the same retry policy. The daily suite starts from the
+job's CPU pool. The daily suite starts from the
 exact commit of the run while the publisher waits for push CI.
 
 The `sanitizers (every test, clang ASan/UBSan, all-build)` job builds all
@@ -632,18 +627,11 @@ targets and records the preset's full test list. In parallel, `all-1` through
 `all-5` each build and run one group of tests and their runtime helpers.
 `tools/ci/asan-seconds.json` supplies the measured times used to balance the
 groups. A new test gets the median time until it has a measurement.
-`sanitizer-report` compares the five ledgers with the full list. Missing,
+`sanitizer-report` compares the five JUnit reports with the full list. Missing,
 duplicate or unexpected tests and unreadable reports fail the run.
 
-- **A failure shows.** The job fails, which fails the nightly workflow run. A workflow
-  error names the failed tests; the job summary lists each with its first report lines.
-- **It is filed.** `tools/ci/flake_ledger.py failures` adds one comment per failed run to
-  the open issue *Tests fail under ASan/UBSan in the nightly run of every test*, found by
-  its exact title, or opens it (label `area: tests`). A failed test counts, and so do
-  CTest failing without a failed test, a run that stopped before its tests finished, and
-  a test whose sanitizer report only its retry hid. Manual `full_sanitizers` runs on a
-  branch comment on the same issue, naming their branch. Close it after a full run that
-  contains the fix passes; the next failure opens a new one.
+- **A failure shows.** A failed test fails the nightly workflow run. The shard log shows
+  the test name and its output.
 - **It never gates publication.** Only the publisher holds the
   `nightly-publication` lock, from tag reservation through retention.
   A later nightly can publish while these tests, the UI catalog, the
@@ -654,9 +642,8 @@ What the full set doesn't cover:
 - `ocr_confinement_integration` and `desktop_icon_assets`, which the preset leaves out.
   Their binaries aren't instrumented, so they can't load the instrumented QtCore
   (confinement forbids what the sanitizers need; the icon renderer is a build tool).
-- `ui_catalog_render` and its shards, which the sanitizer build doesn't register
-  (`PUTGD_UI_CATALOG_RENDER` stays off), and the cases that skip there by design, for
-  example the live WebDAV and Nextcloud cases without their servers, the bundled Proton
+- The UI catalog, which [renders separately](../design/ui-catalog.md#the-render-only-test).
+- Cases that skip by design, for example the live WebDAV and Nextcloud cases without their servers, the bundled Proton
   runtime case, the opt-in large ZIP64 cases, `native_tray_integration` outside its own
   invocation, and the allocator and crash-handler cases that sanitizers replace.
 
@@ -828,14 +815,12 @@ already restored only the newest `nightly` entry, and that is the one kept.
 Use normal presets. To reproduce the hosted test schedule in a Kubernetes job, select a new
 short private TMPDIR, configure with `-DPUTGD_TEST_TIMEOUT_SCALE=3`, then run
 `tools/ci/ctest_preflight.py` and, with `PUTGD_TEST_TIME_SCALE=3`,
-`python3 tools/ci/ctest_retry.py --ledger LEDGER --junit PATH -- --preset dev
---parallel 12 --resource-spec-file "$PWD/tools/ci/ctest-resources.json"`.
+`python3 tools/ci/ctest_run.py --junit "$PWD/build/dev/ctest-results.xml" -- --preset dev
+--parallel 12 --no-tests=error --resource-spec-file "$PWD/tools/ci/ctest-resources.json"`.
 To run what one hosted job ran, first pick its tests with `ctest_shard.py` as
 [below](#sharing-out-the-tests) and add `--tests build/dev/shard/tests.txt` before the `--`.
-Plain `ctest` works too, without the retry and ledger. Retain the exact command,
-registered tests, environment/version identity, JUnit and LastTest.log for each
-attempt. Preserve failures before retrying; never fix a long path by weakening
-socket checks or silently excluding a test.
+Keep the command, registered tests, environment and build identity, JUnit report and
+`LastTest.log`. Never weaken socket checks or exclude a test to shorten a path.
 
 In a Kubernetes job, run `python3 tools/ci/contracts.py GROUP` for `release`
 or `proton`. Reports land
@@ -939,8 +924,8 @@ test to the job with the least work so far, then the next one, and counts a few
 seconds for each program a job has to link. The result depends only on the registered tests and
 `tools/ci/test-seconds.json`, so all four jobs reach the same answer without
 talking to each other. `tests/ci/test_ctest_shard.py` checks that no test is left out
-or run twice. `ctest_retry.py --tests FILE` fails when `FILE` is empty or names a test CTest
-doesn't know, or when a selected test is missing from the report.
+or run twice. `ctest_run.py --tests FILE` rejects an empty list and checks that the
+JUnit report names each selected test exactly once and no others.
 
 Tests find the app's helpers beside the running program, so every job builds all of them.
 Any other program a test starts must be a CMake dependency of that test's program
@@ -960,7 +945,7 @@ artifacts of a green run and record that run again:
 
 ```sh
 python3 tools/ci/ctest_shard.py --seconds tools/ci/test-seconds.json \
-  --record ctest-linux-*/dev/flake-ledger.json
+  --record ctest-linux-*/dev/ctest-results.xml
 ```
 
 No job can finish before its longest test does, so keep each test under a minute. First
@@ -972,9 +957,9 @@ run side by side:
 2. Register the program with `putgd_add_test_parts` (`cmake/TestParts.cmake`) instead of `add_test`.
    Give it the test's `TIMEOUT` and `ENVIRONMENT`, and remove the `set_tests_properties` calls for the old name.
 3. Search the repository for the old name and give each part what the old test had. `cmake/TestPolicy.cmake`
-   lists the unit tests and the tests that need a CPU slot or run alone. The `clang-asan` test preset
+   lists the tests that need a CPU slot or run alone. The `clang-asan` test preset
    in `CMakePresets.json` picks tests by their whole name. CMake doesn't report a missing name. The part
-   then counts as an integration test, runs without its CPU slot, or isn't tested under ASan on pull requests.
+   can then run without its CPU slot or miss ASan coverage on pull requests.
 4. Replace its entry in `tools/ci/test-seconds.json` and `tools/ci/asan-seconds.json` with one for each part.
 
 The parts are named `NAME_part_a`, `NAME_part_b` and so on, up to nine. They take turns through the
@@ -1007,8 +992,7 @@ requests. Thirteen tests flaked. Each earlier fix (#184, #187, #272, #275,
 
 The rest were tests that assumed which of two operations would take an upload
 first, a sleep standing in for a wait, and an X request read before another
-connection's ungrab reached the server. The fix has four parts, introduced by
-#351.
+connection's ungrab reached the server. #351 introduced scaled waits.
 
 ### Scaled waits
 
@@ -1052,49 +1036,17 @@ than the loop it replaced. About 50 other `settle()` calls are fixed time on
 purpose; [#354](https://github.com/putgd/put.gd-desktop/issues/354)
 tracks replacing those that still stand in for a completion.
 
-### Labels and one reported retry
+### Failed tests
 
-`cmake/TestPolicy.cmake` labels every test. A `unit` test runs synchronously in
-its own process (no event loop waits, threads, child processes, sockets, buses
-or displays), so its failure is deterministic. Every other test is
-`integration`, including new tests until someone lists them as `unit`. The
-label follows the behaviour, not the name: `operations_contract` and
-`proton_contract` are integration tests.
+`tools/ci/ctest_run.py` runs CTest once with `--output-on-failure`. A failure stops
+the job from passing. Read the test name and output in the job log, or download
+`ctest-results.xml` and `LastTest.log` from its `ctest-linux-*` or `ctest-clang-asan*`
+artifact. CI neither retries the test nor opens or updates a tracking issue.
 
-`tools/ci/ctest_retry.py` runs CTest once, then reruns the failed integration
-tests once with the same arguments. An integration test CTest didn't run because
-a fixture it needs failed (`ui_catalog_render` after a failed catalog shard) runs
-with them, and its result counts from that run:
-
-- every test passed: the job passes;
-- every failure was an integration test that passed its retry, and every test
-  a failed fixture kept from running passed when the retry ran it: the job passes,
-  with a workflow warning per test that failed and then passed its retry;
-- a unit test failed, an integration test failed twice, a test a failed
-  fixture kept from running failed or didn't run on the retry, a test the retry
-  ran again failed then (CTest reruns a fixture's setup tests, such as every
-  catalog shard, with the tests that need it), or CTest failed
-  without a failed test to show: the job fails.
-
-Nothing passes silently. `tools/ci/flake_ledger.py` writes every test that
-failed, retried or not, to the job summary, and records each pass on a retry
-in that test's [`flaky-test`](https://github.com/putgd/put.gd-desktop/issues?q=label%3Aflaky-test)
-issue: one issue per test, titled `Flaky test: NAME`, with a comment per
-occurrence (run link, job, commit, first failure lines). A recurrence reopens
-a closed issue. The `linux` and `sanitizers` jobs need `issues: write`, so
-`nightly-publish.yml` and `release.yml` grant it to their `ci` call. Fork pull
-requests get a read-only token; their flaky tests still appear in the job
-summary, with a warning that the tracker wasn't updated.
-
-The ledger (`flake-ledger.json`) and the retry's JUnit
-(`ctest-results-retry.xml`) are kept in the `ctest-linux-*`,
-`ctest-clang-asan`, `ctest-clang-asan-resident`, `ctest-clang-asan-scroll-*`
-and `ctest-clang-asan-all-1` through `ctest-clang-asan-all-5`
-artifacts. Nightly publication is unchanged. The `publish` job still
-needs the whole `ci.yml` call to succeed, so a test that fails twice blocks it
-and a test that passed its retry doesn't. Test `TIMEOUT`s are hang guards and
-scale like the waits: `-DPUTGD_TEST_TIMEOUT_SCALE` (3 on `linux`, 5 on
-`sanitizers`) multiplies every explicit one at configure time.
+A failed required CI job blocks publication. The separate daily run of all sanitizer
+tests can fail without blocking publication. Test timeouts guard against hangs.
+`PUTGD_TEST_TIMEOUT_SCALE` multiplies explicit timeouts at configure time by 3 on
+Linux and 5 under sanitizers.
 
 ### Builder stress lane
 
@@ -1132,8 +1084,7 @@ went from 107.4 s (24.04) and 97.8 s (26.04) at eight
 ([run 39704821072](https://github.com/putgd/put.gd-desktop/actions/runs/39704821072))
 to 76.6 s and 95.0 s at twelve
 ([run 39712963621](https://github.com/putgd/put.gd-desktop/actions/runs/39712963621)).
-A retry costs only the failed tests' own time. The repository is public, so
-hosted minutes are free; the change saves about 15-30 s per Linux job.
+The change saved about 15–30 seconds per Linux job.
 
 ## CI images
 
