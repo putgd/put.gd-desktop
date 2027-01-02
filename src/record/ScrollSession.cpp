@@ -710,19 +710,20 @@ void ScrollSession::feed(const RunFrame& frame) {
     // Settle, and if step 1 moves only a side pane while textured content in the
     // opposite 10 bands stands still, ignore that frame so stillStep() jumps
     // straight to the centre and re-anchors with zero side-pane rows stitched.
-    if (!movedDown_) {
-        if (phase_ != Phase::Settle) {
+    if (!movedDown_ && !acceptSidePane_ && (auto_ || tracker_->totals().placed == 0)) {
+        if (phase_ != Phase::Settle && !sidePaneStep_) {
             digestRows(view, marginDigest_);
-        } else if (auto_ && wheelAt_ == 0 && inMargin() && !marginDigest_.empty() && tracker_->totals().placed > 0) {
+        } else if (auto_ && ((phase_ == Phase::Settle && wheelAt_ == 0 && inMargin()) || sidePaneStep_) && !marginDigest_.empty() && tracker_->totals().placed > 0) {
             digestRows(view, scratchDigest_);
-            const bool leftMargin = !startedInInsideMargin() && wheelPoint().x < frameW_ / 2;
+            const bool leftMargin = sidePaneStep_ ? sidePaneLeft_ : (!startedInInsideMargin() && wheelPoint().x < frameW_ / 2);
             const auto m = measureMarginStep(scratchDigest_, marginDigest_, leftMargin ? 6 : 0, leftMargin ? kToTopBands : 10);
             if (m.totalDiff > samePictureRows) {
                 const bool sidePane = m.oppDiff <= samePictureRows && m.oppTextured >= opts_.tracker.minEvidenceRows;
-                if (opts_.onMarginStep && (!sidePane || !sidePaneStep_))
+                if (opts_.onMarginStep && wheelAt_ == 0 && (!sidePane || !sidePaneStep_))
                     opts_.onMarginStep(leftMargin, m.totalDiff, m.oppDiff, m.oppTextured, sidePane);
                 if (sidePane) {
                     sidePaneStep_ = true;
+                    sidePaneLeft_ = leftMargin;
                     return;
                 }
             }
@@ -989,7 +990,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                         missedStep_ = missedStep_ || stillSince_;
                         stillSince_ = false;
                         movedDown_ = true;
-                        sidePaneStep_ = false;
+                        sidePaneStep_ = skippedSidePane_ = acceptSidePane_ = false;
                     }
                     // The page went up while auto-scroll turns it down: the user scrolled.
                     // A person's wheel takes the page up over several frames and by a
@@ -1146,7 +1147,8 @@ void ScrollSession::startAuto() {
     triesHere_ = 0;
     proofs_ = 0;
     if (provesEnd_) wheelAt_ = centreIndex();
-    answered_ = afterProof_ = stillSince_ = provesEnd_ = cutShort_ = sidePaneStep_ = false;
+    answered_ = afterProof_ = stillSince_ = provesEnd_ = cutShort_ = sidePaneStep_ = skippedSidePane_ = acceptSidePane_ = false;
+    if (movedYet_) marginDigest_.clear();
     owed_ = asked_ = 0;
     stepSentAt_ = -1;
     pending_ = 0;
@@ -1449,6 +1451,8 @@ void ScrollSession::autoTick() {
             asked_ = restedBefore_ ? px : asked_ + px;
         }
         phase_ = Phase::Settle;
+        if (!movedDown_ && !acceptSidePane_ && wheelAt_ == 0 && inMargin() && marginDigest_.empty())
+            if (const auto fresh = source_.freshFrame(500)) digestRows(fresh->view, marginDigest_);
         holdingStep_ = notches > 0 && stats_.pxPerNotch > 0 && height_ > 0 &&
                        !lastFedDigest_.empty() &&
                        notches * stats_.pxPerNotch <= 0.5 * height_ &&
@@ -1752,19 +1756,30 @@ void ScrollSession::stillStep(int64_t now) {
             triesHere_ = 0;
             if (++wheelAt_ >= centreIndex() + 3) {
                 wheelAt_ = 0;
+                sidePaneStep_ = false;
+                if (std::exchange(skippedSidePane_, false) && !movedYet_) {
+                    acceptSidePane_ = true;
+                    phase_ = Phase::Step;
+                    nextStepAt_ = now;
+                    return;
+                }
                 handBack(HandBack::NoMovement);
                 return;
             }
             // Step 1 in a margin moved only a side pane (#4556, #4782): re-anchor the
             // tracker on the current screen so the shifted side pane is never stitched
             // as vertical movement before the centre step turns the main page.
-            if (std::exchange(sidePaneStep_, false) && tracker_->totals().placed <= 1) {
-                canvas_.clear();
-                tracker_ = std::make_unique<scroll::ScrollTracker>(canvas_, opts_.tracker);
-                if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);
-                opening_ = {};
-                ownWay_ = {};
-                if (const auto fresh = source_.freshFrame(2000)) feedTracker(fresh->view, fresh->timestampMs);
+            if (wheelAt_ == centreIndex() && sidePaneStep_) {
+                skippedSidePane_ = true;
+                if (tracker_->totals().placed <= 1) {
+                    sidePaneStep_ = false;
+                    canvas_.clear();
+                    tracker_ = std::make_unique<scroll::ScrollTracker>(canvas_, opts_.tracker);
+                    if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);
+                    opening_ = {};
+                    ownWay_ = {};
+                    if (const auto fresh = source_.freshFrame(2000)) feedTracker(fresh->view, fresh->timestampMs);
+                }
             }
         }
         stillSince_ = triesHere_ > 0;  // another wheel point says nothing of this one
@@ -2298,9 +2313,10 @@ void ScrollSession::resetTracker() {
     movedYet_ = false;
     ownBack_ = false;
     ownWay_ = {};
-    // Known to move the page under the wheel only where a step of the way did.
-    movedDown_ = toTopMoved_ && !digest_.empty();
-    sidePaneStep_ = false;
+    // Known to move the page under the wheel only where a step of the way did;
+    // movement in a margin may have been a side pane, so re-check on step 1 (#4782).
+    movedDown_ = toTopMoved_ && !digest_.empty() && !(wheelAt_ == 0 && inMargin());
+    sidePaneStep_ = skippedSidePane_ = acceptSidePane_ = false;
     pending_ = 0;
     emitted_ = 0;
     attributed_ = 0;

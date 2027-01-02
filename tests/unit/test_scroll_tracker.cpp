@@ -1735,7 +1735,7 @@ void testOutsideMarginSidePane() {
       int sideAt = 0, startSteps = 0, centreSteps = 0;
       bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
       bool scroll(int n) override {
-        if (pointer.x < 80) sideAt = std::clamp(sideAt + 80 * n, 0, sidebar.h - height);
+        if (pointer.x < 80) sideAt = std::clamp(sideAt + 60 * n, 0, sidebar.h - height);
         else at = std::clamp(at + 80 * n, 0, page.h - height);
         return true;
       }
@@ -1786,6 +1786,115 @@ void testOutsideMarginSidePane() {
     check("outside-bar narrow left-aligned page with header stays in left margin",
           end == SessionEnd::PageEnd && startSteps > 1 && centreSteps == 0 &&
           p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+  // 3) Hand-scroll first before Auto-scroll: approach frame showing shifted sidebar must not
+  // stitch a sidebar notch onto the article (S1).
+  {
+    struct HandThenAutoPage : Page {
+      Buf sidebar = makePage(80, 1400);
+      RunPoint pointer{};
+      int sideAt = 0, autoOn = 0;
+      bool movePointer(int x, int y) override {
+        pointer = {x, y};
+        if (x == 160 && sideAt > 0 && at == 160) sent.clear();  // approach frame before centre scroll
+        return true;
+      }
+      bool scroll(int n) override {
+        if (pointer.x < 80) sideAt = std::clamp(sideAt + 60 * n, 0, sidebar.h - height);
+        else at = std::clamp(at + 80 * n, 0, page.h - height);
+        return true;
+      }
+      HandThenAutoPage() {
+        page = makePage(320, 1400);
+        drawOver = [&] {
+          for (int y = 0; y < height; ++y)
+            std::memcpy(&shot.px[size_t(y) * 320 * 4], &sidebar.px[size_t(sideAt + y) * 80 * 4], 80 * 4);
+        };
+      }
+    };
+    HandThenAutoPage p;
+    std::atomic<bool> discard{false};
+    int handSteps = 0;
+    p.tick = [&] {
+      if (handSteps < 2 && p.time >= (handSteps + 1) * 120) {
+        ++handSteps;
+        p.at += 80;
+      } else if (handSteps == 2 && p.autoOn == 0 && p.time >= 400) {
+        p.autoOn = 1;
+      }
+    };
+    SessionOptions opts;
+    opts.autoScroll = false;
+    opts.pointer = true;
+    opts.away = {16, height + 24};
+    opts.request = [&] { return std::pair<unsigned, bool>(unsigned(p.autoOn), p.autoOn > 0); };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    const auto st = session.stats();
+    check("hand-scroll then auto-scroll skips left sidebar without stitching a bad join",
+          end == SessionEnd::PageEnd && !st.mismatched && p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+  // 4) Window where only the left list scrolls (right pane fits on one screen): falls back to
+  // the left list after all centre points stand still and captures it to its end (S2).
+  {
+    struct OnlySidebarScrolls : Page {
+      Buf sidebar = makePage(80, 1400);
+      RunPoint pointer{};
+      int sideAt = 0;
+      bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
+      bool scroll(int n) override {
+        if (pointer.x < 80) sideAt = std::clamp(sideAt + 80 * n, 0, sidebar.h - height);
+        return true;
+      }
+      OnlySidebarScrolls() {
+        page = makePage(320, height);
+        drawOver = [&] {
+          for (int y = 0; y < height; ++y)
+            std::memcpy(&shot.px[size_t(y) * 320 * 4], &sidebar.px[size_t(sideAt + y) * 80 * 4], 80 * 4);
+        };
+      }
+    };
+    OnlySidebarScrolls p;
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {16, height + 24};
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    check("window where only left list scrolls falls back and captures the list",
+          end == SessionEnd::PageEnd && p.sideAt == p.sidebar.h - height);
+  }
+  // 5) fromTop enabled while the left sidebar starts scrolled partway down (S3):
+  // ToTop moves the sidebar up at x=5, and downward step 1 still re-checks in the margin.
+  {
+    struct FromTopSidebarPage : Page {
+      Buf sidebar = makePage(80, 1400);
+      RunPoint pointer{};
+      int sideAt = 240;
+      bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
+      bool scroll(int n) override {
+        if (pointer.x < 80) sideAt = std::clamp(sideAt + 60 * n, 0, sidebar.h - height);
+        else at = std::clamp(at + 80 * n, 0, page.h - height);
+        return true;
+      }
+      FromTopSidebarPage() {
+        page = makePage(320, 1400);
+        drawOver = [&] {
+          for (int y = 0; y < height; ++y)
+            std::memcpy(&shot.px[size_t(y) * 320 * 4], &sidebar.px[size_t(sideAt + y) * 80 * 4], 80 * 4);
+        };
+      }
+    };
+    FromTopSidebarPage p;
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = opts.fromTop = true;
+    opts.away = {16, height + 24};
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    const auto st = session.stats();
+    check("fromTop with scrolled left sidebar still re-checks margin and captures article",
+          end == SessionEnd::PageEnd && p.at == p.page.h - height && st.bottom - st.top == p.page.h);
   }
 }
 
