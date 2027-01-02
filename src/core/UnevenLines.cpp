@@ -389,6 +389,9 @@ Fit fit(const Rows& r, const uint16_t* onScreen, int d, bool column = false) {
 // After how many rows the lines are rounded the same way again: 45 for lines of
 // 22.5. 0 where the rows that are known don't say.
 int period(const Fit& f) {
+  // All rounded the same way (e.g. a single-offset column in unevenColumns):
+  // every row says so, so uncompared rows keep the majority offset.
+  if (const auto [less, more] = std::minmax(f.only[0], f.only[1]); more && less <= kEach * more) return 1;
   const int n = f.hi - f.lo, all = f.only[0] + f.only[1];
   std::vector<int> a, b;
   int from = 0, to = 0;
