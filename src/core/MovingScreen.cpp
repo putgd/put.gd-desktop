@@ -128,6 +128,9 @@ void MovingScreen::frame(const FrameView& frame, long long atMs, bool lost) {
   if (lost) {
     if (lostLooks_ == 0) lostEarly_ = looks_ <= openingWindowLooks;
     ++lostLooks_;
+  } else {
+    lostLooks_ = 0;
+    lostEarly_ = false;
   }
   const Change change = compare(look_, now_, w, h);
   look_ = now_;
