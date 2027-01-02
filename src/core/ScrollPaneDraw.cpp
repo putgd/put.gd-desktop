@@ -869,7 +869,8 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
       }
       return matched >= 16;
     };
-    if (!edgeChromeMatches(0, topEdge) || (!anyExcl && !edgeChromeMatches(H - botEdge, H))) continue;
+    const int botCheck0 = anyExcl ? std::max(H / 2, H - 3 * botEdge) : H - botEdge;
+    if (!edgeChromeMatches(0, topEdge) || !edgeChromeMatches(botCheck0, H)) continue;
     if (screen && screen->data && screen->width == W && screen->height == H) {
       int tb = 0, tt = 0, bb = 0, bt = 0;
       const uint32_t endTop = modalOf(screen->data, screen->stride, x0, x1, 0, H / 2, tb, tt, true);
