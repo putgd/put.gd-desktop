@@ -273,10 +273,14 @@ jobs:
     # preview fails, its outputs may be empty and the matrix never starts.
     needs: [plan, sanitizers]
     if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}
+    concurrency:
+      group: nightly-sanitizer-issue
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
+      issues: write  # keep the nightly sanitizer tracking issue current
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 12
@@ -287,9 +291,13 @@ jobs:
           sparse-checkout: |
             .github/actions/sanitizers/report
             tools/ci
+            tools/releases
       - uses: ./.github/actions/sanitizers/report
         with:
           suite-result: ${{ needs.sanitizers.result }}
+          commit: ${{ needs.plan.outputs.source_sha || github.sha }}
+          report-issue: ${{ github.ref == 'refs/heads/nightly' && 'true' || 'false' }}
+          token: ${{ github.token }}
 
   stable-scan:
     # A stable AppImage freezes its bundled components, so every day the latest

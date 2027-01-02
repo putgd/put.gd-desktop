@@ -45,7 +45,7 @@ PR_CONTRACT_FILES = frozenset({
     'tools/ci/catalog_policy.py', 'tools/ci/changes.py', 'tools/ci/check_catalog_inventory.py',
     'tools/ci/check_catalog_render.py', 'tools/ci/check_docs.py', 'tools/ci/check_layers.py',
     'tools/ci/check_test_waits.py', 'tools/ci/contracts.py', 'tools/ci/harness_tree.py', 'tools/ci/redraw.py',
-    'tools/ci/reuse_ci.py', 'tools/ci/sanitize_gitleaks_sarif.py',
+    'tools/ci/reuse_ci.py', 'tools/ci/sanitize_gitleaks_sarif.py', 'tools/ci/sanitizer_report.py',
     'tools/ci/test-waits-allowlist.json',
     # Prose that the source archive also carries.
     'docs/release/build.md', 'docs/user/proton-drive.md'})

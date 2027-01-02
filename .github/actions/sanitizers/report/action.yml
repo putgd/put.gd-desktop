@@ -1,9 +1,21 @@
 name: Check every sanitizer test report
-description: Verify the sanitizer shards reported the full preset exactly once
+description: Verify the sanitizer shards reported the full preset once and optionally keep the tracking issue current
 inputs:
   suite-result:
     description: Result of the sanitizer matrix, including skipped when a prerequisite fails
     required: true
+  commit:
+    description: Full source commit SHA tested by the sanitizer suite
+    required: false
+    default: ''
+  report-issue:
+    description: Open, comment on, or close the nightly sanitizer tracking issue
+    required: false
+    default: 'false'
+  token:
+    description: Token for updating the tracking issue when report-issue is true
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -18,15 +30,19 @@ runs:
       shell: bash
       env:
         SUITE_RESULT: ${{ inputs.suite-result }}
+        COMMIT: ${{ inputs.commit || github.sha }}
+        REPORT_ISSUE: ${{ inputs.report-issue }}
+        GH_TOKEN: ${{ inputs.token }}
       run: |
-        test "$SUITE_RESULT" = success
-        python3 - <<'PY'
-        import json
-        from pathlib import Path
-        from tools.ci.ctest_run import check_coverage
-
-        root = Path('build/reports')
-        preset = json.loads((root / 'ctest-clang-asan-all-build/clang-asan/preset.json').read_text())
-        check_coverage([test['name'] for test in preset['tests']],
-                       [root / f'ctest-clang-asan-all-{i}/clang-asan/ctest-results.xml' for i in range(1, 6)])
-        PY
+        args=(
+          tools/ci/sanitizer_report.py build/reports
+          --shards 5
+          --suite-result "$SUITE_RESULT"
+          --commit "$COMMIT"
+          --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          --summary "$GITHUB_STEP_SUMMARY"
+        )
+        if [[ "$REPORT_ISSUE" == true ]]; then
+          args+=(--report-issue)
+        fi
+        python3 "${args[@]}"
