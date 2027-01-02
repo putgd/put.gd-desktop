@@ -480,7 +480,7 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
     // A side menu that sticks lies loose at the top of the page, and so do
     // the gaps between its entries: its columns are kept whole (#4365).
     return (blocked_[bi] || closed_[bi] || (!bottomSide && sideColumn_[size_t(c)])) && !excl_[bi] && !ghost_[bi] &&
-           !(bottomSide && weakHold_[bi] && !closed_[bi] && !stillNow_[bi] && !hasBottomClosed(r, c));
+           !(bottomSide && weakHold_[bi] && !closed_[bi] && !stillNow_[bi] && !hasBottomClosed(r, c) && !sideColumn_[size_t(c)]);
   };
   for (int r = std::max(0, fromRow) / BR; r < R; ++r)
     for (int c = 0; c < C;) {
@@ -4404,6 +4404,80 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
     for (int k = 0; k < B; ++k)
       for (int c = k == 0 ? 0 : bandLo_[size_t(k)]; c < (k == B - 1 ? C : bandLo_[size_t(k) + 1]); ++c) bandOfCell[size_t(c)] = k;
   }
+  // A narrow top-anchored side column whose lower end disappeared on the
+  // bottommost screen (for example a page footer rising over a sticky side
+  // menu on large wheel steps, #4427): its upper part still matches topCopy_,
+  // while the rows below no longer show the column and never wandered in place.
+  // Allow bottomCopy_ to fill holes there and keep drawStaticColumns() from
+  // overwriting those columns (#4374).
+  std::vector<int> coveredBelow(parts.size(), -1);
+  std::vector<int> coveredRow(size_t(C), -1);
+  if (bottomCopy_.pos > topCopy_.pos && !topCopy_.tag.empty() && !bottomCopy_.tag.empty()) {
+    if (topCells.empty()) topCells = cellsOf(topCopy_);
+    if (bottomCells.empty()) bottomCells = cellsOf(bottomCopy_);
+    const unsigned tol = unsigned(opts_.cellTolerance), cellTex = unsigned(opts_.cellTexture);
+    const auto hasTex = [&](const std::vector<int>& cells, int y, int c) {
+      const int v = cells[size_t(y) * C + c];
+      if (v < 0) return false;
+      if (y > 0 && cells[size_t(y - 1) * C + c] >= 0 && absDiff(unsigned(v), unsigned(cells[size_t(y - 1) * C + c])) >= cellTex)
+        return true;
+      return y + 1 < height_ && cells[size_t(y + 1) * C + c] >= 0 &&
+             absDiff(unsigned(v), unsigned(cells[size_t(y + 1) * C + c])) >= cellTex;
+    };
+    std::vector<Part> gBox(parts.size());
+    for (size_t i = 0; i < parts.size(); ++i) {
+      Part& b = gBox[size_t(find(int(i)))];
+      b.r0 = std::min(b.r0, parts[i].r0);
+      b.r1 = std::max(b.r1, parts[i].r1);
+      b.c0 = std::min(b.c0, parts[i].c0);
+      b.c1 = std::max(b.c1, parts[i].c1);
+    }
+    for (size_t g = 0; g < parts.size(); ++g) {
+      if (find(int(g)) != int(g) || !topAnchored[g]) continue;
+      const Part& b = gBox[g];
+      if (b.r1 < b.r0 || (b.c1 - b.c0 + 1) * 3 >= C) continue;
+      std::vector<int> all(size_t(R), 0), shown(size_t(R), 0);
+      const int sh = shiftOf[g];
+      for (int r = b.r0; r <= b.r1; ++r)
+        for (int c = b.c0; c <= b.c1; ++c) {
+          const size_t bi = size_t(r) * C + size_t(c);
+          if (excl_[bi] || label[bi] < 0 || find(label[bi]) != int(g)) continue;
+          for (int y = r * BR; y < std::min(height_, (r + 1) * BR); ++y) {
+            const int yt = y + sh;
+            if (yt < 0 || yt >= height_ || !hasTex(topCells, yt, c) || bottomCells[size_t(y) * C + c] < 0) continue;
+            ++all[size_t(r)];
+            if (hasTex(bottomCells, y, c) && absDiff(unsigned(bottomCells[size_t(y) * C + c]), unsigned(topCells[size_t(yt) * C + c])) <= tol)
+              ++shown[size_t(r)];
+          }
+        }
+      int end = b.r1, gone = 0, goneShown = 0;
+      for (; end >= b.r0; --end) {
+        if (all[size_t(end)] > 0 && shown[size_t(end)] >= 4 && 5 * shown[size_t(end)] >= all[size_t(end)]) break;
+        gone += all[size_t(end)];
+        goneShown += shown[size_t(end)];
+      }
+      if (end < b.r0 || end == b.r1 || gone < kLooseCells || 5 * goneShown >= gone) continue;
+      int keptAll = 0, keptShown = 0;
+      for (int r = b.r0; r <= end; ++r) {
+        keptAll += all[size_t(r)];
+        keptShown += shown[size_t(r)];
+      }
+      if (keptAll < kLooseCells || keptShown < kPictureKeep * keptAll) continue;
+      int tailBlocks = 0, tailEver = 0, tailNow = 0;
+      for (int r = end + 1; r <= b.r1; ++r)
+        for (int c = b.c0; c <= b.c1; ++c) {
+          const size_t bi = size_t(r) * C + size_t(c);
+          if (label[bi] < 0 || find(label[bi]) != int(g)) continue;
+          ++tailBlocks;
+          tailEver += everWandering_[bi] != 0;
+          tailNow += wandering_[bi] != 0 && wanderingAt_[bi] == frameSerial_;
+        }
+      if ((tailEver >= 3 && tailEver * 10 >= tailBlocks) || (tailNow >= 3 && tailNow * 10 >= tailBlocks)) continue;
+      coveredBelow[g] = end;
+      for (int c = std::max(0, b.c0 - 1); c <= std::min(C - 1, b.c1 + 1); ++c)
+        coveredRow[size_t(c)] = coveredRow[size_t(c)] < 0 ? end : std::max(coveredRow[size_t(c)], end);
+    }
+  }
   for (const FrameCopy* copy : {&topCopy_, &bottomCopy_}) {
     const bool topSide = copy == &topCopy_;
     const std::vector<int> owner = ownersIn(*copy, topSide ? topCells : bottomCells, topSide);
@@ -4442,8 +4516,11 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
           const bool held = copy->tag[size_t(r) * C + cc] == copy->serial ||
                             (beyondRow && copy->beyond[size_t(r) * C + cc] == copy->serial &&
                              !(hasDyn_ && store_->isDyn(p, bandOfCell[size_t(cc)])));
-          const bool dropWeak = !topSide && weakHold_[size_t(r) * C + cc] && !isBottomBarBorder(r, cc);
-          if (!held || dropWeak || (l >= 0 && bool(topAnchored[size_t(l)]) != topSide) ||
+          const bool uncovered =
+              !topSide && ((coveredRow[size_t(cc)] >= 0 && r > coveredRow[size_t(cc)]) ||
+                           (l >= 0 && coveredBelow[size_t(find(l))] >= 0 && r > coveredBelow[size_t(find(l))]));
+          const bool dropWeak = !topSide && weakHold_[size_t(r) * C + cc] && !isBottomBarBorder(r, cc) && !uncovered;
+          if (!held || dropWeak || (l >= 0 && bool(topAnchored[size_t(l)]) != topSide && !uncovered) ||
               store_->lead(p, cc) >= 3)
             return false;
           const int level = store_->level(p, cc);
@@ -4811,6 +4888,12 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
     std::vector<uint8_t> anchored(size_t(R) * C, 0);
     for (size_t i = 0; i < anchored.size(); ++i)
       if (label[i] >= 0) anchored[i] = topAnchored[size_t(label[i])] ? 1 : 2;
+    if (!watchCols_.empty()) {
+      const size_t beforeStatic = staticCols_.size(), beforeWatch = watchCols_.size();
+      std::erase_if(staticCols_, [&](int c) { return coveredRow[size_t(c)] >= 0; });
+      std::erase_if(watchCols_, [&](int c) { return coveredRow[size_t(c)] >= 0; });
+      if (staticCols_.size() != beforeStatic || watchCols_.size() != beforeWatch) staticRuns();
+    }
     drawStaticColumns(anchored, fromFrames, gaps, &staticCols);
     // Restore verified/provisional page-side sub-pixels of blocked non-static
     // edge cells (e.g. a terminal's scroll-highlight bar sharing cell 0 with
