@@ -15,6 +15,7 @@
 #include <QJsonArray>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QAction;
 class QMenu;
@@ -97,7 +98,7 @@ public:
  static Activity activityFor(const ActivityInputs&);
  // Each working stage stays at least this long, so a short pipeline reads as
  // Capturing, Processing, Uploading, Complete instead of skipping a stage.
- static constexpr int stageDwellMs=250,completeMs=1500,failureMs=8000;
+ static constexpr int stageDwellMs=250,completeMs=1500,failureMs=8000,startupShortcutMs=3000;
  void invokeShortcut(const QString&, const QString& activationToken = {});
  // Where the desktop hands no permission with a press (X11): makes one for the window the person asks for (#3536).
  void setActivationTokens(std::function<QString()> make, bool forViews = false) {makeActivationToken_=std::move(make);makeActivationTokenForViews_=forViews;}
@@ -167,6 +168,10 @@ signals:
 private:
  // True (after saying why) when no destination can show an album and none is unfinished.
  bool albumRefused();
+ void dispatchShortcut(const QString&, const QString& activationToken, bool replayed);
+ void queueStartupShortcut(const QString&, const QString& activationToken);
+ void replayStartupShortcut();
+ void expireStartupShortcut();
  void invokeAction(const QString&, bool fromShortcut = false, const QJsonObject& options = {});
 #ifdef Q_OS_LINUX
  void openNotificationLink(const QUrl&,const QString& activationToken);
@@ -259,7 +264,9 @@ private:
  bool errorPending_=false,failureShown_=false,completeShown_=false,completeUploaded_=false;
  // Hotkey or tray presses whose operations the service has not yet answered.
  int startPending_=0;
- QTimer startTimer_,dwellTimer_,completeTimer_,failureTimer_,finishingTimer_;
+ struct PendingStartupShortcut { QString action, activationToken; };
+ std::optional<PendingStartupShortcut> pendingStartupShortcut_;
+ QTimer startTimer_,dwellTimer_,completeTimer_,failureTimer_,finishingTimer_,startupShortcutTimer_;
  Activity shown_=Activity::Idle;
  // The furthest working stage the current run has reached, so a stage that
  // passed between two refreshes still shows for its dwell.
