@@ -3205,7 +3205,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         // reference at the old position (#4784): skip it so the retry step gets
         // another chance without warning. If the retry step still cannot place
         // it, fall through with a mismatch warning so loss is never silent.
-        const bool holdSkip = mayPass && hint.driven && !hint.provesEnd && hint.stepLeft > 4 &&
+        const bool holdSkip = mayPass && hint.driven && hint.known && !hint.provesEnd && hint.stepLeft > 4 &&
                               hint.stepMoved == 0 && !besideStillLines(c);
         if (holdSkip && !hint.stillRetry) return skip(SkipReason::Ambiguous);
         // Where the step has moved the page before, or was held until settled,
