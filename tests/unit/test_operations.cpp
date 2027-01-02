@@ -1904,7 +1904,36 @@ private slots:
    QCOMPARE(e.code, QString("pin_unsupported"));
   }
 
-  // 2. Tampered file on disk (SHA-256 mismatch) STILL fails closed with artifact_changed.
+  // 2. Put.gd-created sanitized PNG above 16 MP (e.g. a 20 MP scrolling capture)
+  //    passes against the user's configured image limits without decoding, while
+  //    a foreign file (originalFile == true) never takes the fast path.
+  {
+   QImage tall(2000, 10000, QImage::Format_ARGB32);
+   tall.fill(qRgba(24, 96, 160, 255));
+   const QByteArray tallPng = fastpng::encode(tall);
+   QVERIFY(!inspectSanitizedPng(tallPng));
+   QString tallId;
+   saveHistoryEntry("scroll-20mp.png", tallPng, "image/png", false, tallId);
+   Error e; QJsonObject r;
+   copyHistory(tallId, e, r);
+   QVERIFY2(!e, qPrintable(e.code + ": " + e.message));
+   QVERIFY(r["copied"].toBool());
+   QCOMPARE(source.copied.encodedImage, tallPng);
+   ResourceLimits tightBytes;
+   tightBytes.imageBytes = 100 * 1024 * 1024;
+   Error byteErr;
+   QVERIFY(OperationService::tryFastPathHistoryPng(tallPng, "image/png", false, tightBytes, byteErr));
+   QVERIFY2(!byteErr, qPrintable(byteErr.code + ": " + byteErr.message));
+   ResourceLimits tight;
+   tight.imagePixels = 16000000;
+   Error tightErr;
+   QVERIFY(OperationService::tryFastPathHistoryPng(tallPng, "image/png", false, tight, tightErr));
+   QCOMPARE(tightErr.code, QString("input_excessive"));
+   Error foreignErr;
+   QVERIFY(!OperationService::tryFastPathHistoryPng(tallPng, "image/png", true, ResourceLimits{}, foreignErr));
+  }
+
+  // 3. Tampered file on disk (SHA-256 mismatch) STILL fails closed with artifact_changed.
   {
    QByteArray tampered = cleanPng;
    tampered[tampered.size() - 1] = char(tampered.back() ^ 0x01);

@@ -412,7 +412,7 @@ even if you set a delay in the app. Pins last until closed
 or put.gd exits. A new screen capture includes any visible pin.
 See [Keep a picture above other windows](../user/user-guide.md#keep-a-picture-above-other-windows).
 
-`history.copyImage` copies the selected retained original image through the resident clipboard adapter, so it remains available after closing History. It accepts only a history ID; input is limited to 32 MiB and 16 million pixels, with a bounded full-size PNG conversion. Changed or unavailable originals are rejected.
+`history.copyImage` copies the selected retained original image through the resident clipboard adapter, so it remains available after closing History. It accepts only a history ID. Sanitized PNGs made by put.gd follow the configured image limits (default 100 million pixels and 512 MiB) and copy without decoding. Foreign or unsanitized images stay limited to 32 MiB and 16 million pixels with a bounded full-size PNG conversion. Changed or unavailable originals are rejected.
 
 S3 destination settings accept `linkMode: "public"` (default) or `"presigned"` and integer `linkValidityDays` from 1 to 7 (default 7) through `settings.patch`. Presigned mode ignores the custom link domain and omits public ACLs. Google Cloud Storage (`gcs`) destination settings accept `linkMode: "public"` (default) or `"signed"`, integer `linkValidityDays` from 1 to 7 (default 7), and `storageClass` (`DEFAULT`, `STANDARD`, `NEARLINE`, `COLDLINE`, or `ARCHIVE`); signed mode signs V4 Signed URLs locally and ignores `publicUrlBase`. History copy renewal does not use the current profile.
 
