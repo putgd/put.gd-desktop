@@ -42,13 +42,9 @@ inline QSize regionOutputSize(const QRectF& selection, const QList<CaptureFrame>
         density = std::max(density, frame.density);
     }
     if (!count) return {};
-    QRectF rect = selection;
-    if (count == 1 && single->logicalRect.contains(selection)) {
-        rect.translate(-single->logicalRect.topLeft());
-        const qreal sx = single->nativeRect.width() / single->logicalRect.width(), sy = single->nativeRect.height() / single->logicalRect.height();
-        return {int(std::ceil(rect.right() * sx) - std::floor(rect.left() * sx)), int(std::ceil(rect.bottom() * sy) - std::floor(rect.top() * sy))};
-    }
-    return {int(std::ceil(rect.right() * density) - std::floor(rect.left() * density)), int(std::ceil(rect.bottom() * density) - std::floor(rect.top() * density))};
+    if (count == 1 && single->logicalRect.contains(selection))
+        return frameCropRect(*single, selection).size();
+    return {int(std::ceil(selection.right() * density) - std::floor(selection.left() * density)), int(std::ceil(selection.bottom() * density) - std::floor(selection.top() * density))};
 }
 inline QList<CaptureFrame> regionScreenFrames() {
     QList<CaptureFrame> frames;
