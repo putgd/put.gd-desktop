@@ -1371,6 +1371,8 @@ HistoryWindow::HistoryWindow(UiSession& session,QWidget* parent):RetainedWindow(
  model_=new HistoryModel(session,this);table_=new HistoryList(this);table_->setObjectName("historyList");table_->setAccessibleName(strings::history::window::history_items_upload_activity());table_->setAccessibleDescription(strings::history::window::keyboard_hint());table_->setModel(model_);table_->setFrameShape(QFrame::NoFrame);Ui::transparentView(table_);table_->setMouseTracking(true);table_->setSelectionMode(QAbstractItemView::ExtendedSelection);table_->setResizeMode(QListView::Adjust);table_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);table_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);table_->setSpacing(0);table_->setContextMenuPolicy(Qt::CustomContextMenu);auto* delegate=new HistoryDelegate(table_);table_->setItemDelegate(delegate);static_cast<HistoryList*>(table_)->columns=[delegate]{return delegate->galleryColumns();};static_cast<HistoryList*>(table_)->dragOut=[this](const QModelIndex& pressed){dragOut(pressed);};static_cast<HistoryList*>(table_)->actionPressed=[delegate]{return delegate->actionPressed();};delegate->galleryRun=[list=static_cast<HistoryList*>(table_)](int row){return list->run(row);};delegate->covered=[list=static_cast<HistoryList*>(table_)]{return list->coveredHeight();};delegate->primary=[this](const QModelIndex& i){primaryAction(i);};if(auto* accessible=dynamic_cast<AccessibleHistoryList*>(QAccessible::queryAccessibleInterface(table_)))accessible->primaryAction=delegate->primary;delegate->menu=[this](const QModelIndex& i,const QPoint& p){showRowMenu(i,p,true);};delegate->inspectorBeside=[this]{return !compact_&&inspectorScroll_&&!inspectorScroll_->isHidden();};auto* openDetails=new QAction(this);openDetails->setShortcuts({QKeySequence(Qt::Key_Return),QKeySequence(Qt::Key_Enter)});openDetails->setShortcutContext(Qt::WidgetShortcut);table_->addAction(openDetails);connect(openDetails,&QAction::triggered,this,[this]{if(!table_->selectionModel()->selectedRows().isEmpty())openSelectedDetails();});connect(table_,&QListView::clicked,this,[this]{if(grid_->isChecked()&&QApplication::keyboardModifiers()==Qt::NoModifier&&table_->selectionModel()->selectedRows().size()==1)openSelectedDetails();});connect(table_,&QListView::doubleClicked,this,[this]{if(!table_->selectionModel()->selectedRows().isEmpty())openSelectedDetails();});connect(table_,&QWidget::customContextMenuRequested,this,[this](const QPoint& p){const auto i=table_->indexAt(p);if(i.isValid())showRowMenu(i,table_->viewport()->mapToGlobal(p));});auto* rowMenu=new QAction(this);rowMenu->setShortcuts({QKeySequence(Qt::Key_Menu),QKeySequence(Qt::SHIFT|Qt::Key_F10)});rowMenu->setShortcutContext(Qt::WidgetShortcut);table_->addAction(rowMenu);connect(rowMenu,&QAction::triggered,this,[this]{const auto i=table_->currentIndex();if(i.isValid())showRowMenu(i,table_->viewport()->mapToGlobal(table_->visualRect(i).center()));});
  // #4550, #4676: Delete on the list or the filmstrip, never while a name is typed in the search field.
  auto* remove=new QAction(this);remove->setObjectName("historyDeleteKey");remove->setShortcut(QKeySequence(Qt::Key_Delete));remove->setShortcutContext(Qt::WidgetShortcut);table_->addAction(remove);connect(remove,&QAction::triggered,this,&HistoryWindow::deleteSelection);
+ // #4677: Ctrl+C on the list or filmstrip copies the result (link or local result), not the bare filename; text controls keep their own copy shortcut.
+ auto* copyKey=new QAction(this);copyKey->setObjectName("historyCopyKey");copyKey->setShortcuts(QKeySequence::Copy);copyKey->setShortcutContext(Qt::WidgetShortcut);table_->addAction(copyKey);connect(copyKey,&QAction::triggered,this,&HistoryWindow::copySelection);
  // #4523: the ages go on while the window is open. Half a minute is as late as they get.
  timesTimer_=new QTimer(this);timesTimer_->setObjectName("historyTimes");timesTimer_->setInterval(30000);connect(timesTimer_,&QTimer::timeout,this,[this]{model_->updateTimes();table_->viewport()->update();});
  // Empty history and no matching items say different things (applyFilters).
@@ -1430,6 +1432,7 @@ bar->addWidget(selectionNote_,1);
  quickRow_->hide();
  listColumnBox->insertWidget(1,quickRow_);
  strip_->addAction(findChild<QAction*>("historyDeleteKey"));
+ strip_->addAction(findChild<QAction*>("historyCopyKey"));
  connect(strip_,&QListView::activated,this,[this](const QModelIndex&){if(!expandPreview())openSelectedDetails();});
  connect(strip_,&QListView::customContextMenuRequested,this,[this](const QPoint& pos){
   const auto index=strip_->indexAt(pos);
@@ -2036,6 +2039,30 @@ QList<QJsonObject> HistoryWindow::selectedFiles()const{if(model_->busy())return 
 QStringList HistoryWindow::deletableIds()const{const auto files=selectedFiles();if(HistoryModel::localDeletable(files))return {};QStringList ids;for(const auto& file:files)if(HistoryModel::remoteDeletable(file))ids.append(file["id"].toString());return ids;}
 QStringList HistoryWindow::selectedLinkIds()const{QStringList ids;for(const auto& file:selectedFiles())if(file["linkAvailable"].toBool()||file["linkRefreshable"].toBool())ids.append(file["id"].toString());return ids;}
 bool HistoryWindow::selectionHasLinks()const{return !selectedLinkIds().isEmpty();}
+void HistoryWindow::copySelection(){
+ if(model_->busy())return;
+ const auto rows=table_->selectionModel()->selectedRows();
+ if(rows.isEmpty())return;
+ if(rows.size()>1){
+  if(!selectionHasLinks()){notice(strings::history::window::missing_links_items(rows.size()));return;}
+  copySelectedLinks();return;
+ }
+ const auto row=model_->record(rows.first().row());
+ const auto files=row["records"].toArray();
+ const bool hasLink=row["linkAvailable"].toBool()||row["linkRefreshable"].toBool()||(files.size()>1&&!row["operationId"].toString().isEmpty()&&std::any_of(files.cbegin(),files.cend(),[](const QJsonValue& v){return v.toObject()["linkAvailable"].toBool()||v.toObject()["linkRefreshable"].toBool();}));
+ if(hasLink){
+  if(files.size()>1&&!row["operationId"].toString().isEmpty())copySelectedLinks();
+  else copyHistoryLink(files.first().toObject());
+  return;
+ }
+ if(HistoryModel::copyLocalResult(row)){operationAction("operation.copy");return;}
+ if(files.size()==1&&!row["linkAvailable"].toBool()&&files.first().toObject()["uploadStatus"]=="uploaded"){
+  const auto receipt=files.first().toObject()["receipt"].toObject();
+  const auto place=receipt["objectReference"].toObject()["location"].toString();
+  if(receipt["destination"].toObject()["providerId"]=="sftp"&&!place.isEmpty()){QGuiApplication::clipboard()->setText(place);notify({},strings::history::window::path_copied(place));return;}
+ }
+ notice(strings::history::window::missing_links_items(1));
+}
 void HistoryWindow::copySelectedLinks(const QString& format){
  const auto ids=selectedLinkIds();if(ids.isEmpty())return;
  const bool markdown=format=="markdown";

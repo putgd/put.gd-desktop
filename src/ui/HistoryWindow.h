@@ -141,7 +141,7 @@ private:
  // one when pressed is -1) first, and the drag itself.
  QList<QJsonObject> dragRows(int pressed=-1)const;void dragOut(const QModelIndex& pressed);QString dragNotice_;
  // The stored files of the selected rows, and those delete.prepare can take.
- QList<QJsonObject> selectedFiles()const;QStringList deletableIds()const;void deleteSelection();void deleteLocal();QStringList selectedLinkIds()const;bool selectionHasLinks()const;void copySelectedLinks(const QString& format=QStringLiteral("link"));
+ QList<QJsonObject> selectedFiles()const;QStringList deletableIds()const;void deleteSelection();void deleteLocal();void copySelection();QStringList selectedLinkIds()const;bool selectionHasLinks()const;void copySelectedLinks(const QString& format=QStringLiteral("link"));
  // Filters · N, its description and Clear filters follow the applied query.
  void updateFilterSummary();QStringList activeFilters()const;void clearFilters(bool all);
  void updateMultiSummary();void prepareCancelAll();void confirmCancelAll();void cancelUploads(const QStringList& ids);
