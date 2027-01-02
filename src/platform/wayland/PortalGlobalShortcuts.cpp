@@ -106,7 +106,7 @@ void PortalGlobalShortcuts::close(std::function<void()> closed){
   connect(watcher,&QDBusPendingCallWatcher::finished,this,[watcher,closed]{watcher->deleteLater();if(closed)closed();});
   session_.clear();
  }else if(closed)closed();
- bound_=false;stage_.clear();lastActivatedId_.clear();lastActivatedTimestamp_=0;
+ bound_=false;stage_.clear();
 }
 void PortalGlobalShortcuts::response(uint code,const QVariantMap& results){
  if(stage_=="create"){
@@ -140,11 +140,8 @@ void PortalGlobalShortcuts::response(uint code,const QVariantMap& results){
   emit changed();
  }
 }
-void PortalGlobalShortcuts::activatedSignal(const QDBusObjectPath& session,const QString& id,qulonglong timestamp,const QVariantMap& options){
+void PortalGlobalShortcuts::activatedSignal(const QDBusObjectPath& session,const QString& id,qulonglong,const QVariantMap& options){
  if(paused_||session.path()!=session_||!requested_.contains(id))return;
- // Ignore duplicate portal delivery of the same key press (#4709).
- if(timestamp!=0&&id==lastActivatedId_&&timestamp==lastActivatedTimestamp_)return;
- lastActivatedId_=id;lastActivatedTimestamp_=timestamp;
  lastActivationToken_=options.value("activation_token").toString();
  emit activated(id);
 }

@@ -41,7 +41,7 @@ private:
  void close(std::function<void()> closed={});
  void request(const QString& method,const QList<QVariant>& arguments,const QString& token);
  QHash<QString,QString> requested_;QHash<QString,QString> triggers_;QSet<QString> changedByDesktop_;
- QString session_,pendingRequest_,stage_,error_,lastActivationToken_,lastActivatedId_;quint64 generation_=0;qulonglong lastActivatedTimestamp_=0;
+ QString session_,pendingRequest_,stage_,error_,lastActivationToken_;quint64 generation_=0;
  bool available_=true,paused_=false,bound_=false,declined_=false,registered_=false;
 };
 }
