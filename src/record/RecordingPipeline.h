@@ -293,9 +293,10 @@ private:
     QString clockName_;
     gint64 frameDurationNs_ = 0;
     QString encoder_, converter_, audioEncoder_, output_;
-    // The options of the running capture and whether it started unthrottled or
-    // with GPU colour conversion: a compositor that refuses max_framerate 0/1
-    // or a GPU converter that refuses the negotiated format after PLAYING fails
+    // The options of the running capture and whether it started with a PipeWire
+    // max_framerate filter (0/1 or <fps>/1 on KWin >= 6.8) or GPU colour conversion:
+    // a compositor that refuses the rate (Mutter excluding 0/1, or a slower display
+    // below <fps>/1) or a GPU converter that refuses the format after PLAYING fails
     // before any frame is encoded, and the capture relaunches with the fallback.
     Options options_;
     bool unthrottled_ = false;

@@ -1122,10 +1122,11 @@ Error RecordingPipeline::start(const Options& options) {
     return {"recording_start_failed", putgd::strings::record::recording_pipeline::no_h_264_encoder_could(), {{"attempts", QJsonArray::fromStringList(failures)}}};
 }
 bool RecordingPipeline::launchAny(const Options& options, const QString& audioEncoder, QStringList& failures, bool* microphoneFailed) {
-    // A PipeWire stream first asks for max_framerate 0/1; a compositor that
-    // refuses it (Mutter's range starts at 1/1) gets the plain request. Owned
-    // here: a conditional between two braced lists leaves the loop reading arrays
-    // that ended with the condition, and GCC never stores their values (#1115).
+    // A PipeWire stream first asks for pipewireRateCaps(options.pipewireMaxFps)
+    // (0/1 by default, or <fps>/1 on KWin >= 6.8); a compositor that refuses it
+    // (Mutter excluding 0/1, or a KWin display slower than <fps>/1) gets the plain
+    // request. Owned here: a conditional between two braced lists leaves the loop
+    // reading arrays that ended with the condition, and GCC never stores their values (#1115).
     const QList<bool> requests = options.pipewireNode ? QList<bool>{true, false} : QList<bool>{false};
     for (const auto& encoder : options.encoders) {
         const QString gpuConv = allowGpuConvert_ ? resolveGpuConverter(encoder) : QString();
@@ -1479,6 +1480,17 @@ bool RecordingPipeline::reopenSource() {
     gst_util_set_object_arg(G_OBJECT(fresh), "keepalive-time", "1000");
     gst_util_set_object_arg(G_OBJECT(fresh), "resend-last", "true");
     if (!stamped) gst_util_set_object_arg(G_OBJECT(fresh), "do-timestamp", "true");
+    // On KWin >= 6.8 a window moved to a slower display can fail renegotiation against
+    // a fixed max-framerate=<fps>/1; relax to plain video/x-raw so reopen succeeds.
+    // Older KWin keeps 0/1 so #981's 48 fps throttle does not return.
+    if (options_.pipewireMaxFps > 0) {
+        if (GstElement* rate = gst_bin_get_by_name(GST_BIN(pipeline_), "pwrate")) {
+            GstCaps* relaxed = gst_caps_new_empty_simple("video/x-raw");
+            g_object_set(rate, "caps", relaxed, nullptr);
+            gst_caps_unref(relaxed);
+            gst_object_unref(rate);
+        }
+    }
     gst_bin_add(GST_BIN(pipeline_), fresh);
     GstPad* freshPad = gst_element_get_static_pad(fresh, "src");
     const bool linked = freshPad && gst_pad_link(freshPad, peer) == GST_PAD_LINK_OK;

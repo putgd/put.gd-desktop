@@ -97,7 +97,7 @@ inline bool kwinPacesScreencast(const QString& version) {
 // 60/1) refuses the link, and the pipeline retries without this filter so the
 // recording still starts.
 inline QString pipewireRateCaps(int maxFps = 0) {
-    return QStringLiteral(" ! video/x-raw,max-framerate=%1/1").arg(maxFps > 0 ? maxFps : 0);
+    return QStringLiteral(" ! capsfilter name=pwrate caps=\"video/x-raw,max-framerate=%1/1\"").arg(maxFps > 0 ? maxFps : 0);
 }
 
 // Arrival times carry the delivery jitter (readback, deferral, scheduling):
