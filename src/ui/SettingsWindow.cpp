@@ -2618,7 +2618,7 @@ void SettingsWindow::ensureDestinations(){
  computerButton_->setIconSize(QSize(Ui::scaled(Ui::Metric::icon),Ui::scaled(Ui::Metric::icon)));
  railLayout->insertWidget(1,Ui::rule(destinationRail));
  railLayout->insertWidget(2,computerButton_);
- railLayout->insertStretch(2,1);
+ railLayout->insertStretch(3,1);
  railLayout->setStretch(0,0);
  destinationList_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
  computerPage_=new Ui::Surface("preferencePage");

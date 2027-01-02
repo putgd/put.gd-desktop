@@ -560,6 +560,7 @@ struct ShortcutEditor::Row {
  QBoxLayout* line = nullptr;
  QLabel* caption = nullptr;
  QLabel* place = nullptr;
+ QString linkedPlace;
  QWidget* controlGroup = nullptr;
  KeyButton* keyButton = nullptr;
  QWidget* clearSlot = nullptr;
@@ -889,7 +890,8 @@ void ShortcutEditor::showCaptureKeys(const QList<CaptureKey>& keys) {
   }
   const auto label=Settings::actionLabel(id);
   row->label=extra?strings::settings::destination_keys::action_at(label,key.place):label;
-  row->place->setText(extra?QStringLiteral("<a href=\"#destination\">%1</a>").arg(key.place.toHtmlEscaped()):key.place);
+  if(extra)row->linkedPlace=key.place;
+  else row->place->setText(key.place);
   row->place->setVisible(!key.place.isEmpty());
   if(changed&&extra){
    captureForm_->insertRow(index,row->wrapper);
@@ -1690,6 +1692,11 @@ void ShortcutEditor::updateThemeColors() {
  static_cast<BindingNoteWidget*>(statusSlot_)->applyColors();
  for (auto* r : std::as_const(rows_)) {
   r->bindingNote->applyColors();
+  // QTextDocument retains the link colour it resolved when it parsed the
+  // HTML. Update the document as well as the palette on a live theme change.
+  if(!r->linkedPlace.isEmpty())
+   r->place->setText(QStringLiteral("<a href=\"#destination\" style=\"color:%1\">%2</a>")
+                       .arg(c.link.name(),r->linkedPlace.toHtmlEscaped()));
   QPalette pal = r->commandNote->palette();
   pal.setColor(QPalette::WindowText, c.textMuted);
   r->commandNote->setPalette(pal);
