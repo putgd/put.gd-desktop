@@ -1031,32 +1031,154 @@ void testLiveChatSnapshot() {
       drawLetters(f, left + 40, y, std::to_string(2654435761u * (id + 1)), 0xeeeeee, 16, 16);
     }
   };
-  struct Case { int height, stride, jump; };
-  constexpr Case cases[] = {{560, 61, 1}, {560, 64, 2}, {560, 61, 17}};
-  for (const auto& [H, stride, jump] : cases) {
+  struct Case { int height, stride, jump, mode; };
+  // mode: 0 = single jump at step 6, 1 = coincide step 4 + distinct step 8,
+  // 2 = jump at rest, 3 = jump on final step, 4 = two consecutive matching jumps,
+  // 5 = excluded bar covering right half of chat, 6 = bar covering 90% of chat.
+  constexpr Case cases[] = {
+      {560, 61, 1, 0}, {560, 64, 2, 0}, {560, 61, 17, 0}, {560, 64, 1, 1},
+      {560, 61, 1, 2}, {560, 64, 2, 3}, {560, 64, 2, 4},  {560, 61, 1, 5},
+      {560, 61, 1, 6},
+  };
+  for (const auto& [H, stride, jump, mode] : cases) {
     constexpr int steps = 12;
+    const Buf page = makePage(W, H + steps * stride);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    if (mode == 5) tracker.setExcluded({left + 160, H - 64, W - left - 160, 64});
+    if (mode == 6) tracker.setExcluded({left + 24, H - 52, W - left - 32, 40});
+    Buf frame;
+    for (int k = 0; k <= steps; ++k) {
+      if (mode == 2 && k == 6) {
+        // Chat ticks while the page stands still between wheel bursts.
+        frame = cropFrame(page, (k - 1) * stride, H);
+        chat(frame, H, jump);
+        tracker.addFrame(frame.view(), {}, k * 200 - 100);
+      }
+      frame = cropFrame(page, k * stride, H);
+      int off = 0;
+      if (mode == 1) off = k < 4 ? 0 : k < 8 ? 2 : 3;  // step 4 matches stride (64px); step 8 does not (32px)
+      else if (mode == 3) off = k < steps ? 0 : jump;
+      else if (mode == 4) off = k < 6 ? 0 : k < 7 ? jump : 2 * jump;
+      else off = k < 6 ? 0 : jump;
+      chat(frame, H, off);
+      const auto result = tracker.addFrame(frame.view(), {}, k * 200);
+      check("live chat follows the article", result.status == TrackStatus::Placed && result.position == k * stride);
+    }
+    const auto screen = frame.view();
+    const auto t = tracker.finish(&screen);
+    if (jump == 2 || mode == 5 || mode == 6) {
+      check("ambiguous or bar-covered live chat warns", t.mismatched > 0);
+    } else {
+      Buf expected = page;
+      chat(expected, H, 0);
+      check("live chat keeps one snapshot and its own background", canvas.image(t.top, t.bottom) == expected.px);
+      check("restored chat stays quiet", !t.mismatched);
+    }
+  }
+  // Same-ground chat whose centered header title and left/right bottom controls
+  // never share the same 8px column must still be restored whole (#3759).
+  {
+    constexpr int H = 560, stride = 61, steps = 12;
+    const auto sameGroundChat = [](Buf& f, int h, int offset) {
+      fillBox(f, left, 0, W, f.h, 0xffffff);
+      fillBox(f, left, 0, left + 2, f.h, 0xd4d4d8);
+      drawLetters(f, left + 124, 12, "CHAT", 0x18181b, 16, 16);
+      fillBox(f, left + 8, h - 42, left + 72, h - 14, 0x3f3f46);
+      fillBox(f, W - 88, h - 42, W - 16, h - 14, 0x9147ff);
+      for (int j = 0; j < (h - 112) / 32; ++j) {
+        const int y = 56 + j * 32;
+        const unsigned id = unsigned(j + offset);
+        fillBox(f, left + 8, y, left + 24, y + 16, id % 2 ? 0x9147ff : 0x50cd88);
+        drawLetters(f, left + 36, y, std::to_string(2654435761u * (id + 1)), 0x18181b, 16, 16);
+      }
+    };
     const Buf page = makePage(W, H + steps * stride);
     MemoryCanvas canvas(W);
     ScrollTracker tracker(canvas);
     Buf frame;
     for (int k = 0; k <= steps; ++k) {
       frame = cropFrame(page, k * stride, H);
-      chat(frame, H, k < 6 ? 0 : jump);
-      const auto result = tracker.addFrame(frame.view(), {}, k * 200);
-      check("live chat follows the article", result.status == TrackStatus::Placed && result.position == k * stride);
+      sameGroundChat(frame, H, k < 6 ? 0 : 1);
+      tracker.addFrame(frame.view(), {}, k * 200);
     }
     const auto screen = frame.view();
     const auto t = tracker.finish(&screen);
-    if (jump == 2) {
-      check("a chat update in step with one turn warns", t.mismatched > 0);
-    } else if (jump == 1) {
-      Buf expected = page;
-      chat(expected, H, 0);
-      check("live chat keeps one snapshot and its own background", canvas.image(t.top, t.bottom) == expected.px);
-      check("restored chat stays quiet", !t.mismatched);
-    } else {
-      check("no shared messages warns even after one update", t.mismatched > 0);
+    Buf expected = page;
+    sameGroundChat(expected, H, 0);
+    const auto out = canvas.image(t.top, t.bottom);
+    bool rgbMatch = out.size() == expected.px.size();
+    for (size_t i = 0; rgbMatch && i < out.size(); i += 4)
+      rgbMatch = out[i] == expected.px[i] && out[i + 1] == expected.px[i + 1] && out[i + 2] == expected.px[i + 2];
+    check("same-ground chat with split header/footer chrome stays whole", rgbMatch && !t.mismatched);
+  }
+  // A sticky header button (alone or paired with a floating corner button) over
+  // a plain margin with coloured bands or a flat/textured footer arriving in one
+  // large step must not be misread as a changing full-height pane (#3759).
+  struct PlainMarginCase { int stride, steps; bool bothEnds, hasBand, texFooter; };
+  constexpr PlainMarginCase marginCases[] = {
+      {60, 10, false, true, false}, {60, 10, true, true, false}, {120, 6, true, false, true},
+  };
+  for (const auto& [stride, steps, bothEnds, hasBand, texFooter] : marginCases) {
+    constexpr int H = 560;
+    const int total = H + steps * stride;
+    Buf page = makePage(W, total);
+    fillBox(page, left, 0, W, total, 0xffffff);
+    if (hasBand) fillBox(page, left, 420, W, 560, 0xdbeafe);
+    fillBox(page, left, total - 110, W, total, 0x1e2430);
+    if (texFooter)
+      for (int fy = total - 104; fy < total - 12; fy += 20)
+        drawLetters(page, left + 16, fy, "FOOTERLINK", 0xf8fafc, 16, 16);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    Buf frame;
+    for (int k = 0; k <= steps; ++k) {
+      frame = cropFrame(page, k * stride, H);
+      fillBox(frame, left + 24, 8, left + 168, 40, 0x2563eb);
+      drawLetters(frame, left + 36, 16, "SIGNUP", 0xffffff, 16, 16);
+      if (bothEnds) {
+        fillBox(frame, left + 24, H - 48, left + 168, H - 16, 0x2563eb);
+        drawLetters(frame, left + 36, H - 40, "HELP", 0xffffff, 16, 16);
+      }
+      tracker.addFrame(frame.view(), {}, k * 200);
     }
+    const auto screen = frame.view();
+    const auto t = tracker.finish(&screen);
+    const auto out = canvas.image(t.top, t.bottom);
+    check("sticky header button keeps plain footer intact",
+          out[(size_t(total - 80) * W + size_t(left + 80)) * 4 + 2] == 0x1e ||
+              out[(size_t(total - 80) * W + size_t(left + 80)) * 4 + 2] == 0xf8);
+    if (hasBand)
+      check("sticky header button keeps plain band intact",
+            out[(size_t(490) * W + size_t(left + 80)) * 4 + 2] == 0xdb);
+  }
+  // A sticky header button (alone or with a bottom corner button) above a short
+  // right rail that scrolls away leaving blank margin must not trigger the
+  // ambiguous-chat warning (#3759).
+  for (const bool bothEnds : {false, true}) {
+    constexpr int H = 560, steps = 8;
+    const int stride = bothEnds ? 224 : 60, total = H + steps * stride;
+    Buf page = makePage(W, total);
+    fillBox(page, left, 0, W, total, 0xffffff);
+    const int railY = bothEnds ? 320 : 60;
+    for (int j = 0; j < 5; ++j)
+      drawLetters(page, left + 24, railY + j * 32, "RAIL" + std::to_string(j), 0x222222, 16, 16);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    Buf frame;
+    for (int k = 0; k <= steps; ++k) {
+      frame = cropFrame(page, k * stride, H);
+      fillBox(frame, left + 24, 8, left + 168, 40, 0x2563eb);
+      drawLetters(frame, left + 36, 16, "SIGNUP", 0xffffff, 16, 16);
+      if (bothEnds) {
+        fillBox(frame, left + 24, H - 48, left + 168, H - 16, 0x2563eb);
+        drawLetters(frame, left + 36, H - 40, "HELP", 0xffffff, 16, 16);
+      }
+      tracker.addFrame(frame.view(), {}, k * 200);
+    }
+    const auto screen = frame.view();
+    const auto t = tracker.finish(&screen);
+    check("scrolling rail under sticky header stays quiet", !t.mismatched);
   }
 }
 

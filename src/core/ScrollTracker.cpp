@@ -1803,8 +1803,13 @@ void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signatu
   const bool young = learnedSteps_ < opts_.pinAfterSteps + 1;
   noteSideColumns();
   // Nor the first or the last screen: a frame of a move of the whole view
-  // shows what stays on the screen out of place.
-  if (first || (!viewMoved_ && pos <= topCopy_.pos)) keepCopy(f, cur, topCopy_, pos, first || young, 0);
+  // shows what stays on the screen out of place. Keep an intact opening copy
+  // when revisiting pos == topCopy_.pos so a down-up-down trip cannot mix two
+  // moments of a changing side column or drop its tags (#3759).
+  const bool topIncomplete =
+      std::any_of(topCopy_.tag.begin(), topCopy_.tag.end(), [&](uint32_t t) { return t != topCopy_.serial; });
+  if (first || (!viewMoved_ && (pos < topCopy_.pos || (pos == topCopy_.pos && (young || topIncomplete)))))
+    keepCopy(f, cur, topCopy_, pos, first || young, 0);
   // Only parts that start in the lower half are drawn from the bottommost
   // frame (see finish).
   if (first || (!viewMoved_ && pos >= bottomCopy_.pos))
@@ -1970,6 +1975,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     const size_t blocks = size_t(blockRowCount_) * cells_;
     stayed_.assign(blocks, 0);
     liveSteps_.assign(size_t(cells_), 0);
+    colMotion_.assign(size_t(cells_), {});
     wandering_.assign(blocks, 0);
     wanderingAt_.assign(blocks, 0);
     stationaryForComposition_.assign(blocks, 0);
@@ -2214,6 +2220,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!passing && prevHasPos_ && prevPos_ == lastPos_ && prevSig())
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
     if (!passing && !viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
+    if (still && !passing && !viewMoved_ && !redrawn) observeRestChange(cur, ref);
     if (still) {
       restPending_ = false;
       lastPromoted_ |= settled;
@@ -5293,7 +5300,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
       }
     }
   }
-  if (screen) finishLiveChat(*screen, staticCols);
+  finishChangingPanes(screen, staticCols, coveredRow);
   // A good match on the article says nothing about a live panel beside it
   // (#3844). Ignore isolated changes, narrow marks such as scrollbars, and
   // panes restored entirely from a single snapshot. Even one column left
