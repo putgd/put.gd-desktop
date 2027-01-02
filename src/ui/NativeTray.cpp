@@ -540,7 +540,8 @@ NativeTray::Notice NativeTray::notice(const QString& server, const QString& titl
  // windows takes focus, buttons and all; a resident one stays until used (#151).
  // Plasma 6.3 strips an expired notification's buttons from its list unless it is
  // resident (#3960); keeping the 10 s timeout still lets the popup close on time.
- notice.plasmaResident=hasActions&&server=="Plasma";
+ // Plasma 6.3 also revokes browser activation when it closes a clicked link (#3692).
+ notice.plasmaResident=(hasActions||!link.isEmpty())&&server=="Plasma";
  notice.resident=timeout==0||notice.plasmaResident;
  if(notice.resident)hints.insert("resident",true);
  // A click with nothing else to do opens History, at the item the notice is about if it names one (#4528). Without
@@ -740,8 +741,9 @@ void NativeTrayPrivate::closeNotification(uint id) {
 }
 void NativeTrayPrivate::notificationActivated(uint id,const QString& action) {
  // A button or a click on the body uses a resident notification up, and its token with it.
- closeNotification(id);const auto token=notificationTokens_.take(id);
+ const auto token=notificationTokens_.take(id);
  if(notificationActions_.value(id).contains(action)) {
+  closeNotification(id);
   auto value=notificationActions_.take(id).value(action);notificationLinks_.remove(id);
   // The body's click, as its onClick button.
   auto key=action;if(action=="default"){key=value.section('\n',0,0);value=value.section('\n',1);}
@@ -750,8 +752,18 @@ void NativeTrayPrivate::notificationActivated(uint id,const QString& action) {
   });
   return;
  }
- if(action!="default"||!notificationLinks_.contains(id))return;
+ if(action!="default"||!notificationLinks_.contains(id)) {
+  if(!plasmaResidentNotifications_.contains(id))closeNotification(id);
+  return;
+ }
  const auto link=notificationLinks_.take(id);notificationActions_.remove(id);
+ // Give the browser time to use the click. A second click has no link left, and a
+ // restarted server may have assigned this id to a different notification.
+ if(plasmaResidentNotifications_.contains(id)) {
+  QTimer::singleShot(2500,this,[this,id,generation=notificationGeneration_] {
+   if(generation==notificationGeneration_)closeNotification(id);
+  });
+ } else closeNotification(id);
  QTimer::singleShot(0,q_,[guard=QPointer<NativeTray>(q_),link,token] {
   if(guard)emit guard->notificationActivated(link,token);
  });
