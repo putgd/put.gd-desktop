@@ -23,6 +23,7 @@ class ShortcutEditor final : public QWidget {
 public:
  explicit ShortcutEditor(QWidget* parent = nullptr, const QStringList& destinationActions = {});
  void describeOutputs(const QHash<QString,QString>& hints, const QStringList& visible);
+ void setKeyDescription(std::function<QString(const QString&)> describe){ keyDescription_=std::move(describe); }
  void setOtherKeys(std::function<QHash<QString,QString>()> read) { otherKeys_=std::move(read); }
  ~ShortcutEditor() override;
 
@@ -61,6 +62,7 @@ private:
  bool destinationMode_=false;
  QHash<QString,QString> hints_;
  std::function<QHash<QString,QString>()> otherKeys_;
+ std::function<QString(const QString&)> keyDescription_;
  struct Row;
  struct PendingAnnouncement {
   QString action;

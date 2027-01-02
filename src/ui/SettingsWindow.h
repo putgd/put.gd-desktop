@@ -202,7 +202,7 @@ private:
  void wireKeyRecorder(ShortcutEditor*);
  void updateDestinationKeys();
  void updateKeyIndex();
- void openDestinationKeys(const QString& id,bool local=false);
+ void openDestinationKeys(const QString& id,bool local=false,const QString& binding={});
  void saveDestinationKey(const QString& id,const QString& key,QWidget* control);
  QWidget *keyIndex_=nullptr,*keyCard_=nullptr,*computerPage_=nullptr;
  ShortcutEditor *destinationKeys_=nullptr,*computerKeys_=nullptr;

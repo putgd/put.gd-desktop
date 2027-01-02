@@ -8153,3 +8153,13 @@ context = "A hotkey that is awaiting confirmation from the desktop."
 text = "%{name} · Encrypted"
 params = {name = "string"}
 context = "Encrypted destination in the hotkey overview."
+
+[settings.destination_keys.same_destination]
+text = "%{key} sends here while %{name} is the default. A key set here stays with %{name}."
+params = {key = "string", name = "string"}
+context = "How the ordinary region shortcut differs from one assigned to the current default destination."
+
+[settings.destination_keys.action_at]
+text = "%{action} for %{name}"
+params = {action = "string", name = "string"}
+context = "Name the other destination in a duplicate hotkey warning."

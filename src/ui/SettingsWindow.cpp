@@ -2115,12 +2115,8 @@ void SettingsWindow::updateDestinationKeys(){
   }
   keysProfile_=id;
   QStringList rows;
-  bool showOthers=false;
-  for(const auto& kind:destinationkeys::captures()){
-   rows<<destinationkeys::keyId(id,kind);
-   if(!kind.startsWith("region")&&keys.contains(kind))showOthers=true;
-  }
-  moreKeys_->setChecked(showOthers);
+  for(const auto& kind:destinationkeys::captures())rows<<destinationkeys::keyId(id,kind);
+  moreKeys_->setChecked(false);
   destinationKeys_=new ShortcutEditor(keyCard_,rows);
   wireKeyRecorder(destinationKeys_);
   static_cast<QVBoxLayout*>(keyCard_->layout())->insertWidget(0,destinationKeys_);
@@ -2142,6 +2138,13 @@ void SettingsWindow::updateDestinationKeys(){
   }else if(kind!="region"&&!moreKeys_->isChecked())continue;
   visible<<key;
   auto hint=kind=="edit"?trkeys::edit(label):protect?trkeys::protected_upload(label):trkeys::upload(label);
+  const auto ordinary=Settings::effectiveAction(doc,kind);
+  const auto shortcut=ordinary["shortcut"].toString();
+  if(kind=="region"&&ordinary["profileId"]==id&&!shortcut.isEmpty()&&
+     doc["actions"].toObject().value(kind).toObject().value("destination")=="default"){
+   const auto actual=commandtext::boundHotkeys(status["bindings"].toObject().value(kind).toObject()).value(0);
+   if(!actual.isEmpty())hint=trkeys::same_destination(commandtext::hotkeyText(actual),label);
+  }
   if(protect&&archive["keepUploads"].toBool())hint+=" "+trkeys::plain_copy();
   if(!passed||(protect&&!encPassed))hint+="  ·  "+strings::settings::settings_window::state::needs_testing();
   hints[key]=hint;
@@ -2150,22 +2153,32 @@ void SettingsWindow::updateDestinationKeys(){
  sync(destinationKeys_);
 }
 
-void SettingsWindow::openDestinationKeys(const QString& id,bool local){
+void SettingsWindow::openDestinationKeys(const QString& id,bool local,const QString& binding){
  ensureDestinations();
  emit destinationsRequested();
  if(local){
   computerButton_->click();
-  return;
+ }else{
+  computerButton_->setChecked(false);
+  if(!id.isEmpty())selectDestination(id);
+  refreshDestinationList();
+  if(!binding.isEmpty()){
+   moreKeys_->setChecked(!binding.startsWith("to_region"));
+   updateDestinationKeys();
+  }
  }
- computerButton_->setChecked(false);
- if(!id.isEmpty())selectDestination(id);
- refreshDestinationList();
- QTimer::singleShot(0,this,[this]{
-  if(!keyCard_||!destinationKeys_||!keyCard_->isVisible())return;
-  destinationBody_->layout()->activate();
-  destinationScroll_->ensureWidgetVisible(keyCard_,0,space(Space::l));
-  if(auto* first=destinationKeys_->findChild<QPushButton*>("recordTo_region_"+QString::fromLatin1(keysProfile_.toUtf8().toHex())+"Shortcut"))
-   first->setFocus(Qt::OtherFocusReason);
+ QTimer::singleShot(0,this,[this,local,binding]{
+  auto* editor=local?computerKeys_:destinationKeys_;
+  if(!editor||!editor->isVisible())return;
+  const auto act=binding.isEmpty()?destinationkeys::keyId(keysProfile_,"region"):binding;
+  if(auto* target=editor->findChild<QPushButton*>("record"+act.left(1).toUpper()+act.mid(1)+"Shortcut")){
+   if(!local){
+    destinationBody_->layout()->activate();
+    destinationScroll_->verticalScrollBar()->setValue(0);
+    destinationScroll_->ensureWidgetVisible(target,0,space(Space::xxl));
+   }
+   target->setFocus(Qt::OtherFocusReason);
+  }
  });
 }
 
@@ -2178,38 +2191,70 @@ void SettingsWindow::updateKeyIndex(){
  const auto desktop=status["bindings"].toObject();
  const auto keys=destinationkeys::assigned(doc);
  const auto profiles=doc["profiles"].toArray();
- struct Entry{QString key,what,where,profile;bool local;};
+ struct Entry{QString key,what,where,profile,binding;bool ordinary;};
  QList<Entry> rows;
  QString firstTested;
- auto append=[&](const QString& id,const QString& key,const QString& place,const QString& profile,bool local){
-  if(key.isEmpty())return;
-  const auto state=desktop[id].toObject();
-  auto actual=commandtext::boundHotkeys(state).value(0);
-  QString shown=commandtext::hotkeyText(actual.isEmpty()?key:actual);
-  if(!state["bound"].toBool()&&state["state"]!="recording")
-   shown+=" · "+(state.isEmpty()||state["state"]=="pending"?trkeys::pending():trkeys::inactive());
-  rows.append(Entry{shown,Settings::actionLabel(destinationkeys::action(id)=="region"&&id!=destinationkeys::saveId()?QStringLiteral("region"):id),place,profile,local});
- };
+ const auto actions=doc["actions"].toObject();
+ const auto snapshot=Settings::fromValidated(doc);
  for(const auto& item:profiles){
   const auto profile=item.toObject();
-  const auto id=profile["id"].toString(),name=profile["label"].toString();
-  const bool passed=checkState(profile)=="passed";
-  if(firstTested.isEmpty()&&passed)firstTested=id;
-  const auto enc=settings_.destinationStatus().value(id).toObject().value("encrypt").toObject();
+  if(checkState(profile)=="passed"){firstTested=profile["id"].toString();break;}
+ }
+ const auto placeFor=[&](const QString& profileId,bool encrypted){
+  if(profileId.isEmpty())return trkeys::computer();
+  const auto profile=snapshot.profiles.value(profileId);
+  const auto name=profile["label"].toString();
+  const auto enc=settings_.destinationStatus().value(profileId).toObject().value("encrypt").toObject();
   const bool encPassed=enc["state"]=="passed"&&(!enc.contains("fingerprint")||enc["fingerprint"].toString()==destinationcheck::fingerprint(profile));
-  for(const auto& action:destinationkeys::captures()){
-   const auto binding=destinationkeys::keyId(id,action);
-   const bool protect=action=="regionencrypted"||destinationkeys::encrypted(profile);
-   auto place=protect?trkeys::encrypted(name):name;
-   if(!passed||(protect&&!encPassed))place+=" · "+strings::settings::settings_window::state::needs_testing();
-   append(binding,keys.value(binding),place,id,false);
+  const bool protect=encrypted||destinationkeys::encrypted(profile);
+  auto place=protect?trkeys::encrypted(name):name;
+  if(checkState(profile)!="passed"||(protect&&!encPassed))place+=" · "+strings::settings::settings_window::state::needs_testing();
+  return place;
+ };
+ auto append=[&](const QString& id,const QString& key,const QString& place,const QString& profile,bool ordinary=false){
+  if(key.isEmpty())return;
+  const auto state=desktop[id].toObject();
+  const auto actual=commandtext::boundHotkeys(state).value(0);
+  auto shown=commandtext::hotkeyText(actual.isEmpty()?key:actual);
+  if(!state["bound"].toBool()&&state["state"]!="recording")
+   shown+=" · "+(state.isEmpty()||state["state"]=="pending"?trkeys::pending():trkeys::inactive());
+  const auto kind=id==destinationkeys::saveId()?id:destinationkeys::action(id);
+  rows.append(Entry{shown,Settings::actionLabel(kind),place,profile,id,ordinary});
+ };
+ // Keep each ordinary shortcut beside the extra keys for the same capture.
+ // The order depends on the capture and destination, never on the chord.
+ for(const auto& group:destinationkeys::captures()){
+  if(group=="regionencrypted")continue;
+  QStringList kinds{group};
+  if(group=="region")kinds<<"regionencrypted";
+  bool extra=group=="region"&&keys.contains(destinationkeys::saveId());
+  for(const auto& item:profiles)for(const auto& kind:std::as_const(kinds))
+   extra|=keys.contains(destinationkeys::keyId(item.toObject()["id"].toString(),kind));
+  if(!extra)continue;
+  for(const auto& kind:std::as_const(kinds)){
+   const auto route=snapshot.actions.value(kind);
+   if(route.shortcut.isEmpty())continue;
+   auto place=placeFor(route.profileId,kind=="regionencrypted");
+   const auto output=actions.value(kind).toObject().value("destination");
+   if(output=="default"||(output.isUndefined()&&actions.value(group).toObject().value("destination")=="default"))
+    place=strings::settings::settings_window::state::default_state(place);
+   append(kind,route.shortcut,place,route.profileId,true);
+  }
+  for(const auto& item:profiles){
+   const auto id=item.toObject()["id"].toString();
+   for(const auto& kind:std::as_const(kinds)){
+    const auto binding=destinationkeys::keyId(id,kind);
+    if(keys.contains(binding))append(binding,keys.value(binding),placeFor(id,kind=="regionencrypted"),id);
+   }
+  }
+  if(group=="region"){
+   const auto copy=Settings::imageCopyActionName();
+   append(copy,actions.value(copy).toObject().value("shortcut").toString(),trkeys::computer(),{});
+   append(destinationkeys::saveId(),keys.value(destinationkeys::saveId()),trkeys::computer(),{});
   }
  }
- append(destinationkeys::saveId(),keys.value(destinationkeys::saveId()),trkeys::computer(),{},true);
- const auto copy=Settings::imageCopyActionName();
- if(!rows.isEmpty())append(copy,doc["actions"].toObject().value(copy).toObject().value("shortcut").toString(),trkeys::computer(),{},true);
  QStringList content{firstTested,QString::number(profiles.size())};
- for(const auto& row:std::as_const(rows))content<<row.key<<row.what<<row.where<<row.profile;
+ for(const auto& row:std::as_const(rows))content<<row.key<<row.what<<row.where<<row.profile<<row.binding;
  if(indexContent_==content)return;
  indexContent_=content;
  auto* box=static_cast<QVBoxLayout*>(keyIndex_->layout());
@@ -2236,7 +2281,7 @@ void SettingsWindow::updateKeyIndex(){
   line->setContentsMargins(space(Space::m),space(Space::xs),space(Space::m),space(Space::xs));
   line->setSpacing(space(Space::s));
   for(const auto& text:QStringList{entry.key,entry.what,entry.where}){
-   auto* field=Ui::label(text,line->count()==1?"secondary":"body",button);
+   auto* field=Ui::label(text,"body",button);
    field->setAttribute(Qt::WA_TransparentForMouseEvents);
    field->setTextFormat(Qt::PlainText);
    field->setWordWrap(true);
@@ -2248,12 +2293,30 @@ void SettingsWindow::updateKeyIndex(){
   line->addWidget(arrow);
   button->setMinimumHeight(qMax(Ui::scaled(42),line->minimumSize().height()));
   list->addWidget(button);
-  connect(button,&QPushButton::clicked,this,[this,entry]{openDestinationKeys(entry.profile,entry.local);});
+  connect(button,&QPushButton::clicked,this,[this,entry]{
+   if(!entry.ordinary){openDestinationKeys(entry.profile,entry.profile.isEmpty(),entry.binding);return;}
+   const auto suffix=entry.binding.left(1).toUpper()+entry.binding.mid(1);
+   if(auto* target=shortcuts_->findChild<QPushButton*>("record"+suffix+"Shortcut")){
+    if(auto* scroll=qobject_cast<QScrollArea*>(tabs_->currentWidget()))
+     scroll->ensureWidgetVisible(target,space(Space::xl),space(Space::xxl));
+    target->setFocus(Qt::TabFocusReason);
+   }
+  });
  }
  box->addWidget(card);
 }
 
 void SettingsWindow::wireKeyRecorder(ShortcutEditor* editor){
+ editor->setKeyDescription([this](const QString& id){
+  const auto action=Settings::actionLabel(id);
+  if(!id.startsWith("to_")||id==destinationkeys::saveId())return action;
+  for(const auto& item:candidate()["profiles"].toArray()){
+   const auto profile=item.toObject();
+   if(id==destinationkeys::keyId(profile["id"].toString(),id.section('_',1,1)))
+    return strings::settings::destination_keys::action_at(action,profile["label"].toString());
+  }
+  return action;
+ });
  editor->setOtherKeys([this]{
   const auto doc=candidate();
   auto keys=destinationkeys::assigned(doc);
@@ -2870,7 +2933,7 @@ void SettingsWindow::ensureDestinations(){
  Ui::role(moreKeys_,"quiet");
  keyStack->addWidget(moreKeys_,0,Qt::AlignLeft);
  connect(moreKeys_,&QPushButton::clicked,this,&SettingsWindow::updateDestinationKeys);
- pageLayout->addWidget(keyCard_);
+ pageLayout->insertWidget(1,keyCard_);
  keyCard_->hide();
  auto* publicLinks=PreferenceRows::card(pageLayout,strings::settings::shorteners::card());
  shortenerSection_=PreferenceRows::sectionFor(publicLinks);

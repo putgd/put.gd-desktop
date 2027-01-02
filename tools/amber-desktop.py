@@ -94,6 +94,7 @@ def prepare():
     patch(profiles=profiles,
           captureDefaults=dict(destination="upload", profileId="gallery", publicationMode="default"),
           actions=dict(region=dict(destination="default", profileId=None, shortcut="Ctrl+Shift+1"),
+                       clipboard=dict(destination="upload", profileId="gallery"),
                        window=dict(destination="default", profileId=None),
                        desktop=dict(destination="default", profileId=None),
                        monitor=dict(destination="default", profileId=None),

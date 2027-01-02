@@ -2176,7 +2176,7 @@ bool ShortcutEditor::eventFilter(QObject* object, QEvent* event) {
    return true;
   }
   if (const auto dup = findDuplicateAction(recordingAction_, portable); !dup.isEmpty()) {
-   refuseInRecorder(putgd::strings::settings::shortcut_editor::dup_already_uses_portable_press(Settings::actionLabel(dup), commandtext::hotkeyText(portable)));
+   refuseInRecorder(putgd::strings::settings::shortcut_editor::dup_already_uses_portable_press(keyDescription_?keyDescription_(dup):Settings::actionLabel(dup), commandtext::hotkeyText(portable)));
    return true;
   }
   chord_ = QKeySequence(pressed);
@@ -2334,7 +2334,7 @@ void ShortcutEditor::setHotkeyFromAgent(const QString& action, const QString& po
  if (auto err = Settings::validateShortcut(portable)) { if (reply) reply(err, false); return; }
  const QString canonical = QKeySequence::fromString(portable, QKeySequence::PortableText).toString(QKeySequence::PortableText);
  if (const auto dup = findDuplicateAction(action, canonical); !dup.isEmpty()) {
-  if (reply) reply({"shortcut_duplicate", putgd::strings::settings::shortcut_editor::dup_already_uses_canonical(Settings::actionLabel(dup), commandtext::hotkeyText(canonical)), {{"action", dup}}}, false);
+  if (reply) reply({"shortcut_duplicate", putgd::strings::settings::shortcut_editor::dup_already_uses_canonical(keyDescription_?keyDescription_(dup):Settings::actionLabel(dup), commandtext::hotkeyText(canonical)), {{"action", dup}}}, false);
   return;
  }
  const auto preRow = computeRow(action);
