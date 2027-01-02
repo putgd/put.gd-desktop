@@ -1843,6 +1843,21 @@ context = "Command feedback for users and agents in Settings."
 text = "Add a unique suffix"
 context = "Short label in file naming settings."
 
+[settings.settings_window.several_outputs]
+text = "To give one action several outputs, add more hotkeys for it."
+context = "Save & share: a line under Different output for some actions, before the Open Hotkeys link."
+
+[settings.settings_window.open_hotkeys]
+text = "Open Hotkeys"
+context = "Save & share: link to the Hotkeys page."
+
+[settings.settings_window.hotkeys_use_it]
+one = "%{count} hotkey uses it and will stop working: %{keys}."
+other = "%{count} hotkeys use it and will stop working: %{keys}."
+count = "count"
+params = {count = "int", keys = "string"}
+context = "Remove destination confirmation: extra hotkeys that upload to it. keys lists their key combinations."
+
 [settings.settings_window.add_an_exception]
 text = "Add an exception…"
 context = "Action or status in Save & share in Settings."
@@ -5478,6 +5493,63 @@ context = "Hotkeys page banner when the shortcut portal refused. reason is the p
 [settings.shortcut_editor.pausing_hotkeys]
 text = "Pausing hotkeys…"
 context = "Hotkeys page status while put.gd pauses hotkeys."
+
+[settings.shortcut_editor.add_another_hotkey]
+text = "Add another hotkey…"
+context = "Hotkeys page: last row of the Screen capture card. Opens a menu of captures."
+
+[settings.shortcut_editor.extra_hotkeys_limit]
+text = "You've added %{limit} hotkeys, the most put.gd can have."
+params = {limit = "int"}
+context = "Hotkeys page: replaces Add another hotkey… at the limit."
+
+[settings.shortcut_editor.choose_an_output]
+text = "Choose an output"
+context = "Hotkeys page: placeholder of an added hotkey's output list."
+
+[settings.shortcut_editor.choose_another_output]
+text = "This hotkey does nothing until you choose another output."
+context = "Hotkeys page: under an added hotkey whose destination was removed."
+
+[settings.shortcut_editor.output_for]
+text = "Output for %{capture}"
+params = {capture = "string"}
+context = "Accessible name of an added hotkey's output list."
+
+[settings.shortcut_editor.change_output]
+text = "Change"
+context = "Hotkeys page: link after a capture's own output. Opens Save & share."
+
+[settings.shortcut_editor.repeat_uses_its_output]
+text = "Uses the output of the capture it repeats."
+context = "Hotkeys page: under Repeat last region when region captures have hotkeys with different outputs."
+
+[settings.shortcut_editor.key_now_uses]
+text = "%{key} now uses %{output}."
+params = {key = "string", output = "string"}
+context = "Hotkeys page: under an added hotkey whose output was just changed while its key stayed. Undo follows."
+
+[settings.shortcut_editor.local_copy_not_encrypted]
+text = "The copy kept on this computer isn't encrypted."
+context = "Hotkeys page: under an added hotkey with an encrypted output while Keep a local copy is on."
+
+[settings.shortcut_editor.remove_hotkey_tip]
+text = "Remove hotkey"
+context = "Tooltip of the bin next to an added hotkey."
+
+[settings.shortcut_editor.remove_label_hotkey]
+text = "Remove %{label} hotkey"
+params = {label = "string"}
+context = "Accessible name of the bin next to an added hotkey."
+
+[settings.shortcut_editor.removed_hotkey]
+text = "Removed %{key}."
+params = {key = "string"}
+context = "Hotkeys page status after an added hotkey was removed. Undo follows."
+
+[settings.shortcut_editor.undo]
+text = "Undo"
+context = "Hotkeys page: link that takes back a removed hotkey or a changed output."
 
 [settings.shortcut_editor.hotkeys_not_active]
 one = "%{count} hotkey isn't active."

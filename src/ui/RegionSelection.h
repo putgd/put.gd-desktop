@@ -144,7 +144,9 @@ inline void describeRegion(QWidget* surface, const QRectF& selection, bool recor
 // start and fades; afterwards only a compact output-pixel size label follows the
 // selection. The full keyboard help and outcome stay in the accessible description.
 inline constexpr int regionHintHoldMs=1700,regionHintFadeMs=300;
-inline QString regionHint(){return putgd::strings::ui::region_selection::drag_to_select_esc_to();}
+// #2514: where this capture goes, first in the hint when the capture's keys differ. One selector at a time.
+inline QString& regionHintOutput(){static QString output;return output;}
+inline QString regionHint(){const auto& output=regionHintOutput();const auto hint=putgd::strings::ui::region_selection::drag_to_select_esc_to();return output.isEmpty()?hint:output+QStringLiteral(" · ")+hint;}
 inline qreal regionHintOpacity(qint64 elapsed){
     if(elapsed<=regionHintHoldMs)return 1;
     if(elapsed>=regionHintHoldMs+regionHintFadeMs)return 0;

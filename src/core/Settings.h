@@ -195,6 +195,29 @@ struct Settings {
     static QString albumImagesActionName();
     static QString shortenActionName();
     static QStringList extraShortcutActionNames();
+    // Extra hotkeys (#2514): more keys for a capture that has one, each with an output of its own.
+    // The document keeps them in "extraHotkeys", in the order they were made. The ids are a fixed
+    // pool, so every desktop's shortcut code can name them without knowing what they do.
+    struct ExtraHotkey {
+        QString id, action, output, profileId, shortcut; // output: upload, copy or local
+        bool encrypt = false;
+        QJsonObject toJson() const;
+    };
+    static constexpr int maximumExtraHotkeys = 16;
+    static QStringList extraHotkeyIds();
+    static bool isExtraHotkey(const QString& action) { return extraHotkeyIds().contains(action); }
+    static QStringList extraHotkeyActions(); // the captures that can have them
+    static QList<ExtraHotkey> extraHotkeys(const QJsonObject& document);
+    static ExtraHotkey extraHotkey(const QJsonObject& document, const QString& id); // an empty id: none
+    // The settings a capture of this output runs with: the action's route replaced.
+    Settings withOutput(const QString& action, const QString& output, const QString& profileId, const QString& publicationMode = QStringLiteral("default")) const;
+    // From the document last read, for code that names an action by its id: the capture an extra hotkey
+    // makes, whether a capture has extra hotkeys, and a destination's name while any exist.
+    // Call it with the document in use, never with an operation's older copy.
+    static void noteExtraHotkeys(const QJsonObject& document);
+    static QString extraHotkeyAction(const QString& id);
+    static bool hasExtraHotkeys(const QString& action);
+    static QString extraHotkeyDestination(const QString& profileId);
     // Settings → Hotkeys groups (Option A, 2026-12-03): Screen capture (11), Copy to clipboard (5),
     // Upload (3), Albums (2). Used by Settings → Hotkeys only; tray and action bar keep actionTable().
     struct HotkeyGroup { QString title; QStringList actions; };

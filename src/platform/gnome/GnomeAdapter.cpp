@@ -188,10 +188,11 @@ void GnomeAdapter::helperAction(const QString& action,const QString& ticket){
  if(!ready_||!Settings::shortcutOrder().contains(action)||ticket.size()!=36)return;
  if(recording_||!supportsShortcut(action)){release(ticket);return;}
  // Recording, scroll and UI-opening actions prepare no frozen Shell source; only the key press is relayed.
- if(action=="scroll"||action==Settings::scrollEditActionName()||action==Settings::recordingActionName()||
+ const auto base=Settings::isExtraHotkey(action)?Settings::extraHotkeyAction(action):action;
+ if(base=="scroll"||base==Settings::scrollEditActionName()||base==Settings::recordingActionName()||action==Settings::recordingActionName()||
     action==Settings::uploadFilesActionName()||action==Settings::uploadEncryptedActionName()||
     action==Settings::albumActionName()||action==Settings::albumImagesActionName()||action==Settings::shortenActionName()){emit actionRequested(action);return;}
- const QString preparedKey=action==Settings::regionEncryptedActionName()?QStringLiteral("region"):action;
+ const QString preparedKey=action==Settings::regionEncryptedActionName()||(base!=action&&base=="edit")?QStringLiteral("region"):base;
  hotkeyPrepared_[preparedKey].append(ticket);emit actionRequested(action);
  // Rejected actions (or encrypted region opening its check card) do not leave unused frozen targets behind.
  if(hotkeyPrepared_[preparedKey].removeOne(ticket))release(ticket);
@@ -574,6 +575,7 @@ void GnomeAdapter::setShortcutRecording(bool active,std::function<void(Error)> r
 }
 bool GnomeAdapter::supportsShortcut(const QString& action)const{
  const int version=helper_["extensionVersion"].toInt();
+ if(Settings::isExtraHotkey(action))return version>=37;
  if(action=="pin")return version>=34&&helper_["pinVersion"].toInt()==1;
  if(Settings::screenTool(action))return version>=34;
  if(action==Settings::shortenActionName())return version>=30;
@@ -604,7 +606,7 @@ void GnomeAdapter::applyShortcutBindings(std::function<void(Error)> reply){
   const auto gtk=text.isEmpty()?QString{}:accelerator(text);QJsonObject entry{{"requested",saved},{"bound",false}};
   if(recording_)entry["state"]="recording";
   else if(text.isEmpty())entry["error"]="disabled";else if(gtk.isEmpty())entry["error"]="shortcut_unsupported";else if(!ready_)entry["error"]="helper_unavailable";
-  bindings_[action]=entry;entries[action]=QJsonObject{{"requested",text},{"accelerator",gtk}};
+  bindings_[action]=entry;auto wanted=QJsonObject{{"requested",text},{"accelerator",gtk}};if(Settings::isExtraHotkey(action)){if(text.isEmpty())continue;wanted["base"]=Settings::extraHotkeyAction(action);}entries[action]=wanted;
  }
  if(!ready_){emit capabilitiesChanged();if(reply)reply({"helper_unavailable",putgd::strings::platform::gnome_adapter::put_gds_hotkeys_are_unavailable(),{}});return;}
  call("Bind",{json(entries)},[this,generation,reply=std::move(reply)](Error error,QJsonObject result){

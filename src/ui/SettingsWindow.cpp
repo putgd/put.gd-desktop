@@ -1735,7 +1735,11 @@ void SettingsWindow::buildOutputPage(){
  // config, view-state and agent paths.
  auto* exceptionBody=new QWidget;exceptionBody->setObjectName("captureExceptions");auto* exceptionBox=new QVBoxLayout(exceptionBody);exceptionBox->setContentsMargins(0,0,0,0);exceptionBox->setSpacing(space(Space::m));qobject_cast<QVBoxLayout*>(PreferenceRows::sectionFor(captureDefaults)->layout())->addWidget(exceptionBody);exceptionBox->setContentsMargins(0,space(Space::xs),0,0);exceptionBody->hide();
  auto* exceptionRows=captureExceptionRows_=new QGridLayout;exceptionRows->setContentsMargins(0,0,0,0);exceptionRows->setHorizontalSpacing(space(Space::m));exceptionRows->setVerticalSpacing(space(Space::s));exceptionBox->addLayout(exceptionRows);auto* addException=new QToolButton;addException->setObjectName("addCaptureException");addException->setText(putgd::strings::settings::settings_window::add_an_exception());addException->setIcon(Ui::icon("add"));addException->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);Ui::role(addException,"quiet");addException->setProperty("uiFlush",true);addException->setProperty("preferenceAddRow",true);addException->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);addException->setProperty("alignLeft",true);addException->setProperty("noChevron",true);addException->setPopupMode(QToolButton::InstantPopup);auto* exceptionMenu=new QMenu(addException);addException->setMenu(exceptionMenu);captureDefaults->addRow(addException);addException->hide();
- connect(captureExceptions_,&QToolButton::toggled,this,[=,this](bool open){bool overrides=false;for(auto* inherit:std::as_const(useCaptureDefault_))overrides|=!inherit->isChecked();exceptionBody->setVisible(open&&overrides);addException->setVisible(open);emit viewStateChanged();});
+ // #2514: this section gives an action another output; several outputs for one action are hotkeys.
+ auto* several=new QWidget;several->setObjectName("severalOutputs");several->setProperty("preferenceRow",true);auto* severalLine=new QHBoxLayout(several);severalLine->setContentsMargins(space(Space::l),space(Space::s),space(Space::l),space(Space::s));severalLine->setSpacing(space(Space::m));auto* severalText=Ui::label(putgd::strings::settings::settings_window::several_outputs(),"secondary");severalText->setWordWrap(true);auto* openHotkeys=new QPushButton(putgd::strings::settings::settings_window::open_hotkeys());openHotkeys->setObjectName("openHotkeysForOutputs");Ui::role(openHotkeys,"textAction");openHotkeys->setProperty("uiFlush",true);severalLine->addWidget(severalText,1);severalLine->addWidget(openHotkeys,0,Qt::AlignVCenter);captureDefaults->addRow(several);several->hide();
+ connect(openHotkeys,&QPushButton::clicked,this,[this]{ensurePage("Shortcuts");showPage("Shortcuts");revealAndFocus(shortcuts_->findChild<QWidget*>("addExtraHotkey"));});
+
+ connect(captureExceptions_,&QToolButton::toggled,this,[=,this](bool open){bool overrides=false;for(auto* inherit:std::as_const(useCaptureDefault_))overrides|=!inherit->isChecked();exceptionBody->setVisible(open&&overrides);addException->setVisible(open);several->setVisible(open);emit viewStateChanged();});
  for(const auto& action:Settings::presentationOrder()){
   auto* inherit=useCaptureDefault_[action]=new QCheckBox(action=="record"?putgd::strings::settings::settings_window::use_capture_region_output():putgd::strings::settings::settings_window::use_default(),exceptionBody);inherit->setObjectName("useDefault"+title(action));inherit->setAccessibleName(actionLabel(action)+(action=="record"?putgd::strings::settings::settings_window::region_output_suffix():putgd::strings::settings::settings_window::use_output()));inherit->hide();
   auto* line=new QWidget;line->setObjectName("captureRow"+title(action));auto* lineLayout=new QHBoxLayout(line);lineLayout->setContentsMargins(0,0,0,0);lineLayout->setSpacing(space(Space::m));
@@ -2061,7 +2065,9 @@ void SettingsWindow::buildShortcutsPage(){
    if(done)done(error,result["shortcuts"].toObject());
   });
  });
- for(const auto& action:Settings::shortcutOrder()){auto* edit=shortcuts_->editors().value(action);bind(edit,"/actions/"+action+"/shortcut");}
+ for(const auto& action:Settings::shortcutOrder())if(auto* edit=shortcuts_->editors().value(action))bind(edit,"/actions/"+action+"/shortcut");
+ shortcuts_->setExtrasChanged([this]{if(!loading_&&!resetting_&&typingPause_)queueGlobal("/extraHotkeys",{"/extraHotkeys"},shortcuts_);});
+ shortcuts_->setOpenOutput([this](const QString& action){showCaptureSettings({action});});
  finishPreferencePage("Shortcuts",scroll,shortcutsPage,{},true);
  {const QScopedValueRollback quiet(loading_,true);populateShortcuts();}
  refreshDiagnosticsShortcuts();
@@ -2670,6 +2676,8 @@ void SettingsWindow::ensureDestinations(){
  auto files=uploaded<0?putgd::strings::settings::settings_window::files_stay():uploaded==0?putgd::strings::settings::settings_window::no_history_items_uploaded():putgd::strings::settings::settings_window::history_items_uploaded(uploaded);
  const auto removing=all[at].toObject()["id"].toString();
  if(signsOutOfProton(removing))files=putgd::strings::storage::common::two_sentences(files,putgd::strings::settings::settings_window::removal_signs_out_of_proton());
+ {QStringList keys;for(const auto& extra:Settings::extraHotkeys(candidate()))if(extra.output=="upload"&&extra.profileId==removing)keys<<(extra.shortcut.isEmpty()?Settings::actionLabel(extra.action):commandtext::hotkeyText(extra.shortcut));
+  if(!keys.isEmpty())files=putgd::strings::storage::common::two_sentences(putgd::strings::settings::settings_window::hotkeys_use_it(int(keys.size()),putgd::strings::list(keys,putgd::strings::Conjunction::None)),files);}
  if(!loginForgetting_.isEmpty())return;     // the keychain may be asking for its password
  if(loginRemoving_!=removing&&davRemoving_!=removing&&gdriveRemoving_!=removing&&dropboxRemoving_!=removing&&!Ui::confirm(this,putgd::strings::settings::settings_window::remove_destination_title(),putgd::strings::settings::settings_window::remove_destination_body(label,files),putgd::strings::settings::settings_window::remove_destination(),true))return;
  // #1872: a Nextcloud destination's app password is revoked on the server first (SettingsDav.cpp);
@@ -3579,7 +3587,7 @@ void SettingsWindow::refreshDiagnosticsShortcuts(){
  if(!shortcutsBuilt_||!shortcuts_)return;
  const auto data=settings_.diagnostics();const auto source=data["capabilities"].toObject()["source"].toObject();
  const auto shortcuts=data.contains("shortcuts")?data["shortcuts"].toObject():source["shortcuts"].toObject();
- shortcuts_->setCommandReadiness(data["capabilities"].toObject());shortcuts_->setStatus(shortcuts);
+ shortcuts_->setDocument(acceptedDocument());shortcuts_->setCommandReadiness(data["capabilities"].toObject());shortcuts_->setStatus(shortcuts);
 }
 void SettingsWindow::refreshDiagnosticsAdvanced(){
  if(!advancedBuilt_)return;
@@ -3643,7 +3651,9 @@ void SettingsWindow::populateOutput(){
 }
 void SettingsWindow::populateShortcuts(){
  if(!shortcutsBuilt_||!shortcuts_)return;
+ shortcuts_->setDocument(draft_);
  shortcuts_->setActions(draft_["actions"].toObject());
+ shortcuts_->setExtraHotkeys(draft_["extraHotkeys"].toArray());
 }
 void SettingsWindow::populateText(){
  if(!textBuilt_)return;
@@ -3842,6 +3852,7 @@ QJsonObject SettingsWindow::candidate() const {
   if(captureRoutingEdited_)doc["captureDefaults"]=QJsonObject{{"destination",captureProfile_->currentData().toString().isEmpty()?"local":"upload"},{"profileId",captureProfile_->currentData().toString().isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(captureProfile_->currentData().toString())},{"publicationMode",captureSharing_->currentData().toString()}};
  }
  doc["actions"]=actions;
+ if(shortcutsBuilt_&&shortcuts_&&shortcuts_->extraHotkeysTouched())doc["extraHotkeys"]=shortcuts_->extraHotkeys();
  if(outputBuilt_){
   auto archive=doc["archive"].toObject();archive["root"]=root_->text();archive["keepUploads"]=keep_->isChecked();QJsonObject folders;
   for(auto it=folders_.begin();it!=folders_.end();++it)folders[it.key()]=it.value()->text().isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(it.value()->text());

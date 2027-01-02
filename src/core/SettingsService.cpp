@@ -279,7 +279,7 @@ Result SettingsService::acceptLoaded(const QJsonObject& candidate,const QString&
     if(error&&(error.code!=lastError_.code||error.details!=lastError_.details||revision!=observedRevision_))logRejected(error,"load");
     appliedSequence_=sequence;observedRevision_=revision;
     bool changed=false;
-    if(!error&&revision!=acceptedRevision_) {settings_=Settings::fromValidated(candidate);acceptedRevision_=revision;changed=true;}
+    if(!error&&revision!=acceptedRevision_) {settings_=Settings::fromValidated(candidate);Settings::noteExtraHotkeys(settings_.document);acceptedRevision_=revision;changed=true;}
     refreshCopies();
     lastError_=error;armWatcher();if(changed)emit accepted(acceptedRevision_);
     // An unchanged rescan (the fallback timer, or a watcher event for a

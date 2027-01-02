@@ -1316,6 +1316,10 @@ context = "Action name for menus, buttons or the Hotkeys page."
 text = "Capture region & edit"
 context = "Action name for menus, buttons or the Hotkeys page."
 
+[core.settings.extra_hotkeys_invalid]
+text = "Each extra hotkey needs an action, an output and an id of its own. There can be at most 16."
+context = "Configuration error for the extraHotkeys list."
+
 [core.settings.capture_region_encrypted]
 text = "Capture region (encrypted)"
 context = "Action name for menus, buttons or the Hotkeys page."
@@ -1900,6 +1904,27 @@ context = "Output words for captures that are only saved locally, in the tray an
 [core.command_text.private_upload_unavailable]
 text = "Private upload unavailable"
 context = "Output mode words when an action asks for a private upload its destination can't make. Shown before \" · <destination>\"."
+
+[core.command_text.encrypted_link]
+text = "Encrypted link"
+context = "Output mode words for an upload only the link's holder can read. Shown before \" · <destination>\"."
+
+[core.command_text.copy_image_only]
+text = "Copy image only"
+context = "An extra hotkey's output: the image goes to the clipboard, with no upload and no file."
+
+[core.command_text.save_locally_only]
+text = "Save locally only"
+context = "An extra hotkey's output: a file in the local folder and no upload."
+
+[core.command_text.destination_removed]
+text = "Destination removed"
+context = "An extra hotkey's output when its destination no longer exists."
+
+[core.command_text.extra_hotkey]
+text = "%{capture} (%{output})"
+params = {capture = "string", output = "string"}
+context = "An extra hotkey's full name: the capture, then its output. Example: Capture region (Encrypted link · Work S3)."
 
 [core.command_text.output]
 text = "%{mode} · %{destination}"

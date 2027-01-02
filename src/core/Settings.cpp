@@ -1,6 +1,7 @@
 #include "core/AnnotationDefaults.h"
 #include "core/ByteSize.h"
 #include "Settings.h"
+#include "CommandText.h"
 #include "Shorteners.h"
 #include "RecordingModel.h"
 #include "TextJobProtocol.h"
@@ -9,6 +10,7 @@
 #include <QUrl>
 #include <algorithm>
 #include <QJsonArray>
+#include <QMutex>
 #include <QKeySequence>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -116,7 +118,63 @@ const QList<Settings::Command>& Settings::actionTable() {
     };
     return table;
 }
+namespace {
+// What each extra hotkey is called, kept from the document last read: shortcut code names an action by its id alone.
+QMutex extraNamesMutex;
+QHash<QString, QString>& extraNames() { static QHash<QString, QString> names; return names; }
+QHash<QString, QString>& extraActions() { static QHash<QString, QString> actions; return actions; }
+QHash<QString, QString>& extraDestinations() { static QHash<QString, QString> labels; return labels; }
+}
+QJsonObject Settings::ExtraHotkey::toJson() const {
+    return {{"id", id}, {"action", action}, {"output", output}, {"profileId", profileId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(profileId)},
+        {"encrypt", encrypt}, {"shortcut", shortcut}};
+}
+QStringList Settings::extraHotkeyIds() {
+    static const QStringList ids = [] { QStringList out; for (int i = 1; i <= maximumExtraHotkeys; ++i) out << QStringLiteral("extra%1").arg(i); return out; }();
+    return ids;
+}
+QStringList Settings::extraHotkeyActions() { return {"region", "window", "monitor", "desktop", "scroll", "edit", recordingActionName()}; }
+QList<Settings::ExtraHotkey> Settings::extraHotkeys(const QJsonObject& document) {
+    QList<ExtraHotkey> out;
+    for (const auto& value : document["extraHotkeys"].toArray()) {
+        const auto entry = value.toObject();
+        out << ExtraHotkey{entry["id"].toString(), entry["action"].toString(), entry["output"].toString(), entry["profileId"].toString(), entry["shortcut"].toString(), entry["encrypt"].toBool()};
+    }
+    return out;
+}
+Settings::ExtraHotkey Settings::extraHotkey(const QJsonObject& document, const QString& id) {
+    for (const auto& entry : extraHotkeys(document)) if (entry.id == id) return entry;
+    return {};
+}
+Settings Settings::withOutput(const QString& action, const QString& output, const QString& profileId, const QString& publicationMode) const {
+    auto doc = document;
+    auto actions = doc["actions"].toObject();
+    const bool upload = output == "upload" && !profileId.isEmpty();
+    auto entry = actions[action].toObject();
+    entry["destination"] = upload ? "upload" : "local";
+    entry["profileId"] = upload ? QJsonValue(profileId) : QJsonValue(QJsonValue::Null);
+    entry["publicationMode"] = publicationMode;
+    actions[action] = entry;
+    doc["actions"] = actions;
+    return fromValidated(doc);
+}
+void Settings::noteExtraHotkeys(const QJsonObject& document) {
+    QHash<QString, QString> names, bases, labels;
+    for (const auto& extra : extraHotkeys(document)) {
+        names.insert(extra.id, commandtext::extraHotkeyName(document, extra));
+        bases.insert(extra.id, extra.action);
+    }
+    if (!names.isEmpty()) for (const auto& entry : document["profiles"].toArray()) labels.insert(entry.toObject()["id"].toString(), entry.toObject()["label"].toString());
+    QMutexLocker lock(&extraNamesMutex);
+    extraNames() = names;
+    extraActions() = bases;
+    extraDestinations() = labels;
+}
+QString Settings::extraHotkeyAction(const QString& id) { QMutexLocker lock(&extraNamesMutex); return extraActions().value(id); }
+bool Settings::hasExtraHotkeys(const QString& action) { QMutexLocker lock(&extraNamesMutex); return extraActions().values().contains(action); }
+QString Settings::extraHotkeyDestination(const QString& profileId) { QMutexLocker lock(&extraNamesMutex); return extraDestinations().value(profileId); }
 QString Settings::actionLabel(const QString& action) {
+    if (isExtraHotkey(action)) { QMutexLocker lock(&extraNamesMutex); return extraNames().value(action); }
     for (const auto& c : actionTable()) if (c.action == action) return c.label;
     if (action == regionEncryptedActionName()) return putgd::strings::core::settings::capture_region_encrypted();
     if (action == uploadFilesActionName()) return putgd::strings::core::settings::upload_files();
@@ -129,7 +187,7 @@ QStringList Settings::presentationOrder() { QStringList order; for (const auto& 
 QStringList Settings::shortcutOrder() {
     QStringList order;
     for (const auto& group : hotkeyGroups()) order << group.actions;
-    return order;
+    return order << extraHotkeyIds();
 }
 bool Settings::isBareOrShiftAllowedKey(Qt::Key key) {
     if (key >= Qt::Key_F1 && key <= Qt::Key_F24) return true;
@@ -358,7 +416,7 @@ QJsonObject Settings::developmentTemplate() {
 
 Error Settings::validate(const QJsonObject& original, const ProfileValidator& validateProfile, const CredentialValidator& validateCredentials, bool allowLegacyShortcuts) {
     const auto doc = normalized(original);
-    auto root=doc;root.remove("captureDefaults");root.remove("shorteners");root.remove("clipboardShortener");
+    auto root=doc;root.remove("captureDefaults");root.remove("shorteners");root.remove("clipboardShortener");root.remove("extraHotkeys");
     if (!keys(root, {"schemaVersion", "actions", "profiles", "archive", "naming", "limits", "retention", "preferences"}))
         return invalid("/", putgd::strings::core::settings::configuration_has_missing_unsupported_fields());
     if (!integer(doc["schemaVersion"], 1, 1)) return invalid("/schemaVersion", putgd::strings::core::settings::unsupported_configuration_version());
@@ -527,6 +585,22 @@ Error Settings::validate(const QJsonObject& original, const ProfileValidator& va
                 }
             }
         }
+    }
+    if (doc.contains("extraHotkeys")) {
+        const auto entries = doc["extraHotkeys"].toArray();
+        QStringList used;
+        bool ok = doc["extraHotkeys"].isArray() && entries.size() <= maximumExtraHotkeys;
+        // A profileId may name a destination that was removed: the hotkey then refuses, and never uses another one.
+        for (const auto& value : entries) {
+            const auto entry = value.toObject();
+            ok = ok && keys(entry, {"id", "action", "output", "profileId", "encrypt", "shortcut"}) && extraHotkeyIds().contains(entry["id"].toString()) && !used.contains(entry["id"].toString()) &&
+                choice(entry["action"], extraHotkeyActions()) && choice(entry["output"], {"upload", "copy", "local"}) && entry["encrypt"].isBool() && text(entry["shortcut"], 0, 128) &&
+                (entry["output"] == "upload" ? identifier(entry["profileId"]) : entry["profileId"].isNull());
+            if (!ok) break;
+            used << entry["id"].toString();
+            if (!allowLegacyShortcuts) if (auto error = validateShortcut(entry["shortcut"].toString())) { error.details["path"] = QStringLiteral("/extraHotkeys"); return error; }
+        }
+        if (!ok) return invalid("/extraHotkeys", putgd::strings::core::settings::extra_hotkeys_invalid());
     }
     const auto archive = doc["archive"].toObject();
     if (!doc["archive"].isObject() || !keys(archive, {"keepUploads", "root", "folders"}) ||
@@ -810,6 +884,8 @@ Settings Settings::fromValidated(const QJsonObject& original) {
     settings.actions.insert(regionEncryptedActionName(), {regionEncrypted["destination"].toString(), regionEncrypted["profileId"].toString(), regionEncrypted["shortcut"].toString(), regionEncrypted["publicationMode"].toString("default")});
     for (const auto& extra : QStringList{uploadFilesActionName(), uploadEncryptedActionName(), albumActionName(), albumImagesActionName(), shortenActionName(), "pickcolor", "ruler", "pin"})
         settings.actions.insert(extra, {QString{}, QString{}, doc["actions"].toObject().value(extra).toObject().value("shortcut").toString(), QStringLiteral("default")});
+    for (const auto& extra : extraHotkeys(doc))
+        settings.actions.insert(extra.id, {extra.output == "upload" ? QStringLiteral("upload") : QStringLiteral("local"), extra.profileId, extra.shortcut, QStringLiteral("default")});
     for (const auto& entry : doc["profiles"].toArray()) settings.profiles.insert(entry.toObject()["id"].toString(), entry.toObject());
     const auto archive = doc["archive"].toObject();
     settings.archive.keepUploads = archive["keepUploads"].toBool();

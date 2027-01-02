@@ -52,6 +52,33 @@ bool givesLinks(const QJsonObject& profile) {
 }
 QString outputName(const QJsonObject& document, const QJsonObject& route) { return output(document, route).name; }
 
+static bool encryptsByDefault(const QJsonObject& document, const QString& profileId) {
+ for (const auto& value : document["profiles"].toArray())
+  if (value.toObject()["id"] == profileId) return value.toObject()["encrypt"].toObject()["mode"].toString("off") != "off";
+ return false;
+}
+static QString reach(const QJsonObject& document, const QJsonObject& route, bool encrypt) {
+ const auto shown = output(document, route);
+ const bool uploaded = shown.kind == Output::Kind::SharedLink || shown.kind == Output::Kind::UploadOnly || shown.kind == Output::Kind::PrivateUpload || shown.kind == Output::Kind::PrivateUnavailable;
+ if (!uploaded) return shown.name;
+ QString label;
+ for (const auto& value : document["profiles"].toArray()) if (value.toObject()["id"] == route["profileId"]) label = value.toObject()["label"].toString();
+ const bool encrypted = encrypt || (shown.kind == Output::Kind::SharedLink && encryptsByDefault(document, route["profileId"].toString()));
+ return putgd::strings::core::command_text::output(encrypted ? putgd::strings::core::command_text::encrypted_link() : shown.mode, label);
+}
+QString extraOutputName(const QJsonObject& document, const QString& output, const QString& profileId, bool encrypt) {
+ if (output == "copy") return putgd::strings::core::command_text::copy_image_only();
+ if (output == "local") return putgd::strings::core::command_text::save_locally_only();
+ bool known = false;
+ for (const auto& value : document["profiles"].toArray()) known |= value.toObject()["id"] == profileId;
+ if (!known) return putgd::strings::core::command_text::destination_removed();
+ return reach(document, {{"destination", "upload"}, {"profileId", profileId}, {"publicationMode", "default"}}, encrypt);
+}
+QString actionOutputName(const QJsonObject& document, const QString& action) { return reach(document, Settings::effectiveAction(document, action), false); }
+QString extraHotkeyName(const QJsonObject& document, const Settings::ExtraHotkey& hotkey) {
+ return putgd::strings::core::command_text::extra_hotkey(Settings::actionLabel(hotkey.action), extraOutputName(document, hotkey.output, hotkey.profileId, hotkey.encrypt));
+}
+
 OutputSummary outputSummary(const QJsonObject& document) {
  using enum Output::Kind;
  OutputSummary summary;

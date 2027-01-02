@@ -825,6 +825,8 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   }
   // Whole sentences, said in order.
   QStringList parts{page?strings::tray::completion::album_uploaded():items.size()>1?strings::tray::completion::files_uploaded(items.size()):strings::tray::completion::uploaded()};
+  // #2514: with more than one key per capture, say where this one went.
+  if(!page&&items.size()==1)if(const auto place=Settings::extraHotkeyDestination(operation["destination"].toObject()["profileId"].toString());!place.isEmpty())parts.first()=strings::tray::completion::uploaded_to(place);
   // Image-only council 2026-12-08: an upload its own destination sent to the linked one says where and why.
   if(const auto request=operation["request"].toObject();request.contains("routedFrom")){
    const auto to=request["label"].toString(),from=request["routedFrom"].toObject()["label"].toString();const auto because=request["because"].toString();
@@ -1001,6 +1003,9 @@ void TrayController::refreshMenu() {
                               :(link.isEmpty()?strings::tray::menu::types_only(phrase):strings::tray::menu::other_uploads(name(link)));
    if(output.mixed)state.outputRows.append(row);else state.outputRows.insert(qMin(at++,int(state.outputRows.size())),row);
   }}
+ // #2514: each hotkey with an output of its own, by its key, after what the captures themselves do.
+ for(const auto& extra:Settings::extraHotkeys(settings.document))if(!extra.shortcut.isEmpty()&&state.outputRows.size()<9)
+  state.outputRows.append(strings::tray::menu::hotkey_output(commandtext::hotkeyText(extra.shortcut),commandtext::extraOutputName(settings.document,extra.output,extra.profileId,extra.encrypt)));
  state.delay=settings.captureDelaySeconds;state.hotkeysDelay=settings.captureDelayShortcuts;state.update=updateLabel_;
  // #2118: the row also shows when the destination encrypts by default but its check no longer passes;
  // selecting it then opens that destination's Encrypted links card instead of capturing.
@@ -1341,6 +1346,16 @@ void TrayController::dispatchShortcut(const QString& action, const QString& acti
  if ((action == Settings::albumActionName() || action == Settings::albumImagesActionName()) && albumRefused()) return;
  if (action == Settings::albumActionName()) { showView("page"); return; }
  if (action == Settings::albumImagesActionName()) { showView("albumImages"); return; }
+ // An extra hotkey (#2514): its capture, with the output that key has. It never falls back to another one.
+ if (Settings::isExtraHotkey(action)) {
+  const auto extra = Settings::extraHotkey(operations_.settingsSnapshot().document, action);
+  if (extra.id.isEmpty()) return;
+  if (extra.encrypt) if (const auto encrypt = operations_.encryptStateFor(action); encrypt["checkRequired"].toBool() && !encrypt["profileId"].toString().isEmpty()) { showView("encryptedLinks:" + encrypt["profileId"].toString()); return; }
+  QJsonObject options{{"hotkey", action}};
+  if (extra.action == Settings::recordingActionName()) options["mode"] = replayed ? "open" : "toggle";
+  invokeAction(extra.action, true, options);
+  return;
+ }
  // A delayed replay of Record never toggles an active recording off.
  if (replayed && action == Settings::recordingActionName()) {
   invokeAction(action, true, {{"mode", "open"}});

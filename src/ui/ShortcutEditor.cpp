@@ -7,6 +7,7 @@
 #include <QAccessible>
 #include <QAccessibleWidget>
 #include <QApplication>
+#include <QComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -14,6 +15,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
@@ -21,9 +23,14 @@
 #include <QResizeEvent>
 #include <QStyleOptionButton>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <cmath>
+#include <QAbstractItemView>
+#include <QScrollArea>
+#include "putgd/strings/core.h"
 #include "putgd/strings/settings.h"
+#include "putgd/strings/storage.h"
 
 namespace putgd {
 using Ui::Space;
@@ -545,6 +552,13 @@ private:
 };
 } // namespace
 
+static int rowOf(const QFormLayout* form, QWidget* widget) {
+ int row = -1;
+ QFormLayout::ItemRole role = QFormLayout::SpanningRole;
+ form->getWidgetPosition(widget, &row, &role);
+ return row;
+}
+
 struct ShortcutEditor::Row {
  QString action;
  QString label;
@@ -561,6 +575,12 @@ struct ShortcutEditor::Row {
  QLineEdit* bridge = nullptr;
  quint64 editGeneration = 0;
  bool longTrigger = false;
+ BindingNoteWidget* outputNote = nullptr;
+ // Extra hotkeys only.
+ QComboBox* output = nullptr;
+ Settings::ExtraHotkey extra; // its shortcut lives in the bridge
+ bool unfinished = false;
+ std::optional<Settings::ExtraHotkey> outputBefore; // what this key did before its output was changed here
 };
 
 ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
@@ -597,6 +617,7 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
  statusAction_->setObjectName("refreshShortcutSupport");
  connect(statusAction_, &QPushButton::clicked, this, [this] {
   if (checking_) return;
+  if (removed_) { undoRemove(); return; }
   triggerCheck();
  });
  statusSlot_->hide();
@@ -645,118 +666,28 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
   flow->addWidget(section);
   ++cardIndex;
 
-  for (const auto& action : group.actions) {
-   const QString labelText = Settings::actionLabel(action);
-   auto* r = new Row;
-   r->action = action;
-   r->label = labelText;
-   r->group = group.title;
-
-   auto* rowWidget = new HotkeyRow(card);
-   // Rows keep their layout while a chord is being entered (§11); finishRecording's refresh applies it.
-   rowWidget->widthChanged = [this, action] {
-    if (auto* row = rows_.value(action); row && recordingAction_.isEmpty()) applyStacking(row);
-   };
-   r->wrapper = rowWidget;
-   r->wrapper->setProperty("preferenceRow", true);
-   r->wrapper->setObjectName("shortcutRow" + title(action));
-   auto* rowBox = new QVBoxLayout(r->wrapper);
-   rowBox->setContentsMargins(space(Space::l), space(Space::s), space(Space::l), space(Space::s));
-   rowBox->setSpacing(space(Space::xs));
-
-   r->line = new QBoxLayout(QBoxLayout::LeftToRight);
-   r->line->setContentsMargins(0, 0, 0, 0);
-   r->line->setSpacing(space(Space::m));
-   rowBox->addLayout(r->line);
-
-   r->caption = Ui::label(labelText, "body", r->wrapper);
-   r->caption->setObjectName("shortcutCaption" + title(action));
-   r->caption->setWordWrap(true);
-   r->caption->setTextFormat(Qt::PlainText);
-   r->caption->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-   r->caption->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-   r->wrapper->setProperty("preferenceLabel", QVariant::fromValue(static_cast<QObject*>(r->caption)));
-
-   r->controlGroup = new QWidget(r->wrapper);
-   auto* ctrlLayout = new QHBoxLayout(r->controlGroup);
-   ctrlLayout->setContentsMargins(0, 0, 0, 0);
-   ctrlLayout->setSpacing(space(Space::xs));
-
-   r->keyButton = new KeyButton(r->controlGroup);
-   r->keyButton->setObjectName("record" + title(action) + "Shortcut");
-   r->keyButton->installEventFilter(this);
-
-   r->clearSlot = new QWidget(r->controlGroup);
-   r->clearSlot->setFixedWidth(Ui::scaled(32));
-   auto* clearSlotLayout = new QHBoxLayout(r->clearSlot);
-   clearSlotLayout->setContentsMargins(0, 0, 0, 0);
-   clearSlotLayout->setSpacing(0);
-   r->clearButton = new QPushButton(Ui::chromeIcon("close"), {}, r->clearSlot);
-   r->clearButton->setIconSize(QSize(Ui::scaled(12), Ui::scaled(12)));
-   r->clearButton->setObjectName("clear" + title(action) + "Shortcut");
-   r->clearButton->setAccessibleName(putgd::strings::settings::shortcut_editor::clear_action_hotkey(labelText));
-   r->clearButton->setToolTip(putgd::strings::settings::shortcut_editor::clear_hotkey_tip());
-   r->clearButton->setFocusPolicy(Qt::NoFocus);
-   Ui::role(r->clearButton, "quiet");
-   r->clearButton->setFixedSize(Ui::scaled(28), Ui::scaled(28));
-   r->clearButton->hide();
-   clearSlotLayout->addWidget(r->clearButton, 0, Qt::AlignCenter);
-
-   ctrlLayout->addWidget(r->keyButton, 0, Qt::AlignVCenter);
-   ctrlLayout->addWidget(r->clearSlot, 0, Qt::AlignVCenter);
-
-   r->line->addWidget(r->caption, 1);
-   r->line->addWidget(r->controlGroup, 0, Qt::AlignVCenter);
-
-   r->bindingNote = new BindingNoteWidget(r->wrapper);
-   r->bindingNote->setObjectName("shortcut" + title(action) + "Status");
-   r->bindingNote->restoreButton()->setObjectName("restore" + title(action) + "Shortcut");
-   r->bindingNote->hide();
-   rowBox->addWidget(r->bindingNote);
-
-   r->commandNote = new QLabel(r->wrapper);
-   r->commandNote->setObjectName("shortcut" + title(action) + "CommandNote");
-   r->commandNote->setWordWrap(true);
-   r->commandNote->setTextFormat(Qt::PlainText);
-   r->commandNote->setFont(Ui::font(Ui::Type::technical));
-   r->commandNote->hide();
-   rowBox->addWidget(r->commandNote);
-
-   // Internal hidden autosave bridge for SettingsWindow's bind(edit, "/actions/<action>/shortcut").
-   r->bridge = new QLineEdit(r->wrapper);
-   r->bridge->setObjectName("shortcut" + title(action));
-   r->bridge->setFocusPolicy(Qt::NoFocus);
-   r->bridge->setReadOnly(true);
-   r->bridge->hide();
-   editors_.insert(action, r->bridge);
-
-   connect(r->keyButton, &QPushButton::clicked, this, [this, action] {
-    if (wholePageUnavailable()) return;
-    const auto p = computeRow(action);
-    if (p.state == QLatin1String("unassigned") && holderKey() == QLatin1String("portal")) {
-     triggerCheck();
-     return;
-    }
-    if (recordingAction_ == action) cancelRecording();
-    else startRecording(action);
-   });
-   connect(r->clearButton, &QPushButton::clicked, this, [this, action] {
-    if (wholePageUnavailable()) return;
-    if (!recordingAction_.isEmpty()) cancelRecording();
-    clearRow(action, true);
-   });
-   connect(r->bindingNote->restoreButton(), &QPushButton::clicked, this, [this, action] {
-    if (wholePageUnavailable()) return;
-    triggerRestore(action);
-   });
-   connect(r->bridge, &QLineEdit::textChanged, this, [this] {
-    if (recordingAction_.isEmpty()) refreshAll();
-   });
-
-   form->addRow(r->wrapper);
-   rows_.insert(action, r);
+  for (const auto& action : group.actions) form->addRow(makeRow(action, group.title, card, form)->wrapper);
+  // Extra hotkeys are made where captures have theirs.
+  if (!captureForm_ && group.actions.contains(QLatin1String("region"))) {
+   captureForm_ = form;
+   captureCard_ = card;
+   addRow_ = new QToolButton(card);
+   addRow_->setObjectName("addExtraHotkey");
+   addRow_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+   addRow_->setIcon(Ui::icon("add"));
+   Ui::role(addRow_, "quiet");
+   addRow_->setProperty("uiFlush", true);
+   addRow_->setProperty("preferenceAddRow", true);
+   addRow_->setProperty("alignLeft", true);
+   addRow_->setProperty("noChevron", true);
+   addRow_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+   addRow_->setPopupMode(QToolButton::InstantPopup);
+   addRow_->setMenu(new QMenu(addRow_));
+   connect(addRow_->menu(), &QMenu::aboutToShow, this, [this] { if (!recordingAction_.isEmpty()) cancelRecording(); });
+   form->addRow(addRow_);
   }
  }
+ fillAddRow();
 
  prepareTimer_.setSingleShot(true);
  prepareTimer_.setInterval(150);
@@ -776,6 +707,432 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
  refreshAll();
 }
 
+ShortcutEditor::Row* ShortcutEditor::makeRow(const QString& action, const QString& group, QWidget* card, QFormLayout* form) {
+ Q_UNUSED(form);
+ const bool extra = Settings::isExtraHotkey(action);
+ const QString labelText = Settings::actionLabel(action);
+ auto* r = new Row;
+ r->action = action;
+ r->label = labelText;
+ r->group = group;
+
+ auto* rowWidget = new HotkeyRow(card);
+ // Rows keep their layout while a chord is being entered (§11); finishRecording's refresh applies it.
+ rowWidget->widthChanged = [this, action] {
+  if (auto* row = rows_.value(action); row && recordingAction_.isEmpty()) applyStacking(row);
+ };
+ r->wrapper = rowWidget;
+ r->wrapper->setProperty("preferenceRow", true);
+ r->wrapper->setObjectName("shortcutRow" + title(action));
+ auto* rowBox = new QVBoxLayout(r->wrapper);
+ rowBox->setContentsMargins(space(Space::l) + (extra ? space(Space::l) : 0), space(Space::s), space(Space::l), space(Space::s));
+ rowBox->setSpacing(space(Space::xs));
+
+ r->line = new QBoxLayout(QBoxLayout::LeftToRight);
+ r->line->setContentsMargins(0, 0, 0, 0);
+ r->line->setSpacing(space(Space::m));
+ rowBox->addLayout(r->line);
+
+ if (extra) {
+  r->output = Ui::choiceBox(r->wrapper);
+  r->output->setObjectName("output" + title(action));
+  r->output->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  r->output->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  r->output->setMinimumContentsLength(12);
+  r->output->setPlaceholderText(putgd::strings::settings::shortcut_editor::choose_an_output());
+  connect(r->output, &QComboBox::activated, this, [this, action] { chooseExtra(action); });
+ } else {
+  r->caption = Ui::label(labelText, "body", r->wrapper);
+  r->caption->setObjectName("shortcutCaption" + title(action));
+  r->caption->setWordWrap(true);
+  r->caption->setTextFormat(Qt::PlainText);
+  r->caption->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  r->caption->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  r->wrapper->setProperty("preferenceLabel", QVariant::fromValue(static_cast<QObject*>(r->caption)));
+ }
+
+ r->controlGroup = new QWidget(r->wrapper);
+ auto* ctrlLayout = new QHBoxLayout(r->controlGroup);
+ ctrlLayout->setContentsMargins(0, 0, 0, 0);
+ ctrlLayout->setSpacing(space(Space::xs));
+
+ r->keyButton = new KeyButton(r->controlGroup);
+ r->keyButton->setObjectName("record" + title(action) + "Shortcut");
+ r->keyButton->installEventFilter(this);
+
+ r->clearSlot = new QWidget(r->controlGroup);
+ r->clearSlot->setFixedWidth(Ui::scaled(32));
+ auto* clearSlotLayout = new QHBoxLayout(r->clearSlot);
+ clearSlotLayout->setContentsMargins(0, 0, 0, 0);
+ clearSlotLayout->setSpacing(0);
+ r->clearButton = new QPushButton(extra ? Ui::icon("remove") : Ui::chromeIcon("close"), {}, r->clearSlot);
+ r->clearButton->setIconSize(QSize(Ui::scaled(extra ? 16 : 12), Ui::scaled(extra ? 16 : 12)));
+ r->clearButton->setObjectName("clear" + title(action) + "Shortcut");
+ r->clearButton->setAccessibleName(putgd::strings::settings::shortcut_editor::clear_action_hotkey(labelText));
+ r->clearButton->setToolTip(putgd::strings::settings::shortcut_editor::clear_hotkey_tip());
+ // Delete on the keycap clears a key; removing a whole line has no other way with the keyboard.
+ r->clearButton->setFocusPolicy(extra ? Qt::StrongFocus : Qt::NoFocus);
+ Ui::role(r->clearButton, "quiet");
+ r->clearButton->setFixedSize(Ui::scaled(28), Ui::scaled(28));
+ r->clearButton->hide();
+ clearSlotLayout->addWidget(r->clearButton, 0, Qt::AlignCenter);
+
+ ctrlLayout->addWidget(r->keyButton, 0, Qt::AlignVCenter);
+ ctrlLayout->addWidget(r->clearSlot, 0, Qt::AlignVCenter);
+
+ r->line->addWidget(extra ? static_cast<QWidget*>(r->output) : r->caption, 1);
+ r->line->addWidget(r->controlGroup, 0, Qt::AlignVCenter);
+
+ // Where this hotkey's capture goes, when a capture has several: a word about the output, over the key's own note.
+ r->outputNote = new BindingNoteWidget(r->wrapper);
+ r->outputNote->setObjectName("output" + title(action) + "Note");
+ r->outputNote->restoreButton()->setObjectName("output" + title(action) + "NoteAction");
+ r->outputNote->hide();
+ rowBox->addWidget(r->outputNote);
+ connect(r->outputNote->restoreButton(), &QPushButton::clicked, this, [this, action, extra] {
+  if (!recordingAction_.isEmpty()) cancelRecording();
+  auto* row = rows_.value(action);
+  if (!extra) { if (openOutput_) openOutput_(action); return; }
+  if (!row || !row->outputBefore) return;
+  row->extra = *row->outputBefore;
+  row->outputBefore.reset();
+  fillOutputs(row);
+  row->output->setFocus(Qt::OtherFocusReason);
+  extrasEdited();
+ });
+
+ r->bindingNote = new BindingNoteWidget(r->wrapper);
+ r->bindingNote->setObjectName("shortcut" + title(action) + "Status");
+ r->bindingNote->restoreButton()->setObjectName("restore" + title(action) + "Shortcut");
+ r->bindingNote->hide();
+ rowBox->addWidget(r->bindingNote);
+
+ r->commandNote = new QLabel(r->wrapper);
+ r->commandNote->setObjectName("shortcut" + title(action) + "CommandNote");
+ r->commandNote->setWordWrap(true);
+ r->commandNote->setTextFormat(Qt::PlainText);
+ r->commandNote->setFont(Ui::font(Ui::Type::technical));
+ r->commandNote->hide();
+ rowBox->addWidget(r->commandNote);
+
+ // Internal hidden autosave bridge for SettingsWindow's bind(edit, "/actions/<action>/shortcut").
+ r->bridge = new QLineEdit(r->wrapper);
+ r->bridge->setObjectName("shortcut" + title(action));
+ r->bridge->setFocusPolicy(Qt::NoFocus);
+ r->bridge->setReadOnly(true);
+ r->bridge->hide();
+ editors_.insert(action, r->bridge);
+
+ connect(r->keyButton, &QPushButton::clicked, this, [this, action] {
+  if (wholePageUnavailable()) return;
+  const auto p = computeRow(action);
+  if (p.state == QLatin1String("unassigned") && holderKey() == QLatin1String("portal")) {
+   triggerCheck();
+   return;
+  }
+  if (recordingAction_ == action) cancelRecording();
+  else startRecording(action);
+ });
+ connect(r->clearButton, &QPushButton::clicked, this, [this, action, extra] {
+  if (extra) { removeExtra(action); return; }
+  if (wholePageUnavailable()) return;
+  if (!recordingAction_.isEmpty()) cancelRecording();
+  clearRow(action, true);
+ });
+ connect(r->bindingNote->restoreButton(), &QPushButton::clicked, this, [this, action] {
+  if (wholePageUnavailable()) return;
+  triggerRestore(action);
+ });
+ connect(r->bridge, &QLineEdit::textChanged, this, [this, action, extra] {
+  if (auto* row = rows_.value(action); extra && row) { row->outputBefore.reset(); extrasEdited(); }
+  if (recordingAction_.isEmpty()) refreshAll();
+ });
+ rows_.insert(action, r);
+ return r;
+}
+
+// Extra hotkeys (#2514).
+bool ShortcutEditor::destinationKnown(const QString& profileId) const {
+ for (const auto& value : document_["profiles"].toArray()) if (value.toObject()["id"] == profileId) return true;
+ return false;
+}
+
+// Whether what this line uploads is encrypted: chosen on the line, or the destination always does.
+bool ShortcutEditor::encrypts(const Settings::ExtraHotkey& extra) const {
+ if (extra.output != QLatin1String("upload")) return false;
+ if (extra.encrypt) return true;
+ for (const auto& value : document_["profiles"].toArray()) {
+  const auto profile = value.toObject();
+  if (profile["id"] == extra.profileId) return profile["encrypt"].toObject()["mode"].toString("off") != QLatin1String("off") && commandtext::givesLinks(profile);
+ }
+ return false;
+}
+
+QString ShortcutEditor::freeExtraId() const {
+ for (const auto& id : Settings::extraHotkeyIds())
+  if (!extras_.contains(id) && !(removed_ && removed_->id == id)) return id;
+ // Only the line Undo would bring back holds the last one.
+ return extras_.size() < Settings::maximumExtraHotkeys && removed_ ? removed_->id : QString{};
+}
+
+QJsonArray ShortcutEditor::extraHotkeys() const {
+ QJsonArray out;
+ for (const auto& id : extras_) {
+  const auto* r = rows_.value(id);
+  if (!r || r->unfinished) continue;
+  auto entry = r->extra;
+  entry.shortcut = r->bridge->text();
+  out.append(entry.toJson());
+ }
+ return out;
+}
+
+// What the rest of put.gd calls these lines, lines being made included: a taken key names its owner.
+void ShortcutEditor::noteNames() {
+ auto doc = document_;
+ QJsonArray all;
+ for (const auto& id : extras_) if (const auto* r = rows_.value(id); r && !r->extra.output.isEmpty()) all.append(r->extra.toJson());
+ doc["extraHotkeys"] = all;
+ Settings::noteExtraHotkeys(doc);
+}
+
+void ShortcutEditor::setDocument(const QJsonObject& document) {
+ if (document_ == document) return;
+ document_ = document;
+ noteNames();
+ for (const auto& id : extras_) if (auto* r = rows_.value(id)) fillOutputs(r);
+ fillAddRow();
+ refreshAll();
+}
+
+void ShortcutEditor::fillAddRow() {
+ if (!addRow_) return;
+ const bool full = extras_.size() >= Settings::maximumExtraHotkeys;
+ addRow_->setText(full ? putgd::strings::settings::shortcut_editor::extra_hotkeys_limit(Settings::maximumExtraHotkeys) : putgd::strings::settings::shortcut_editor::add_another_hotkey());
+ addRow_->setEnabled(!full && !wholePageUnavailable());
+ if (!addRow_->menu()->isEmpty()) return;
+ for (const auto& action : Settings::extraHotkeyActions())
+  connect(addRow_->menu()->addAction(Settings::actionLabel(action)), &QAction::triggered, this, [this, action] { addExtra(action); });
+}
+
+// One entry per result, in the order Destinations has them, then the two without an upload.
+void ShortcutEditor::fillOutputs(Row* r) {
+ const QSignalBlocker quiet(r->output);
+ r->output->clear();
+ const auto add = [&](const QString& output, const QString& profileId, bool encrypt) {
+  r->output->addItem(commandtext::extraOutputName(document_, output, profileId, encrypt), QStringList{output, profileId, encrypt ? QStringLiteral("1") : QString{}});
+ };
+ const auto encryptable = capabilities_["encryptable"].toObject();
+ const auto& base = r->extra.action;
+ const bool asksEncrypted = base != QLatin1String("scroll") && base != Settings::recordingActionName();
+ for (const auto& value : document_["profiles"].toArray()) {
+  const auto profile = value.toObject();
+  const auto id = profile["id"].toString();
+  add(QStringLiteral("upload"), id, false);
+  const bool always = profile["encrypt"].toObject()["mode"].toString("off") != QLatin1String("off");
+  if (asksEncrypted && !always && encryptable.contains(id)) add(QStringLiteral("upload"), id, true);
+ }
+ if (QStringList{"region", "window", "monitor", "desktop"}.contains(base)) add(QStringLiteral("copy"), {}, false);
+ if (document_["archive"].toObject()["keepUploads"].toBool() || r->extra.output == QLatin1String("local")) add(QStringLiteral("local"), {}, false);
+ const auto current = [&](bool encrypt) { return r->output->findData(QStringList{r->extra.output, r->extra.profileId, encrypt ? QStringLiteral("1") : QString{}}); };
+ int at = r->extra.output.isEmpty() ? -1 : current(r->extra.encrypt);
+ if (at < 0 && r->extra.encrypt && destinationKnown(r->extra.profileId)) {
+  // The destination always encrypts now, or can't tell: the line still says what it was made for.
+  const bool always = encrypts({{}, {}, QStringLiteral("upload"), r->extra.profileId, {}, false});
+  if (!always) add(QStringLiteral("upload"), r->extra.profileId, true);
+  at = current(!always);
+ }
+ r->output->setPlaceholderText(at < 0 && !r->extra.output.isEmpty() ? putgd::strings::core::command_text::destination_removed() : putgd::strings::settings::shortcut_editor::choose_an_output());
+ r->output->setCurrentIndex(at);
+}
+
+void ShortcutEditor::extrasEdited() {
+ extrasTouched_ = true;
+ extrasDue_ = false;
+ noteNames();
+ fillAddRow();
+ refreshAll();
+ if (extrasChanged_) extrasChanged_();
+}
+
+void ShortcutEditor::setExtraHotkeys(const QJsonArray& extras) {
+ if (extras == extraHotkeys()) return;
+ QJsonObject doc{{"extraHotkeys", extras}};
+ const auto wanted = Settings::extraHotkeys(doc);
+ QStringList ids;
+ for (const auto& extra : wanted) ids << extra.id;
+ for (const auto& id : QStringList(extras_))
+  if (!ids.contains(id) && !rows_[id]->unfinished) removeExtra(id, false);
+ for (const auto& extra : wanted) {
+  auto* r = rows_.value(extra.id);
+  if (r && r->extra.action != extra.action) { removeExtra(extra.id, false); r = nullptr; }
+  if (!r) {
+   r = makeRow(extra.id, rows_[extra.action]->group, captureCard_, captureForm_);
+   r->extra = extra;
+   int at = rowOf(captureForm_, rows_[extra.action]->wrapper);
+   for (const auto& id : std::as_const(extras_)) if (rows_[id]->extra.action == extra.action) at = qMax(at, rowOf(captureForm_, rows_[id]->wrapper));
+   captureForm_->insertRow(at + 1, r->wrapper);
+   extras_ << extra.id;
+  }
+  const QSignalBlocker quiet(r->bridge);
+  r->extra = extra;
+  r->unfinished = false;
+  r->bridge->setText(extra.shortcut);
+  fillOutputs(r);
+ }
+ noteNames();
+ fillAddRow();
+ refreshAll();
+}
+
+// A new line opens its list right away; nothing is saved before an output was chosen.
+void ShortcutEditor::addExtra(const QString& base) {
+ const auto id = freeExtraId();
+ if (id.isEmpty() || !rows_.contains(base) || wholePageUnavailable()) return;
+ cancelRecording();
+ removed_.reset();
+ auto* r = makeRow(id, rows_[base]->group, captureCard_, captureForm_);
+ r->extra.id = id;
+ r->extra.action = base;
+ r->unfinished = true;
+ int at = rowOf(captureForm_, rows_[base]->wrapper);
+ for (const auto& other : std::as_const(extras_)) if (rows_[other]->extra.action == base) at = qMax(at, rowOf(captureForm_, rows_[other]->wrapper));
+ captureForm_->insertRow(at + 1, r->wrapper);
+ extras_ << id;
+ fillOutputs(r);
+ fillAddRow();
+ refreshAll();
+ // Closed without a choice (eventFilter), the line goes again.
+ QTimer::singleShot(0, this, [this, id, wrapper = QPointer<QWidget>(r->wrapper)] {
+  auto* row = rows_.value(id);
+  if (!row || !wrapper || row->wrapper != wrapper) return;
+  for (auto* parent = wrapper->parentWidget(); parent; parent = parent->parentWidget())
+   if (auto* area = qobject_cast<QScrollArea*>(parent)) {
+    if (area->widget() && area->widget()->layout()) area->widget()->layout()->activate();
+    area->ensureWidgetVisible(wrapper, 0, Ui::scaled(24));
+    break;
+   }
+  row->output->setFocus(Qt::OtherFocusReason);
+  row->output->showPopup();
+ });
+}
+
+void ShortcutEditor::chooseExtra(const QString& id) {
+ auto* r = rows_.value(id);
+ if (!r) return;
+ const auto data = r->output->currentData().toStringList();
+ if (data.size() != 3) return;
+ const bool first = r->extra.output.isEmpty();
+ auto next = r->extra;
+ next.output = data[0];
+ next.profileId = data[1];
+ next.encrypt = !data[2].isEmpty();
+ const auto same = [](const Settings::ExtraHotkey& a, const Settings::ExtraHotkey& b) { return a.output == b.output && a.profileId == b.profileId && a.encrypt == b.encrypt; };
+ if (!first && same(next, r->extra)) return;
+ if (!recordingAction_.isEmpty()) cancelRecording();
+ // A key that already works does something else from now on: its line says so until a new key is set,
+ // the change is undone or the page is left.
+ if (!r->bridge->text().isEmpty()) {
+  if (!r->outputBefore) r->outputBefore = r->extra;
+  if (same(next, *r->outputBefore)) r->outputBefore.reset();
+ }
+ r->extra = next;
+ if (!first) { extrasEdited(); return; }
+ noteNames();
+ refreshAll();
+ // The list closes first; its window gives the keyboard back to this one.
+ QTimer::singleShot(80, this, [this, id] {
+  auto* row = rows_.value(id);
+  if (!row || !row->unfinished) return;
+  startRecording(id);
+  if (recordingAction_ != id) keepUnfinished(id);
+ });
+}
+
+// The recording of a new line ended, with a key or without one: the line stays.
+void ShortcutEditor::keepUnfinished(const QString& id) {
+ auto* r = rows_.value(id);
+ if (!r || !r->unfinished) return;
+ r->unfinished = false;
+ // After the key, if one was recorded, is in place.
+ extrasDue_ = true;
+ QTimer::singleShot(0, this, [this] { if (extrasDue_) extrasEdited(); });
+}
+
+void ShortcutEditor::removeExtra(const QString& id, bool offerUndo) {
+ auto* r = rows_.value(id);
+ if (!r) return;
+ const bool unfinished = r->unfinished;
+ r->unfinished = false;
+ if (!recordingAction_.isEmpty()) cancelRecording();
+ if (offerUndo && !unfinished) {
+  removed_ = r->extra;
+  removed_->shortcut = r->bridge->text();
+  removedAt_ = int(extras_.indexOf(id));
+ }
+ rows_.remove(id);
+ editors_.remove(id);
+ extras_.removeAll(id);
+ userEditPending_.remove(id);
+ pendingSince_.remove(id);
+ prepareErrors_.remove(id);
+ if (pendingAnnouncement_.action == id) pendingAnnouncement_ = {};
+ const auto taken = captureForm_->takeRow(r->wrapper);
+ delete taken.labelItem;
+ delete taken.fieldItem;
+ r->wrapper->hide();
+ r->wrapper->deleteLater();
+ delete r;
+ if (!offerUndo) return;
+ if (unfinished) {
+  noteNames();
+  fillAddRow();
+  refreshAll();
+  addRow_->setFocus(Qt::OtherFocusReason);
+  return;
+ }
+ extrasEdited();
+ statusAction_->setFocus(Qt::OtherFocusReason);
+ announce(putgd::strings::settings::shortcut_editor::removed_hotkey(removed_->shortcut.isEmpty() ? Settings::actionLabel(removed_->action) : commandtext::hotkeyText(removed_->shortcut)));
+}
+
+void ShortcutEditor::undoRemove() {
+ if (!removed_) return;
+ auto extra = *removed_;
+ removed_.reset();
+ if (!findDuplicateAction(extra.id, extra.shortcut).isEmpty()) extra.shortcut.clear();
+ auto all = extraHotkeys();
+ all.insert(qMin(removedAt_, int(all.size())), extra.toJson());
+ setExtraHotkeys(all);
+ extrasEdited();
+ if (auto* r = rows_.value(extra.id)) r->keyButton->setFocus(Qt::OtherFocusReason);
+}
+
+// The line about the output: what changed, what is wrong, and, where a capture has several hotkeys, what the main one does.
+void ShortcutEditor::outputNoteFor(Row* r, const QString& key) {
+ if (!r->output) {
+  bool several = false;
+  const bool repeat = r->action == Settings::repeatActionName();
+  for (const auto& id : std::as_const(extras_)) if (const auto* other = rows_.value(id)) several |= repeat ? other->extra.action == QLatin1String("region") || other->extra.action == QLatin1String("edit") : other->extra.action == r->action;
+  if (!several) r->outputNote->setContent({}, {}, {});
+  else if (repeat) r->outputNote->setContent(putgd::strings::settings::shortcut_editor::repeat_uses_its_output(), QStringLiteral("muted"), {});
+  else r->outputNote->setContent(commandtext::actionOutputName(document_, r->action), QStringLiteral("neutral"), putgd::strings::settings::shortcut_editor::change_output());
+  return;
+ }
+ if (r->extra.output.isEmpty()) { r->outputNote->setContent({}, {}, {}); return; }
+ if (r->extra.output == QLatin1String("upload") && !destinationKnown(r->extra.profileId)) {
+  r->outputNote->setContent(putgd::strings::settings::shortcut_editor::choose_another_output(), QStringLiteral("danger"), {});
+  return;
+ }
+ QString text;
+ if (r->outputBefore) text = putgd::strings::settings::shortcut_editor::key_now_uses(key, commandtext::extraOutputName(document_, r->extra.output, r->extra.profileId, r->extra.encrypt));
+ if (encrypts(r->extra) && document_["archive"].toObject()["keepUploads"].toBool()) {
+  const auto copy = putgd::strings::settings::shortcut_editor::local_copy_not_encrypted();
+  text = text.isEmpty() ? copy : putgd::strings::storage::common::two_sentences(text, copy);
+ }
+ r->outputNote->setContent(text, r->outputBefore ? QStringLiteral("neutral") : QStringLiteral("muted"), r->outputBefore ? putgd::strings::settings::shortcut_editor::undo() : QString{});
+}
+
 ShortcutEditor::~ShortcutEditor() {
  settlePendingResumes({"ui_view_closed", putgd::strings::settings::hotkey::settings_closed(), {}});
  cancelRecording();
@@ -787,6 +1144,7 @@ ShortcutEditor::~ShortcutEditor() {
 void ShortcutEditor::setActions(const QJsonObject& actions) {
  cancelRecording();
  for (auto it = editors_.begin(); it != editors_.end(); ++it) {
+  if (Settings::isExtraHotkey(it.key())) continue;
   const auto next = actions[it.key()].toObject()["shortcut"].toString();
   if (it.value()->text() != next) {
    if (auto* r = rows_.value(it.key())) ++r->editGeneration;
@@ -800,6 +1158,7 @@ void ShortcutEditor::setActions(const QJsonObject& actions) {
 QJsonObject ShortcutEditor::actions(const QJsonObject& base) const {
  auto out = base;
  for (auto it = editors_.begin(); it != editors_.end(); ++it) {
+  if (Settings::isExtraHotkey(it.key())) continue;
   auto action = out[it.key()].toObject();
   action["shortcut"] = it.value()->text();
   out[it.key()] = action;
@@ -810,6 +1169,7 @@ QJsonObject ShortcutEditor::actions(const QJsonObject& base) const {
 void ShortcutEditor::setCommandReadiness(const QJsonObject& capabilities) {
  if (capabilities_ == capabilities) return;
  capabilities_ = capabilities;
+ for (const auto& id : std::as_const(extras_)) if (auto* r = rows_.value(id); r && !r->unfinished) fillOutputs(r);
  refreshAll();
 }
 
@@ -996,6 +1356,13 @@ ShortcutEditor::RowPresentation ShortcutEditor::computeRow(const QString& action
   } else if (uf["noDestination"].toBool()) {
    cmdNote = putgd::strings::settings::shortcut_editor::needs_an_upload_destination_add();
    cmdReason = QStringLiteral("no_destination");
+  }
+ }
+ if (const auto* r = rows_.value(action); r && r->output && encrypts(r->extra)) {
+  const auto check = capabilities_["encryptable"].toObject().value(r->extra.profileId).toObject();
+  if (check.contains("passed") && !check["passed"].toBool()) {
+   cmdNote = putgd::strings::settings::shortcut_editor::finish_the_encrypted_links_check();
+   cmdReason = QStringLiteral("encrypt_check_required");
   }
  }
  // Every other routed command: what its destination can't take ("Other uploads go to", OperationService routes).
@@ -1432,6 +1799,17 @@ void ShortcutEditor::refreshAll() {
    r->clearButton->setToolTip(putgd::strings::settings::shortcut_editor::clear_hotkey_tip());
   }
 
+  if (r->output) {
+   r->label = r->extra.output.isEmpty() ? Settings::actionLabel(r->extra.action) : Settings::actionLabel(action);
+   r->output->setAccessibleName(putgd::strings::settings::shortcut_editor::output_for(Settings::actionLabel(r->extra.action)));
+   r->output->setEnabled(p.editable);
+   r->clearButton->setVisible(true);
+   r->clearButton->setEnabled(p.editable);
+   r->clearButton->setAccessibleName(putgd::strings::settings::shortcut_editor::remove_label_hotkey(r->label));
+   r->clearButton->setToolTip(putgd::strings::settings::shortcut_editor::remove_hotkey_tip());
+  }
+  outputNoteFor(r, commandtext::hotkeyText(r->bridge->text()));
+
   // Binding note (slot 1) & command note (slot 2).
   r->bindingNote->setContent(p.bindingNote, p.bindingTone, p.canRestore ? p.restoreLabel : QString{});
   r->commandNote->setText(p.commandNote);
@@ -1510,6 +1888,9 @@ void ShortcutEditor::refreshAll() {
   if (checking_) {
    statusAction_->setAccessibleDescription(putgd::strings::settings::shortcut_editor::checking_desktop_hotkeys());
    statusNote->setContent(putgd::strings::settings::shortcut_editor::checking_desktop_hotkeys_status(), QStringLiteral("muted"), {});
+  } else if (removed_) {
+   statusAction_->setAccessibleDescription({});
+   statusNote->setContent(putgd::strings::settings::shortcut_editor::removed_hotkey(removed_->shortcut.isEmpty() ? Settings::actionLabel(removed_->action) : commandtext::hotkeyText(removed_->shortcut)), QStringLiteral("neutral"), putgd::strings::settings::shortcut_editor::undo());
   } else if (!checkError_.isEmpty()) {
    statusAction_->setAccessibleDescription(putgd::strings::settings::shortcut_editor::recheck_registered_desktop_hotkeys());
    statusNote->setContent(checkError_, QStringLiteral("danger"), putgd::strings::settings::shortcut_editor::check_again());
@@ -1556,6 +1937,7 @@ void ShortcutEditor::updateThemeColors() {
  static_cast<BindingNoteWidget*>(statusSlot_)->applyColors();
  for (auto* r : std::as_const(rows_)) {
   r->bindingNote->applyColors();
+  r->outputNote->applyColors();
   QPalette pal = r->commandNote->palette();
   pal.setColor(QPalette::WindowText, c.textMuted);
   r->commandNote->setPalette(pal);
@@ -1618,12 +2000,13 @@ void ShortcutEditor::updateWidthsAndStacking() {
 // one: rows built on the hidden Hotkeys page then paint correctly on the page's first view, and
 // each row settles again from its own Resize (HotkeyRow::widthChanged) whenever its width changes.
 void ShortcutEditor::applyStacking(Row* r) {
+ const int indent = r->output ? space(Space::l) : 0;
  const int clearW = Ui::scaled(32);
  const int ctrlGap = space(Space::xs);
  const int lineGap = space(Space::m);
- const int captionMinInline = Ui::scaled(110);
+ const int captionMinInline = Ui::scaled(r->output ? 184 : 110);
  const int placed = placedWidth(r->wrapper, 0);
- const int rowInnerW = placed > 0 ? placed - 2 * space(Space::l) : 0;
+ const int rowInnerW = placed > 0 ? placed - 2 * space(Space::l) - indent : 0;
  const bool narrow = rowInnerW > 0 && rowInnerW < captionMinInline + lineGap + sharedKeyWidth_ + ctrlGap + clearW;
  const bool stack = r->longTrigger || narrow;
  const auto direction = stack ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
@@ -1758,6 +2141,7 @@ void ShortcutEditor::finishRecording(bool announceCancel, const QString& prepare
  preRecordingHolderHeight_ = 0;
 
  if (!prepareError.isEmpty()) prepareErrors_.insert(endedAction, prepareError);
+ keepUnfinished(endedAction);
  refreshAll();
  if (promptChanged_) promptChanged_();
  if (announceCancel) announce(putgd::strings::settings::shortcut_editor::recording_cancelled());
@@ -1945,6 +2329,7 @@ void ShortcutEditor::triggerCheck(std::function<void(Error)> done) {
  if (!recordingAction_.isEmpty()) {
   if (recordingControl_) {
    prepareTimer_.stop();
+   keepUnfinished(recordingAction_);
    ++recordingGeneration_;
    recordingReady_ = false;
    recordingPreparingShown_ = false;
@@ -2014,6 +2399,23 @@ void ShortcutEditor::triggerRestore(const QString& action, std::function<void(Er
 }
 
 bool ShortcutEditor::eventFilter(QObject* object, QEvent* event) {
+ // The list of a line being made closed: with nothing chosen, the line goes.
+ if (event->type() == QEvent::Hide && object->isWidgetType()) {
+  for (const auto& id : std::as_const(extras_)) {
+   auto* r = rows_.value(id);
+   if (!r || !r->unfinished || !r->extra.output.isEmpty() || object != r->output->view()->window()) continue;
+   QTimer::singleShot(0, this, [this, id, wrapper = QPointer<QWidget>(r->wrapper)] {
+    auto* row = rows_.value(id);
+    if (row && wrapper && row->wrapper == wrapper && row->unfinished && row->extra.output.isEmpty()) removeExtra(id);
+   });
+  }
+  // Undo lasts until the page is left.
+  if (object == this && !event->spontaneous()) {
+   removed_.reset();
+   for (const auto& id : std::as_const(extras_)) if (auto* r = rows_.value(id)) r->outputBefore.reset();
+   QTimer::singleShot(0, this, [this] { refreshAll(); });
+  }
+ }
  if ((event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) &&
      static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
   canceledMouseRelease_.clear();

@@ -315,6 +315,7 @@ OperationService::OperationService(QString root,SettingsService& settings,Provid
  host.remember=[this](const QJsonObject& preferences){settings_.patchAsync({{"preferences",preferences}},settings_.revision(),[](Result){});};
  auto scrollHost=host;
  scrollHost.shortcuts=[this]{return shortcutStatus();};
+ scrollHost.settings=[this]{return sessionSettings(QStringLiteral("scroll"));};
  scrollHost.accept=[this](Operation& op){return acceptScroll(op);};
  scrollHost.admit=[this,admit=host.admit](Operation op,ClipboardPayload payload,std::function<void(bool stored)> released){
   if(op.action=="edit") {editingId_=op.id;editingFile_.clear();editor_=std::make_shared<EditorSession>();scrollEditorReleases_[op.id]=[released=std::move(released)]{released(true);};if(op.settings.captureStyle.enabled)styledEdits_.insert(op.id);startEditing(op,active_.value(op.id),std::move(payload));}
@@ -594,9 +595,29 @@ void OperationService::invoke(const QString& action,JsonReply reply,const QJsonO
  auto stripped=requested;const auto activationToken=stripped.take("activationToken").toString();
  // #1804: who answers a sensitive text finding: a person at a prompt, or the caller through operation.decide.
  const auto sensitiveValue=stripped.take("sensitiveText");
- const QJsonObject options=stripped; // const: operator[] must not insert
+ const auto hotkey=stripped.take("hotkey").toString(); // #2514: only the tray passes it
  emit explicitRequest();
  if(!ready_) {reply(notReadyError(),{});return;}
+ const auto restoreOutput=qScopeGuard([this,before=captureOutput_]{captureOutput_=before;});
+ captureOutput_.reset();sessionOutput_.reset();
+ if(!hotkey.isEmpty()){
+  const auto snapshot=settings_.snapshot();const auto extra=Settings::extraHotkey(snapshot.document,hotkey);
+  if(extra.id.isEmpty()||extra.action!=action){reply({"invalid_action",putgd::strings::resident::operation_service::unknown_sharing_action(),{}},{});return;}
+  if(extra.output=="upload"&&!snapshot.profiles.contains(extra.profileId)){reply({"hotkey_destination_removed",putgd::strings::resident::operation_service::hotkey_destination_removed(commandtext::hotkeyText(extra.shortcut)),{{"hotkey",hotkey}}},{});return;}
+  if(extra.output=="copy"){copyRegionImage(stripped,std::move(reply),Settings::imageCopyActionName(),action);return;}
+  const auto settings=snapshot.withOutput(action,extra.output,extra.profileId);
+  if(action=="scroll"||action==Settings::recordingActionName())sessionOutput_=SessionOutput{action,settings};
+  else captureOutput_=settings;
+  if(extra.encrypt&&!sessionOutput_)stripped["encrypt"]=true;
+ }else if(action==Settings::repeatActionName()&&repeatOutput_){
+  const auto last=*repeatOutput_;const auto snapshot=settings_.snapshot();
+  if(last.copy){copyRegionImage(stripped,std::move(reply),Settings::imageCopyActionName(),action);return;}
+  const bool upload=last.destination=="upload"&&!last.profileId.isEmpty();
+  if(upload&&!snapshot.profiles.contains(last.profileId)){reply({"repeat_destination_removed",putgd::strings::resident::operation_service::repeat_destination_removed(),{}},{});return;}
+  captureOutput_=snapshot.withOutput(QStringLiteral("region"),last.destination,last.profileId,last.publicationMode);
+  if(upload&&last.encrypted&&!stripped.contains("encrypt"))stripped["encrypt"]=true;
+ }
+ const QJsonObject options=stripped; // const: operator[] must not insert
  if(!sensitiveValue.isUndefined()&&sensitiveValue!="prompt"&&sensitiveValue!="report"){reply({"invalid_request",putgd::strings::resident::operation_service::sensitivetext_is_prompt_report(),{}},{});return;}
  const auto sensitiveMode=sensitiveValue.toString(QStringLiteral("report"));
  // Screen recording is its own session: the tray opens or raises it, a global
@@ -627,6 +648,21 @@ void OperationService::invoke(const QString& action,JsonReply reply,const QJsonO
  // Copy image (#2178) is route-free too: a region, then its PNG on the clipboard only.
  if(action=="pin"||action==Settings::imageCopyActionName()||Settings::screenTool(action)){copyRegionImage(options,std::move(reply),action);return;}
  return invokeCapture(action,std::move(reply),options,activationToken,sensitiveMode);
+}
+Settings OperationService::captureSettings() const {return captureOutput_?*captureOutput_:settings_.snapshot();}
+Settings OperationService::sessionSettings(const QString& action) const {return sessionOutput_&&sessionOutput_->action==action?sessionOutput_->settings:settings_.snapshot();}
+void OperationService::rememberRegion(const Operation& op,bool copy) {
+ if(copy){repeatOutput_=RepeatOutput{op.id,{},{},{},false,true};return;}
+ const auto route=routeOf(op);
+ // The editor's own choices, made before its upload, change this (recordEncrypt, recordDestination).
+ repeatOutput_=RepeatOutput{op.id,route.destination,op.destination.profileId.isEmpty()?route.profileId:op.destination.profileId,route.publicationMode,encryptWanted(op),false};
+}
+// The selector's hint says where a capture goes only when its keys differ: a leading U+2063 marks it as shown.
+QString OperationService::captureHint(const QString& action,const Operation& op,const QString& ordinary) const {
+ if(!Settings::hasExtraHotkeys(action))return ordinary;
+ const auto route=routeOf(op);
+ const auto output=route.destination=="upload"&&!op.destination.profileId.isEmpty()?commandtext::extraOutputName(op.settings.document,"upload",op.destination.profileId,encryptWanted(op)):commandtext::extraOutputName(op.settings.document,"local",{},false);
+ return QChar(0x2063)+output;
 }
 void OperationService::invokeCapture(const QString& requestedAction,JsonReply reply,const QJsonObject& requested,const QString& activationToken,const QString& sensitiveMode) {
  // Repeat last region (#1363) is a region capture of a remembered rectangle: it
@@ -664,7 +700,7 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
  // #3767: on GNOME before the first post-install re-login, screen capture cannot start yet; refuse
  // synchronously so the UI restores its window instead of closing it onto an empty desktop.
  if(interactive)if(const auto refusal=desktopLoginRefusal()){reply(refusal,{});return;}
- auto snapshot=settings_.snapshot();if(active_.size()>=snapshot.limits.pendingOperations+snapshot.limits.concurrentUploads) {reply({"queue_full",putgd::strings::resident::failure::action_limit(),{}},{});return;}
+ auto snapshot=captureSettings();if(active_.size()>=snapshot.limits.pendingOperations+snapshot.limits.concurrentUploads) {reply({"queue_full",putgd::strings::resident::failure::action_limit(),{}},{});return;}
  if(interactive&&!selectingId_.isEmpty()) {reply({"busy_selecting",putgd::strings::resident::failure::selection_active(),{}},{});return;}
  const auto route=snapshot.actions.value(action);
  const bool upload=route.destination=="upload"&&!route.profileId.isEmpty();
@@ -724,7 +760,7 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
   released();
  }else {
   const auto output=uploadReviewOptions(op,providers_);
-  source_.setCaptureOutcome(action=="edit"?putgd::strings::resident::operation_service::opens_the_image_editor():upload?putgd::strings::resident::operation_service::uploads_right_away_to(output["destination"].toString(),output["sharingMode"]=="private"?strings::core::command_text::private_upload():output["links"].toBool(true)?strings::core::command_text::shared_link():strings::core::command_text::upload_only()):putgd::strings::resident::operation_service::saves_locally());
+  source_.setCaptureOutcome(captureHint(action,op,action=="edit"?putgd::strings::resident::operation_service::opens_the_image_editor():upload?putgd::strings::resident::operation_service::uploads_right_away_to(output["destination"].toString(),output["sharingMode"]=="private"?strings::core::command_text::private_upload():output["links"].toBool(true)?strings::core::command_text::shared_link():strings::core::command_text::upload_only()):putgd::strings::resident::operation_service::saves_locally()));
   const bool screenshotFirst=snapshot.regionSelectionMode=="screenshot_first";
   source_.setRegionScreenshotFirst(screenshotFirst);source_.setChooseWindow(choose);
   if(const auto refused=SourceAdapter::knownPermissionRefusal(source_.capabilities(),source);refused) {
@@ -774,14 +810,15 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
    // Pure progress state: Accepted is already durable and recovers identically (#3259).
    op.advance(OperationState::Acquiring);op.phase="acquiring";observe(op.publicJson());
    QPointer<OperationService> guarded(this);
-   auto start=[guarded,op,flag,acquisition,earlyError,releaseUnused]() mutable {
+   auto start=[guarded,op,flag,source,acquisition,earlyError,releaseUnused]() mutable {
     if(!guarded||guarded->stopping_)return;
     if(flag->load()) {if(releaseUnused)releaseUnused();op.advance(OperationState::Cancelled);op.cancelled=true;guarded->finish(op);return;}
     if(*earlyError) {if(releaseUnused)releaseUnused();op.error=*earlyError;op.cancelled=op.error.code=="cancelled"||op.error.code=="source_cancelled";op.advance(op.cancelled?OperationState::Cancelled:OperationState::Failed);guarded->finish(op);return;}
-    acquisition(op.settings.limits,[guarded,op,flag](PayloadResult r) {
+    acquisition(op.settings.limits,[guarded,op,flag,source](PayloadResult r) {
      if(!guarded)return;
-     QMetaObject::invokeMethod(guarded,[guarded,op,flag,r=std::move(r)]() mutable {
+     QMetaObject::invokeMethod(guarded,[guarded,op,flag,source,r=std::move(r)]() mutable {
       if(!guarded||guarded->stopping_)return;
+      if(!r.error&&source=="region")guarded->rememberRegion(op,false);
       if(guarded->selectingId_==op.id&&!guarded->preparedOwners_.contains(op.id))guarded->selectingId_.clear();
       if(r.error||flag->load()) {op.error=op.action=="clipboard"?inputRefusal(r.error,true):r.error;op.cancelled=flag->load()||r.error.code=="cancelled"||r.error.code=="source_cancelled";op.advance(op.cancelled?OperationState::Cancelled:OperationState::Failed);guarded->finish(op);return;}
       guarded->clipboardImports_.remove(op.id);
@@ -2222,8 +2259,8 @@ Error OperationService::acceptRecording(Operation& op) {
  if(!ready_)return notReadyError();
  if(editor_)return {"editor_active",putgd::strings::resident::operation_service::an_image_edit_is_already(),{{"operationId",editingId_}}};
  if(!selectingId_.isEmpty())return {"busy_selecting",putgd::strings::resident::failure::selection_active(),{}};
- auto snapshot=settings_.snapshot();if(active_.size()>=snapshot.limits.pendingOperations+snapshot.limits.concurrentUploads)return {"queue_full",putgd::strings::resident::failure::action_limit(),{}};
  const auto acceptedAction=op.action.isEmpty()?Settings::recordingActionName():op.action;
+ auto snapshot=sessionSettings(acceptedAction);sessionOutput_.reset();if(active_.size()>=snapshot.limits.pendingOperations+snapshot.limits.concurrentUploads)return {"queue_full",putgd::strings::resident::failure::action_limit(),{}};
  const auto route=snapshot.actions.value(acceptedAction);
  const bool upload=route.destination=="upload"&&!route.profileId.isEmpty();
  if(!upload&&!snapshot.archive.keepUploads)return {"output_required",putgd::strings::resident::failure::output_disabled(),{}};
@@ -2280,7 +2317,7 @@ Error OperationService::encryptRefusal(const QString& action,const QString& prof
   op.destination={profile["provider"].toString(),route.profileId,{},profile["settings"].toObject(),profile["credentials"].toObject()};state=encryptOptions(op);state["profileId"]=route.profileId;
  } else {
   const auto source=action==Settings::repeatActionName()?QStringLiteral("region"):action;
-  if(const auto route=settings_.snapshot().actions.value(source);route.destination=="upload")if(auto refused=imageHostEncryptRefusal(route.profileId))return refused;
+  if(const auto route=captureSettings().actions.value(source);route.destination=="upload")if(auto refused=imageHostEncryptRefusal(route.profileId))return refused;
   state=encryptStateFor(source);
   // #2464: a capture asking to encrypt where its destination can never encrypt (Catbox, Proton Drive, SFTP
   // without a Link address) captures nothing: refused before the selector opens, as a destination rule
@@ -2447,7 +2484,7 @@ void OperationService::recordRefusal(const Settings& snapshot,const QString& rev
  });
 }
 QJsonObject OperationService::encryptStateFor(const QString& action) const {
- Operation op;op.action=action;op.settings=settings_.snapshot();
+ Operation op;op.action=action;op.settings=captureSettings();
  const auto route=op.settings.actions.value(action);
  if(route.destination!="upload"||route.profileId.isEmpty())return {{"available",false}};
  // "Other uploads go to": a destination that can't encrypt sends encrypted uploads to its linked one,
@@ -2520,6 +2557,7 @@ void OperationService::setEncrypt(const QString& id,bool enabled,JsonReply reply
 void OperationService::recordEncrypt(const QString& id,bool enabled) {
  if(!active_.contains(id))return;
  {std::lock_guard lock(encryptHooksMutex_);if(!encryptOpen_.contains(id))return;encryptChoices_.insert(id,enabled);}
+ if(repeatOutput_&&repeatOutput_->id==id)repeatOutput_->encrypted=enabled;
  logging::info(logOperation(),"Encrypt choice set",{{"operationId",id},{"enabled",enabled}});
 }
 // The shared destination check (Catbox, Litterbox): one rule for the review, the editor,
@@ -2688,6 +2726,7 @@ QJsonObject OperationService::uploadChoices(const Operation& op) const {
 void OperationService::recordDestination(const QString& id,const QString& profileId) {
  if(!active_.contains(id)||(editingId_!=id&&!checkSessions_.contains(id)))return;
  if(profileId.isEmpty())destinationChoices_.remove(id);else destinationChoices_.insert(id,profileId.left(128));
+ if(repeatOutput_&&repeatOutput_->id==id&&!profileId.isEmpty())repeatOutput_->profileId=profileId;
  logging::info(logOperation(),"Destination choice set",{{"operationId",id},{"profileId",profileId}});
 }
 // Encrypted links (#2079). An upload is encrypted when it asked to be (op.encrypt.requested), else when its
@@ -4478,6 +4517,7 @@ QJsonObject OperationService::routes() const {
  };
  const auto profileOf=[&](const QString& action){const auto route=snapshot.actions.value(action);return route.destination=="upload"?route.profileId:QString();};
  for(const auto& action:Settings::shortcutOrder()){
+  if(Settings::isExtraHotkey(action)&&!snapshot.actions.contains(action))continue;
   if(action=="pin"||action==Settings::shortenActionName()||action==Settings::textActionName()||action==Settings::imageCopyActionName()||Settings::screenTool(action)){out[action]=QJsonObject{{"available",true}};continue;}
   if(action==Settings::regionEncryptedActionName()){
    const auto entry=encryptedRegionEntry();QJsonObject state{{"available",entry.value("available").toBool()||entry.value("checkRequired").toBool()}};
@@ -4534,7 +4574,15 @@ QJsonObject OperationService::capabilities() const {
     uploadFilesState["encryptedReasonCode"]=refusal.code;
    }
   }}
- return {{"source",sourceCapabilities},{"providers",providers_.capabilities()},{"uploadFiles",uploadFilesState},{"encryptedRegion",encryptedRegionEntry()},{"album",albumEntry()},{"routes",routes()},
+ // The Hotkeys page offers an encrypted output only where the destination can make one.
+ QJsonObject encryptable;
+ {const auto snapshot=settings_.snapshot();
+  for(auto it=snapshot.profiles.cbegin();it!=snapshot.profiles.cend();++it){
+   if(!encryptUnavailableFor(it.key()).isEmpty())continue;
+   QJsonObject check;{std::lock_guard lock(encryptHooksMutex_);if(encryptCheck_)check=encryptCheck_(it.key(),it.value());}
+   encryptable[it.key()]=QJsonObject{{"passed",check["state"].toString()=="passed"}};
+  }}
+ return {{"source",sourceCapabilities},{"encryptable",encryptable},{"providers",providers_.capabilities()},{"uploadFiles",uploadFilesState},{"encryptedRegion",encryptedRegionEntry()},{"album",albumEntry()},{"routes",routes()},
   {"editor",QJsonObject{{"available",editor},{"admissionPixels",double(EditorJob::admissionPixels)},{"open",!editingId_.isEmpty()},
    {"sources",QJsonArray{"region","window","desktop","clipboard","file","scroll"}},{"fileFormats",QJsonArray{"png","jpeg"}},{"output","png"},
    {"shapes",QJsonArray{"redact","blur","arrow","rectangle","text","highlight","step","pen","ellipse","line","image","bubble","magnifier"}},{"blurStyles",QJsonArray{"blur","pixelate"}},

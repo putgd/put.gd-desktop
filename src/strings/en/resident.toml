@@ -3154,6 +3154,15 @@ text = "%{reason} Upload it without encryption."
 params = {reason = "string"}
 context = "An encrypted upload refused where encrypting can't work: reason is the refusal's sentence."
 
+[resident.operation_service.hotkey_destination_removed]
+text = "The destination of %{key} was removed. Choose another in Settings → Hotkeys."
+params = {key = "string"}
+context = "Notification body: an extra hotkey was pressed and its destination no longer exists. Nothing was captured."
+
+[resident.operation_service.repeat_destination_removed]
+text = "The last region went to a destination that was removed. Capture a region again."
+context = "Notification body: Repeat last region refuses, because it would have to send the region somewhere else."
+
 [resident.operation_service.uploads_right_away_to]
 text = "Uploads right away to %{destination} · %{mode}"
 params = {destination = "string", mode = "string"}

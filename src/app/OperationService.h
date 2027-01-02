@@ -144,7 +144,8 @@ public:
  // listed in History, and no sensitive text check runs, because nothing is shared.
  // Answers {operationId, state: "accepted"}; operation.inspect and operation.cancel
  // follow it from memory (the last 32 are kept, nothing on disk).
- void copyRegionImage(const QJsonObject& options,JsonReply,const QString& action=Settings::imageCopyActionName());
+ // from: what is captured, when it isn't the action's own region (an extra hotkey's copy, #2514).
+ void copyRegionImage(const QJsonObject& options,JsonReply,const QString& action=Settings::imageCopyActionName(),const QString& from={});
  void pinCommand(const QString& command,const QJsonObject& params,JsonReply);
  void closePins();
  // The live or terminal record of a Copy image operation; false when the ID is not one.
@@ -779,6 +780,20 @@ private:
  QHash<QString,std::function<void()>> scrollEditorReleases_;
  std::unique_ptr<ScrollCaptureService> scroll_;
  Error acceptRecording(Operation&);
+ // Extra hotkeys (#2514). The settings a capture started now runs with: the saved ones, with the
+ // output of the hotkey that started it. A scrolling capture or a recording accepts its operation
+ // later, so its output waits in sessionOutput_.
+ std::optional<Settings> captureOutput_;
+ struct SessionOutput {QString action;Settings settings;};
+ std::optional<SessionOutput> sessionOutput_;
+ Settings captureSettings() const;
+ Settings sessionSettings(const QString& action) const;
+ // Where the region Repeat last region would take went, so a repeat goes there too and is never
+ // less protected.
+ struct RepeatOutput {QString id,destination,profileId,publicationMode;bool encrypted=false,copy=false;};
+ std::optional<RepeatOutput> repeatOutput_;
+ void rememberRegion(const Operation&,bool copy);
+ QString captureHint(const QString& action,const Operation&,const QString& ordinary) const;
  std::unique_ptr<RecordingService> recording_;
  QJsonArray recoveredRecordingCopies_;
  Error acceptText(Operation&,const TextService::Acceptance&);
@@ -790,7 +805,7 @@ private:
  std::unique_ptr<TextService> text_;
  QPointer<OcrModelService> ocrModels_;
  // Copy image from region (#2178): one at a time, in memory only.
- struct ImageCopy {Operation op;std::shared_ptr<std::atomic_bool> cancel;bool delivered=false,nativeCopy=false;};
+ struct ImageCopy {Operation op;std::shared_ptr<std::atomic_bool> cancel;bool delivered=false,nativeCopy=false,remember=false;};
  std::optional<ImageCopy> imageCopy_;QHash<QString,QJsonObject> imageCopyRecords_;QStringList imageCopyOrder_;
  Error imageCopySourceError(const QString& action) const;
  struct Pin;

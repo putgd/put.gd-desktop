@@ -1,6 +1,7 @@
 #pragma once
 #include <QElapsedTimer>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QKeySequence>
 #include <QPointer>
@@ -8,12 +9,16 @@
 #include <QTimer>
 #include <QWidget>
 #include "core/Error.h"
+#include "core/Settings.h"
 #include <functional>
 #include <memory>
+#include <optional>
 
+class QFormLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QToolButton;
 
 namespace putgd {
 namespace Ui { class Banner; }
@@ -38,6 +43,15 @@ public:
  void setActions(const QJsonObject&);
  QJsonObject actions(const QJsonObject&) const;
  void setStatus(const QJsonObject&);
+
+ // Extra hotkeys (#2514): more lines under a capture, each with an output of its own. A line being
+ // made isn't part of extraHotkeys() until its key was recorded or left as "Not set".
+ void setDocument(const QJsonObject& document);
+ void setExtraHotkeys(const QJsonArray& extras);
+ QJsonArray extraHotkeys() const;
+ bool extraHotkeysTouched() const { return extrasTouched_; }
+ void setExtrasChanged(std::function<void()> changed) { extrasChanged_ = std::move(changed); }
+ void setOpenOutput(std::function<void(const QString& action)> open) { openOutput_ = std::move(open); }
  void setCommandReadiness(const QJsonObject& capabilities);
 
  // Agent interface (ui.hotkeys): drives the page through its own path.
@@ -85,6 +99,21 @@ private:
   bool pendingPast2s = false;
  };
 
+ Row* makeRow(const QString& action, const QString& group, QWidget* card, QFormLayout* form);
+ void addExtra(const QString& base);
+ void chooseExtra(const QString& id);
+ void removeExtra(const QString& id, bool offerUndo = true);
+ void undoRemove();
+ void keepUnfinished(const QString& id);
+ void extrasEdited();
+ void noteNames();
+ void fillOutputs(Row* row);
+ void fillAddRow();
+ void outputNoteFor(Row* row, const QString& key);
+ bool encrypts(const Settings::ExtraHotkey& extra) const;
+ bool destinationKnown(const QString& profileId) const;
+ QString freeExtraId() const;
+
  void startRecording(const QString& action);
  void finishRecording(bool announceCancel = false, const QString& prepareError = {}, std::function<void(Error)> afterResume = {});
  void settlePendingResumes(const Error& error);
@@ -113,6 +142,17 @@ private:
  QWidget* groups_ = nullptr;
 
  QHash<QString, Row*> rows_;
+ QStringList extras_; // ids, in the order their lines were made
+ QFormLayout* captureForm_ = nullptr;
+ QWidget* captureCard_ = nullptr;
+ QToolButton* addRow_ = nullptr;
+ QJsonObject document_;
+ std::function<void()> extrasChanged_;
+ std::function<void(const QString&)> openOutput_;
+ std::optional<Settings::ExtraHotkey> removed_; // the line Undo brings back
+ int removedAt_ = 0;
+ bool extrasTouched_ = false;
+ bool extrasDue_ = false;
  QHash<QString, QLineEdit*> editors_;
  QJsonObject status_;
  QJsonObject capabilities_;

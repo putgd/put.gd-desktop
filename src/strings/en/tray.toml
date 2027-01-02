@@ -553,6 +553,11 @@ text = "%{types} only"
 params = {types = "string"}
 context = "Output submenu row: the one destination takes only these file types (\"PNG, JPEG and GIF\", \"Images\")."
 
+[tray.menu.hotkey_output]
+text = "%{hotkey}: %{output}"
+params = {hotkey = "string", output = "string"}
+context = "Tray's Output submenu, information only: an extra hotkey and where its captures go. Example: Ctrl+Shift+Print: Encrypted link · Work S3."
+
 [tray.menu.other_uploads]
 text = "Other uploads: %{other}"
 params = {other = "string"}
@@ -828,6 +833,11 @@ context = "Notification sentence: several files uploaded; count is 2 or more."
 [tray.completion.uploaded]
 text = "Uploaded."
 context = "Notification sentence: one file uploaded."
+
+[tray.completion.uploaded_to]
+text = "Uploaded to %{destination}."
+params = {destination = "string"}
+context = "Notification sentence: one file uploaded, while a capture has hotkeys with different outputs."
 
 [tray.completion.routed_album]
 text = "Album uploaded to %{to} because %{from} %{because}."

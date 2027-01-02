@@ -1,4 +1,5 @@
 #pragma once
+#include "Settings.h"
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
@@ -42,6 +43,13 @@ QString outputName(const QJsonObject& document, const QJsonObject& route);
 // Whether uploads to this destination get a link to copy: every destination but an SFTP one
 // without a Link address (#1871), whose uploads say where the file went instead.
 bool givesLinks(const QJsonObject& profile);
+// Extra hotkeys (#2514): who can see what the key makes, then where it goes: "Encrypted link · Work S3",
+// "Copy image only", "Destination removed".
+QString extraOutputName(const QJsonObject& document, const QString& output, const QString& profileId, bool encrypt);
+// The same words for a capture's own output, without the local copy.
+QString actionOutputName(const QJsonObject& document, const QString& action);
+// "Capture region (Encrypted link · Work S3)", as messages, diagnostics and the desktop name it.
+QString extraHotkeyName(const QJsonObject& document, const Settings::ExtraHotkey& hotkey);
 OutputSummary outputSummary(const QJsonObject& document);
 
 // The capture delay (#1363): "Capture delay: none" / "Capture delay: 5 seconds"

@@ -37,7 +37,9 @@ const SOURCES = ['region', 'window', 'desktop', 'clipboard', 'monitor', 'repeat'
 // the scrolling capture selects its own region. Version 28 adds the five remaining
 // command hotkeys: regionencrypted (prepares a region selection), uploadfiles,
 // uploadencrypted, album and albumimages (relayed to open the picker or composer).
-const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', 'pickcolor', 'ruler', 'pin'];
+const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', 'pickcolor', 'ruler', 'pin',
+    // Extra hotkeys (#2514, version 37): the Bind entry's base says which capture each one makes.
+    ...Array.from({length: 16}, (_, i) => `extra${i + 1}`)];
 const DELAYS = [3, 5, 10];
 const XML = `<node><interface name="${IFACE}">
 <method name="Hello"><arg type="s" direction="out"/></method>
@@ -967,7 +969,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         // The resident resolves System/Dark/Light and supplies the app tokens.
         const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         const style = RegionSelection.pillStyle(appearance.tokens ?? RegionSelection.pillTokens(settings.get_string('color-scheme')));
-        this._hint = new St.Label({reactive: false, text: RegionSelection.hint, style});
+        this._hint = new St.Label({reactive: false, text: outcome.startsWith('\u2063') ? `${outcome.slice(1)} · ${RegionSelection.hint}` : RegionSelection.hint, style});
         this.add_child(this._hint);
         this._size = new St.Label({reactive: false, visible: false, text: '', style});
         this.add_child(this._size);
@@ -1804,22 +1806,23 @@ export default class PutgdExtension extends Extension {
 
     async _hotkey(action) {
         const id = GLib.uuid_string_random();
+        const base = this._bases?.get(action) ?? action;
         try {
             const sender = Gio.DBus.session.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
                 'org.freedesktop.DBus', 'GetNameOwner', new GLib.Variant('(s)', [CLIENT]),
                 new GLib.VariantType('(s)'), Gio.DBusCallFlags.NONE, 1000, null).deep_unpack()[0];
             // A selection needs the pointer and keyboard put.gd's open tray menu
             // holds, and must not show that menu (#924).
-            if (!['desktop', 'window', 'monitor', 'repeat'].includes(action))
+            if (!['desktop', 'window', 'monitor', 'repeat'].includes(base))
                 this._closeTrayMenu(sender);
             // Recording, scroll and UI-opening commands need no frozen capture target; only the key press is relayed.
-            if (['record', 'scroll', 'scrolledit', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten'].includes(action)) {
+            if (['record', 'scroll', 'scrolledit', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten'].includes(base)) {
                 if (this._enabled)
                     this._dbus.emit_signal('Action', new GLib.Variant('(ss)', [action, id]));
                 return;
             }
             try {
-                await this._prepare(id, ['edit', 'text', 'copyimage', 'regionencrypted', 'pickcolor', 'ruler', 'pin'].includes(action) ? 'region' : action, sender);
+                await this._prepare(id, ['edit', 'text', 'copyimage', 'regionencrypted', 'pickcolor', 'ruler', 'pin'].includes(base) ? 'region' : base, sender);
             } catch (error) {
                 const request = this._requests.get(id);
                 if (!request)
@@ -3118,8 +3121,11 @@ export default class PutgdExtension extends Extension {
             const requested = JSON.parse(json);
             this._unbind();
             const bindings = {};
+            this._bases = new Map();
             for (const action of ACTIONS) {
                 const entry = requested[action] ?? {};
+                if (typeof entry.base === 'string')
+                    this._bases.set(action, entry.base);
                 const status = {requested: String(entry.requested ?? ''), bound: false};
                 if (!status.requested) {
                     status.error = 'disabled';

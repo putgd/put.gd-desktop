@@ -185,6 +185,7 @@ protected:
 private:LayerShellRegionOverlay& owner_;QRectF logicalRect_;QString identity_;QRegion painted_;bool fresh_=true;
 };
 LayerShellRegionOverlay::LayerShellRegionOverlay(QList<CaptureFrame> frames,QObject* parent,bool recording,QString outcome,bool frozen):QObject(parent),frames_(std::move(frames)),outcome_(std::move(outcome)),recording_(recording),frozen_(frozen){
+ regionHintOutput()=outcome_.startsWith(QChar(0x2063))?outcome_.mid(1):QString();
  explicitScale_.reserve(frames_.size());
  for(const auto& frame:std::as_const(frames_))explicitScale_.append(!frame.nativeRect.isEmpty()&&std::isfinite(frame.density)&&frame.density>0);
 }
