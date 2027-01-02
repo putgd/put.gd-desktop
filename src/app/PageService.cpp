@@ -303,7 +303,8 @@ void PageService::repin(std::function<void()> done) {
     Error lookup;const auto operation=store.detail(id,&lookup).value("operationId").toString();if(lookup&&lookup.code!="history_not_found"){e=lookup;return QJsonObject{};}
     if(!operation.isEmpty()&&!ids.contains(operation))ids.append(operation);}}
   return QJsonObject{{"operations",ids}};
- },[this,generation,done](Error error,QJsonObject result){
+ },[this,self=QPointer<PageService>(this),generation,done](Error error,QJsonObject result){
+  if(!self)return;
   // A newer change pins its own set; this one only answers.
   if(generation==pinGeneration_&&error){
    // The draft's sources couldn't be read: its earlier pins stay, and cleanup removes nothing until a later change
