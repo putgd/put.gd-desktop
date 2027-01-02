@@ -5293,9 +5293,39 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
   finishChangingPanes(screen, staticCols, coveredRow);
   // A good match on the article says nothing about a live panel beside it
   // (#3844). Ignore isolated changes, narrow marks such as scrollbars, and
-  // panes restored entirely from a single snapshot. Even one column left
-  // out of that pass can streak down the image between its neighbours.
+  // panes restored entirely from a single snapshot (including a top-anchored
+  // pinned panel drawn whole at the top with nothing of it written below, #4781).
+  // Even one column left out of that pass can streak down the image between its neighbours.
   if (!totals_.mismatched && bottom_ - top_ >= height_ + height_ / 2) {
+    const auto drawnWholeAtTop = [&](int c) {
+      if (topCopy_.pos != top_ || topCopy_.px.empty()) return false;
+      int maxTopR = -1;
+      for (int r = 0; r < R; ++r) {
+        const size_t bi = size_t(r) * C + size_t(c);
+        if (excl_[bi] || (!topCopy_.excl.empty() && topCopy_.excl[bi]) || drawnBottom[bi] >= 0) return false;
+        if (label[bi] >= 0) {
+          const int g = find(label[bi]);
+          if (!topAnchored[size_t(g)]) return false;
+          const int y = r * BR + shiftOf[size_t(g)];
+          if (y >= 0 && y < height_ && drawnTop[size_t(std::min(y / BR, R - 1)) * C + size_t(c)] < 0) return false;
+        }
+        if (drawnTop[bi] >= 0) maxTopR = r;
+      }
+      if (maxTopR < 0) return false;
+      const long long below = std::min(bottom_, top_ + std::min(height_, (maxTopR + 1) * BR));
+      const int words = store_->words;
+      for (long long p = below; p < bottom_; ++p) {
+        if (!store_->has(p)) continue;
+        if (store_->seenOnce(p, c)) return false;
+        const bool written =
+            !unwritten.empty() && !((unwritten[size_t(p - top_) * size_t(words) + size_t(c >> 6)] >> (c & 63)) & 1ull);
+        if (written && store_->level(p, c) < 2) return false;
+        if (store_->plain(p, c) && !written &&
+            !pageBackgroundColour(store_->plainRgb[size_t(p - store_->origin) * size_t(C) + size_t(c)]))
+          return false;
+      }
+      return true;
+    };
     int adjacent = 0;
     bool unrestored = false;
     for (int c = 0; c < C; ++c) {
@@ -5304,7 +5334,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
         unrestored = false;
         continue;
       }
-      unrestored |= !staticCols[size_t(c)];
+      unrestored |= !staticCols[size_t(c)] && !drawnWholeAtTop(c);
       if (++adjacent >= 4 && unrestored) {
         ++totals_.mismatched;
         break;
