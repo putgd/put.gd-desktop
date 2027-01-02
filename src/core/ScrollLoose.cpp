@@ -394,7 +394,7 @@ void ScrollTracker::followPinned(const Signature& cur, const Signature& ref, int
           const unsigned tol = unsigned(opts_.cellTolerance);
           const unsigned bgCell = pageSwitched_ ? activeBgCell_ : pageCell_;
           const auto endStayed = [&](int y0, int y1) {
-            int n = 0, stay = 0, rep = 0;
+            int n = 0, stay = 0, uniqueStay = 0;
             for (int y = y0; y < y1; ++y) {
               const int br = std::min(y / R, blockRowCount_ - 1);
               for (int c = part.c0; c <= part.c1; ++c) {
@@ -409,10 +409,10 @@ void ScrollTracker::followPinned(const Signature& cur, const Signature& ref, int
                 const bool fromShift = y - s >= 0 && y - s < H && absDiff(cv, ref.cellRow(y - s)[c]) <= tol;
                 const bool fromPage = y + d >= 0 && y + d < H && absDiff(cv, ref.cellRow(y + d)[c]) <= tol;
                 stay += at0;
-                rep += at0 && (fromShift || fromPage);
+                uniqueStay += at0 && !fromShift && !fromPage;
               }
             }
-            return n >= 16 && stay * 20 >= n * 17 && rep * 2 < stay;
+            return uniqueStay >= 16 && stay * 20 >= n * 17;
           };
           if (endStayed(0, topEdge) && endStayed(H - botEdge, H)) s = INT_MIN;
         }
