@@ -3012,8 +3012,8 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // rows on, looked boxed. Taken as still, it became the reference and those
       // rows were missing in the image (#4465). The wheel step says how far the
       // page can have gone. The page around a pane that scrolls inside it disagrees.
-      if (!owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() || !matches(0, c.d, height_ - c.d, true) ||
-          !(spansPage(c, true) || exactStep(c.d))) {
+      if (!(owedStep(c) || (hinted && fitsStep(c.d))) || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() ||
+          !matches(0, c.d, height_ - c.d, true) || !(spansPage(c, true) || exactStep(c.d))) {
         // A list narrower than the page, moved on by whole rows while auto-scroll's step
         // is under way, looks like a box, too: GitHub's list of files lost a row each time
         // such a frame became the reference (#4592). The next frames are matched against
