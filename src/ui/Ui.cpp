@@ -217,7 +217,7 @@ QString buttonRole(const QWidget* widget, const QStyleOption* option) {
 }
 QFont buttonFont(const QWidget* widget, const QStyleOption* option) {
     const auto name = buttonRole(widget, option);
-    auto f = name == "textAction" ? font(Type::body) : compactControl(widget) ? font(Type::technical) : widget ? widget->font() : QApplication::font();
+    auto f = name == "textAction" ? font(widget && widget->property("uiInline").toBool() ? Type::technical : Type::body) : compactControl(widget) ? font(Type::technical) : widget ? widget->font() : QApplication::font();
     const bool selected = (option->state & QStyle::State_On) && widget
         && (widget->property("uiNavRow").toBool() || qobject_cast<SegmentTrack*>(widget->parentWidget()));
     const bool activeTextAction = name == "textAction" && (option->state & QStyle::State_Enabled)
@@ -724,7 +724,7 @@ void Style::polish(QWidget* widget) {
     // An error is never small print: it takes body type even in a meta slot.
     else if (name == "inspectorKey") { f = font(13); colour = c.textSecondary; }
     else if (name == "meta") { f = font(tone == "error" ? Type::body : Type::technical); colour = c.textSecondary; }
-    else if (name == "textAction") f = font(Type::body);
+    else if (name == "textAction") f = font(widget->property("uiInline").toBool() ? Type::technical : Type::body); // a link in a note is the note's size
     else if (name == "version") f = font(Type::technical);
     else if (name == "binding") { f = monoFont(Type::technical); colour = c.textSecondary; }
     else if (name == "mono" || name == "path" || (name == "link" && qobject_cast<QLineEdit*>(widget)) || name == "diagnostics") f = monoFont(Type::technical);

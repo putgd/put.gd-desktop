@@ -1008,7 +1008,7 @@ void TrayController::refreshMenu() {
  // #2514: each hotkey with an output of its own, by its key, after what the captures themselves do.
  // A click opens Hotkeys. More than four are one row.
  {QStringList extras;for(const auto& extra:Settings::extraHotkeys(settings.document))if(!extra.shortcut.isEmpty())
-   extras.append(strings::tray::menu::hotkey_output(Settings::actionLabel(extra.action),commandtext::hotkeyText(extra.shortcut),commandtext::extraOutputName(settings.document,extra)));
+   extras.append(strings::tray::menu::hotkey_output(Settings::actionLabel(extra.action),commandtext::hotkeyText(extra.shortcut),extra.output=="upload"&&settings.profiles.contains(extra.profileId)&&settings.document["archive"].toObject()["keepUploads"].toBool()?strings::core::command_text::destination_with_local_copy(commandtext::extraOutputName(settings.document,extra)):commandtext::extraOutputName(settings.document,extra)));
   if(extras.size()>4)extras={strings::tray::menu::added_hotkeys(int(extras.size()))};
   while(!extras.isEmpty()&&state.outputRows.size()+extras.size()>9)state.outputRows.removeLast();
   state.hotkeyRows=int(extras.size());state.outputRows.append(extras);

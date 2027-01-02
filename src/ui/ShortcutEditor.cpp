@@ -391,6 +391,7 @@ public:
   Ui::role(restore_, "textAction");
   restore_->setProperty("uiFlush", true);
   restore_->setProperty("uiDensity", "compact");
+  restore_->setProperty("uiInline", true);
   restore_->setFocusPolicy(Qt::StrongFocus);
   restore_->hide();
 
@@ -436,6 +437,7 @@ public:
   const int lineH = QFontMetrics(text_->font()).height();
   glyph_->setContentsMargins(0, qMax(0, (lineH - glyphPx) / 2), 0, 0);
   glyph_->setFixedHeight(qMax(glyphPx, lineH));
+  restore_->setFixedHeight(lineH + Ui::scaled(4));
   if (tone_ == QLatin1String("danger") || tone_ == QLatin1String("warning"))
    glyph_->setPixmap(Ui::icon("alert", ink).pixmap(QSize(glyphPx, glyphPx), devicePixelRatioF()));
  }
@@ -450,7 +452,7 @@ public:
   const int textLineH = QFontMetrics(text_->font()).height();
   const bool hasRestore = !restore_->isHidden();
   const int restoreW = hasRestore ? restore_->sizeHint().width() + space(Space::s) : 0;
-  const int restoreH = hasRestore ? restore_->sizeHint().height() : 0;
+  const int restoreH = hasRestore ? restore_->minimumHeight() : 0;
   if (hasRestore && glyphW + textLineW + restoreW <= available) {
    return std::max({textLineH, restoreH, glyph_->isHidden() ? 0 : glyph_->height()});
   }
