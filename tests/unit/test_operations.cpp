@@ -2005,6 +2005,65 @@ private slots:
   QCOMPARE(store.deletion(delId)["items"].toArray()[1].toObject()["status"].toString(), QString("unknown"));
   QMutexLocker lock(&provider->mutex); QCOMPARE(provider->objects, QSet<QString>{QStringLiteral("batch-1-obj")});
  }
+ // One image within the image limits is admitted when nothing else is queued even above
+ // pendingImageBytes; a second image while it is queued fails with image_memory_limit, and
+ // cancelling or finishing releases the budget for the next image.
+ void pendingImageLimitAllowsSingleLargeImageAndRejectsSecondWhileQueued() {
+  QTemporaryDir d; ProviderRegistry registry;
+  auto provider = std::make_shared<OpaqueProvider>(); provider->dispatcher = this; provider->deferUploads = true;
+  registry.add("opaque", provider);
+  SettingsService settings(d.filePath("config.json"), [&](auto id, auto v) { return registry.validate(id, v); });
+  auto doc = configuration(d.path());
+  auto limits = doc["limits"].toObject(); limits["concurrentUploads"] = 1; limits["pendingImageBytes"] = 4096; doc["limits"] = limits;
+  QVERIFY(settings.save(doc, {}));
+
+  Source source; source.payload = textPayload();
+  OperationService ops(d.filePath("data"), settings, registry, source);
+  PUTGD_TRY_VERIFY(ops.ready());
+  auto drain = qScopeGuard([&] {
+   provider->deferUploads = false;
+   while (!provider->completions.isEmpty()) provider->completions.takeFirst()();
+   ops.shutdown();
+  });
+  auto invoke = [&](const QString& action) {
+   auto done = std::make_shared<bool>(false); auto id = std::make_shared<QString>();
+   ops.invoke(action, [done, id](Error e, QJsonObject r) { *id = r["operationId"].toString(); *done = true; QVERIFY2(!e, qPrintable(e.code)); });
+   return waitFor([&] { return *done; }) ? *id : QString();
+  };
+  auto phaseOf = [&](const QString& id) {
+   auto done = std::make_shared<bool>(false); auto phase = std::make_shared<QString>();
+   ops.inspect(id, [done, phase](Error, QJsonObject r) { *phase = r["phase"].toString(); *done = true; });
+   return waitFor([&] { return *done; }) ? *phase : QString();
+  };
+
+  // Occupy the single upload slot with a text upload so subsequent images queue with payloadBytes_ == 0.
+  QVERIFY(!invoke("clipboard").isEmpty());
+  PUTGD_TRY_COMPARE(provider->completions.size(), 1);
+
+  source.payload = ClipboardPayload{}; source.payload.kind = "image"; source.payload.mime = "image/png";
+  source.payload.image = QImage(64, 64, QImage::Format_ARGB32); // 16,384 bytes > pendingImageBytes (4,096)
+  source.payload.image.fill(Qt::darkBlue);
+
+  const QString first = invoke("desktop"); QVERIFY(!first.isEmpty());
+  PUTGD_TRY_COMPARE(phaseOf(first), QString("queued"));
+  const QString second = invoke("desktop"); QVERIFY(!second.isEmpty());
+  HistoryStore store(ops.databasePath());
+  PUTGD_TRY_COMPARE(store.operation(second).stateName(), QString("failed"));
+  QCOMPARE(store.operation(second).error.code, QString("image_memory_limit"));
+
+  auto cancelled = std::make_shared<bool>(false);
+  ops.cancel(first, [cancelled](Error e, QJsonObject) { QVERIFY2(!e, qPrintable(e.code)); *cancelled = true; });
+  PUTGD_TRY_VERIFY(*cancelled);
+  PUTGD_TRY_COMPARE(store.operation(first).stateName(), QString("cancelled"));
+
+  const QString third = invoke("desktop"); QVERIFY(!third.isEmpty());
+  PUTGD_TRY_COMPARE(phaseOf(third), QString("queued"));
+  provider->deferUploads = false; provider->completions.takeFirst()();
+  PUTGD_TRY_COMPARE(store.operation(third).stateName(), QString("completed"));
+  PUTGD_TRY_COMPARE(ops.diagnostics()["activeOperations"].toInt(), 0);
+  const QString fourth = invoke("desktop"); QVERIFY(!fourth.isEmpty());
+  PUTGD_TRY_COMPARE(store.operation(fourth).stateName(), QString("completed"));
+ }
 };
 QTEST_GUILESS_MAIN(OperationsTest)
 #include "test_operations.moc"
