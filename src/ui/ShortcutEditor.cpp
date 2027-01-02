@@ -563,7 +563,7 @@ struct ShortcutEditor::Row {
  bool longTrigger = false;
 };
 
-ShortcutEditor::ShortcutEditor(QWidget* parent, const QStringList& destinationActions)
+ShortcutEditor::ShortcutEditor(QWidget* parent, const QStringList& destinationActions, QPushButton* disclosure, QWidget* warning)
  : QWidget(parent), order_(destinationActions.isEmpty()?Settings::shortcutOrder():destinationActions),
    destinationMode_(!destinationActions.isEmpty()) {
  ensureAccessibleFactoryInstalled();
@@ -634,7 +634,12 @@ ShortcutEditor::ShortcutEditor(QWidget* parent, const QStringList& destinationAc
 
   auto* heading = Ui::label(group.title, "sectionTitle", section);
   heading->setObjectName(QStringLiteral("shortcutSectionTitle%1").arg(cardIndex));
-  sectionBox->addWidget(heading);
+  if (warning) {
+   auto* header = new QHBoxLayout;
+   header->addWidget(heading, 1);
+   header->addWidget(warning);
+   sectionBox->addLayout(header);
+  } else sectionBox->addWidget(heading);
 
   auto* card = new HotkeyCard(group.title, section);
   card->setObjectName(cardIndex == 0 ? QStringLiteral("shortcutPreferenceCard") : QStringLiteral("shortcutPreferenceCard%1").arg(cardIndex + 1));
@@ -651,6 +656,15 @@ ShortcutEditor::ShortcutEditor(QWidget* parent, const QStringList& destinationAc
   ++cardIndex;
 
   for (const auto& action : group.actions) {
+   if (disclosure && action == group.actions.value(2)) {
+    auto* line = new QWidget(card);
+    auto* layout = new QHBoxLayout(line);
+    layout->setContentsMargins(space(Space::s),space(Space::xs),space(Space::s),space(Space::xs));
+    layout->addWidget(disclosure);
+    layout->addStretch();
+    form->addRow(line);
+    disclosure->show();
+   }
    const QString labelText = Settings::actionLabel(action);
    auto* r = new Row;
    r->action = action;
@@ -1049,7 +1063,8 @@ ShortcutEditor::RowPresentation ShortcutEditor::computeRow(const QString& action
     p.bindingNote = recordingRefusal_;
     p.bindingTone = QStringLiteral("danger");
    } else {
-    p.bindingNote = putgd::strings::settings::shortcut_editor::press_then_release();
+    p.bindingNote = draft.isEmpty()?strings::settings::destination_keys::press_new()
+                                 :putgd::strings::settings::shortcut_editor::press_then_release();
     p.bindingTone = QStringLiteral("muted");
    }
   }
@@ -1373,7 +1388,7 @@ void ShortcutEditor::refreshAll() {
   auto* r = rows_.value(action);
   if (!r) continue;
   auto p = computeRow(action);
-  if (hints_.contains(action)) p.commandNote=hints_.value(action);
+  if (hints_.contains(action) && p.bindingNote.isEmpty()) p.commandNote=hints_.value(action);
 
   if (p.countsAttention) {
    ++attentionCount;

@@ -8129,12 +8129,8 @@ context = "Effect of a destination key whose upload is encrypted."
 text = "The local copy is not encrypted."
 context = "A copy kept on the computer is saved in plain form."
 
-[settings.destination_keys.index]
-text = "Destination hotkeys"
-context = "Hotkeys overview of keys whose settings live under Destinations."
-
 [settings.destination_keys.discover]
-text = "Set a hotkey in Destinations to send a capture to a specific place."
+text = "Send a capture to another destination"
 context = "Link from Hotkeys before the first destination key has been set."
 
 [settings.destination_keys.remove]
@@ -8163,3 +8159,36 @@ context = "How the ordinary region shortcut differs from one assigned to the cur
 text = "%{action} for %{name}"
 params = {action = "string", name = "string"}
 context = "Name the other destination in a duplicate hotkey warning."
+
+[settings.destination_keys.local_discover]
+text = "Save or copy a region without uploading"
+context = "Link from Hotkeys to local actions on This computer."
+
+[settings.destination_keys.press_new]
+text = "Press keys, then release. Esc cancels."
+context = "The previous hotkey was empty, so Delete would have nothing to clear."
+
+[settings.destination_keys.repeat]
+text = "Last region’s output"
+context = "Repeat uses the previous region’s target, including encryption when used."
+
+[settings.destination_keys.blocked]
+text = "Encrypted hotkeys need a new test."
+context = "An encrypted capture cannot start until the destination passes a new test."
+
+[settings.destination_keys.standard]
+text = "Standard capture keys, including unset keys"
+context = "Disclosure showing all built-in screen capture hotkey editors below the assigned keys."
+
+[settings.destination_keys.pin]
+text = "Pinned on screen"
+context = "Where a region goes when captured with the Pin hotkey."
+
+[settings.destination_keys.editor]
+text = "Editor · %{name}"
+params = {name = "string"}
+context = "An edit hotkey opens the editor and its upload button points to this place."
+
+[settings.destination_keys.clipboard]
+text = "Clipboard only"
+context = "A local capture that copies an image and saves no file."

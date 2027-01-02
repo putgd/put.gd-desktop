@@ -141,7 +141,7 @@ inline void describeRegion(QWidget* surface, const QRectF& selection, bool recor
     QAccessible::updateAccessibility(&changed);
 }
 // Selectors draw no scrim on any monitor (#629). A one-line hint pill shows at
-// start and fades; afterwards only a compact output-pixel size label follows the
+// start and fades. The output and dimensions then travel with the
 // selection. The full keyboard help and outcome stay in the accessible description.
 inline constexpr int regionHintHoldMs=1700,regionHintFadeMs=300;
 inline QString regionHint(const QString& outcome={}){
@@ -219,18 +219,27 @@ inline QRegion selectionOutlineArea(const QRectF& local){
 // Everything one selector state paints on a surface: the outline, the hint
 // pill while it shows and the size label when this display carries it. The
 // union of the previous and next state is the damage one update needs.
+inline QString regionDragLabel(const QRect& bounds,const QFontMetrics& metrics,const QString& size,const QString& outcome){
+    if(size.isEmpty()||outcome.isEmpty())return size;
+    const auto prefix=size+QStringLiteral("  ·  ");
+    const int room=bounds.width()-regionPillSize(metrics,prefix).width();
+    return room<metrics.height()*3?size:prefix+metrics.elidedText(outcome,Qt::ElideMiddle,room);
+}
 inline QRegion regionChromeArea(const QRect& bounds,const QFontMetrics& metrics,const QRectF& local,const QString& size,bool hint,bool label,const QString& outcome={}){
     QRegion area=selectionOutlineArea(local).intersected(bounds);
-    if(hint){const auto box=regionHintBox(bounds,metrics,regionHint(outcome),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
-    if(label){const auto box=regionSizeBox(bounds,metrics,size,local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
+    if(hint&&size.isEmpty()){const auto box=regionHintBox(bounds,metrics,regionHint(outcome),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
+    if(label){const auto box=regionSizeBox(bounds,metrics,regionDragLabel(bounds,metrics,size,outcome),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
     return area;
 }
 // Hint, then size label, in one surface's local coordinates. The hint shows
 // only on the active display; the label only on the display chosen above.
 inline void paintRegionChrome(QPainter& painter,const QRect& bounds,const QRectF& selection,const QString& size,bool hint,qreal hintOpacity,bool label,const QString& outcome={}){
     const QFontMetrics metrics(painter.font());
-    if(hint)paintRegionPill(painter,regionHintBox(bounds,metrics,regionHint(outcome),selection),regionHint(outcome),hintOpacity);
-    if(label)paintRegionPill(painter,regionSizeBox(bounds,metrics,size,selection),size);
+    if(hint&&size.isEmpty())paintRegionPill(painter,regionHintBox(bounds,metrics,regionHint(outcome),selection),regionHint(outcome),hintOpacity);
+    if(label){
+        const auto text=regionDragLabel(bounds,metrics,size,outcome);
+        paintRegionPill(painter,regionSizeBox(bounds,metrics,text,selection),text);
+    }
 }
 // Lab diagnostics: PUTGD_REGION_DEBUG_LOG=<file> appends one summary line per
 // selection (pointer motions, paints or presents, timing). Unset, nothing is

@@ -404,7 +404,7 @@ function bytesOf(stream) {
 // Pure geometry module, mirrored by RegionSelection.h and exercised without Shell.
 const RegionSelection = {
     // No scrim on any monitor (#629): a one-line hint pill that fades after
-    // about 2 s, then only a compact size label next to the selection.
+    // about 2 s. The drag label keeps the outcome visible until release.
     hint: str('gnome.region_selection.hint'),
     hintHoldMs: 1700,
     hintFadeMs: 300,
@@ -1110,7 +1110,11 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
             this._size.hide();
             return;
         }
-        this._size.text = RegionSelection.sizeLabel(this._region, this._outputList());
+        const size = RegionSelection.sizeLabel(this._region, this._outputList());
+        this._size.text = this._outcome ? size + "  ·  " + this._outcome : size;
+        this._size.set_width(-1);
+        if (this._size.get_preferred_width(-1)[1] > labelMonitor.width)
+            this._size.set_width(labelMonitor.width);
         this._size.set_position(...RegionSelection.sizePosition(labelMonitor, this._size.get_preferred_width(-1)[1],
             this._size.get_preferred_height(-1)[1], this._region));
         this._size.show();

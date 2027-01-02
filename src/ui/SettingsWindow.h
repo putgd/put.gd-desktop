@@ -143,6 +143,7 @@ public:
  ErrorLogPage* errorLog()const;
  // Selects that destination in the list as Destinations shows it (the draft's order); false when it isn't there.
  bool selectDestination(const QString& profileId);
+ void focusKeyTest();
 signals:
  void viewStateChanged();
  // A page or a destination's form was just built; the window puts it in its place for Tab.
@@ -206,8 +207,11 @@ private:
  void saveDestinationKey(const QString& id,const QString& key,QWidget* control);
  QWidget *keyIndex_=nullptr,*keyCard_=nullptr,*computerPage_=nullptr;
  ShortcutEditor *destinationKeys_=nullptr,*computerKeys_=nullptr;
- QPushButton *computerButton_=nullptr,*moreKeys_=nullptr;
+ QPushButton *computerButton_=nullptr,*moreKeys_=nullptr,*keyTest_=nullptr;
+ QWidget* keyWarning_=nullptr;
  QString keysProfile_;
+ bool standardKeysOpen_=false;
+ QPushButton* standardKeys_=nullptr;
  QStringList indexContent_;
  void buildAdvancedPage();
  void buildErrorsPage();

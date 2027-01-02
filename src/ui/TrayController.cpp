@@ -841,7 +841,10 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   // #1820: what the sensitive text check covered on its own, never after a check that couldn't finish.
   if(const auto sensitive=operation["sensitive"].toObject();sensitive["complete"].toBool(false))if(const auto covered=coveredSentence(sensitive["covered"].toObject());!covered.isEmpty())parts.append(covered);
   if(!originalNote.isEmpty())parts.append(originalNote);
-  if(!copied.isEmpty())parts.append(copied);
+  // The title already announces the one encrypted link. Keep instructions
+  // for passphrases and nonstandard clipboard formats intact.
+  if(!copied.isEmpty()&&!(copied==strings::tray::copy::link_encrypted()&&
+     completionTitle(operation)==strings::tray::completion::encrypted_link_copied()))parts.append(copied);
   // #1871: an SFTP upload without a Link address says where the file went; the clipboard is left as it was.
   if(!hasLink&&items.size()==1){const auto receipt=items.first().toObject()["receipt"].toObject();const auto place=receipt["objectReference"].toObject()["location"].toString();if(receipt["destination"].toObject()["providerId"]=="sftp"&&!place.isEmpty())parts.append(strings::tray::completion::saved_to(place));}
   // #2436: a page whose link wasn't given out (plain http) says why, once.
@@ -1409,8 +1412,10 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
    qWarning("Action rejected: %s", qPrintable(error.code));
    if (error.code != "busy_selecting") guard->logError(ErrorLog::kindForAction(action),error,"action.invoke:"+action,action);
    if(error.code=="encrypt_check_required"&&!error.details.value("profileId").toString().isEmpty()){
-    guard->showView("encryptedLinks:"+error.details.value("profileId").toString());
-    guard->notifyFailure(error,true);
+    const auto id=error.details.value("profileId").toString();
+    const auto name=guard->operations_.settingsSnapshot().profiles.value(id)["label"].toString();
+    guard->showView("destinationKeys:"+id);
+    guard->notifyMessage("encrypt_check_required",strings::core::destination_keys::retest(name),error.message,true);
     return;
    }
    // A second Copy text press while one runs: say so and change nothing else.

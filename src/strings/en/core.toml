@@ -2707,3 +2707,8 @@ context = "Outcome shown while selecting a local-only region."
 [core.destination_keys.test_again]
 text = "Test the destination again before using this hotkey."
 context = "A directed encrypted capture was refused before selection."
+
+[core.destination_keys.retest]
+text = "%{name} needs testing"
+params = {name = "string"}
+context = "Notification title for an encrypted key blocked before capture."

@@ -5,6 +5,7 @@
 #include "PreviewReader.h"
 #include "Ui.h"
 #include "putgd/strings/history.h"
+#include "putgd/strings/core.h"
 #include "putgd/strings/record.h"
 #include <QDateTime>
 #include <QFileInfo>
@@ -542,7 +543,7 @@ QList<HistoryModel::Fact> HistoryModel::statusFactsOf(const QJsonObject& r,const
  if(r["uploadStatus"]=="uploaded"&&op["copyStatus"]=="failed")return {uploaded,F{strings::history::status::couldnt_copy_link(),FactRole::State,Tone::Danger,QStringLiteral("couldnt_copy_link")}};
  // The automatic copy was refused because the clipboard moved on (#473); Copy link is the way back.
  if(r["uploadStatus"]=="uploaded"&&op["copyStatus"]=="suppressed")return {uploaded,state_(strings::history::status::link_not_copied_changed(),"link_not_copied")};
- if(r["uploadStatus"]=="uploaded")return op["copyStatus"]=="copied"?QList<F>{uploaded,F{strings::history::status::shared_link(),FactRole::State,Tone::Success,QStringLiteral("shared_link")}}:QList<F>{uploaded};
+ if(r["uploadStatus"]=="uploaded")return op["copyStatus"]=="copied"?QList<F>{uploaded,F{r["encrypted"].toBool()?strings::core::destination_keys::encrypted():strings::history::status::shared_link(),FactRole::State,Tone::Success,QStringLiteral("shared_link")}}:QList<F>{uploaded};
  if(r["local"].toObject()["status"]=="saved"||r["uploadStatus"]=="local_only")return op["copyStatus"]=="copied"?QList<F>{savedLocally(),copied()}
   :op["copyStatus"]=="suppressed"?QList<F>{savedLocally(),state_(strings::history::status::not_copied_changed(),"not_copied_changed")}:QList<F>{savedLocally()};
  return {state_(strings::history::status::capture_complete(),"capture_complete")};
@@ -568,7 +569,7 @@ QList<HistoryModel::Fact> HistoryModel::subtitleFacts(int row)const{
  if(const auto remote=remoteState(r);!remote.isEmpty())facts.append(state(remoteStateText(r),"remote:"+remote,remote=="deletion_failed"||remote=="sharing_failed"?Tone::Danger:Tone::Neutral));
  // #2436: this item's link wasn't given out, whatever a sibling's copy did.
  else if(r["uploadStatus"]=="uploaded"&&r["error"].toObject()["code"]=="page_link_insecure")facts.append(state(strings::history::status::link_not_given_out(),QStringLiteral("link_not_given_out")));
- else if(op["copyStatus"]=="copied")facts.append(r["uploadStatus"]=="local_only"?state(strings::history::status::copied_to_clipboard(),QStringLiteral("copied_to_clipboard"),Tone::Success):state(strings::history::status::shared_link(),QStringLiteral("shared_link"),success));
+ else if(op["copyStatus"]=="copied")facts.append(r["uploadStatus"]=="local_only"?state(strings::history::status::copied_to_clipboard(),QStringLiteral("copied_to_clipboard"),Tone::Success):state(r["encrypted"].toBool()?strings::core::destination_keys::encrypted():strings::history::status::shared_link(),QStringLiteral("shared_link"),success));
  else if(op["copyStatus"]=="failed")facts.append(r["uploadStatus"]=="local_only"?state(strings::history::status::couldnt_copy_result(),QStringLiteral("couldnt_copy_result"),Tone::Danger):state(strings::history::status::couldnt_copy_link(),QStringLiteral("couldnt_copy_link"),Tone::Danger));
  else if(op["copyStatus"]=="suppressed")facts.append(r["uploadStatus"]=="local_only"?state(strings::history::status::result_not_copied(),QStringLiteral("result_not_copied")):state(strings::history::status::link_not_copied(),QStringLiteral("link_not_copied")));
  return facts;

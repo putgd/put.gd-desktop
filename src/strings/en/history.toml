@@ -772,7 +772,7 @@ text = "Text recognition failed"
 context = "Text shown to users in the History list and item details."
 
 [history.model.this_device]
-text = "This device"
+text = "This computer"
 context = "Short label in the History list and item details."
 
 [history.model.upload_failed]
@@ -1227,7 +1227,7 @@ text = "Details stay closed"
 context = "Short label in the History toolbar, filters and item list."
 
 [history.window.device]
-text = "This device"
+text = "This computer"
 context = "Short label in History."
 
 [history.window.dismiss]

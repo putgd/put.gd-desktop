@@ -21,7 +21,7 @@ class ShortcutKeyboard;
 
 class ShortcutEditor final : public QWidget {
 public:
- explicit ShortcutEditor(QWidget* parent = nullptr, const QStringList& destinationActions = {});
+ explicit ShortcutEditor(QWidget* parent = nullptr, const QStringList& destinationActions = {}, QPushButton* disclosure = nullptr, QWidget* warning = nullptr);
  void describeOutputs(const QHash<QString,QString>& hints, const QStringList& visible);
  void setKeyDescription(std::function<QString(const QString&)> describe){ keyDescription_=std::move(describe); }
  void setOtherKeys(std::function<QHash<QString,QString>()> read) { otherKeys_=std::move(read); }
