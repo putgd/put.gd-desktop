@@ -120,8 +120,12 @@ bool safeProfile(const QJsonValue& value){
   &&(!profile.contains("shortener")||profile["shortener"].isString())&&providerSettings(provider,profile["settings"])&&scalars(profile["credentials"],{"mode","reference"})&&(!profile.contains("encrypt")||encryptDraft(profile["encrypt"]))&&(!profile.contains("otherUploads")||profile["otherUploads"].isString());
 }
 bool safeDocument(const QJsonValue& value){
- if(!fields(value,{"schemaVersion","actions","profiles","archive","naming","limits","retention","preferences","captureDefaults","shorteners","clipboardShortener"}))return false;
+ if(!fields(value,{"schemaVersion","actions","profiles","archive","naming","limits","retention","preferences","captureDefaults","shorteners","clipboardShortener","extraHotkeys"}))return false;
  const auto d=value.toObject();
+ if(d.contains("extraHotkeys")){
+  if(!d["extraHotkeys"].isArray()||d["extraHotkeys"].toArray().size()>16)return false;
+  for(const auto& extra:d["extraHotkeys"].toArray())if(!scalars(extra,{"id","action","output","profileId","encrypt","shortcut"}))return false;
+ }
  if(d.contains("clipboardShortener")&&!d["clipboardShortener"].isNull()&&!d["clipboardShortener"].isString())return false;
  if(d.contains("shorteners")){
   if(!d["shorteners"].isArray()||d["shorteners"].toArray().size()>32)return false;

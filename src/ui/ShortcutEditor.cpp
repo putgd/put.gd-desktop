@@ -853,7 +853,7 @@ ShortcutEditor::Row* ShortcutEditor::makeRow(const QString& action, const QStrin
 
 // Extra hotkeys (#2514).
 bool ShortcutEditor::destinationKnown(const QString& profileId) const {
- for (const auto& value : document_["profiles"].toArray()) if (value.toObject()["id"] == profileId) return true;
+ for (const auto& value : document_.value("profiles").toArray()) if (value.toObject()["id"] == profileId) return true;
  return false;
 }
 
@@ -861,7 +861,7 @@ bool ShortcutEditor::destinationKnown(const QString& profileId) const {
 bool ShortcutEditor::encrypts(const Settings::ExtraHotkey& extra) const {
  if (extra.output != QLatin1String("upload")) return false;
  if (extra.encrypt) return true;
- for (const auto& value : document_["profiles"].toArray()) {
+ for (const auto& value : document_.value("profiles").toArray()) {
   const auto profile = value.toObject();
   if (profile["id"] == extra.profileId) return profile["encrypt"].toObject()["mode"].toString("off") != QLatin1String("off") && commandtext::givesLinks(profile);
  }
@@ -922,10 +922,10 @@ void ShortcutEditor::fillOutputs(Row* r) {
  const auto add = [&](const QString& output, const QString& profileId, bool encrypt) {
   r->output->addItem(commandtext::extraOutputName(document_, output, profileId, encrypt), QStringList{output, profileId, encrypt ? QStringLiteral("1") : QString{}});
  };
- const auto encryptable = capabilities_["encryptable"].toObject();
+ const auto encryptable = capabilities_.value("encryptable").toObject();
  const auto& base = r->extra.action;
  const bool asksEncrypted = base != QLatin1String("scroll") && base != Settings::recordingActionName();
- for (const auto& value : document_["profiles"].toArray()) {
+ for (const auto& value : document_.value("profiles").toArray()) {
   const auto profile = value.toObject();
   const auto id = profile["id"].toString();
   add(QStringLiteral("upload"), id, false);
@@ -933,7 +933,7 @@ void ShortcutEditor::fillOutputs(Row* r) {
   if (asksEncrypted && !always && encryptable.contains(id)) add(QStringLiteral("upload"), id, true);
  }
  if (QStringList{"region", "window", "monitor", "desktop"}.contains(base)) add(QStringLiteral("copy"), {}, false);
- if (document_["archive"].toObject()["keepUploads"].toBool() || r->extra.output == QLatin1String("local")) add(QStringLiteral("local"), {}, false);
+ if (document_.value("archive").toObject()["keepUploads"].toBool() || r->extra.output == QLatin1String("local")) add(QStringLiteral("local"), {}, false);
  const auto current = [&](bool encrypt) { return r->output->findData(QStringList{r->extra.output, r->extra.profileId, encrypt ? QStringLiteral("1") : QString{}}); };
  int at = r->extra.output.isEmpty() ? -1 : current(r->extra.encrypt);
  if (at < 0 && r->extra.encrypt && destinationKnown(r->extra.profileId)) {
@@ -1126,7 +1126,7 @@ void ShortcutEditor::outputNoteFor(Row* r, const QString& key) {
  }
  QString text;
  if (r->outputBefore) text = putgd::strings::settings::shortcut_editor::key_now_uses(key, commandtext::extraOutputName(document_, r->extra.output, r->extra.profileId, r->extra.encrypt));
- if (encrypts(r->extra) && document_["archive"].toObject()["keepUploads"].toBool()) {
+ if (encrypts(r->extra) && document_.value("archive").toObject()["keepUploads"].toBool()) {
   const auto copy = putgd::strings::settings::shortcut_editor::local_copy_not_encrypted();
   text = text.isEmpty() ? copy : putgd::strings::storage::common::two_sentences(text, copy);
  }
@@ -1359,7 +1359,7 @@ ShortcutEditor::RowPresentation ShortcutEditor::computeRow(const QString& action
   }
  }
  if (const auto* r = rows_.value(action); r && r->output && encrypts(r->extra)) {
-  const auto check = capabilities_["encryptable"].toObject().value(r->extra.profileId).toObject();
+  const auto check = capabilities_.value("encryptable").toObject().value(r->extra.profileId).toObject();
   if (check.contains("passed") && !check["passed"].toBool()) {
    cmdNote = putgd::strings::settings::shortcut_editor::finish_the_encrypted_links_check();
    cmdReason = QStringLiteral("encrypt_check_required");

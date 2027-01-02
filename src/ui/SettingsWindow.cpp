@@ -3653,7 +3653,7 @@ void SettingsWindow::populateShortcuts(){
  if(!shortcutsBuilt_||!shortcuts_)return;
  shortcuts_->setDocument(draft_);
  shortcuts_->setActions(draft_["actions"].toObject());
- shortcuts_->setExtraHotkeys(draft_["extraHotkeys"].toArray());
+ shortcuts_->setExtraHotkeys(draft_.value("extraHotkeys").toArray());
 }
 void SettingsWindow::populateText(){
  if(!textBuilt_)return;
