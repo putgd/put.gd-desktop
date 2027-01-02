@@ -1807,7 +1807,8 @@ void ScrollTracker::clearHeld() {
 void ScrollTracker::learnHeld(const Signature& cur, const Signature& ref, int d,
                               const std::vector<std::unique_ptr<Signature>>& held) {
   const int minStep = opts_.learnMinStep;
-  const int maxD = std::min(d - minStep, height_ - sliverRows(opts_, height_));
+  const int searchMax = std::min(d, height_ - sliverRows(opts_, height_));
+  const int maxD = std::min(d - minStep, searchMax);
   const Signature* prevSig = &ref;
   int prevD = 0;
   const long long savedPos = lastPos_;
@@ -1818,9 +1819,11 @@ void ScrollTracker::learnHeld(const Signature& cur, const Signature& ref, int d,
       const Signature& s = *sp;
       const int lo = prevD + minStep;
       if (lo > maxD) break;
+      // Search [0, searchMax] so offsets outside [lo, maxD] (e.g. a 1-3 px
+      // glide start or near-settled frame) compete against look-alike shifts.
       int bestAt = -1, secondAt = -1;
       double bestCoarse = 0.0, secondCoarse = 0.0;
-      for (int k = lo; k <= maxD; k += 2) {
+      for (int k = 0; k <= searchMax; k += 2) {
         const double sh = coarseShare(s, ref, k, std::max(0.50, secondCoarse), bandIncl_);
         if (sh <= secondCoarse) continue;
         if (bestAt < 0 || std::abs(k - bestAt) < kSamePlaceRows) {
@@ -1842,7 +1845,7 @@ void ScrollTracker::learnHeld(const Signature& cur, const Signature& ref, int d,
       auto scorePeak = [&](int center, Candidate& out) {
         double bestB = -1.0;
         int at = center;
-        for (int k = std::max(lo, center - 1); k <= std::min(maxD, center + 1); ++k) {
+        for (int k = std::max(0, center - 1); k <= std::min(searchMax, center + 1); ++k) {
           bandTally(s, ref, k, bt);
           if (bt.share() > bestB) {
             bestB = bt.share();
@@ -1857,7 +1860,8 @@ void ScrollTracker::learnHeld(const Signature& cur, const Signature& ref, int d,
       };
       Candidate c1;
       scorePeak(bestAt, c1);
-      if (!c1.accepted || c1.cellsKept < opts_.acceptCellsStrong || c1.bandsKept < opts_.acceptBands) continue;
+      if (c1.d < lo || c1.d > maxD || !c1.accepted ||
+          c1.cellsKept < opts_.acceptCellsStrong || c1.bandsKept < opts_.acceptBands) continue;
       if (secondAt >= 0) {
         Candidate c2;
         scorePeak(secondAt, c2);
@@ -2909,8 +2913,9 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // Either way the frame was taken as still although the page moved just as far
   // as the wheel asked (#3063). The frame's first rows find the exact step in
   // the reference. It needs the proof of a boxed match: side margins included,
-  // and evidence across the page. Only where most of the frame looks still:
-  // elsewhere a weak pick is refused, not taken for a page at rest.
+  // and either evidence across the page or a settled full step that matches
+  // across the whole overlap without repeating at that step. Only where most of
+  // the frame looks still: elsewhere a weak pick is refused, not taken for a page at rest.
   if (hinted && !wholeMove && share >= opts_.stillFallback && share < kWholeCells &&
       (pick < 0 || wholeCells(cur, ref, cands[size_t(pick)].d) < kWholeShare)) {
     int step = 1;

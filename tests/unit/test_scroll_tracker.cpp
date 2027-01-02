@@ -1403,25 +1403,33 @@ void testSheetThatFitsEveryFourthNotch() {
 void testHeldSmoothGlideLearns() {
   struct GlidePage : Page {
     int target = 0;
+    bool tinyStart = false;
     bool scroll(int n) override {
       target = std::clamp(target + 45 * n, 0, page.h - height);
+      tinyStart = true;
       return true;
     }
   };
   GlidePage page;
   page.page = makePage(320, 2200);
   page.tick = [&] {
-    if (page.at < page.target)
-      page.at = std::min(page.target, page.at + std::max(12, (page.target - page.at + 2) / 3));
-    else if (page.at > page.target)
+    if (page.at < page.target) {
+      // Begin each glide with a 2 px tick so learnHeld() also exercises
+      // rejecting an out-of-range (< learnMinStep) held frame (S10).
+      const int step = page.tinyStart ? 2 : std::max(12, (page.target - page.at + 2) / 3);
+      page.tinyStart = false;
+      page.at = std::min(page.target, page.at + step);
+    } else if (page.at > page.target) {
       page.at = std::max(page.target, page.at - std::max(12, (page.at - page.target + 2) / 3));
+    }
   };
-  // Sticky header so learn() / learnGround() runs on held mid-glide frames.
-  page.drawOver = [&] {
+  auto paintHeader = [](std::vector<uint8_t>& px) {
     for (int y = 0; y < 40; ++y)
       for (int x = 0; x < 320; ++x)
-        std::memset(&page.shot.px[(size_t(y) * 320 + size_t(x)) * 4], (x / 16 + y / 8) % 2 ? 220 : 60, 3);
+        std::memset(&px[(size_t(y) * 320 + size_t(x)) * 4], (x / 16 + y / 8) % 2 ? 220 : 60, 3);
   };
+  // Sticky header so learn() / learnGround() runs on held mid-glide frames.
+  page.drawOver = [&] { paintHeader(page.shot.px); };
   std::atomic<bool> discard{false};
   SessionOptions opts;
   opts.autoScroll = opts.pointer = true;
@@ -1429,9 +1437,13 @@ void testHeldSmoothGlideLearns() {
   ScrollSession session(page, page, page, page, opts);
   session.run(page.stop, discard);
   const auto stats = session.stats();
+  std::vector<uint8_t> expected = page.page.px;
+  paintHeader(expected);
   check("held smooth-glide steps keep the page without warnings", !stats.endedLost && !stats.mismatched);
   check("held smooth-glide steps reach the bottom at the exact height",
         page.at == page.page.h - height && stats.bottom - stats.top == page.page.h);
+  check("held smooth-glide image matches the page with the sticky header drawn once",
+        page.canvas.image(stats.top, stats.bottom) == expected);
 }
 
 }  // namespace session_end
