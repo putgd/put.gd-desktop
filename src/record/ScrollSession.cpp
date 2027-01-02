@@ -732,10 +732,6 @@ void ScrollSession::feedTracker(const FrameView& view, int64_t t) {
     TrackerHint hint = hintFor(t);
     hint.driven = auto_ && phase_ != Phase::Off;
     hint.provesEnd = provesEnd_ && auto_ && (phase_ == Phase::Step || phase_ == Phase::Settle);
-    if (auto_ && !movedYet_ && !stats_.stepsBack && stats_.steps > stats_.toTopSteps &&
-        (phase_ == Phase::Settle || phase_ == Phase::Step) && stepNotches_ > 0)
-        hint.videoRowsBefore = videoRowsBefore_;
-    hint.openingVideo = !movedYet_ && (!auto_ || hint.videoRowsBefore >= 0) && lostToVideo();
     const TrackResult r = tracker_->addFrame(view, hint, t);
     accountWaited();
     // A frame that shows nothing of the page: fewer rows with texture than
@@ -842,7 +838,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
     if (r.state == TrackState::Lost) lostSincePlaced_ = true;
     else if (lostSincePlaced_ && (r.status == TrackStatus::Placed || (r.status == TrackStatus::NoMovement && !r.hintsKept))) {
         lostSincePlaced_ = false;
-        if (!auto_ || phase_ == Phase::Off || r.joinedVideo) ++stats_.foundAgain;
+        if (!auto_ || phase_ == Phase::Off) ++stats_.foundAgain;
     }
     if (r.status == TrackStatus::Placed || r.status == TrackStatus::NoMovement)
         ownWay_.furthest = std::max(ownWay_.furthest, ownWay_.position = r.position);
@@ -910,12 +906,6 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 if (auto_ && phase_ != Phase::Off) {
                     stepMoved_ += d + lateUp;
                     lastStepMove_ = std::abs(d);
-                    if (r.joinedVideo) {
-                        // This distance can span several notches. Measure the next one.
-                        stepFromRest_ = false;
-                        lastStepMove_ = 0;
-                        recoverTries_ = 0;
-                    }
                     lastMoveAt_ = t;
                     if (stepFirstMoveAt_ < 0 && stepSentAt_ >= 0 && !lateOnly) stepFirstMoveAt_ = t;
                     owed_ -= double(d + lateUp);
@@ -1077,7 +1067,6 @@ void ScrollSession::startAuto() {
     stillSteps_ = 0;
     patience_ = 1;
     recoverTries_ = 0;
-    videoRowsBefore_ = 0;
     triesHere_ = 0;
     proofs_ = 0;
     if (provesEnd_) wheelAt_ = centreIndex();
@@ -1657,24 +1646,6 @@ void ScrollSession::settled(int64_t now) {
     nextStepAt_ = now + opts_.stepGapMs;
 }
 
-bool ScrollSession::probeBelowVideo(int64_t now) {
-    // Spend one recovery attempt going forward only for fresh, uniquely
-    // matched growth. Leave at least one attempt for the usual step back.
-    if (movedYet_ || stats_.stepsBack || recoverTries_ + 1 >= opts_.recoverTries ||
-        opts_.tracker.maxOutputRows - height_ < 2 * height_ / 3) return false;
-    const int rows = tracker_->growingPageRows();
-    if (rows <= videoRowsBefore_ || rows >= opts_.tracker.maxOutputRows - height_) return false;
-    // At 49 ms per frame the fifth look comes after the first probe's
-    // 1,200 ms. Only a growing strip can wait for that verdict.
-    if (opening_.undecided()) return now - stepSentAt_ < opts_.stepTimeoutMs;
-    if (!lostToVideo()) return false;
-    videoRowsBefore_ = rows;
-    ++recoverTries_;
-    phase_ = Phase::Step;  // planNotches sends one until a movement is placed
-    nextStepAt_ = now;
-    return true;
-}
-
 void ScrollSession::stillStep(int64_t now) {
     unplacedNotches_ = 0;
     dropOwed();
@@ -1685,7 +1656,7 @@ void ScrollSession::stillStep(int64_t now) {
         return;
     }
     if (tracker_->state() == TrackState::Lost) {
-        if (!probeBelowVideo(now)) startRecover();
+        startRecover();
         return;
     }
     // The picture moved, but only to the page's top (account): this step says nothing of the page's end. The image

@@ -244,10 +244,6 @@ struct TrackerHint {
   int sentNotches = 0;
   // The driver turns the wheel, also where it doesn't know how far the page goes.
   bool driven = false;
-  // Lost on a playing video before the first placed movement (#3674).
-  bool openingVideo = false;
-  // For a first forward notch, the strip already seen before it (-1 otherwise).
-  int videoRowsBefore = -1;
   // How far the driver's own wheel steps can still take the page from where the
   // last placed frame had it, whenever that is (0: not known) (#4465).
   int stepLeft = 0;
@@ -310,7 +306,6 @@ struct TrackResult {
   bool byExpectation = false;  // repeating content: the expected offset chose among equal candidates
   bool onHint = false;         // placed on the driver's hint alone (nothing to compare)
   bool recovered = false;      // found inside the image after skipped frames
-  bool joinedVideo = false;    // the movement spans the whole opening video recovery
   // NoMovement with nothing proved (most of the frame stood still, nothing
   // moved as the page): the sum of hints since the last placed frame is kept
   // for the next frame. A frame proved still starts the sum again.
@@ -438,8 +433,6 @@ class ScrollTracker {
   TrackState state() const { return state_; }
   // True while a late-loading placeholder region is still pending (#4624).
   bool hasLate() const { return !late_.empty(); }
-  // A fixed-height pan can match once. Only a growing strip keeps its top rows.
-  int growingPageRows() const { return videoEdge_.moves >= 2 ? videoEdge_.lastSeen : 0; }
   const TrackTotals& totals() const { return totals_; }
   long long top() const { return top_; }
   long long bottom() const { return bottom_; }
@@ -1003,11 +996,6 @@ class ScrollTracker {
   // The skip run lasted long enough to be Lost (lostAfterSkips, lostAfterMs).
   bool skipRunLost() const;
   TrackResult place(const FrameView&, TrackerHint, long long atMs, bool mayWait);
-  struct VideoEdge {
-    std::vector<size_t> rows;
-    int below = 0, moves = 0, lastSeen = 0;
-  } videoEdge_;
-  int pageBelowVideo(const FrameView&, bool driven);
   // The blank rows a frame begins or ends with (without a header or footer that
   // stays), their colour, and the drawn row next to them.
   struct Blank {

@@ -97,7 +97,7 @@ the lookup of a frame inside the image already built and the growth at both ends
 `ScrollScores.h`, `ScrollScores.cpp`, `ScrollSearch.cpp`, `ScrollChoice.cpp`,
 `ScrollRedraw.cpp`, `ScrollAlignment.cpp`, `ScrollLists.cpp`, `ScrollRepeats.cpp`,
 `ScrollRecovery.cpp`, `ScrollWarnings.cpp`, `ScrollColourCheck.cpp`,
-`ScrollWait.cpp`, `ScrollVideoEdge.cpp`, `ScrollDynamic.cpp`,
+`ScrollWait.cpp`, `ScrollDynamic.cpp`,
 `ScrollLatePictures.cpp`, `ScrollVeil.cpp`, `ScrollLearning.cpp`,
 `ScrollGround.cpp`, `ScrollPinMask.cpp`, `ScrollLoose.cpp`,
 `ScrollPaneHistory.cpp`, `ScrollPaneEdges.cpp`, `ScrollPaneDraw.cpp` and `ScrollStore.h`
