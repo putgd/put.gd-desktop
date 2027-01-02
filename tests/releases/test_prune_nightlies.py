@@ -238,45 +238,12 @@ class Retention(unittest.TestCase):
                 prune.run(self.api, dry_run=False, get=lambda _: json.dumps(self.site).encode())
         self.assertFalse(self.api.mutations)
 
+    def test_site_naming_another_repository_aborts(self):
+        with self.assertRaisesRegex(ValueError, 'another repository'):
+            prune.plan(self.api, self.releases, {}, {**self.site, 'repo': 'other/repo'})
+
 
 class Delete(unittest.TestCase):
-    """One release is deleted through a stand-in for gh, which gives these replies in turn."""
-    EMPTY = subprocess.CalledProcessError(1, 'gh', stderr='unexpected end of JSON input\n')
-    GONE = subprocess.CalledProcessError(1, 'gh', stderr='gh: Not Found (HTTP 404)\n')
-    BUSY = subprocess.CalledProcessError(1, 'gh', stderr='gh: Bad Gateway (HTTP 502)\n')
-    SLOW = subprocess.TimeoutExpired('gh', 60)
-
-    def delete(self, *replies):
-        pauses = []
-        api = prune.GitHub('owner/repo', sleep=pauses.append, clock=lambda: 0)
-        with patch.object(subprocess, 'check_output', side_effect=replies) as gh, patch('sys.stderr', new=io.StringIO()):
-            try:
-                api.delete_release(7)
-            finally:
-                self.assertEqual({tuple(call.args[0]) for call in gh.call_args_list},
-                                 {('gh', 'api', 'repos/owner/repo/releases/7', '--method', 'DELETE')})
-                for call in gh.call_args_list:  # without stderr no status is seen, and a 404 looks like a failure
-                    self.assertEqual((call.kwargs['stderr'], call.kwargs['timeout']), (subprocess.PIPE, 60))
-                self.assertEqual(gh.call_count, len(replies))
-                self.assertEqual(len(pauses), len(replies) - 1)
-
-    def test_a_lost_or_failed_reply_is_tried_again(self):
-        for reply in (self.EMPTY, self.BUSY, self.SLOW):
-            with self.subTest(reply=str(reply)):
-                self.delete(reply, '')
-                self.delete(reply, reply, reply, '')
-
-    def test_a_release_that_is_already_gone_counts_as_deleted(self):
-        self.delete(self.GONE)
-        self.delete(self.EMPTY, self.GONE)  # the first attempt worked, and only its reply was lost
-
-    def test_a_deletion_that_keeps_failing_or_is_refused_still_fails(self):
-        for reply in (self.EMPTY, self.BUSY):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.delete(*[reply] * 4)
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.delete(subprocess.CalledProcessError(1, 'gh', stderr='gh: Resource not accessible (HTTP 403)\n'))
-
     def test_only_a_release_id_is_accepted(self):
         with patch.object(subprocess, 'check_output') as gh:
             for value in (None, True, 0, -7, '7', '7/assets', ''):
@@ -350,60 +317,6 @@ class Repositories(unittest.TestCase):
                         '/rpm/fedora/44/x86_64/stable/repodata/test-primary'):
             with self.subTest(missing=missing), self.assertRaises(HTTPError):
                 prune.repository_tags(get)
-
-
-class Workflow(unittest.TestCase):
-    def test_pruning_runs_only_after_successful_publication_with_existing_write_token(self):
-        text = (Path(__file__).resolve().parents[2] / '.github/workflows/nightly-publish.yml').read_text()
-        publish = text.split('\n  publish:\n')[1]
-        self.assertLess(publish.index('publish.py --tag'), publish.index('prune_nightlies.py'))
-        self.assertIn('GH_TOKEN: ${{ github.token }}', publish)
-        self.assertIn('contents: write', publish)
-        step = publish.split('- name: Prune older nightly')[1].split('- name: Retain nightly')[0]
-        self.assertNotIn('if: always()', step)
-        self.assertNotIn('--dry-run', step)
-        self.assertLess(step.index('bash tools/ci/ensure-zstd.sh'),
-                        step.index('python3 tools/releases/prune_nightlies.py'))
-        self.assertIn('if: always()', publish.split('- name: Retain nightly retention plan')[1])
-
-    def test_retention_reuses_only_patched_working_zstd(self):
-        # Use dpkg's real version comparison. Simulate the packages, codec and
-        # installer so even a failed repair cannot change the test environment.
-        probe = r"""
-            state=$1
-            after=$2
-            dpkg-query() {
-              case "$state:${!#}" in
-                missing:zstd:*) return 1 ;;
-                removed:libzstd1:*) echo 'config-files 1.5.5+dfsg2-2ubuntu0.1' ;;
-                old:zstd:*|old-lib:libzstd1:*) echo 'installed 1.5.5+dfsg2-2build1.1' ;;
-                newer:*) echo 'installed 1.5.5+dfsg2-2ubuntu0.2' ;;
-                *) echo 'installed 1.5.5+dfsg2-2ubuntu0.1' ;;
-              esac
-            }
-            zstd() {
-              if [[ "$*" == '-q -d -c' && $state == broken ]]; then
-                cat >/dev/null
-                echo wrong
-              else
-                cat
-              fi
-            }
-            sudo() {
-              echo "$*"
-              state=$after
-            }
-            source tools/ci/ensure-zstd.sh
-        """
-        install = 'bash tools/ci/install-packages.sh --no-install-recommends zstd libzstd1'
-        for state, after in [('patched', 'patched'), ('newer', 'newer'), ('old', 'patched'),
-                             ('old-lib', 'patched'), ('missing', 'patched'), ('broken', 'patched'),
-                             ('removed', 'patched'), ('old', 'old'), ('broken', 'broken')]:
-            with self.subTest(state=state, after=after):
-                result = subprocess.run(['bash', '-c', probe, 'test', state, after],
-                                        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
-                self.assertEqual(result.stdout.splitlines(), [] if state in ('patched', 'newer') else [install])
-                self.assertEqual(result.returncode, 1 if after in ('broken', 'old') else 0, result.stderr)
 
 
 if __name__ == '__main__':

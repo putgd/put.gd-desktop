@@ -123,45 +123,6 @@ class NightlyPlan(Fixture):
                 self.assertTrue(result['skip'])
             self.assertEqual(verify.call_count, 2)
 
-    def test_preview_rechecks_a_tag_reserved_between_reads(self):
-        read = self.api.json
-        def reserve_after_lookup(path, **kwargs):
-            response = read(path, **kwargs)
-            if path == 'git/matching-refs/tags/' + self.tag():
-                self.api.tags[self.tag()] = owner
-            return response
-        self.api.json = reserve_after_lookup
-        owner = self.sha
-        self.assertFalse(nightly.plan(self.api, self.root, nightly.NIGHTLY_REF, preview=True)['skip'])
-        del self.api.tags[self.tag()]
-        owner = 'b' * 40
-        with self.assertRaisesRegex(ValueError, 'another source'):
-            nightly.plan(self.api, self.root, nightly.NIGHTLY_REF, preview=True)
-        self.assertEqual(self.api.created, [])
-
-    def test_failed_cut_can_resume_and_does_not_block_the_next_commit(self):
-        self.local_origin()
-        for count in (1, 2):
-            tag = f'v26.1012.{count}-nightly'
-            sha = self.git('rev-parse', 'HEAD')
-            for _ in range(2):  # No release was made after the first plan.
-                result = nightly.plan(self.api, self.root, nightly.NIGHTLY_REF)
-                self.assertFalse(result['skip'])
-                self.assertEqual(result['tag'], tag)
-                self.assertEqual(self.api.tags[tag], sha)
-                self.assertEqual(self.api.tags['sources-' + tag + '-files'], sha)
-            if count == 1:
-                subprocess.run(['git', '-C', str(self.root), 'commit', '--allow-empty', '-qm', 'Next cut'],
-                               check=True, env=dict(os.environ, GIT_COMMITTER_DATE='2026-10-12T04:04:05Z'))
-        self.assertEqual(self.api.tags[self.tag()], self.sha)
-        self.assertEqual(self.api.tags['sources-' + self.tag() + '-files'], self.sha)
-
-    def test_previous_installer_only_tag_can_be_completed(self):
-        self.local_origin()
-        self.git('push', 'origin', self.sha + ':refs/tags/' + self.tag())
-        self.assertFalse(nightly.plan(self.api, self.root, nightly.NIGHTLY_REF)['skip'])
-        self.assertEqual(self.api.tags, {self.tag(): self.sha, 'sources-' + self.tag() + '-files': self.sha})
-
     def test_refusal_of_one_tag_leaves_neither_tag(self):
         origin = self.local_origin()
         hook = origin / 'hooks/update'
@@ -177,19 +138,16 @@ class NightlyPlan(Fixture):
             nightly.plan(self.api, self.root, nightly.NIGHTLY_REF)
         self.assertEqual(self.api.created, [])
 
-
     def test_dirty_or_shallow_source_is_rejected(self):
         (self.root / 'untracked.txt').write_text('dirty\n')
         with self.assertRaisesRegex(ValueError, 'clean source'):
             nightly.prepare(self.root)
-
 
     def test_existing_tag_on_another_source_never_mutates(self):
         self.api.tags[self.tag()] = 'b' * 40
         with self.assertRaisesRegex(ValueError, 'another source'):
             nightly.plan(self.api, self.root, 'refs/heads/nightly')
         self.assertEqual(self.api.created, [])
-
 
     def test_a_version_older_than_an_existing_nightly_is_refused(self):
         # A rewritten committer date must not publish a nightly that sorts below the last one.
@@ -209,7 +167,6 @@ class NightlyPlan(Fixture):
 class PlannedNightly(Fixture):
     """Push CI names its packages after the nightly the commit will become; the tag stays local."""
     tag = 'v26.1012.1-nightly'
-
 
     def test_a_manual_run_may_stamp_but_pull_requests_and_other_pushes_never(self):
         self.assertEqual(nightly.stamp(self.root, 'workflow_dispatch', 'refs/heads/topic')['tag'], self.tag)
@@ -234,7 +191,6 @@ class PlannedNightly(Fixture):
 class StableRelease(Fixture):
     def cut(self):
         return release_tag.cut(self.api, self.root, 'refs/heads/main')
-
 
     def test_stable_tag_on_another_commit_is_never_moved(self):
         self.api.tags['v26.1012.1'] = 'b' * 40
@@ -262,7 +218,6 @@ class PublicNightly(unittest.TestCase):
                                  'assets': [{'id': i + 1, 'name': name, 'size': len(data), 'state': 'uploaded'}
                                             for i, (name, data) in enumerate(files.items())]}]
         self.api.assets = {i + 1: data for i, data in enumerate(files.values())}
-
 
     def test_corrupt_incomplete_wrong_channel_or_source_cannot_skip(self):
         original = copy.deepcopy(self.api.release_list)

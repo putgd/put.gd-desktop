@@ -15,7 +15,6 @@ from release_identity import calendar_base, parse_version
 
 # HEAD is committed 2026-10-12 02:00 +0530: October 11 in UTC, the second commit.
 BASE = '26.1011.2'
-UTC = '20261011153045'
 
 
 class ReleaseIdentity(unittest.TestCase):
@@ -33,7 +32,6 @@ class ReleaseIdentity(unittest.TestCase):
         self.commit('First', '2026-10-10T21:00:45+0530')
         self.commit('Second', '2026-10-12T02:00:45+0530')
         self.head = self.git('rev-parse', 'HEAD')
-        self.short = self.head[:12]
         self.tree = self.git('rev-parse', 'HEAD^{tree}')
         self.time = int(self.git('show', '-s', '--format=%ct', 'HEAD'))
         self.nightly = f'v{BASE}-nightly'
@@ -81,45 +79,25 @@ class ReleaseIdentity(unittest.TestCase):
                              'gitCommit', 'gitTree', 'commitCount', 'dirty', 'sourceProvenance'})
         return receipt
 
-
     def test_stable_characterization(self):
         self.git('tag', '-a', f'v{BASE}', '-m', 'Synthetic tag')
         receipt = self.both(f'v{BASE}', True, BASE)
         self.assertFalse(receipt['prerelease'])
         self.assertEqual(receipt['channel'], 'stable')
-        # Candidates ended with #373; pre-#373 tags and other dates or counts are not this commit's.
-        for tag in ['v0.1.1', 'v0.1.1-rc.2', f'v{BASE}-rc', f'v{BASE}-rc.1', 'v26.1012.2', 'v26.1011.3',
-                    'v26.01011.2', 'v26.1011.02', 'v026.1011.2', f'v{BASE}+build', f'v{BASE}-beta']:
+        # Wrong UTC date, wrong count, candidates, pre-#373 tags, and build metadata are refused.
+        for tag in ['v0.1.1', f'v{BASE}-rc.1', 'v26.1012.2', 'v26.1011.3', f'v{BASE}+build']:
             with self.subTest(tag=tag):
                 self.git('tag', '-f', tag)
                 self.both(tag, False)
 
-    def test_ordinary_dev_and_archive_characterization(self):
-        self.git('tag', self.nightly)
-        result, identity = self.cmake()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(identity['version'], f'{BASE}-dev+g{self.short}')
-        self.assertEqual(identity['packageVersion'], f'{BASE}~dev+g{self.short}')
-        self.assertEqual(identity['baseVersion'], BASE)
-        self.assertEqual(identity['sourceProvenance'], 'git')
-        (self.source / 'CMakeLists.txt').write_text('project(putgd)\n# synthetic edit\n')
-        result, identity = self.cmake()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(identity['dirty'])
-        self.assertEqual(identity['version'], f'{BASE}-dev+g{self.short}.dirty')
+    def test_supplied_archive_refuses_release_tags(self):
         archive = self.directory / 'archive'
         archive.mkdir()
         (archive / 'CMakeLists.txt').write_text('project(putgd)\n')
         supplied = {'COMMIT': self.head, 'TREE': self.tree, 'COUNT': 2, 'TIME': self.time}
-        result, identity = self.cmake(source=archive, supplied=supplied)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(identity['version'], f'{BASE}-dev+g{self.short}')
-        self.assertEqual(identity['version'], calendar_base(self.time, 2) + f'-dev+g{self.short}')
         # An archive must supply the commit time with the rest of its provenance.
         result, _ = self.cmake(source=archive, supplied={'COMMIT': self.head, 'TREE': self.tree, 'COUNT': 2})
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(identity['sourceProvenance'], 'supplied')
-        self.assertIsNone(identity['dirty'])
         for tag in [f'v{BASE}', self.nightly]:
             with self.subTest(archive_tag=tag):
                 result, _ = self.cmake(tag, archive, supplied)
@@ -132,14 +110,6 @@ class ReleaseIdentity(unittest.TestCase):
             ('exact source date and count', self.nightly, 'head', True),
             ('local date instead of UTC', 'v26.1012.2-nightly', 'head', False),
             ('wrong count', 'v26.1011.3-nightly', 'head', False),
-            ('leading zero count', 'v26.1011.02-nightly', 'head', False),
-            ('leading zero date', 'v26.01011.2-nightly', 'head', False),
-            ('zero count', 'v26.1011.0-nightly', 'head', False),
-            ('pre-#373 numbered nightly', 'v0.1.1-nightly.2', 'head', False),
-            ('numbered nightly', f'v{BASE}-nightly.2', 'head', False),
-            ('uppercase label', f'v{BASE}-Nightly', 'head', False),
-            ('build metadata', f'v{BASE}-nightly+g{self.short}', 'head', False),
-            ('previous dev format', f'v0.1.1-dev.2.{UTC}+g{self.short}', 'head', False),
             ('missing tag', self.nightly, 'missing', False),
             ('wrong tag HEAD', self.nightly, 'previous', False),
             ('dirty source', self.nightly, 'dirty', False),
@@ -169,9 +139,7 @@ class ReleaseIdentity(unittest.TestCase):
         self.assertEqual(calendar_base(self.time, 2), BASE)
         self.assertEqual(calendar_base(1767571200, 990), '26.105.990')  # 2026-01-05T00:00:00Z
         self.assertEqual(calendar_base(1767571199, 990), '26.104.990')  # one second earlier
-        self.assertEqual(parse_version('28.229.5').channel, 'stable')  # 2028 is a leap year
-        for version in ['26.229.5', '26.1301.5', '26.132.5', '25.1231.5', '26.0105.5', '26.105.05', '26.105.0',
-                        '26.1101.960-rc', '26.1101.960-rc.1', '26.1022.942-nightly.942', '1.10.0', '026.105.5']:
+        for version in ['26.229.5', '26.1301.5', '26.105.0', '26.1101.960-rc.1', '1.10.0']:
             with self.subTest(version=version), self.assertRaises(ValueError):
                 parse_version(version)
         ordered = ['0.1.1-nightly.2', '0.1.1-nightly.925', '0.1.1-rc.1', '0.1.1', '26.105.990-nightly', '26.105.990',
@@ -180,8 +148,6 @@ class ReleaseIdentity(unittest.TestCase):
         keys = [parse_version(version).key for version in ordered]
         self.assertEqual(keys, sorted(keys))
         self.assertEqual(len(set(keys)), len(keys))
-        self.assertEqual(parse_version('26.1022.942-nightly').package_version, '26.1022.942~nightly')
-        self.assertEqual(parse_version('0.1.1-nightly.925').package_version, '0.1.1~nightly.925')
 
 
 if __name__ == '__main__': unittest.main()

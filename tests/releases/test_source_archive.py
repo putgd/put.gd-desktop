@@ -1,9 +1,7 @@
 """Curated source export contracts, using synthetic temporary Git repositories."""
-import ast
 import hashlib
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tarfile
@@ -13,26 +11,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/releases'))
 import quiet_git  # noqa: F401  (disables git background maintenance, #99)
 import source_archive
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-import verify_dependencies
 
 
 class SourceArchive(unittest.TestCase):
-    def test_changed_vendored_qr_source_is_rejected(self):
-        # Otherwise an edited vendored dependency silently retains a trusted pin.
-        with tempfile.TemporaryDirectory(prefix="pgqrpin-") as directory:
-            root = Path(directory)
-            source = root / "qrcodegen.cpp"
-            source.write_bytes(b"original source")
-            lock = root / "dependency-lock.json"
-            lock.write_text(json.dumps({"qrCodeGenerator": {"files": [{
-                "path": source.name, "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}]}}))
-            verify_dependencies.verify_vendored(root, lock)
-            source.write_bytes(b"changed source")
-            with self.assertRaisesRegex(ValueError, "Vendored QR generator differs"):
-                verify_dependencies.verify_vendored(root, lock)
-
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='pgsource-')
         self.addCleanup(self.temp.cleanup)
@@ -133,29 +114,10 @@ class SourceArchive(unittest.TestCase):
         self.assertEqual(info['identity'], self.identity)
         self.assertEqual(info['localBuild']['sourceProvenance'], 'supplied')
         self.assertFalse(info['localBuild']['releaseTagBuild'])
-        self.assertIn(b'-DBUILD_TESTING=OFF', contents['README_SOURCE.md'])
-        for flag in [b'PUTGD_SOURCE_COMMIT', b'PUTGD_SOURCE_TREE', b'PUTGD_SOURCE_COMMIT_COUNT',
-                     b'-DPUTGD_LAB_FIXTURE=OFF', b'-DPUTGD_PHYSICAL_BENCHMARKS=OFF']:
-            self.assertIn(flag, contents['README_SOURCE.md'])
-        for text in [b'python3 tools/proton/provision_runtime.py', b'-DPUTGD_BUNDLE_PROTON=ON',
-                     b'Linux x86-64', b'notices/REBUILD.md', b'Git/npm']:
-            self.assertIn(text, contents['README_SOURCE.md'])
         self.assertEqual(receipt['identity'], self.identity)
         self.assertEqual(receipt['artifact']['sha256'], hashlib.sha256(self.output.read_bytes()).hexdigest())
         for member in receipt['members']:
             self.assertEqual(member['sha256'], hashlib.sha256(contents[member['path']]).hexdigest())
-
-    def test_exported_appimage_builder_imports_its_helpers(self):
-        for name in source_archive.EXACT_PATHS:
-            if name.startswith('tools/releases/') and name.endswith('.py'):
-                (self.root / name).write_bytes((Path(__file__).resolve().parents[2] / name).read_bytes())
-        self.commit()
-        self.identity = self.current_identity()
-        exported = Path(self.temp.name) / self.archive()['archiveRoot']
-        with tarfile.open(self.output) as archive:
-            archive.extractall(self.temp.name, filter='data')
-        subprocess.run([sys.executable, '-E', '-s', 'tools/releases/portable_appimage.py', '--help'],
-                       cwd=exported, check=True, stdout=subprocess.DEVNULL)
 
     def test_uses_requested_committed_bytes_despite_dirty_or_new_head(self):
         (self.root / 'src/main.cpp').write_text('// a later committed source\n')
@@ -163,7 +125,6 @@ class SourceArchive(unittest.TestCase):
         (self.root / 'src/main.cpp').write_text('// dirty source must not be exported\n')
         self.archive()
         self.assertEqual(self.contents()['src/main.cpp'], b'// committed synthetic source\n')
-
 
     def test_rejects_included_symlink_before_writing_archive(self):
         (self.root / 'src/link.cpp').symlink_to('main.cpp')

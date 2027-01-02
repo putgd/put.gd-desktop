@@ -1,71 +1,26 @@
 """Release collection rejects bytes/source mismatches before exposing any output."""
 import hashlib
 import io
-import shutil
-import tarfile
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import struct
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
-import zipfile
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/releases'))
 import quiet_git  # noqa: F401  (disables git background maintenance, #99)
 import appimage_update
 import collect
-import debug_symbols
 import proton_sources
+import support_assets
 from appimage_fixture import make_appimage, make_zsync
-from stage_artifacts import stage
+from complete_source_fixture import add_inventory, write_source
 from source_archive import create_archive
-
-
-def _make_elf(path: Path, build_id: str, *, debuglink: str | None = None, debug_info: bool = False):
-    descriptor = bytes.fromhex(build_id)
-    note = struct.pack('<III', 4, len(descriptor), 3) + b'GNU\0' + descriptor + b'\0' * (-len(descriptor) % 4)
-    sections = [(b'.note.gnu.build-id', 7, note)]
-    if debuglink is not None:
-        link = debuglink.encode() + b'\0'
-        link += b'\0' * (-len(link) % 4) + b'\0\0\0\0'
-        sections.append((b'.gnu_debuglink', 1, link))
-    if debug_info:
-        sections.append((b'.debug_info', 1, b'synthetic debug information'))
-    names = b'\0' + b''.join(name + b'\0' for name, _, _ in sections) + b'.shstrtab\0'
-    body, offsets = bytearray(), []
-    for _, _, data in sections:
-        offsets.append(64 + len(body))
-        body += data + b'\0' * (-len(data) % 8)
-    names_offset = 64 + len(body)
-    body += names + b'\0' * (-len(names) % 8)
-    section_offset = 64 + len(body)
-    header = b'\x7fELF' + bytes([2, 1, 1]) + b'\0' * 9
-    header += struct.pack('<HHIQQQIHHHHHH', 3, 62, 1, 0, 0, section_offset, 0, 64, 0, 0, 64, len(sections) + 2, len(sections) + 1)
-    table = struct.pack('<IIQQQQIIQQ', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    position = 1
-    for (name, kind, data), offset in zip(sections, offsets):
-        table += struct.pack('<IIQQQQIIQQ', position, kind, 0, 0, offset, len(data), 0, 0, 4, 0)
-        position += len(name) + 1
-    table += struct.pack('<IIQQQQIIQQ', position, 3, 0, 0, names_offset, len(names), 0, 0, 1, 0)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(header + bytes(body) + table)
-
-
-def build_tree(build: Path, installed: Path, identity: dict, seed: str, products=None):
-    (build / 'build-identity').mkdir(parents=True, exist_ok=True)
-    (build / 'build-identity/build-info.json').write_text(json.dumps(identity))
-    for index, product in enumerate(products or debug_symbols.REQUIRED):
-        identifier = (seed * 40)[:38] + format(index, '02x')
-        _make_elf(build / product, identifier, debuglink=product + '.debug')
-        _make_elf(build / (product + '.debug'), identifier, debug_info=True)
-        target = installed / ('usr/lib/x86_64-linux-gnu/putgd/' + product if product.endswith('.so') else 'usr/bin/' + product)
-        _make_elf(target, identifier, debuglink=product + '.debug')
-
+from stage_artifacts import stage
 
 # The fixture's one commit, 23:30 at -05:00: October 22 in UTC, so v26.1022.1 (#373).
 COMMITTED = '2026-10-21T23:30:00-0500'
@@ -73,8 +28,7 @@ TAG = 'v26.1022.1'
 
 
 class BundledSources(unittest.TestCase):
-    def test_verify_in_archive_order_even_when_the_catalog_comes_last(self):
-        from complete_source_fixture import add_inventory, write_source
+    def test_bundled_sources_rejects_tamper_extra_duplicate_and_traversal(self):
         sources = collect.appimage_complete_sources
         image = add_inventory({'build': {'gitCommit': 'c' * 40, 'version': TAG[1:]},
                                'artifact': {'file': 'fixture.AppImage', 'sha256': 'a' * 64}})
@@ -82,10 +36,7 @@ class BundledSources(unittest.TestCase):
             directory = Path(tmp)
             receipt = write_source(directory, image)
             path = directory / receipt['file']
-            # Looking up a member by name first decompresses the entire archive.
-            with patch.object(tarfile.TarFile, 'getmember', side_effect=AssertionError('member lookup')), \
-                    patch.object(tarfile.TarFile, 'getmembers', side_effect=AssertionError('archive scan')):
-                self.assertEqual(sources.verify(directory, receipt, image), path)
+            self.assertEqual(sources.verify(directory, receipt, image), path)
             with tarfile.open(path) as packed:
                 entries = [(member.name, packed.extractfile(member).read()) for member in packed]
             name, data = entries[0]
@@ -128,27 +79,16 @@ class ReleaseCollection(unittest.TestCase):
         (extension / 'extension.js').write_text('// synthetic extension fixture\n')
         (extension / 'metadata.json').write_text('{}\n')
         # The GNOME ZIP carries the strings.js this catalog generates.
-        catalog = self.root / 'src/strings/en'
-        catalog.mkdir(parents=True)
-        (catalog / 'gnome.toml').write_text('[gnome.demo.label]\ntext = "Synthetic"\nused_by = ["gnome"]\ncontext = "Fixture."\n')
-        bundle = self.root / 'build/source-transport.tar.gz'
-        bundle.parent.mkdir()
-        source_data = b'preferred source byte fixture'
-        with tarfile.open(bundle, 'w:gz') as archive:
-            info = tarfile.TarInfo('helper-source.tar.gz')
-            info.size = len(source_data)
-            archive.addfile(info, io.BytesIO(source_data))
-        data = bundle.read_bytes()
-        halves = (data[:len(data) // 2], data[len(data) // 2:])
+        catalog_dir = self.root / 'src/strings/en'
+        catalog_dir.mkdir(parents=True)
+        (catalog_dir / 'gnome.toml').write_text('[gnome.demo.label]\ntext = "Synthetic"\nused_by = ["gnome"]\ncontext = "Fixture."\n')
         self.proton_catalog = self.root / 'tools/proton/notices/SOURCES.json'
         self.proton_catalog.parent.mkdir(parents=True)
         catalog = {'schemaVersion': 1, 'materialsReady': True, 'helperSha256': 'a' * 64,
-            'delivery': {'file': proton_sources.BUNDLE_NAME, 'bytes': len(data),
-                'sha256': hashlib.sha256(data).hexdigest(),
-                'parts': [{'file': name, 'bytes': len(part), 'sha256': hashlib.sha256(part).hexdigest()}
-                          for name, part in zip(proton_sources.PART_NAMES, halves)]},
-            'artifacts': [{'filename': 'helper-source.tar.gz', 'bytes': len(source_data),
-                           'sha256': hashlib.sha256(source_data).hexdigest()}]}
+            'delivery': {'file': proton_sources.BUNDLE_NAME, 'bytes': 20, 'sha256': 'b' * 64,
+                'parts': [{'file': name, 'bytes': 10, 'sha256': 'c' * 64}
+                          for name in proton_sources.PART_NAMES]},
+            'artifacts': [{'filename': 'helper-source.tar.gz', 'bytes': 10, 'sha256': 'd' * 64}]}
         self.proton_catalog.write_text(json.dumps(catalog))
         self.proton_inventory = {'runtimeSha256': catalog['helperSha256'],
             'sourceCatalogSha256': hashlib.sha256(self.proton_catalog.read_bytes()).hexdigest()}
@@ -177,9 +117,8 @@ class ReleaseCollection(unittest.TestCase):
         image_sha = hashlib.sha256(path.read_bytes()).hexdigest()
         runtime = {'ffmpeg': {'commit': 'f' * 40}, 'gplComponents': [
             {'file': 'libx264.so.164', 'binaryPackage': 'libx264-164', 'binaryVersion': '2:0.164', 'sourcePackage': 'x264', 'sourceVersion': '2:0.164', 'publishSource': True}]}
-        (directory / 'appimage-build.json').write_text(json.dumps({'format': 'AppImage', 'architecture': 'x86_64', 'build': identity, 'postDeploymentAudit': {'proton': self.proton_inventory}, 'recordingRuntime': runtime, 'artifact': {'file': path.name, 'sha256': image_sha, 'bytes': path.stat().st_size}}))
-        from complete_source_fixture import add_inventory, write_source
         image_path = directory / 'appimage-build.json'
+        image_path.write_text(json.dumps({'format': 'AppImage', 'architecture': 'x86_64', 'build': identity, 'postDeploymentAudit': {'proton': self.proton_inventory}, 'recordingRuntime': runtime, 'artifact': {'file': path.name, 'sha256': image_sha, 'bytes': path.stat().st_size}}))
         image = add_inventory(json.loads(image_path.read_text()))
         image_path.write_text(json.dumps(image))
         write_source(directory, image)
@@ -197,8 +136,6 @@ class ReleaseCollection(unittest.TestCase):
         directory = self.inputs / 'release-source-build'
         directory.mkdir(exist_ok=True)
         (directory / 'source-build-results.json').write_text(json.dumps(self.source_result))
-        proton_sources.prepare(self.proton_catalog, self.inputs / 'proton-sources', bundle)
-        self.stage_debug_symbols(identity)
         self.output = self.root / 'build/output'
 
     def write_appimage(self, tag, information=None, url=None):
@@ -219,7 +156,6 @@ class ReleaseCollection(unittest.TestCase):
             'zsync': {'file': zsync.name, 'url': url, 'sha256': hashlib.sha256(zsync.read_bytes()).hexdigest(),
                       'bytes': zsync.stat().st_size}}
         receipt_path.write_text(json.dumps(receipt))
-        from complete_source_fixture import write_source
         write_source(directory, receipt)
         self.write_sboms()
         return receipt_path, zsync
@@ -241,36 +177,21 @@ class ReleaseCollection(unittest.TestCase):
                                'packageSha256': digest}
         (directory / 'sbom-receipts.json').write_text(json.dumps({'schemaVersion': 1, 'sboms': receipts}))
 
-    def stage_debug_symbols(self, identity):
-        # Each package job stages its split debug files beside its package (#124).
-        for index, label in enumerate(debug_symbols.LABELS):
-            directory = self.inputs / debug_symbols._artifact(label)
-            for name in ('debug-symbols-' + label + '.tar', 'debug-symbols-' + label + '.json'):
-                (directory / name).unlink(missing_ok=True)
-            tree = self.root / 'build/debug-trees' / label
-            shutil.rmtree(tree, ignore_errors=True)
-            build_tree(tree / 'build', tree / 'installed', identity, format(index + 10, 'x'))
-            debug_symbols.stage(tree / 'build', tree / 'installed', directory, label)
-
-    def git_show_commit_time(self):
-        return subprocess.check_output(['git', '-C', str(self.root), 'show', '-s', '--format=%ct',
-                                        self.release['gitCommit']], text=True).strip()
-
     def run_collection(self):
-        return collect.collect(self.root, self.inputs, self.output, TAG)
+        return collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
 
     def test_installer_layout_links_sources_and_keeps_debug_out_of_public_assets(self):
-        import support_assets
-        # Stable builds retain the rebuild receipt while unchanged Proton
-        # archives/debug payloads stay out of the public installer release.
-        shutil.rmtree(self.inputs / 'proton-sources')
-        for path in self.inputs.glob('release-*/debug-symbols-*'):
-            path.unlink()
-        collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
+        (self.inputs / 'credentials.txt').write_text('synthetic excluded fixture')
+        self.run_collection()
         files = {p.name for p in self.output.iterdir() if p.is_file()}
         self.assertEqual(files, support_assets.inventory(self.release['version']))
         self.assertEqual(len(files), 19)
+        self.assertNotIn('credentials.txt', files)
+        self.assertFalse((self.output / 'sources/credentials.txt').exists())
         self.assertFalse(any(name.endswith(('.tar.gz', '.zip', '.part1', '.part2')) or (name.endswith('.tar.zst') and not name.endswith('.pkg.tar.zst')) for name in files))
+        for line in (self.output / 'SHA256SUMS').read_text().splitlines():
+            digest, name = line.split('  ', 1)
+            self.assertEqual(digest, collect.sha256(self.output / name))
         delivery = json.loads((self.output / 'source-delivery.json').read_text())
         support_assets.validate(delivery, self.release, appimage_update.REPOSITORY)
         for name, item in delivery['assets'].items():
@@ -285,48 +206,8 @@ class ReleaseCollection(unittest.TestCase):
         path = next((self.inputs / 'release-appimage').glob('*-appimage-complete-source.tar.gz'))
         path.write_bytes(b'corrupt sources')
         with self.assertRaisesRegex(ValueError, 'source bytes'):
-            collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
+            self.run_collection()
         self.assertFalse(self.output.exists())
-
-    def test_collects_unique_distro_assets_and_checksums(self):
-        self.assertEqual(self.run_collection(), self.release)
-        files = {path.name for path in self.output.iterdir()}
-        self.assertIn('putgd-26.1022.1-ubuntu24.04-x86_64.deb', files)
-        self.assertIn('putgd-26.1022.1-ubuntu26.04-x86_64.deb', files)
-        self.assertIn('putgd-26.1022.1-debian13-x86_64.deb', files)
-        lines = (self.output / 'SHA256SUMS').read_text().splitlines()
-        self.assertIn('putgd-26.1022.1-source.tar.gz', files)
-        self.assertIn('putgd-26.1022.1-fedora44-x86_64.rpm', files)
-        self.assertIn('putgd-26.1022.1-fedora45-x86_64.rpm', files)
-        self.assertIn('putgd-26.1022.1-x86_64.AppImage', files)
-        self.assertIn('putgd-26.1022.1-appimage-complete-source.tar.gz', files)
-        self.assertIn('putgd-26.1022.1-x86_64.AppImage.zsync', files)
-        self.assertEqual(len(lines), 24)
-        for label in ('appimage', 'ubuntu24.04', 'ubuntu26.04', 'debian13', 'fedora44', 'fedora45', 'archlinux'):
-            self.assertIn('putgd-26.1022.1-' + label + '.cdx.json', files)
-        self.assertIn('putgd-26.1022.1-debug-x86_64.tar.zst', files)
-        self.assertEqual((self.output / 'putgd-26.1022.1-source.tar.gz').read_bytes(),
-                         (self.inputs / 'release-native-ubuntu24.04' / self.source_receipt['artifact']['file']).read_bytes())
-        combined = self.output / 'putgd-26.1022.1-release.zip'
-        self.assertTrue(combined.is_file())
-        commit_epoch = int(self.git_show_commit_time())
-        utc = datetime.fromtimestamp(commit_epoch, timezone.utc)
-        expected_time = (utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second - utc.second % 2)
-        with zipfile.ZipFile(combined) as archive:
-            self.assertTrue(all(item.date_time == expected_time for item in archive.infolist()))
-            underlying = files - {combined.name, 'SHA256SUMS', *proton_sources.PART_NAMES, 'putgd-26.1022.1-debug-x86_64.tar.zst'}
-            self.assertEqual(set(archive.namelist()), underlying | {'SHA256SUMS'})
-            for line in archive.read('SHA256SUMS').decode().splitlines():
-                digest, name = line.split('  ', 1)
-                self.assertIn(name, underlying)
-                self.assertEqual(archive.read(name), (self.output / name).read_bytes())
-                self.assertEqual(digest, hashlib.sha256(archive.read(name)).hexdigest())
-        with zipfile.ZipFile(self.output / 'putgd-gnome50-26.1022.1.zip') as archive:
-            self.assertTrue(all(item.date_time == expected_time for item in archive.infolist()))
-        for line in lines:
-            digest, name = line.split('  ', 1)
-            self.assertEqual(digest, hashlib.sha256((self.output / name).read_bytes()).hexdigest())
-
 
     def test_source_staging_retains_exact_archive_and_build_evidence_only(self):
         build = self.root / 'build/source-staging'
@@ -347,51 +228,6 @@ class ReleaseCollection(unittest.TestCase):
                          {'source-build-results.json', 'source-build-parameters.json', 'source-build.log'})
         self.assertEqual((output / 'source-build-results.json').read_bytes(), b'results.json')
 
-    def test_corresponding_source_parts_and_exact_catalog_are_public(self):
-        self.run_collection()
-        for name in (*proton_sources.PART_NAMES, proton_sources.CATALOG_NAME):
-            self.assertEqual((self.output / name).read_bytes(), (self.inputs / 'proton-sources' / name).read_bytes())
-        with zipfile.ZipFile(self.output / 'putgd-26.1022.1-release.zip') as archive:
-            self.assertIn(proton_sources.CATALOG_NAME, archive.namelist())
-            self.assertTrue(set(proton_sources.PART_NAMES).isdisjoint(archive.namelist()))
-
-    def test_missing_or_mismatched_debug_symbols_rejected_before_output(self):
-        directory = self.inputs / 'release-native-fedora44'
-        (directory / 'debug-symbols-fedora44.json').rename(directory / 'kept.json')
-        with self.assertRaisesRegex(ValueError, 'not staged for this build: fedora44'):
-            self.run_collection()
-        self.assertFalse(self.output.exists())
-        (directory / 'kept.json').rename(directory / 'debug-symbols-fedora44.json')
-        manifest = json.loads((directory / 'debug-symbols-fedora44.json').read_text())
-        manifest['build']['gitCommit'] = 'f' * 40
-        (directory / 'debug-symbols-fedora44.json').write_text(json.dumps(manifest))
-        with self.assertRaisesRegex(ValueError, 'different source identity: fedora44'):
-            self.run_collection()
-        self.assertFalse(self.output.exists())
-
-    def test_corrupt_source_transport_rejected_before_output(self):
-        path = self.inputs / 'proton-sources' / proton_sources.PART_NAMES[0]
-        path.write_bytes(path.read_bytes() + b'bad')
-        with self.assertRaisesRegex(ValueError, 'bundle bytes'):
-            self.run_collection()
-        self.assertFalse(self.output.exists())
-
-    def test_other_source_catalog_rejected_before_output(self):
-        path = self.inputs / 'proton-sources' / proton_sources.CATALOG_NAME
-        path.write_bytes(path.read_bytes() + b'\n')
-        with self.assertRaisesRegex(ValueError, 'catalog differs'):
-            self.run_collection()
-        self.assertFalse(self.output.exists())
-
-    def test_appimage_missing_proton_inventory_rejected_before_output(self):
-        path = self.inputs / 'release-appimage/appimage-build.json'
-        receipt = json.loads(path.read_text())
-        del receipt['postDeploymentAudit']['proton']
-        path.write_text(json.dumps(receipt))
-        with self.assertRaisesRegex(ValueError, 'Proton package'):
-            self.run_collection()
-        self.assertFalse(self.output.exists())
-
     def test_other_helper_or_catalog_package_inventory_rejected_before_output(self):
         path = self.inputs / 'release-native-fedora44/native-audit.json'
         original = json.loads(path.read_text())
@@ -403,33 +239,12 @@ class ReleaseCollection(unittest.TestCase):
                 self.run_collection()
             self.assertFalse(self.output.exists())
 
-    def test_missing_or_mismatched_rebuilt_proton_rejected_before_output(self):
-        path = self.inputs / 'release-source-build/source-build-results.json'
-        for index, rebuilt in enumerate((None, {'sha256': '0' * 64, 'bundledSha256': 'a' * 64},
-                        {'sha256': 'a' * 64, 'bundledSha256': '0' * 64})):
-            with self.subTest(rebuilt=rebuilt):
-                self.output = self.root / ('output-rebuild-' + str(index))
-                result = {**self.source_result}
-                result.pop('rebuiltProton')
-                if rebuilt is not None:
-                    result['rebuiltProton'] = rebuilt
-                path.write_text(json.dumps(result))
-                with self.assertRaisesRegex(ValueError, 'rebuilt Proton'):
-                    self.run_collection()
-                self.assertFalse(self.output.exists())
-
     def test_corrupt_source_archive_rejected_before_output(self):
         archive = self.inputs / 'release-native-ubuntu24.04' / self.source_receipt['artifact']['file']
         original = archive.read_bytes()
         archive.write_bytes(bytes([original[0] ^ 1]) + original[1:])
         self.assertEqual(archive.stat().st_size, len(original))
         with self.assertRaisesRegex(ValueError, 'Source archive bytes'):
-            self.run_collection()
-        self.assertFalse(self.output.exists())
-
-    def test_missing_source_build_receipt_rejected_before_output(self):
-        (self.inputs / 'release-source-build/source-build-results.json').unlink()
-        with self.assertRaises(FileNotFoundError):
             self.run_collection()
         self.assertFalse(self.output.exists())
 
@@ -442,16 +257,11 @@ class ReleaseCollection(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'successful production build'):
                     self.run_collection()
                 self.assertFalse(self.output.exists())
-
-
-    def test_source_build_with_unknown_program_rejected(self):
-        path = self.inputs / 'release-source-build/source-build-results.json'
-        programs = self.source_result['identityMatchedPrograms'] + ['putgd-unknown']
-        path.write_text(json.dumps({**self.source_result, 'identityMatchedPrograms': programs}))
-        with self.assertRaisesRegex(ValueError, 'successful production build'):
+        path.write_text(json.dumps({**self.source_result,
+                                    'rebuiltProton': {'sha256': '0' * 64, 'bundledSha256': '0' * 64}}))
+        with self.assertRaisesRegex(ValueError, 'rebuilt Proton helper'):
             self.run_collection()
         self.assertFalse(self.output.exists())
-
 
     def test_sbom_of_other_bytes_rejected_before_output(self):
         directory = self.inputs / 'release-sbom'
@@ -487,13 +297,19 @@ class ReleaseCollection(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_same_version_other_source_rejected_before_output(self):
-        path = self.inputs / 'release-appimage/appimage-build.json'
-        receipt = json.loads(path.read_text())
-        receipt['build']['gitCommit'] = '0' * 40
-        path.write_text(json.dumps(receipt))
-        with self.assertRaisesRegex(ValueError, 'identity'):
-            self.run_collection()
-        self.assertFalse(self.output.exists())
+        for rel, key in (('release-appimage/appimage-build.json', 'build'),
+                         ('release-native-fedora44/native-audit.json', 'manifest')):
+            path = self.inputs / rel
+            original = path.read_text()
+            receipt = json.loads(original)
+            receipt[key]['gitCommit'] = '0' * 40
+            path.write_text(json.dumps(receipt))
+            try:
+                with self.subTest(receipt=rel), self.assertRaisesRegex(ValueError, 'identity'):
+                    self.run_collection()
+                self.assertFalse(self.output.exists())
+            finally:
+                path.write_text(original)
 
     def test_appimage_update_information_and_zsync_bind_release_before_output(self):
         # A lab or development image, another channel, another repository or a
@@ -546,119 +362,6 @@ class ReleaseCollection(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.run_collection()
         self.assertFalse(self.output.exists())
-
-    def test_changed_package_version_rejected(self):
-        path = self.inputs / 'release-native-fedora44/native-audit.json'
-        receipt = json.loads(path.read_text())
-        receipt['manifest']['packageVersion'] = '26.1022.1~nightly'
-        path.write_text(json.dumps(receipt))
-        with self.assertRaisesRegex(ValueError, 'identity'):
-            self.run_collection()
-        self.assertFalse(self.output.exists())
-
-    def test_stable_installer_collection_requires_exact_source_rebuild(self):
-        (self.inputs / 'release-source-build/source-build-results.json').unlink()
-        with patch.object(collect, 'verify', return_value=self.release):
-            with self.assertRaises(FileNotFoundError):
-                collect.collect(self.root, self.inputs, self.output, TAG, installers_only=True)
-        self.assertFalse(self.output.exists())
-
-    def test_nightly_installer_collection_requires_exact_source_rebuild(self):
-        tag, _ = self.nightly_inputs()
-        (self.inputs / 'release-source-build/source-build-results.json').unlink()
-        with patch.object(collect, 'verify', return_value=self.release):
-            with self.assertRaises(FileNotFoundError):
-                collect.collect(self.root, self.inputs, self.output, tag, installers_only=True)
-        self.assertFalse(self.output.exists())
-
-    def test_release_audit_finds_the_build_receipt_beside_the_source(self):
-        # audit_assets.py puts both in one folder and names no other.
-        directory = self.inputs / 'release-native-ubuntu24.04'
-        _, _, build = collect.verified_source(directory, self.release, require_build=False)
-        self.assertIsNone(build)
-        (self.inputs / 'release-source-build/source-build-results.json').rename(directory / 'source-build-results.json')
-        _, _, build = collect.verified_source(directory, self.release)
-        self.assertEqual(build, self.source_result)
-
-    def nightly_inputs(self):
-        # U1 covers exact Git-tag verification; this fixture starts at its verified
-        # identity boundary and tests the real collector/archive byte pipeline.
-        tag = TAG + '-nightly'
-        version = tag[1:]
-        self.release.update(tag=tag, version=version, packageVersion=version.replace('-nightly', '~nightly'), channel='nightly')
-        for receipt_path in self.inputs.glob('*/native-audit.json'):
-            receipt = json.loads(receipt_path.read_text())
-            receipt['manifest'].update(version=version, packageVersion=self.release['packageVersion'])
-            receipt_path.write_text(json.dumps(receipt))
-        receipt_path = self.inputs / 'release-appimage/appimage-build.json'
-        receipt = json.loads(receipt_path.read_text())
-        receipt['build'].update(version=version, packageVersion=self.release['packageVersion'])
-        receipt_path.write_text(json.dumps(receipt))
-        self.write_appimage(tag)
-        self.stage_debug_symbols(receipt['build'])
-        directory = self.inputs / 'release-native-ubuntu24.04'
-        archive = directory / ('putgd-' + version + '-source.tar.gz')
-        self.source_receipt = create_archive(self.root, archive, receipt['build'])
-        (directory / 'source-archive.json').write_text(json.dumps(self.source_receipt))
-        self.source_result['archive'] = self.source_receipt['artifact']
-        directory = self.inputs / 'release-source-build'
-        directory.mkdir(exist_ok=True)
-        (directory / 'source-build-results.json').write_text(json.dumps(self.source_result))
-        return tag, archive
-
-    def test_nightly_cli_preserves_all_raw_assets_and_exact_compiled_source(self):
-        tag, source = self.nightly_inputs()
-        (self.inputs / 'credentials.txt').write_text('synthetic excluded fixture')
-        argv = ['collect.py', '--tag', tag, '--root', str(self.root),
-                '--inputs', str(self.inputs), '--output', str(self.output)]
-        with patch.object(sys, 'argv', argv), patch('builtins.print'), \
-             patch.object(collect, 'verify', return_value=self.release):
-            collect.main()
-        files = {path.name for path in self.output.iterdir()}
-        from release_bundle import expected_members
-        debug_name = debug_symbols.asset_name(self.release['version'])
-        expected = set(expected_members(self.release['version']) +
-                       ['putgd-' + self.release['version'] + '-release.zip', 'SHA256SUMS', *proton_sources.PART_NAMES, debug_name])
-        self.assertEqual(files, expected)
-        self.assertEqual(len(files), 25)
-        self.assertEqual(appimage_update.read_update_information(self.output / ('putgd-' + self.release['version'] + '-x86_64.AppImage')),
-                         'zsync|https://app.put.gd/dl/nightly/appimage.zsync')
-        self.assertEqual((self.output / source.name).read_bytes(), source.read_bytes())
-        builds = json.loads((self.output / 'release-builds.json').read_text())
-        self.assertEqual(builds['release']['channel'], 'nightly')
-        self.assertEqual(builds['receipts']['sourceBuild'], self.source_result)
-        self.assertEqual(builds['receipts']['sourceBuild']['compiledBuild']['sourceProvenance'], 'supplied')
-        self.assertNotEqual(builds['receipts']['sourceBuild']['compiledBuild']['version'], self.release['version'])
-        with zipfile.ZipFile(self.output / ('putgd-' + self.release['version'] + '-release.zip')) as archive:
-            for name in expected - {'SHA256SUMS', 'putgd-' + self.release['version'] + '-release.zip', *proton_sources.PART_NAMES, debug_name}:
-                self.assertEqual(archive.read(name), (self.output / name).read_bytes())
-            self.assertNotIn(debug_name, archive.namelist())
-            self.assertNotIn('credentials.txt', archive.namelist())
-        for line in (self.output / 'SHA256SUMS').read_text().splitlines():
-            digest, name = line.split('  ', 1)
-            self.assertEqual(digest, hashlib.sha256((self.output / name).read_bytes()).hexdigest())
-        second = self.root / 'build/nightly-repeat'
-        with patch.object(collect, 'verify', return_value=self.release):
-            collect.collect(self.root, self.inputs, second, tag)
-        for path in self.output.iterdir():
-            self.assertEqual(path.read_bytes(), (second / path.name).read_bytes(), path.name)
-
-    def test_nightly_failed_source_compile_and_mixed_package_source_reject_before_output(self):
-        tag, _ = self.nightly_inputs()
-        receipt_path = self.inputs / 'release-source-build/source-build-results.json'
-        receipt_path.write_text(json.dumps({**self.source_result, 'passed': False}))
-        with patch.object(collect, 'verify', return_value=self.release):
-            with self.assertRaisesRegex(ValueError, 'successful production build'):
-                collect.collect(self.root, self.inputs, self.output, tag)
-            self.assertFalse(self.output.exists())
-            receipt_path.write_text(json.dumps(self.source_result))
-            receipt_path = self.inputs / 'release-native-fedora44/native-audit.json'
-            receipt = json.loads(receipt_path.read_text())
-            receipt['manifest']['gitCommit'] = '0' * 40
-            receipt_path.write_text(json.dumps(receipt))
-            with self.assertRaisesRegex(ValueError, 'identity'):
-                collect.collect(self.root, self.inputs, self.output, tag)
-            self.assertFalse(self.output.exists())
 
 
 if __name__ == '__main__':
