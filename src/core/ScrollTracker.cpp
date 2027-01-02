@@ -964,6 +964,29 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
   // holds up to a whole frame of pixels, at most 8 of them, and spare_ keeps
   // their buffers: about 9 frames at the peak (at 3840x2160 some 300 MB),
   // whatever the session's length.
+  // If `ref` was promoted at rest (#4503), drop any waiting cells from the
+  // pre-repaint frame whose promoted replacements just proved they moved with
+  // the page: textured ones were written above at level 2 and plain ones are
+  // recorded below, while a hover card or tooltip that did not move stays out
+  // of the image.
+  if (lastPromoted_ && ref && d != 0 && pos == lastPos_ + d && !pending_.empty() && pending_.back().pos == lastPos_) {
+    Pending& pend = pending_.back();
+    const int tol = opts_.cellTolerance;
+    for (size_t slot = 0; slot < pend.rows.size(); ++slot) {
+      const int y = pend.rows[slot], yc = y - d;
+      if (yc < 0 || yc >= H) continue;
+      const int brow = std::min(yc / opts_.blockRows, blockRowCount_ - 1);
+      const uint64_t* blk = &blocked[size_t(brow) * words];
+      const uint16_t* a = cur.cellRow(yc);
+      const uint16_t* b = ref->cellRow(y);
+      uint64_t* open = &pend.open[slot * size_t(words)];
+      for (int w = 0; w < words; ++w)
+        for (uint64_t bits = open[w] & ~blk[w]; bits; bits &= bits - 1) {
+          const int c = w * 64 + std::countr_zero(bits);
+          if (absDiff(a[c], b[c]) <= tol) open[w] &= ~(1ull << (c & 63));
+        }
+    }
+  }
   if (!pending_.empty()) narrowPending(pending_.back(), blocked, cur, pos);
   const bool young = youngMask && pending_.size() < 8;
   if (!young) {
@@ -1697,62 +1720,11 @@ void ScrollTracker::narrowPending(Pending& pend, const std::vector<uint64_t>& bl
   }
 }
 
-// When a still frame settles on a new picture (e.g. icons or pictures that
-// finish drawing a moment after a step, #4503), bring the last placed frame's
-// waiting rows up to date so neither the next pair nor finish() keeps the
-// stale picture.
-void ScrollTracker::refreshPending(const FrameView& f, const Signature& cur) {
-  if (!taken_.empty() && takenPos_ && *takenPos_ == lastPos_) {
-    for (int y = 0; y < height_; ++y) std::memcpy(&taken_[size_t(y) * width_ * 4], f.row(y), size_t(width_) * 4);
-  }
-  if (pending_.empty() || pending_.back().pos != lastPos_) return;
-  Pending& pend = pending_.back();
-  const int words = store_->words, C = cells_, B = cur.bands, P = opts_.cellPx, R = opts_.blockRows;
-  for (size_t slot = 0; slot < pend.rows.size(); ++slot) {
-    const int y = pend.rows[slot];
-    const int brow = std::min(y / R, blockRowCount_ - 1);
-    std::memcpy(&pend.cells[slot * size_t(C)], cur.cellRow(y), size_t(C) * sizeof(uint16_t));
-    std::memcpy(&pend.bands[slot * size_t(B) * 2], cur.bandRow(y), size_t(B) * sizeof(uint16_t));
-    std::memcpy(&pend.bands[slot * size_t(B) * 2 + size_t(B)], cur.bandTexRow(y), size_t(B) * sizeof(uint16_t));
-    uint64_t* pl = &pend.plain[slot * size_t(words)];
-    std::fill(pl, pl + words, 0);
-    const uint16_t* t = cur.cellTexRow(y);
-    for (int c = 0; c < C; ++c)
-      if (!t[c] && !excl_[size_t(brow) * C + c] && !ghost_[size_t(brow) * C + c]) pl[c >> 6] |= 1ull << (c & 63);
-    const uint8_t* row = f.row(y);
-    uint8_t* to = &pend.pixels[slot * size_t(width_) * 4];
-    for (int w = 0; w < words; ++w) {
-      uint64_t bits = pend.open[slot * size_t(words) + size_t(w)];
-      while (bits) {
-        const int c = w * 64 + std::countr_zero(bits);
-        int e = c + 1;
-        bits &= bits - 1;
-        while (bits && w * 64 + std::countr_zero(bits) == e) {
-          ++e;
-          bits &= bits - 1;
-        }
-        const int x0 = c * P, x1 = std::min(width_, e * P);
-        std::memcpy(to + size_t(x0) * 4, row + size_t(x0) * 4, size_t(x1 - x0) * 4);
-      }
-    }
-  }
-  for (PendingEdge& pe : pend.edges) {
-    const int x0 = pe.cell * P, nPx = std::min(width_ - x0, P);
-    if (x0 < 0 || nPx <= 0) continue;
-    for (size_t eSlot = 0; eSlot < pe.rows.size(); ++eSlot)
-      std::memcpy(&pe.px[eSlot * size_t(P) * 4], f.row(pe.rows[eSlot]) + size_t(x0) * 4, size_t(nPx) * 4);
-  }
-}
-
 void ScrollTracker::promoteRest() {
   restPending_ = false;
-  if (!hasFrame_ || !prevHasPos_ || prevIsLast_ || prevPos_ != lastPos_ || !prev_ ||
-      restPx_.size() != size_t(width_) * size_t(height_) * 4)
-    return;
-  const FrameView rf{restPx_.data(), width_, height_, std::ptrdiff_t(width_) * 4};
-  if (!viewMoved_) latePictures(rf, *prev_, *last_, 0, lastPos_, nullptr);
-  refreshPending(rf, *prev_);
+  if (!hasFrame_ || !prevHasPos_ || prevIsLast_ || prevPos_ != lastPos_ || !prev_) return;
   std::swap(last_, prev_);
+  lastPromoted_ = true;
   prevStood_ = false;
   shiftOfLast_ = false;
   lastSide_ = restSide_;
@@ -1777,6 +1749,7 @@ void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signatu
   restPending_ = false;
   ++frameSerial_;
   compose(f, cur, ref, d, pos, r);
+  lastPromoted_ = false;
   lastGiven_ = given_;
   lastUprights_ = uprights_;
   if (!taken_.empty()) {
@@ -1932,6 +1905,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   const FrameView given = onSameColumns(seen);
   if (mayWait && hasFrame_ && looksHalfDrawn(*work_)) {
     // Until it is placed the frame counts for nothing: what was known before it still is.
+    restPending_ = false;
     std::swap(waitingSig_, work_);
     waitingOffered_ = false;
     pendingRecovery_ = hadRecovery;
@@ -2057,7 +2031,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // it is, so that a row of a list fits into each, on every textured cell outside pinned blocks. The pair's own tally leaves
   // out the cells that stayed where they were, so it would find every changed row
   // disagreeing.
-  const auto changedInMostRows = [&] {
+  const auto changedInMostRows = [&](bool allowSubpixel = true) {
     const int H = cur.h, C = cur.cells, lo = cellLo_, n = cellHi_ - cellLo_;
     // Not where everything only sits up to a pixel higher or lower, as Dolphin's
     // icons do in every row when a smooth scroll ends. In one of the two frames a
@@ -2090,7 +2064,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       unsigned differ = 0, inf = 0, agree = 0;
       stillCounts(cur.cellRow(y) + lo, ref.cellRow(y) + lo, cur.cellTexRow(y) + lo, ref.cellTexRow(y) + lo,
                   &closed16_[size_t(brow) * C + lo], n, unsigned(opts_.cellTolerance), differ, inf, agree);
-      if (agree < inf && mixed) mixed = settled(y, mixed);
+      if (agree < inf && mixed) mixed = allowSubpixel ? settled(y, mixed) : 0;
       if (inf) rows[size_t(y / kStrip)] = mixed ? 1 : 2;
     }
     return disagreesInMostRows(rows);
@@ -2128,7 +2102,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!passing && !viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
     if (still) {
       restPending_ = false;
-      if (settled) refreshPending(frame, cur);
+      lastPromoted_ |= settled;
       std::swap(last_, work_);
       prevStood_ = false;
       shiftOfLast_ = false;
@@ -2175,9 +2149,6 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
           restGiven_ = given_;
           restUprights_ = uprights_;
           restExcl_ = excl_;
-          restPx_.resize(size_t(width_) * size_t(height_) * 4);
-          for (int y = 0; y < height_; ++y)
-            std::memcpy(&restPx_[size_t(y) * width_ * 4], frame.row(y), size_t(width_) * 4);
         }
       }
       r.hintsKept = true;
@@ -3570,14 +3541,18 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     }
   }
   if (!lostManual && pick < 0 && why != SkipReason::Ambiguous && (share >= opts_.stillFallback || still)) {
-    // A localized still repaint (not most rows of the frame, and not while
-    // auto-scroll still owes movement or is probing for end-of-content)
-    // replaces the stale reference and its pending rows without moving
-    // lastPos_ once it holds across a second frame or stays damage-free for
-    // kRestSettleMs (#4503).
-    const bool localized = !viewMoved_ && lastMove_ != 0 && !changedInMostRows() &&
-                           (!hinted || std::abs(expected) <= uncertainty) &&
-                           !hint.provesEnd && (!hint.driven || hint.stepLeft <= 0);
+    // A localized still repaint (strictly not most rows of the frame, no
+    // accepted nonzero movement candidate, and not while auto-scroll still
+    // owes movement or has an unknown/unplaced step) replaces the stale
+    // reference without moving lastPos_ once it holds across a second frame or
+    // stays damage-free for kRestSettleMs (#4503). Waiting pixels stay
+    // untouched until the next scroll step proves the new ones moved with the
+    // page.
+    const bool hasAcceptedMove =
+        std::any_of(cands.begin(), cands.end(), [](const Candidate& c) { return c.accepted && c.d != 0; });
+    const bool localized = !viewMoved_ && lastMove_ != 0 && !hasAcceptedMove && !changedInMostRows(false) &&
+                           (!hinted || std::abs(expected) <= uncertainty) && !hint.provesEnd &&
+                           (!hint.driven || (hint.known && hint.stepLeft <= 0 && hint.sentNotches == 0));
     double prevShare = 0;
     const bool settled = localized && prevHasPos_ && !prevIsLast_ && prevPos_ == lastPos_ && prevSig() &&
                          stillFrame(cur, *prevSig(), lastPos_, &prevShare) && prevShare >= kStillSure;

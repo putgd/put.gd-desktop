@@ -1167,12 +1167,11 @@ class ScrollTracker {
   };
   std::vector<SeenOnce> seenOnce_;
   void narrowPending(Pending& p, const std::vector<uint64_t>& blocked, const Signature& cur, long long pos) const;
-  void refreshPending(const FrameView& f, const Signature& cur);
   void promoteRest();
   static constexpr long long kRestSettleMs = 40;
   bool restPending_ = false;
+  bool lastPromoted_ = false;
   long long restAt_ = -1;
-  std::vector<uint8_t> restPx_;
   Side restSide_{};
   std::vector<uint16_t> restGiven_;
   std::vector<Upright> restUprights_;
