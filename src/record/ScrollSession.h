@@ -531,6 +531,8 @@ private:
     bool staying_ = false, stillSince_ = false, missedStep_ = false;
     bool provesEnd_ = false;  // the wheel went elsewhere to prove the end, and the page has not moved there yet
     std::vector<uint64_t> seenDigest_, marginDigest_;  // the screen in a step that has moved nothing yet, and after the last still one in a margin
+    std::vector<uint8_t> preSidePane_;  // opening screen before a skipped margin step, for S2 fallback (#4782)
+    int preSidePaneW_ = 0, preSidePaneH_ = 0;
     double owed_ = 0, asked_ = 0;  // how far the steps since the page last rested have still to move it, and how far in all
     bool cutShort_ = false;   // the last step that moved the page ended on the way: the page's end
     // The proof of the end then: rounds since the image last grew, whether the

@@ -710,10 +710,10 @@ void ScrollSession::feed(const RunFrame& frame) {
     // Settle, and if step 1 moves only a side pane while textured content in the
     // opposite 10 bands stands still, ignore that frame so stillStep() jumps
     // straight to the centre and re-anchors with zero side-pane rows stitched.
-    if (!movedDown_ && !acceptSidePane_ && (auto_ || tracker_->totals().placed == 0)) {
+    if (!movedDown_ && !acceptSidePane_ && (auto_ || sidePaneStep_ || tracker_->totals().placed == 0)) {
         if (phase_ != Phase::Settle && !sidePaneStep_) {
             digestRows(view, marginDigest_);
-        } else if (auto_ && ((phase_ == Phase::Settle && wheelAt_ == 0 && inMargin()) || sidePaneStep_) && !marginDigest_.empty() && tracker_->totals().placed > 0) {
+        } else if (((auto_ && phase_ == Phase::Settle && wheelAt_ == 0 && inMargin()) || sidePaneStep_) && !marginDigest_.empty() && tracker_->totals().placed > 0) {
             digestRows(view, scratchDigest_);
             const bool leftMargin = sidePaneStep_ ? sidePaneLeft_ : (!startedInInsideMargin() && wheelPoint().x < frameW_ / 2);
             const auto m = measureMarginStep(scratchDigest_, marginDigest_, leftMargin ? 6 : 0, leftMargin ? kToTopBands : 10);
@@ -975,7 +975,10 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                 ownWay_.from -= lateUp;
                 ownWay_.base -= lateUp;
                 const bool lateOnly = lateUp > 0 && lateUp == -d;
-                if (!lateOnly) movedYet_ = true;
+                if (!lateOnly) {
+                    movedYet_ = true;
+                    sidePaneStep_ = false;
+                }
                 lastActivity_ = t;
                 if (auto_) ++stats_.movedByPutgd;
                 else ++stats_.movedByUser;
@@ -991,6 +994,7 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                         stillSince_ = false;
                         movedDown_ = true;
                         sidePaneStep_ = skippedSidePane_ = acceptSidePane_ = false;
+                        std::vector<uint8_t>{}.swap(preSidePane_);
                     }
                     // The page went up while auto-scroll turns it down: the user scrolled.
                     // A person's wheel takes the page up over several frames and by a
@@ -1148,6 +1152,7 @@ void ScrollSession::startAuto() {
     proofs_ = 0;
     if (provesEnd_) wheelAt_ = centreIndex();
     answered_ = afterProof_ = stillSince_ = provesEnd_ = cutShort_ = sidePaneStep_ = skippedSidePane_ = acceptSidePane_ = false;
+    std::vector<uint8_t>{}.swap(preSidePane_);
     if (movedYet_) marginDigest_.clear();
     owed_ = asked_ = 0;
     stepSentAt_ = -1;
@@ -1215,6 +1220,7 @@ void ScrollSession::handBack(HandBack why) {
     if (holdingStep_) releaseHeld(false);
     tracker_->clearHeld();
     std::vector<uint8_t>{}.swap(holdPixels_);
+    std::vector<uint8_t>{}.swap(preSidePane_);
     checkOwnWay();  // before the person scrolls
     auto_ = false;
     phase_ = Phase::Off;
@@ -1423,9 +1429,11 @@ void ScrollSession::autoTick() {
     }
     if (phase_ == Phase::Step) {
         if (now < nextStepAt_) return;
+        if (!movedDown_ && !acceptSidePane_ && wheelAt_ == 0 && inMargin() && marginDigest_.empty())
+            if (const auto fresh = source_.freshFrame(500)) digestRows(fresh->view, marginDigest_);
         const int notches = planNotches();
         // Sent before the visit: the frames of the visit already belong to this step.
-        stepSentAt_ = now;
+        stepSentAt_ = clock_.nowMs();
         // Only a step that began with the page at rest measures the distance
         // per notch; the first one only from a rest a frame proved. After a
         // step that settled unmeasured, the page may still have been on its
@@ -1451,8 +1459,6 @@ void ScrollSession::autoTick() {
             asked_ = restedBefore_ ? px : asked_ + px;
         }
         phase_ = Phase::Settle;
-        if (!movedDown_ && !acceptSidePane_ && wheelAt_ == 0 && inMargin() && marginDigest_.empty())
-            if (const auto fresh = source_.freshFrame(500)) digestRows(fresh->view, marginDigest_);
         holdingStep_ = notches > 0 && stats_.pxPerNotch > 0 && height_ > 0 &&
                        !lastFedDigest_.empty() &&
                        notches * stats_.pxPerNotch <= 0.5 * height_ &&
@@ -1756,11 +1762,25 @@ void ScrollSession::stillStep(int64_t now) {
             triesHere_ = 0;
             if (++wheelAt_ >= centreIndex() + 3) {
                 wheelAt_ = 0;
-                sidePaneStep_ = false;
                 if (std::exchange(skippedSidePane_, false) && !movedYet_) {
+                    sidePaneStep_ = false;
                     acceptSidePane_ = true;
+                    stillSince_ = false;
                     phase_ = Phase::Step;
-                    nextStepAt_ = now;
+                    stepSentAt_ = -1;
+                    stepNotches_ = 0;
+                    if (!preSidePane_.empty() && preSidePaneW_ == width_ && preSidePaneH_ == height_) {
+                        canvas_.clear();
+                        tracker_ = std::make_unique<scroll::ScrollTracker>(canvas_, opts_.tracker);
+                        if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);
+                        opening_ = {};
+                        ownWay_ = {};
+                        const FrameView saved{preSidePane_.data(), preSidePaneW_, preSidePaneH_, std::ptrdiff_t(preSidePaneW_) * 4};
+                        feedTracker(saved, now);
+                        std::vector<uint8_t>{}.swap(preSidePane_);
+                        if (const auto fresh = source_.freshFrame(2000)) feedTracker(fresh->view, fresh->timestampMs);
+                    }
+                    nextStepAt_ = clock_.nowMs();
                     return;
                 }
                 handBack(HandBack::NoMovement);
@@ -1773,6 +1793,17 @@ void ScrollSession::stillStep(int64_t now) {
                 skippedSidePane_ = true;
                 if (tracker_->totals().placed <= 1) {
                     sidePaneStep_ = false;
+                    if (width_ > 0 && height_ > 0 && canvas_.bottom() - canvas_.top() == height_) {
+                        preSidePaneW_ = width_;
+                        preSidePaneH_ = height_;
+                        preSidePane_.resize(size_t(width_) * size_t(height_) * 4);
+                        for (int y = 0; y < height_; ++y) {
+                            if (!canvas_.readRow(canvas_.top() + y, &preSidePane_[size_t(y) * size_t(width_) * 4])) {
+                                std::vector<uint8_t>{}.swap(preSidePane_);
+                                break;
+                            }
+                        }
+                    }
                     canvas_.clear();
                     tracker_ = std::make_unique<scroll::ScrollTracker>(canvas_, opts_.tracker);
                     if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);

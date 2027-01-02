@@ -1834,11 +1834,52 @@ void testOutsideMarginSidePane() {
     check("hand-scroll then auto-scroll skips left sidebar without stitching a bad join",
           end == SessionEnd::PageEnd && !st.mismatched && p.at == p.page.h - height && st.bottom - st.top == p.page.h);
   }
-  // 4) Window where only the left list scrolls (right pane fits on one screen): falls back to
-  // the left list after all centre points stand still and captures it to its end (S2).
+  // 3b) Hand-scroll already at bottom of article, then Auto-scroll -> hand-back + Done
+  // must not stitch the shifted sidebar notch (Finding 3).
   {
-    struct OnlySidebarScrolls : Page {
+    struct BottomThenAutoPage : Page {
       Buf sidebar = makePage(80, 1400);
+      RunPoint pointer{};
+      int sideAt = 0, autoOn = 0;
+      bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
+      bool scroll(int n) override {
+        if (pointer.x < 80) sideAt = std::clamp(sideAt + 60 * n, 0, sidebar.h - height);
+        else at = std::clamp(at + 80 * n, 0, page.h - height);
+        return true;
+      }
+      BottomThenAutoPage() {
+        page = makePage(320, height + 160);
+        drawOver = [&] {
+          for (int y = 0; y < height; ++y)
+            std::memcpy(&shot.px[size_t(y) * 320 * 4], &sidebar.px[size_t(sideAt + y) * 80 * 4], 80 * 4);
+        };
+      }
+    };
+    BottomThenAutoPage p;
+    std::atomic<bool> discard{false};
+    int handSteps = 0;
+    p.tick = [&] {
+      if (handSteps < 2 && p.time >= (handSteps + 1) * 120) { ++handSteps; p.at += 80; }
+      else if (handSteps == 2 && p.autoOn == 0 && p.time >= 400) p.autoOn = 1;
+      else if (p.autoOn > 0 && p.time >= 6000) p.stop = true;
+    };
+    SessionOptions opts;
+    opts.autoScroll = false;
+    opts.pointer = true;
+    opts.away = {16, height + 24};
+    opts.request = [&] { return std::pair<unsigned, bool>(unsigned(p.autoOn), p.autoOn > 0); };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    const auto st = session.stats();
+    check("hand-scroll at article bottom does not stitch shifted sidebar at Done",
+          end == SessionEnd::Finished && !st.mismatched && st.bottom - st.top == p.page.h);
+  }
+  // 4) Window where only the left list scrolls (right pane fits on one screen): falls back to
+  // the left list after all centre points stand still, keeps the first notch's top rows, and
+  // ends cleanly at PageEnd even when the list length is an exact whole number of notches (S2).
+  for (const int listHeight : {height + 800, height + 40}) {
+    struct OnlySidebarScrolls : Page {
+      Buf sidebar;
       RunPoint pointer{};
       int sideAt = 0;
       bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
@@ -1846,7 +1887,7 @@ void testOutsideMarginSidePane() {
         if (pointer.x < 80) sideAt = std::clamp(sideAt + 80 * n, 0, sidebar.h - height);
         return true;
       }
-      OnlySidebarScrolls() {
+      explicit OnlySidebarScrolls(int sh) : sidebar(makePage(80, sh)) {
         page = makePage(320, height);
         drawOver = [&] {
           for (int y = 0; y < height; ++y)
@@ -1854,15 +1895,17 @@ void testOutsideMarginSidePane() {
         };
       }
     };
-    OnlySidebarScrolls p;
+    OnlySidebarScrolls p(listHeight);
     std::atomic<bool> discard{false};
     SessionOptions opts;
     opts.autoScroll = opts.pointer = true;
     opts.away = {16, height + 24};
     ScrollSession session(p, p, p, p, opts);
     const SessionEnd end = session.run(p.stop, discard);
-    check("window where only left list scrolls falls back and captures the list",
-          end == SessionEnd::PageEnd && p.sideAt == p.sidebar.h - height);
+    const auto st = session.stats();
+    check("window where only left list scrolls keeps top notch and ends at PageEnd",
+          end == SessionEnd::PageEnd && !st.mismatched && p.sideAt == p.sidebar.h - height &&
+          st.bottom - st.top == p.sidebar.h);
   }
   // 5) fromTop enabled while the left sidebar starts scrolled partway down (S3):
   // ToTop moves the sidebar up at x=5, and downward step 1 still re-checks in the margin.
