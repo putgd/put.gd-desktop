@@ -20,6 +20,8 @@
 #endif
 #include <QByteArrayView>
 #include <QCryptographicHash>
+#include <QDBusConnection>
+#include <QDBusMessage>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -1107,10 +1109,9 @@ void ScrollCapture::raiseAutoSurfaces() {
             holes << QPointF(rect_.topLeft()) + QPointF(e.x, e.y);
             other = ScrollSession::otherMargin(e, edgeInsetPx, rect_.width());
         } else {
-            const auto [marginLo, marginHi] = insideMarginSpan();
-            if (const auto m = ScrollSession::insideMarginPoint(marginLo, marginHi, insideEdgeInsetPx, rows)) {
+            if (const auto m = ScrollSession::insideMarginPoint(job_->insideMarginLo, job_->insideMarginHi, insideEdgeInsetPx, rows)) {
                 holes << QPointF(rect_.topLeft()) + QPointF(m->x, m->y);
-                other = ScrollSession::otherInsideMargin(*m, marginLo, marginHi, insideEdgeInsetPx);
+                other = ScrollSession::otherInsideMargin(*m, job_->insideMarginLo, job_->insideMarginHi, insideEdgeInsetPx);
             }
         }
         for (int position = 0; position < 3; ++position) {
@@ -1249,18 +1250,60 @@ std::pair<int, int> ScrollCapture::insideMarginSpan() const {
                 break;
             }
     } else {
-        int screenLeft = rect_.left();
-        for (QScreen* screen : QGuiApplication::screens())
-            if (screen->geometry().contains(rect_.center())) {
-                screenLeft = screen->geometry().left();
-                usable = rect_.intersected(screen->availableGeometry());
+        QScreen* screen = nullptr;
+        for (QScreen* each : QGuiApplication::screens())
+            if (each->geometry().contains(rect_.center())) {
+                screen = each;
+                usable = rect_.intersected(each->availableGeometry());
                 break;
             }
-        // On Ubuntu GNOME Wayland Qt can report the full output width even when the dock
-        // occupies the left edge (ScreenFit.cpp). Without the Shell's workArea, keep the centre.
-        if (mode == SurfaceMode::Compositor && usable.left() == screenLeft &&
-            qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(QLatin1Char(':')).contains(QStringLiteral("ubuntu"), Qt::CaseInsensitive))
-            return {0, 0};
+        if (mode == SurfaceMode::Compositor) {
+            // On Ubuntu GNOME Wayland Qt can report the full output width even when the dock
+            // occupies the left edge (ScreenFit.cpp). Without the Shell's workArea, keep the centre.
+            if (screen && usable.left() == screen->geometry().left() &&
+                qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(QLatin1Char(':')).contains(QStringLiteral("ubuntu"), Qt::CaseInsensitive))
+                return {0, 0};
+        } else if (mode == SurfaceMode::LayerShell && screen) {
+            const QRect sg = screen->geometry();
+            if (!HyprlandIpc::requestSocket().isEmpty()) {
+                QByteArray raw;
+                if (HyprlandIpc::requestBlocking(QStringLiteral("j/monitors"), &raw, 200)) return {0, 0};
+                for (const QJsonValue& v : QJsonDocument::fromJson(raw).array()) {
+                    const QJsonObject m = v.toObject();
+                    if (m["name"].toString() != screen->name()) continue;
+                    const auto r = m["reserved"].toArray();
+                    if (r.size() == 4) {
+                        const int rl = std::max(0, r[0].toInt()), rt = std::max(0, r[1].toInt());
+                        const int rr = std::max(0, r[2].toInt()), rb = std::max(0, r[3].toInt());
+                        usable = usable.intersected(QRect(sg.left() + rl, sg.top() + rt,
+                                                          std::max(0, sg.width() - rl - rr),
+                                                          std::max(0, sg.height() - rt - rb)));
+                    }
+                    break;
+                }
+            } else if (frames_ == QLatin1String("kde-screencast")) {
+                auto call = QDBusMessage::createMethodCall(
+                    QStringLiteral("org.kde.plasmashell"), QStringLiteral("/PlasmaShell"),
+                    QStringLiteral("org.kde.PlasmaShell"), QStringLiteral("evaluateScript"));
+                call.setArguments({QStringLiteral(
+                    "var o=[];for(var p of panels()){var g=screenGeometry(p.screen);"
+                    "o.push({l:p.location,h:p.height,x:g.x,y:g.y,w:g.width,sh:g.height});}print(JSON.stringify(o));")});
+                call.setAutoStartService(false);
+                const QDBusMessage reply = QDBusConnection::sessionBus().call(call, QDBus::Block, 200);
+                if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) return {0, 0};
+                int rl = 0, rr = 0;
+                for (const QJsonValue& v : QJsonDocument::fromJson(reply.arguments().first().toString().toUtf8()).array()) {
+                    const QJsonObject p = v.toObject();
+                    const QRect pg(p["x"].toInt(), p["y"].toInt(), p["w"].toInt(), p["sh"].toInt());
+                    if (!pg.isEmpty() && pg != sg) continue;
+                    const int h = std::max(0, p["h"].toInt());
+                    const QString loc = p["l"].toString();
+                    if (loc == QLatin1String("left")) rl = std::max(rl, h);
+                    else if (loc == QLatin1String("right")) rr = std::max(rr, h);
+                }
+                usable = usable.intersected(QRect(sg.left() + rl, sg.top(), std::max(0, sg.width() - rl - rr), sg.height()));
+            }
+        }
     }
     const int minInset = mode == SurfaceMode::X11
         ? std::max(insideEdgeInsetPx, barRootPoint(QPointF(insideEdgeInsetPx, 0)).x() - barRootPoint(QPointF(0, 0)).x())

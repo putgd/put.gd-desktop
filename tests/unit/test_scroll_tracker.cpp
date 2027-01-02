@@ -1635,6 +1635,46 @@ void testInsideMarginAvoidsCenteredBoxes() {
           end == SessionEnd::PageEnd && p.otherSteps > 0 && p.centreSteps == 0 &&
           p.boxScroll == 0 && p.at == p.page.h - height && st.bottom - st.top == p.page.h);
   }
+  // 4) 30% scrollable right pane: step 1 moves only the right pane (centre unchanged),
+  // so session ignores that frame, jumps straight to centre, and stitches zero pane rows.
+  {
+    struct RightPanePage : Page {
+      Buf pane = makePage(96, 1400);
+      RunPoint pointer{};
+      int paneAt = 0, startSteps = 0, centreSteps = 0;
+      bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
+      bool scroll(int n) override {
+        if (pointer.x >= 224) paneAt = std::clamp(paneAt + 80 * n, 0, pane.h - height);
+        else at = std::clamp(at + 80 * n, 0, page.h - height);
+        return true;
+      }
+      RightPanePage() {
+        page = makePage(320, 1400);
+        drawOver = [&] {
+          for (int y = 0; y < height; ++y)
+            std::memcpy(&shot.px[(size_t(y) * 320 + 224) * 4],
+                        &pane.px[size_t(paneAt + y) * 96 * 4], 96 * 4);
+        };
+      }
+    };
+    RightPanePage p;
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {240, height - 30};
+    opts.insideMarginLo = 0;
+    opts.insideMarginHi = 320;
+    opts.onStep = [&](int, RunPoint pt) {
+      if (pt.x == 320 - 1 - insideEdgeInsetPx) ++p.startSteps;
+      else if (pt.x == 160) ++p.centreSteps;
+    };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    const auto st = session.stats();
+    check("30% right pane leaves margin after one step and captures main page cleanly",
+          end == SessionEnd::PageEnd && p.startSteps == 1 && p.centreSteps > 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
 }
 
 }  // namespace session_end

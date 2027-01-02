@@ -103,6 +103,20 @@ int differingRows(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b
     }
     return n;
 }
+// Rows where the centre horizontal bands (28%..62% of the frame width) differ:
+// distinguishes moving the main page from scrolling a side pane on the first inside-margin step (#4556).
+int centreDifferingRows(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
+    if (a.size() != b.size() || a.size() % kToTopBands != 0) return INT_MAX;
+    const size_t rows = a.size() / kToTopBands;
+    int n = 0;
+    for (size_t y = 0; y < rows; ++y) {
+        const size_t base = y * kToTopBands;
+        for (int k = 4; k < 10; ++k) {
+            if (a[base + size_t(k)] != b[base + size_t(k)]) { ++n; break; }
+        }
+    }
+    return n;
+}
 // Rows where at least one band settled to a new static picture (cur == prev &&
 // cur != check) (#2510).
 int settledChangedRows(const std::vector<uint64_t>& cur, const std::vector<uint64_t>& prev,
@@ -679,6 +693,21 @@ void ScrollSession::feed(const RunFrame& frame) {
     if (holdingStep_ && holdWheelAt_ >= 0) {
         observeHeld(view, frame.timestampMs);
         return;
+    }
+    // First step in an inside margin (#4556): snapshot the starting frame before
+    // Settle, and if step 1 moves only a side pane (centre 28%..62% unchanged),
+    // ignore that frame so stillStep() jumps straight to the centre with zero
+    // side-pane rows stitched into the image.
+    if (!movedDown_ && startedInInsideMargin()) {
+        if (phase_ != Phase::Settle) {
+            digestRows(view, marginDigest_);
+        } else if (auto_ && wheelAt_ == 0 && !marginDigest_.empty() && tracker_->totals().placed > 0) {
+            digestRows(view, scratchDigest_);
+            if (differingRows(scratchDigest_, marginDigest_) > samePictureRows &&
+                centreDifferingRows(scratchDigest_, marginDigest_) <= samePictureRows) {
+                return;
+            }
+        }
     }
     feedTracker(view, frame.timestampMs);
 }
