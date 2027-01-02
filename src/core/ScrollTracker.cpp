@@ -3024,10 +3024,11 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         const bool mayPass = owedStep(c) && frameAt_ >= 0 &&
                              (!still || (share < 1.0 && c.cells >= 1.0 && c.bands >= 1.0 && changedInMostRows()));
         if (mayPass && (passingAt_ < 0 || frameAt_ < passingAt_)) passingAt_ = frameAt_;
+        if (mayPass && hint.settledStep) passingSettled_ = true;
         const bool onItsWay = mayPass && frameAt_ - passingAt_ < kStepPassesMs;
-        // Where the step has moved the page before, the last part of it may have been
-        // whole rows of the list, which are missing then. Only the page would tell.
-        if (mayPass && !onItsWay && hint.stepMoved > 0) ++totals_.mismatched;
+        // Where the step has moved the page before, or was held until settled,
+        // the missed movement may have been whole rows of the list. Only the page would tell.
+        if (mayPass && !onItsWay && (hint.stepMoved > 0 || passingSettled_)) ++totals_.mismatched;
         return noMovement(!onItsWay, onItsWay);
       }
       // Placed only where the margins agree, too, and nothing else fits as well.

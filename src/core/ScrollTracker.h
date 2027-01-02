@@ -256,6 +256,8 @@ struct TrackerHint {
   // The page stood still twice and the driver now turns the wheel in the middle
   // of the area, where a box that scrolls by itself may take it (#4526).
   bool provesEnd = false;
+  // This frame is a held auto-scroll step's settled end (#4624).
+  bool settledStep = false;
 };
 
 // A rectangle of the frame in frame pixels: x, y its top left corner. Empty
@@ -980,6 +982,7 @@ class ScrollTracker {
   // The time of this frame and of the last one placed or taken as still (-1: none).
   long long frameAt_ = -1, settledAt_ = -1;
   long long passingAt_ = -1;  // the first of the last frames in a row that are `passing` (-1: none)
+  bool passingSettled_ = false;  // a held settled step started the current `passing` stretch (#4624)
   // The skip run lasted long enough to be Lost (lostAfterSkips, lostAfterMs).
   bool skipRunLost() const;
   TrackResult place(const FrameView&, TrackerHint, long long atMs, bool mayWait);
