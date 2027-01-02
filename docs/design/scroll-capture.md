@@ -1470,7 +1470,7 @@ its right edge (the usable area is the GNOME Shell work area or, on X11,
 Wayland its vertical panels), so left-edge docks, panels, navigation sidebars and centered
 scrolling boxes are avoided; where the usable area cannot be read or is narrower than four
 insets, it starts at the centre. If the first notch at the inside-margin point moves
-nothing—or moves only a side pane while the centre 28%–62% of the frame stands still—the
+nothing—or moves only a right-hand side pane while the bands left of it (4%–62% of the frame) stand still—the
 session ignores that frame and jumps straight to the centre after one step without pausing
 ([#4556](https://github.com/putgd/put.gd-desktop/issues/4556)). A box that scrolls by itself, such as a log in a forum topic, often begins about
 10 px from the page's side: there the wheel is turned in the page's margin and moves the
