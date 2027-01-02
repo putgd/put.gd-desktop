@@ -411,7 +411,8 @@ public:
   tone_ = tone;
   text_->setText(text);
   const bool hasRestore = !restoreLabel.isEmpty();
-  restore_->setText(restoreLabel);
+  restore_->setText(QString(restoreLabel).replace('&', QLatin1String("&&")));
+  restore_->setAccessibleName(restoreLabel);
   restore_->setVisible(hasRestore);
   const bool showGlyph = (tone == QLatin1String("danger") || tone == QLatin1String("warning")) && !text.isEmpty();
   glyph_->setVisible(showGlyph);
@@ -515,6 +516,7 @@ private:
   mode_ = next;
   grid_->removeWidget(text_);
   grid_->removeWidget(restore_);
+  text_->setMinimumHeight(0);
   if (mode_ == LayoutMode::TextOnly) {
    text_->setWordWrap(true);
    text_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -526,8 +528,9 @@ private:
   } else if (mode_ == LayoutMode::InlineAction) {
    text_->setWordWrap(false);
    text_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-   grid_->addWidget(text_, 0, 1, Qt::AlignLeft | Qt::AlignVCenter);
-   grid_->addWidget(restore_, 0, 2, Qt::AlignLeft | Qt::AlignVCenter);
+   text_->setMinimumHeight(restore_->minimumHeight()); // the same box as the link, so both share a baseline
+   grid_->addWidget(text_, 0, 1, Qt::AlignLeft | Qt::AlignTop);
+   grid_->addWidget(restore_, 0, 2, Qt::AlignLeft | Qt::AlignTop);
    grid_->setColumnStretch(1, 0);
    grid_->setColumnStretch(2, 0);
    grid_->setColumnStretch(3, 1);
@@ -904,7 +907,11 @@ void ShortcutEditor::setDocument(const QJsonObject& document) {
  if (document_ == document) return;
  document_ = document;
  noteNames();
- for (const auto& id : extras_) if (auto* r = rows_.value(id)) fillOutputs(r);
+ for (const auto& id : extras_) if (auto* r = rows_.value(id)) {
+  // Removing a destination leaves the output's words in the document; the line shows and keeps them.
+  if (const auto saved = Settings::extraHotkey(document, id); saved.output == r->extra.output && saved.profileId == r->extra.profileId) r->extra.removed = saved.removed;
+  fillOutputs(r);
+ }
  fillAddRow();
  refreshAll();
 }
@@ -967,6 +974,7 @@ void ShortcutEditor::setExtraHotkeys(const QJsonArray& extras) {
  for (const auto& extra : wanted) ids << extra.id;
  for (const auto& id : QStringList(extras_))
   if (!ids.contains(id) && !rows_[id]->unfinished) removeExtra(id, false);
+ if (removed_ && ids.contains(removed_->id) && !extras_.contains(removed_->id)) dropUndo(); // it came back another way
  QHash<QString, QWidget*> before; // the line each capture's next one goes under
  for (const auto& extra : wanted) {
   auto* r = rows_.value(extra.id);
@@ -979,6 +987,8 @@ void ShortcutEditor::setExtraHotkeys(const QJsonArray& extras) {
    extras_ << extra.id;
   }
   const QSignalBlocker quiet(r->bridge);
+  // Changed elsewhere, back to what the key did: the line has nothing to undo.
+  if (const auto& was = r->outputBefore; was && was->output == extra.output && was->profileId == extra.profileId && was->encrypt == extra.encrypt) r->outputBefore.reset();
   r->extra = extra;
   r->unfinished = false;
   r->bridge->setText(extra.shortcut);

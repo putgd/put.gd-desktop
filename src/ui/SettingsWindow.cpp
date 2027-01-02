@@ -7121,6 +7121,7 @@ QStringList SettingsWindow::draftEdits()const{
   const auto parts=path.split('/',Qt::SkipEmptyParts);const auto group=parts.value(0);
   if(group=="actions"&&parts.size()>2&&parts[2]=="shortcut")return putgd::strings::settings::settings_window::path_hotkey(actionLabel(parts[1]));
   if(group=="actions")return putgd::strings::settings::settings_window::path_action_output(pageName(settingPage(path)),actionLabel(parts.value(1)));
+  if(group=="extraHotkeys")return putgd::strings::settings::settings_window::path_hotkey(putgd::strings::settings::settings_window::hotkeys_with_another_output());
   if(group=="captureDefaults")return putgd::strings::settings::settings_window::path_capture_output(pageName(settingPage(path)));
   for(auto prefix=path;!prefix.isEmpty();prefix=prefix.left(qMax(0,int(prefix.lastIndexOf('/'))))){
    if(names.contains(prefix))return putgd::strings::settings::settings_window::path_setting(pageName(settingPage(path)),names.value(prefix));

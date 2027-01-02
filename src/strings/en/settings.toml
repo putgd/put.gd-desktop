@@ -7493,6 +7493,10 @@ text = "Hotkeys → %{action}"
 params = {action = "string"}
 context = "Unsaved changes list: a hotkey. action is its label."
 
+[settings.settings_window.hotkeys_with_another_output]
+text = "Hotkeys with another output"
+context = "Unsaved changes list: the hotkeys a person added. Follows the page's name."
+
 [settings.settings_window.path_action_output]
 text = "%{page} → %{action} output"
 params = {page = "string", action = "string"}
