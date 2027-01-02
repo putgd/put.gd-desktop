@@ -98,7 +98,6 @@ public:
   frame.nativeRect=native;
   return true;
  }
- bool intersects(const QRectF& area)const{return logicalRect_.intersects(area);}
 protected:
  void paintEvent(QPaintEvent* e) override{
   if(syncOutputScale())QTimer::singleShot(0,this,[this]{if(!owner_.finished_)updateSelection();});
@@ -286,22 +285,15 @@ void LayerShellRegionOverlay::accept(){
  // does not clear it. Hide it before the transparent frame and its fence.
  for(auto* surface:std::as_const(surfaces_))surface->setCursor(Qt::BlankCursor);
 #ifdef PUTGD_NATIVE_REGION
- // KWin's built-in close effects skip the "utility" layer scope, so a normal
- // KDE capture does not animate the closing surface (#4697). Still commit a
- // transparent frame and wait for the compositor to render it on captured
- // outputs (covering custom close effects and other compositors), with a 10 s
- // fallback so an unpresented output never drops a capture.
+ // KWin animates closing surfaces on real GPUs, starting from the last frame it
+ // rendered for them, and ScreenShot2 renders that animation. So first commit
+ // fully transparent content and wait until KWin has rendered it: Qt Wayland
+ // requests a frame callback with each committed buffer and withholds
+ // requestUpdate() until it fires. Only then unmap, so the close animation has
+ // nothing visible to fade. The bound covers a compositor that never renders.
  finished_=true;clearing_=true;
- for(auto* surface:surfaces_){
-  surface->repaint();
-  if(!selection_.isEmpty()&&!surface->intersects(selection_))continue;
-  if(auto* window=surface->windowHandle()){awaitingFrames_.insert(window);window->installEventFilter(this);window->requestUpdate();}
- }
- QTimer::singleShot(10000,this,[this]{
-  if(dismissing_||awaitingFrames_.isEmpty())return;
-  qWarning("Region selector frame acknowledgement timed out after 10 s; continuing capture");
-  awaitingFrames_.clear();dismiss();
- });
+ for(auto* surface:surfaces_){surface->repaint();if(auto* window=surface->windowHandle()){awaitingFrames_.insert(window);window->installEventFilter(this);window->requestUpdate();}}
+ QTimer::singleShot(250,this,[this]{if(!awaitingFrames_.isEmpty()){awaitingFrames_.clear();dismiss();}});
  if(awaitingFrames_.isEmpty())dismiss();
 #else
  finish();emit selected(selection_);
