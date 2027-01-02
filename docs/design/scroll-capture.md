@@ -434,7 +434,23 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   separate from other pinned parts above the page and is anchored at the
   bottom. The search for matching background blocks stops one block above
   the last moving block row, so a footer cannot claim a topic bar of the same
-  colour. A header can still belong to a side bar.
+  colour. A header can still belong to a side bar. Two narrow parts can join
+  as one side bar even when they are more than a quarter of the view's block
+  rows apart. Each must be under a third of the width, with their left or
+  right edges within two blocks. They stay apart if the page scrolled through
+  the gap while both were pinned. To tell, learning marks a block outside the
+  widened pinned mask, excluded areas and loose parts that showed textured
+  page motion while narrow pinned blocks (a pinned stretch under a third of
+  the width) were above and below it in the same column. The parts stay apart
+  when at least three block rows in the gap each have one or more marked
+  blocks in the columns the two parts share. Where those columns are wide
+  enough, the check skips the outermost column on each side unless it lies at
+  the edge of the view. That leaves a floating bar or button near the bottom
+  anchored at the bottom instead of joining a narrow header label above it
+  ([#4484](https://github.com/putgd/put.gd-desktop/issues/4484),
+  [#4770](https://github.com/putgd/put.gd-desktop/pull/4770)), while a sticky
+  side bar that scrolled past a top banner before pinning or released ahead of
+  a tall footer still groups as one side bar.
 - It paints the page from evidence of motion
   ([#1538](https://github.com/putgd/put.gd-desktop/issues/1538)). A cell is
   written when two frames show it moved by the page's step, unless more than half of its
