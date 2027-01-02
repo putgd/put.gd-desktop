@@ -25,15 +25,13 @@ else()
     set(reader "${CMAKE_CURRENT_BINARY_DIR}/zxing")
     set(provision "${PROJECT_SOURCE_DIR}/tools/releases/provision-zxing.py")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${provision}"
+      tools/releases/provision-appimage.py
       packaging/appimage/tools.lock.json packaging/appimage/components.json packaging/appimage/BSD-3-Clause.txt)
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${provision}" "${reader}" COMMAND_ERROR_IS_FATAL ANY)
     add_library(putgd_zxing STATIC IMPORTED)
     set_target_properties(putgd_zxing PROPERTIES IMPORTED_LOCATION "${reader}/lib/libZXing.a"
       INTERFACE_INCLUDE_DIRECTORIES "${reader}/include")
     set(putgd_zxing_target putgd_zxing)
-    install(FILES "${reader}/LICENSE" "${reader}/PUTGD-THIRD-PARTY-NOTICES.txt"
-      DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/putgd/bundled-licenses/zxing")
-    install(FILES "${reader}/zxing.json" DESTINATION "${CMAKE_INSTALL_DATADIR}/putgd")
   else()
     pkg_check_modules(PUTGD_ZXING IMPORTED_TARGET zxing>=2.2.1)
     set(putgd_zxing_target PkgConfig::PUTGD_ZXING)
@@ -51,6 +49,12 @@ if(putgd_ocr_missing)
   endif()
   message(STATUS "putgd-ocr is not built: it needs ${putgd_ocr_missing}")
   return()
+endif()
+
+if(TARGET putgd_zxing)
+  install(FILES "${reader}/LICENSE" "${reader}/PUTGD-THIRD-PARTY-NOTICES.txt"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/putgd/bundled-licenses/zxing")
+  install(FILES "${reader}/zxing.json" DESTINATION "${CMAKE_INSTALL_DATADIR}/putgd")
 endif()
 
 # The engine-free parts: scale and bands, band copies, words, emoji and the

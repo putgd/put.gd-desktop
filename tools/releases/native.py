@@ -153,13 +153,20 @@ def main():
             raise ValueError("Native package name/version differs from compiled build manifest")
         extracted = output / "extracted"
         extract_package(package, args.format, extracted)
+        manifest = extracted / "usr/share/putgd/zxing.json"
         if args.package_target == "ubuntu26.04":
-            reader = json.loads((extracted / "usr/share/putgd/zxing.json").read_text())
+            reader = json.loads(manifest.read_text())
+            lock = Path(__file__).resolve().parents[2] / "packaging/appimage/tools.lock.json"
+            pin = json.loads(lock.read_text())["buildInputs"]["zxing"]
+            if reader["source"] != pin or reader["version"] != pin["release"]:
+                raise ValueError("Bundled ZXing differs from the pinned reader")
             notices = extracted / "usr/share/doc/putgd/bundled-licenses/zxing"
             if not all((notices / name).stat().st_size for name in ("LICENSE", "PUTGD-THIRD-PARTY-NOTICES.txt")):
                 raise ValueError("Missing ZXing license notices")
             if reader["id"] != "zxing" or "libZXing" in command(["readelf", "-d", str(extracted / "usr/bin/putgd-ocr")]):
                 raise ValueError("Expected a statically linked ZXing reader")
+        elif manifest.exists():
+            raise ValueError("Unexpected bundled ZXing reader")
         proton_expected = json.loads(args.proton_manifest.read_text()) if args.proton_manifest else None
         ort_expected = json.loads(args.ort_manifest.read_text()) if args.ort_manifest else None
         result = audit_tree(extracted, expected, require_kde=args.require_kde,
