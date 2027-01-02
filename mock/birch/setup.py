@@ -13,6 +13,8 @@ import http.server
 import json
 import os
 import pathlib
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -140,6 +142,23 @@ def settings():
     cli('ui.settingsPage', action='show', page='Shortcuts')
 
 
+def front():
+    """Clicks put.gd's own window to the front, since GNOME may leave it behind the browser, and scrolls to where a hotkey is added."""
+    desktop = socket.create_connection(('127.0.0.1', 5900), 10)
+    wait = lambda size: desktop.recv(size, socket.MSG_WAITALL)
+    wait(12)
+    desktop.sendall(b'RFB 003.008\n')
+    wait(wait(1)[0])
+    desktop.sendall(b'\1')
+    wait(4)
+    desktop.sendall(b'\1')
+    wait(struct.unpack('>20xI', wait(24))[0])
+    for x, y, buttons in [(262, 930, 0), (262, 930, 1), (262, 930, 0), (640, 700, 0)] + [(640, 700, 16), (640, 700, 0)] * 10 + [(1500, 930, 0)]:
+        desktop.sendall(struct.pack('>BBHH', 5, buttons, x, y))
+        time.sleep(0.15)
+    desktop.close()
+
+
 def main():
     for place in PLACES:
         (STORE / place).mkdir(parents=True, exist_ok=True)
@@ -164,10 +183,9 @@ def main():
             {'id': 'extra2', 'action': 'region', 'output': 'copy', 'profileId': None, 'encrypt': False, 'shortcut': 'Ctrl+Alt+3'}]})
     check('mock-pictures')
     check('mock-files')
-    # The last window to open is on top on Plasma. GNOME leaves it behind the first one.
-    gnome = 'GNOME' in os.environ.get('XDG_CURRENT_DESKTOP', '')
-    for step in (settings, browser) if gnome else (browser, settings):
-        step()
+    browser()
+    settings()
+    front()
     pathlib.Path('/tmp/mock-ready').touch()
     print('ready', flush=True)
     end = time.monotonic() + HOLD * 60
