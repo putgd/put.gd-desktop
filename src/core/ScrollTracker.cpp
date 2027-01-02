@@ -3012,8 +3012,8 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       // rows on, looked boxed. Taken as still, it became the reference and those
       // rows were missing in the image (#4465). The wheel step says how far the
       // page can have gone. The page around a pane that scrolls inside it disagrees.
-      if (!owedStep(c) || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() || !matches(0, c.d, height_ - c.d, true) ||
-          !(spansPage(c, true) || exactStep(c.d))) {
+      if (!(owedStep(c) || (hinted && fitsStep(c.d))) || c.cells != 1.0 || c.bands != 1.0 || !changedInMostRows() ||
+          !matches(0, c.d, height_ - c.d, true) || !(spansPage(c, true) || exactStep(c.d))) {
         // A list narrower than the page, moved on by whole rows while auto-scroll's step
         // is under way, looks like a box, too: GitHub's list of files lost a row each time
         // such a frame became the reference (#4592). The next frames are matched against
@@ -3024,10 +3024,11 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         const bool mayPass = owedStep(c) && frameAt_ >= 0 &&
                              (!still || (share < 1.0 && c.cells >= 1.0 && c.bands >= 1.0 && changedInMostRows()));
         if (mayPass && (passingAt_ < 0 || frameAt_ < passingAt_)) passingAt_ = frameAt_;
+        if (mayPass && hint.settledStep) passingSettled_ = true;
         const bool onItsWay = mayPass && frameAt_ - passingAt_ < kStepPassesMs;
-        // Where the step has moved the page before, the last part of it may have been
-        // whole rows of the list, which are missing then. Only the page would tell.
-        if (mayPass && !onItsWay && hint.stepMoved > 0) ++totals_.mismatched;
+        // Where the step has moved the page before, or was held until settled,
+        // the missed movement may have been whole rows of the list. Only the page would tell.
+        if (mayPass && !onItsWay && (hint.stepMoved > 0 || passingSettled_)) ++totals_.mismatched;
         return noMovement(!onItsWay, onItsWay);
       }
       // Placed only where the margins agree, too, and nothing else fits as well.

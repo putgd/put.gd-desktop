@@ -326,6 +326,8 @@ private:
     void accountWaited();
     void placeWaiting();
     void feedTracker(const scroll::FrameView&, int64_t t);
+    void observeHeld(const scroll::FrameView&, int64_t t);
+    void releaseHeld(bool settled);
     void account(const scroll::TrackResult&, int64_t t);
     scroll::TrackerHint hintFor(int64_t t);
     void observeToTop(const scroll::FrameView&, int64_t t);
@@ -462,6 +464,26 @@ private:
     long long emitted_ = 0;
     bool chainHinted_ = true;    // every frame since the tracker's last placed one had a hint
     int64_t lastHintAt_ = -1;
+    // Settled-step holding (#4624, #3121): when auto-scroll knows pxPerNotch,
+    // the planned step is <= half the view, and no dynamic/video content is
+    // active, hold intermediate animation frames until the step settles and
+    // feed the settled frame once with the full-step hint. Falls back to
+    // per-frame streaming if content keeps changing past 300 ms.
+    bool holdingStep_ = false;
+    bool settledHint_ = false;
+    bool holdChanged_ = false;
+    bool heldContinuous_ = false;
+    int holdStillChangeRun_ = 0;
+    int64_t holdWheelAt_ = -1;
+    int64_t holdFirstChangeAt_ = -1;
+    int64_t holdChangedAt_ = -1;
+    int64_t holdLastFrameAt_ = -1;
+    int64_t holdFrameT_ = -1;
+    int holdStillRun_ = 0;
+    int holdAnimMs_ = 0;
+    int holdW_ = 0, holdH_ = 0;
+    std::vector<uint8_t> holdPixels_;
+    std::vector<uint64_t> holdBaseDigest_, holdPrevDigest_, lastFedDigest_;
     // The way to the top: per-row-band digests of the last frame, the frame
     // before it, the last check, and bands observed animating in place during
     // a known-stationary zero-input window (#2510).
