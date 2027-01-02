@@ -1372,7 +1372,7 @@ HistoryWindow::HistoryWindow(UiSession& session,QWidget* parent):RetainedWindow(
  // #4550, #4676: Delete on the list or the filmstrip, never while a name is typed in the search field.
  auto* remove=new QAction(this);remove->setObjectName("historyDeleteKey");remove->setShortcut(QKeySequence(Qt::Key_Delete));remove->setShortcutContext(Qt::WidgetShortcut);table_->addAction(remove);connect(remove,&QAction::triggered,this,&HistoryWindow::deleteSelection);
  // #4677: Ctrl+C on the list or filmstrip copies the result (link or local result), not the bare filename; text controls keep their own copy shortcut.
- auto* copyKey=new QAction(this);copyKey->setObjectName("historyCopyKey");copyKey->setShortcut(QKeySequence::Copy);copyKey->setShortcutContext(Qt::WidgetShortcut);table_->addAction(copyKey);connect(copyKey,&QAction::triggered,this,&HistoryWindow::copySelection);
+ auto* copyKey=new QAction(this);copyKey->setObjectName("historyCopyKey");copyKey->setShortcuts(QKeySequence::Copy);copyKey->setShortcutContext(Qt::WidgetShortcut);table_->addAction(copyKey);connect(copyKey,&QAction::triggered,this,&HistoryWindow::copySelection);
  // #4523: the ages go on while the window is open. Half a minute is as late as they get.
  timesTimer_=new QTimer(this);timesTimer_->setObjectName("historyTimes");timesTimer_->setInterval(30000);connect(timesTimer_,&QTimer::timeout,this,[this]{model_->updateTimes();table_->viewport()->update();});
  // Empty history and no matching items say different things (applyFilters).
@@ -2059,8 +2059,9 @@ void HistoryWindow::copySelection(){
  if(files.size()==1&&!row["linkAvailable"].toBool()&&files.first().toObject()["uploadStatus"]=="uploaded"){
   const auto receipt=files.first().toObject()["receipt"].toObject();
   const auto place=receipt["objectReference"].toObject()["location"].toString();
-  if(receipt["destination"].toObject()["providerId"]=="sftp"&&!place.isEmpty()){QGuiApplication::clipboard()->setText(place);notify({},strings::history::window::path_copied(place));}
+  if(receipt["destination"].toObject()["providerId"]=="sftp"&&!place.isEmpty()){QGuiApplication::clipboard()->setText(place);notify({},strings::history::window::path_copied(place));return;}
  }
+ notice(strings::history::window::missing_links_items(1));
 }
 void HistoryWindow::copySelectedLinks(const QString& format){
  const auto ids=selectedLinkIds();if(ids.isEmpty())return;
