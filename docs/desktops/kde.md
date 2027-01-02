@@ -40,6 +40,12 @@ that contains the hotspot (floor), so a drag from pixel A to pixel B selects Bâˆ
 as on X11 and in the GNOME extension's selector. Rounding to the nearest edge added
 a pixel whenever a drag ended in the right half of its pixel ([#333](https://github.com/putgd/put.gd-desktop/issues/333)).
 On fractional-scale outputs the logical edges map to native pixels, rounded outwards.
+**Known limit ([#4737](https://github.com/putgd/put.gd-desktop/issues/4737)).** With two
+screens at different scales where a fractional-scale output's logical position does not
+land on a whole native pixel (for example `x = 1` at 150%), KWin snaps the region overlay
+to the pixel grid while put.gd maps from the unsnapped logical origin, leaving the saved
+region off by up to two native pixels. Screens with the same scale or positions on whole
+native pixels are unaffected.
 The Qt 6.4 compatibility build reports region selection unavailable when the
 per-window LayerShellQt API cannot be used; the Plasma 6.6 native profile needs
 the current distro library. An app-global shell-plugin override is not used.
