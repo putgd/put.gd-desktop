@@ -1568,6 +1568,161 @@ void testHeldSmoothGlideLearns() {
         page.canvas.image(stats.top, stats.bottom) == expected);
 }
 
+// #4556: whole-screen (bar-inside) captures start in the usable work area's right
+// margin instead of the centre, jump straight to the centre after one dead step
+// (unmaximized window / gap), and keep a working opposite margin instead of
+// snapping back to the centre onto a scrolling box.
+void testInsideMarginAvoidsCenteredBoxes() {
+  struct MarginPage : Page {
+    RunPoint pointer{};
+    int dockWidth = 0, winLeft = 0, winRight = 320, boxLeft = 60, boxRight = 260, stickyAt = 1 << 20;
+    int boxScroll = 0, dockHits = 0, startSteps = 0, centreSteps = 0, otherSteps = 0;
+    bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
+    bool scroll(int n) override {
+      if (pointer.x < dockWidth) { ++dockHits; return true; }
+      if (pointer.x < winLeft || pointer.x >= winRight) return true;
+      if (pointer.x >= boxRight && at >= stickyAt) return true;
+      if (pointer.x >= boxLeft && pointer.x < boxRight) { boxScroll += 80 * n; return true; }
+      at = std::clamp(at + 80 * n, 0, page.h - height);
+      return true;
+    }
+  };
+  auto runCase = [](MarginPage& p, int lo, int hi) {
+    p.page = makePage(320, 1400);
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {240, height - 30};  // bar inside bottom-right corner
+    opts.insideMarginLo = lo;
+    opts.insideMarginHi = hi;
+    opts.onStep = [&](int, RunPoint pt) {
+      if (pt.x == hi - 1 - insideEdgeInsetPx) ++p.startSteps;
+      else if (pt.x == lo + insideEdgeInsetPx) ++p.otherSteps;
+      else if (pt.x == 160) ++p.centreSteps;
+    };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    return std::pair{end, session.stats()};
+  };
+  // 1) Bar inside with dock/sidebar on the left (lo=40) and centered scrolling box: never hits dock or box.
+  {
+    MarginPage p;
+    p.dockWidth = 40;
+    p.boxLeft = 80;
+    p.boxRight = 240;
+    const auto [end, st] = runCase(p, 40, 320);
+    check("bar-inside margin avoids dock and centered box",
+          end == SessionEnd::PageEnd && p.dockHits == 0 && p.boxScroll == 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+  // 2) Unmaximized window (x=80..240): one dead step in margin jumps straight to centre.
+  {
+    MarginPage p;
+    p.winLeft = 80;
+    p.winRight = 240;
+    p.boxLeft = p.boxRight = 0;
+    const auto [end, st] = runCase(p, 0, 320);
+    check("unmaximized window leaves dead margin after one step and finishes at centre",
+          end == SessionEnd::PageEnd && p.startSteps == 1 && p.centreSteps > 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+  // 3) Right margin sticks partway down, opposite margin moves page: stays in left margin, never hits box.
+  {
+    MarginPage p;
+    p.stickyAt = 320;
+    const auto [end, st] = runCase(p, 0, 320);
+    check("working opposite margin stays out of centre box",
+          end == SessionEnd::PageEnd && p.otherSteps > 0 && p.centreSteps == 0 &&
+          p.boxScroll == 0 && p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+  // 4) 30% scrollable right pane: step 1 moves only the right pane (centre unchanged),
+  // so session ignores that frame, jumps straight to centre, and stitches zero pane rows.
+  {
+    struct RightPanePage : Page {
+      Buf pane = makePage(96, 1400);
+      RunPoint pointer{};
+      int paneAt = 0, startSteps = 0, centreSteps = 0;
+      bool movePointer(int x, int y) override {
+        pointer = {x, y};
+        // Simulate a frame arriving during the centre approach before step 2 scrolls the main page.
+        if (x == 160 && paneAt > 0 && at == 0) sent.clear();
+        return true;
+      }
+      bool scroll(int n) override {
+        if (pointer.x >= 224) paneAt = std::clamp(paneAt + 80 * n, 0, pane.h - height);
+        else at = std::clamp(at + 80 * n, 0, page.h - height);
+        return true;
+      }
+      RightPanePage() {
+        page = makePage(320, 1400);
+        drawOver = [&] {
+          for (int y = 0; y < height; ++y)
+            std::memcpy(&shot.px[(size_t(y) * 320 + 224) * 4],
+                        &pane.px[size_t(paneAt + y) * 96 * 4], 96 * 4);
+        };
+      }
+    };
+    RightPanePage p;
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {240, height - 30};
+    opts.insideMarginLo = 0;
+    opts.insideMarginHi = 320;
+    opts.onStep = [&](int, RunPoint pt) {
+      if (pt.x == 320 - 1 - insideEdgeInsetPx) ++p.startSteps;
+      else if (pt.x == 160) ++p.centreSteps;
+    };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    const auto st = session.stats();
+    check("30% right pane leaves margin after one step and captures main page cleanly",
+          end == SessionEnd::PageEnd && p.startSteps == 1 && p.centreSteps > 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+  // 5) Narrow left-aligned text page (content only in x=0..85, completely left of
+  // band 4 at x=86, solid white across centre and right): step 1 in the right margin
+  // moves the real page and must NOT be misclassified as a right pane or drop top rows.
+  {
+    Page p;
+    p.page = makePage(320, 1400);
+    // Keep high-contrast content strictly left of band 4 (x=86) and blank x=86..320.
+    for (int y = 0; y < p.page.h; ++y) {
+      std::memset(&p.page.px[(size_t(y) * 320 + 86) * 4], 0xff, (320 - 86) * 4);
+      for (int x = 0; x < 86; ++x) {
+        const uint32_t h = uint32_t(y / 4) * 2654435761u ^ uint32_t(x / 4) * 2246822519u;
+        const bool dark = ((h >> 16) & 1) == 0;
+        uint8_t* dst = &p.page.px[(size_t(y) * 320 + size_t(x)) * 4];
+        dst[0] = dark ? uint8_t(30 + (h & 47)) : uint8_t(210 + (h & 31));
+        dst[1] = dark ? uint8_t(40 + ((h >> 8) & 47)) : uint8_t(215 + ((h >> 8) & 31));
+        dst[2] = dark ? uint8_t(50 + ((h >> 12) & 47)) : uint8_t(220 + ((h >> 12) & 31));
+        dst[3] = 255;
+      }
+    }
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {240, height - 30};
+    opts.insideMarginLo = 0;
+    opts.insideMarginHi = 320;
+    int startSteps = 0, centreSteps = 0;
+    opts.onStep = [&](int, RunPoint pt) {
+      if (pt.x == 320 - 1 - insideEdgeInsetPx) ++startSteps;
+      else if (pt.x == 160) ++centreSteps;
+    };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    const auto st = session.stats();
+    const auto out = p.canvas.image(st.top, st.bottom);
+    bool rgbMatch = out.size() == p.page.px.size();
+    for (size_t i = 0; rgbMatch && i < out.size(); i += 4)
+      rgbMatch = out[i] == p.page.px[i] && out[i + 1] == p.page.px[i + 1] && out[i + 2] == p.page.px[i + 2];
+    check("narrow left-aligned page keeps top rows and stays in right margin",
+          end == SessionEnd::PageEnd && startSteps > 1 && centreSteps == 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h && rgbMatch);
+  }
+}
+
 }  // namespace session_end
 
 void testMovingScreenOpeningVideo() {
@@ -1688,6 +1843,7 @@ void testEnd() {
   session_end::testPageUnderBar();
   session_end::testSheetThatFitsEveryFourthNotch();
   session_end::testHeldSmoothGlideLearns();
+  session_end::testInsideMarginAvoidsCenteredBoxes();
 }
 
 struct Group {

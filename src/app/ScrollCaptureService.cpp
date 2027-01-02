@@ -153,8 +153,9 @@ void ScrollCaptureService::placeShellBar(){
    // Outside: the helper rests the pointer on the bar between wheel steps, where it sees the user's motion (#1514).
    // Inside the rectangle's corner (no room beside it): shown all the same, its rows kept out of the image (#1519).
    const auto bar=r["bar"].toObject();const bool placed=!e&&bar["rect"].isArray()&&bar["rect"].toArray().size()==4;
-   if(!placed)g->backend_->control(id,"overlay",{{"visible",false}},start);
-   else g->backend_->control(id,"overlay",{{"visible",true},{"rect",bar["rect"]},{"inside",!bar["outside"].toBool()}},start);
+   QJsonObject overlay=placed?QJsonObject{{"visible",true},{"rect",bar["rect"]},{"inside",!bar["outside"].toBool()}}:QJsonObject{{"visible",false}};
+   if(!e&&r["workArea"].isArray()&&r["workArea"].toArray().size()==4)overlay["workArea"]=r["workArea"];
+   g->backend_->control(id,"overlay",overlay,start);
   },Qt::QueuedConnection);
  });
 }

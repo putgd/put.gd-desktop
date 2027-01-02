@@ -20,6 +20,8 @@
 #endif
 #include <QByteArrayView>
 #include <QCryptographicHash>
+#include <QDBusConnection>
+#include <QDBusMessage>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -367,6 +369,8 @@ struct ScrollCapture::Job {
     // The bar inside the rectangle (#1519), desktop coordinates: the frames'
     // rows from its top down are not the page's. Empty: it is outside.
     QRect insideBar;
+    // Usable horizontal span [insideMarginLo, insideMarginHi) and inset in rect coordinates for bar-inside captures (#4556).
+    int insideMarginLo = 0, insideMarginHi = 0, insideEdgeInset = insideEdgeInsetPx;
     int maxHeight = 0;
     qint64 maxPixels = 0;
     bool fromTop = false, autoStart = false;
@@ -519,6 +523,7 @@ void ScrollCapture::command(const QString& command, const QJsonObject& params, R
         // GNOME: where the Shell put the bar, so the pointer can rest on it;
         // inside: in the rectangle's corner, kept out of the image (#1519).
         if (params.contains("rect")) shellBar_ = rectFromJson(params["rect"]);
+        if (params.contains("workArea")) workArea_ = rectFromJson(params["workArea"]);
         barInside_ = params["inside"].toBool(false) && !shellBar_.isEmpty();
         insideBar_ = barInside_ ? shellBar_ : QRect();
         // Where the bar's buttons are on the desktop, for lab runs that press them.
@@ -695,6 +700,7 @@ Error ScrollCapture::setRect(const QRect& rect) {
     barOutside_ = bar_->place(rect_);
     barInside_ = false;
     insideBar_ = {};
+    workArea_ = {};
     // No room beside the rectangle (#1519): in its corner, its rows kept out of the image.
     if (!barOutside_ && surfaceMode() != SurfaceMode::Compositor && bar_->placeInside(rect_)) {
         barInside_ = true;
@@ -854,6 +860,12 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
     job_->shellPointer = shellPointer_ && surfaceMode() == SurfaceMode::Compositor;
     job_->wantAuto.store(autoAtStart_);
     job_->insideBar = barInside_ ? insideBar_ : QRect();
+    const auto [marginLo, marginHi] = insideMarginSpan();
+    job_->insideMarginLo = marginLo;
+    job_->insideMarginHi = marginHi;
+    job_->insideEdgeInset = surfaceMode() == SurfaceMode::X11
+        ? std::max(insideEdgeInsetPx, barRootPoint(QPointF(insideEdgeInsetPx, 0)).x() - barRootPoint(QPointF(0, 0)).x())
+        : insideEdgeInsetPx;
     // Nothing is injected while the user drives.
     job_->gate.paused.store(!autoAtStart_);
     QPointer<ScrollCapture> guard(this);
@@ -1096,6 +1108,11 @@ void ScrollCapture::raiseAutoSurfaces() {
             const RunPoint e = ScrollSession::entryPoint({at.x(), at.y()}, edgeInsetPx, 48, rect_.width(), rows);
             holes << QPointF(rect_.topLeft()) + QPointF(e.x, e.y);
             other = ScrollSession::otherMargin(e, edgeInsetPx, rect_.width());
+        } else {
+            if (const auto m = ScrollSession::insideMarginPoint(job_->insideMarginLo, job_->insideMarginHi, insideEdgeInsetPx, rows)) {
+                holes << QPointF(rect_.topLeft()) + QPointF(m->x, m->y);
+                other = ScrollSession::otherInsideMargin(*m, job_->insideMarginLo, job_->insideMarginHi, insideEdgeInsetPx);
+            }
         }
         for (int position = 0; position < 3; ++position) {
             const RunPoint p = ScrollSession::parkPoint(position, rect_.width(), rows);
@@ -1214,6 +1231,85 @@ void ScrollCapture::emitProgress() {
     for (auto i = view.begin(); i != view.end(); ++i) if (i.key() != "state") progress[i.key()] = i.value();
     if (!progress.contains("height")) { progress["height"] = 0; progress["placed"] = 0; progress["skipped"] = 0; progress["steps"] = 0; progress["pixelsPerNotch"] = 0; }
     emit event(progress);
+}
+
+// Horizontal span [lo, hi) relative to rect_.left() usable for inside-margin wheel points (#4556):
+// stays inside the screen's work area so Ubuntu's left dock or a vertical panel is never wheeled.
+std::pair<int, int> ScrollCapture::insideMarginSpan() const {
+    const auto mode = surfaceMode();
+    QRect usable = rect_;
+    if (!workArea_.isEmpty()) {
+        usable = rect_.intersected(workArea_);
+    } else if (mode == SurfaceMode::X11) {
+        const QRect logical = barLogicalRect(rect_);
+        for (QScreen* screen : QGuiApplication::screens())
+            if (screen->geometry().contains(logical.center())) {
+                const QRect avail = logical.intersected(screen->availableGeometry());
+                if (!avail.isEmpty())
+                    usable = QRect(barRootPoint(QPointF(avail.topLeft())), barRootPoint(QPointF(avail.bottomRight() + QPoint(1, 1))) - QPoint(1, 1)).intersected(rect_);
+                break;
+            }
+    } else {
+        QScreen* screen = nullptr;
+        for (QScreen* each : QGuiApplication::screens())
+            if (each->geometry().contains(rect_.center())) {
+                screen = each;
+                usable = rect_.intersected(each->availableGeometry());
+                break;
+            }
+        if (mode == SurfaceMode::Compositor) {
+            // On Ubuntu GNOME Wayland Qt can report the full output width even when the dock
+            // occupies the left edge (ScreenFit.cpp). Without the Shell's workArea, keep the centre.
+            if (screen && usable.left() == screen->geometry().left() &&
+                qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(QLatin1Char(':')).contains(QStringLiteral("ubuntu"), Qt::CaseInsensitive))
+                return {0, 0};
+        } else if (mode == SurfaceMode::LayerShell && screen) {
+            const QRect sg = screen->geometry();
+            if (!HyprlandIpc::requestSocket().isEmpty()) {
+                QByteArray raw;
+                if (HyprlandIpc::requestBlocking(QStringLiteral("j/monitors"), &raw, 200)) return {0, 0};
+                for (const QJsonValue& v : QJsonDocument::fromJson(raw).array()) {
+                    const QJsonObject m = v.toObject();
+                    if (m["name"].toString() != screen->name()) continue;
+                    const auto r = m["reserved"].toArray();
+                    if (r.size() == 4) {
+                        const int rl = std::max(0, r[0].toInt()), rt = std::max(0, r[1].toInt());
+                        const int rr = std::max(0, r[2].toInt()), rb = std::max(0, r[3].toInt());
+                        usable = usable.intersected(QRect(sg.left() + rl, sg.top() + rt,
+                                                          std::max(0, sg.width() - rl - rr),
+                                                          std::max(0, sg.height() - rt - rb)));
+                    }
+                    break;
+                }
+            } else if (frames_ == QLatin1String("kde-screencast")) {
+                auto call = QDBusMessage::createMethodCall(
+                    QStringLiteral("org.kde.plasmashell"), QStringLiteral("/PlasmaShell"),
+                    QStringLiteral("org.kde.PlasmaShell"), QStringLiteral("evaluateScript"));
+                call.setArguments({QStringLiteral(
+                    "var o=[];for(var p of panels()){var g=screenGeometry(p.screen);"
+                    "o.push({l:p.location,h:p.height,x:g.x,y:g.y,w:g.width,sh:g.height});}print(JSON.stringify(o));")});
+                call.setAutoStartService(false);
+                const QDBusMessage reply = QDBusConnection::sessionBus().call(call, QDBus::Block, 200);
+                if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) return {0, 0};
+                int rl = 0, rr = 0;
+                for (const QJsonValue& v : QJsonDocument::fromJson(reply.arguments().first().toString().toUtf8()).array()) {
+                    const QJsonObject p = v.toObject();
+                    const QRect pg(p["x"].toInt(), p["y"].toInt(), p["w"].toInt(), p["sh"].toInt());
+                    if (!pg.isEmpty() && pg != sg) continue;
+                    const int h = std::max(0, p["h"].toInt());
+                    const QString loc = p["l"].toString();
+                    if (loc == QLatin1String("left")) rl = std::max(rl, h);
+                    else if (loc == QLatin1String("right")) rr = std::max(rr, h);
+                }
+                usable = usable.intersected(QRect(sg.left() + rl, sg.top(), std::max(0, sg.width() - rl - rr), sg.height()));
+            }
+        }
+    }
+    const int minInset = mode == SurfaceMode::X11
+        ? std::max(insideEdgeInsetPx, barRootPoint(QPointF(insideEdgeInsetPx, 0)).x() - barRootPoint(QPointF(0, 0)).x())
+        : insideEdgeInsetPx;
+    if (usable.width() < 4 * minInset) return {0, 0};
+    return {usable.left() - rect_.left(), usable.right() + 1 - rect_.left()};
 }
 
 // Where the pointer rests between wheel steps (#1514): on the bar where it is
@@ -1594,6 +1690,9 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
         }
         options.pointer = true;
         options.edgeInset = std::max(edgeInsetPx, int(std::lround(edgeInsetPx * sx)));
+        options.insideEdgeInset = std::max(insideEdgeInsetPx, int(std::lround(job->insideEdgeInset * sx)));
+        options.insideMarginLo = std::clamp(int(std::lround(job->insideMarginLo * sx)), 0, width);
+        options.insideMarginHi = std::clamp(int(std::lround(job->insideMarginHi * sx)), 0, width);
         options.entryInset = std::max(24, int(std::lround(48 * sy)));
         // Hyprland paints the pointer into the frames whatever was asked: the
         // frames of a wheel step's visit are not the page's.
