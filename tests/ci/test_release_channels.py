@@ -693,10 +693,18 @@ exit "$STATUS"
         self.assertIn('inputs.full_sanitizers', job(workflow('ci.yml'), 'sanitizer-report'))
         self.assertIn("(!inputs.package_only || inputs.package_only == 'off')", job(workflow('ci.yml'), 'sanitizer-report'))
         self.assertIn("if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}", job(nightly, 'sanitizer-report'))
+        nightly_report = job(nightly, 'sanitizer-report')
+        self.assertIn('issues: write', nightly_report)
+        self.assertIn('persist-credentials: false', nightly_report)
+        self.assertIn('group: nightly-sanitizer-issue\n      cancel-in-progress: false', nightly_report)
+        self.assertIn("report-issue: ${{ github.ref == 'refs/heads/nightly' && 'true' || 'false' }}", nightly_report)
+        self.assertNotIn('issues: write', job(nightly, 'sanitizers'))
+        self.assertNotIn('issues: write', job(workflow('ci.yml'), 'sanitizer-report'))
         self.assertIn('sanitizer-report', job(workflow('ci.yml'), 'ci').split('runs-on:', 1)[0])
         report_action = (ROOT / '.github/actions/sanitizers/report/action.yml').read_text()
         self.assertIn("if: inputs.suite-result != 'skipped'\n      uses: actions/download-artifact@", report_action)
         self.assertIn('SUITE_RESULT: ${{ inputs.suite-result }}', report_action)
+        self.assertIn('tools/ci/sanitizer_report.py build/reports', report_action)
         # clang-asan-all is the whole set but the two uninstrumented binaries; clang-asan keeps its subset.
         presets = {preset['name']: preset for preset in json.loads((ROOT / 'CMakePresets.json').read_text())['testPresets']}
         self.assertEqual(presets['clang-asan-all'].get('filter'),

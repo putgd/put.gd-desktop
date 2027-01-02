@@ -4,6 +4,14 @@ inputs:
   suite-result:
     description: Result of the sanitizer matrix, including skipped when a prerequisite fails
     required: true
+  report-issue:
+    description: Open, comment on, or close the nightly sanitizer tracking issue
+    required: false
+    default: 'false'
+  token:
+    description: Token for updating the tracking issue when report-issue is true
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -14,6 +22,7 @@ runs:
         pattern: ctest-clang-asan-all-*
         path: build/reports
     - name: Check that every sanitizer test was reported once
+      id: check
       if: ${{ !cancelled() }}
       shell: bash
       env:
@@ -30,3 +39,12 @@ runs:
         check_coverage([test['name'] for test in preset['tests']],
                        [root / f'ctest-clang-asan-all-{i}/clang-asan/ctest-results.xml' for i in range(1, 6)])
         PY
+    - name: Update the nightly sanitizer tracking issue
+      if: ${{ !cancelled() && inputs.report-issue == 'true' }}
+      shell: bash
+      env:
+        CHECK_OUTCOME: ${{ steps.check.outcome }}
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+      run: python3 tools/ci/sanitizer_report.py build/reports --outcome "$CHECK_OUTCOME" --run-url "$RUN_URL"
