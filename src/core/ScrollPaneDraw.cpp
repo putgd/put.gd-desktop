@@ -795,35 +795,32 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
           !pageGround && ((!m.movedTwice && m.stay + m.change >= 2 * m.move) ||
                           (dist <= 3 && m.edgeStayMidMove && m.stay + m.change >= m.move));
       if (!nonScroll && !badgeLike) return false;
-      const bool pinnedNear = dist <= 3 && hasPinned(c);
-      if (!staticCols[size_t(c)] && m.stay < 2 && m.change == 0 && !pinnedNear) return false;
       int cb = 0, ct = 0;
       const uint32_t bg =
           modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c * P, std::min(W, (c + 1) * P), 0, H, cb, ct, true);
       if (ct == 0 || !sameColour(bg, ground)) return false;
-      if (pageGround) {
-        if (!staticCols[size_t(c)] && !pinnedNear) return false;
-        if (cb == ct) {
-          // Bridge a narrow (<= 4 cell) blank interior gutter inside a same-ground
-          // chat only when a non-blank static column of the same pane follows it.
-          if (!staticCols[size_t(c)] || !nonScroll) return false;
-          bool bridged = false;
-          for (int g = 1; g <= 4; ++g) {
-            const int nc = c + g * dir;
-            if (nc < 0 || nc >= C || !topUnexcludedValid(nc) || !staticCols[size_t(nc)] ||
-                !nonScrolling(colMotion_[size_t(nc)]))
-              break;
-            int nb = 0, nt = 0;
-            const uint32_t nbg =
-                modalOf(first.px.data(), std::ptrdiff_t(W) * 4, nc * P, std::min(W, (nc + 1) * P), 0, H, nb, nt, true);
-            if (nt == 0 || !sameColour(nbg, ground)) break;
-            if (nb < nt) {
-              bridged = true;
-              break;
-            }
+      const bool pinnedNear = dist <= 3 && hasPinned(c);
+      if (pageGround && cb == ct) {
+        // Bridge a narrow (<= 6 cell) blank interior gutter inside a same-ground
+        // chat only when a non-blank static column of the same pane follows it.
+        if (!nonScroll) return false;
+        bool bridged = false;
+        for (int g = 1; g <= 6; ++g) {
+          const int nc = c + g * dir;
+          if (nc < 0 || nc >= C || !topUnexcludedValid(nc) || !nonScrolling(colMotion_[size_t(nc)])) break;
+          int nb = 0, nt = 0;
+          const uint32_t nbg =
+              modalOf(first.px.data(), std::ptrdiff_t(W) * 4, nc * P, std::min(W, (nc + 1) * P), 0, H, nb, nt, true);
+          if (nt == 0 || !sameColour(nbg, ground)) break;
+          if (nb < nt) {
+            bridged = staticCols[size_t(nc)] != 0;
+            break;
           }
-          if (!bridged) return false;
         }
+        if (!bridged) return false;
+      } else {
+        if (!staticCols[size_t(c)] && m.stay < 2 && m.change == 0 && !pinnedNear) return false;
+        if (pageGround && !staticCols[size_t(c)] && !pinnedNear) return false;
       }
       if (!nonScroll && screen && screen->data && screen->width == W && screen->height == H) {
         int sb = 0, st = 0;
