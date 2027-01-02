@@ -304,26 +304,44 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     }
     return totalRows > 0 && 2 * dynRows >= totalRows;
   };
-  // A chat may update only between some steps. Count changes by column,
-  // excluding video that belongs to the scrolling page and our own bar.
+  // A chat may update only between some steps. Count per-column motion by
+  // step (not raw pixels in one frame), excluding video that belongs to the
+  // scrolling page and our own bar (#3844, #3759).
+  const int edge = std::max(1, H / 12);
+  const int topEdge = std::min(edge, 40), botEdge = std::min(std::max(1, H / 10), 64);
+  const int midR0 = (edge - 1) / R + 1, midR1 = (H - edge) / R;
   for (int c = 0; !viewMoved_ && c < C; ++c) {
-    if (liveSteps_[size_t(c)] >= kLivePanelUpdates) continue;
-    int independent = 0, scrolling = 0;
+    int independent = 0, rawAstray = 0, scrolling = 0, stayTex = 0, midStayTex = 0, stayAll = 0;
     for (int r = 0; r < blockRowCount_; ++r) {
       const size_t i = size_t(r) * C + c;
       if (excl_[i] || exclRef_[i] || ghost_[i]) continue;
       scrolling += move[i];
-      if (astray[i] && !blockOnDynPage(i) && (!confirmedPage[i] || fixedOverlay[i]))
-        independent += astray[i];
+      stayTex += stay[i];
+      if (r >= midR0 && r < midR1) midStayTex += stay[i];
+      stayAll += stay[i] + stayFlat[i];
+      if (astray[i] && !blockOnDynPage(i)) {
+        rawAstray += astray[i];
+        if (!confirmedPage[i] || fixedOverlay[i]) independent += astray[i];
+      }
     }
-    if (independent < 6 || independent <= scrolling) continue;
-    // A second text pane scrolling at its own pace disagrees with both
-    // positions too. Look for a stationary header or foot, unless changes
-    // are dense enough to cover a full-height animation.
-    const int edge = std::max(1, H / 12);
-    const auto fixed = [&](int first) {
+    const bool movedTex =
+        (scrolling >= 16 && scrolling > rawAstray) || (scrolling >= 6 && scrolling > stayTex + rawAstray);
+    int flatMove = 0;
+    if (!movedTex && rawAstray == 0) {
+      // Flat coloured bands and plain footers have no horizontal texture, so
+      // move[i] misses them; count rows that changed here and match ref[y + d].
+      for (int y = 0; y < H && flatMove < 16; ++y) {
+        const int ry = y + d;
+        if (ry < 0 || ry >= H) continue;
+        const size_t i = size_t(std::min(y / R, blockRowCount_ - 1)) * C + c;
+        if (excl_[i] || exclRef_[i] || ghost_[i]) continue;
+        const auto cv = cur.cellRow(y)[c];
+        if (absDiff(cv, ref.cellRow(y)[c]) > tol && absDiff(cv, ref.cellRow(ry)[c]) <= tol) ++flatMove;
+      }
+    }
+    const auto fixed = [&](int first, int len) {
       int visible = 0;
-      for (int y = first; y < first + edge; ++y) {
+      for (int y = first; y < first + len; ++y) {
         const size_t i = size_t(std::min(y / R, blockRowCount_ - 1)) * C + c;
         if (excl_[i] || exclRef_[i]) continue;
         if (absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > tol) return false;
@@ -331,7 +349,67 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       }
       return visible > 0;
     };
-    if (independent >= H / 4 || fixed(0) || fixed(H - edge)) ++liveSteps_[size_t(c)];
+    const auto fixedChrome = [&](int first, int len) {
+      if (!fixed(first, len)) return false;
+      for (int y = first; y < first + len; ++y) {
+        const size_t i = size_t(std::min(y / R, blockRowCount_ - 1)) * C + c;
+        if (excl_[i] || exclRef_[i] || ghost_[i]) continue;
+        if (cur.cellTexRow(y)[c] || absDiff(cur.cellRow(y)[c], bgCellStart) > tol) return true;
+      }
+      return false;
+    };
+    const auto fixedTex = [&](int first) {
+      int tex = 0;
+      for (int r = first / R; r <= std::min((first + edge - 1) / R, blockRowCount_ - 1); ++r) {
+        const size_t i = size_t(r) * C + c;
+        if (!excl_[i] && !exclRef_[i] && !ghost_[i]) tex += stay[i];
+      }
+      return tex > 0;
+    };
+    const auto botFixed = [&]() {
+      int visible = 0;
+      for (int y = H - botEdge; y < H; ++y) {
+        const size_t i = size_t(std::min(y / R, blockRowCount_ - 1)) * C + c;
+        if (excl_[i] || exclRef_[i]) continue;
+        if (absDiff(cur.cellRow(y)[c], ref.cellRow(y)[c]) > tol) return false;
+        ++visible;
+      }
+      if (visible > 0) return true;
+      const int above0 = std::max(H / 2, H - 3 * botEdge);
+      return fixed(above0, H - botEdge - above0);
+    };
+    const bool hasFixedEdge = rawAstray >= 6 && (fixed(0, edge) || fixed(H - edge, edge));
+    const bool hasBothEdges = rawAstray >= 6 && fixed(0, topEdge) && botFixed();
+    if (liveSteps_[size_t(c)] < kLivePanelUpdates && independent >= 6 && independent > scrolling &&
+        (independent >= H / 4 || hasFixedEdge))
+      ++liveSteps_[size_t(c)];
+    ColMotion& m = colMotion_[size_t(c)];
+    m.movedThisStep = false;
+    m.restChanged = false;
+    if (movedTex || (rawAstray == 0 && flatMove >= 16)) {
+      ++m.move;
+      if (m.movedLast) m.movedTwice = true;
+      m.movedLast = true;
+      m.movedThisStep = true;
+      if (scrolling >= 6 && fixed(0, edge) && fixed(H - edge, edge) && fixedTex(0) && fixedTex(H - edge))
+        m.edgeStayMidMove = true;
+    } else if (rawAstray >= 6 && rawAstray > scrolling && (rawAstray >= H / 12 || hasFixedEdge)) {
+      ++m.change;
+      if (hasBothEdges) {
+        ++m.fixedChange;
+        m.topFixedChrome |= fixedChrome(0, topEdge);
+        m.botFixedChrome |= fixedChrome(H - botEdge, botEdge);
+      }
+      m.movedLast = false;
+    } else if ((stayTex >= 6 || (stayAll >= 6 && stayTex >= 3)) && stayTex > scrolling + rawAstray) {
+      ++m.stay;
+      if (midStayTex >= 6) ++m.midStay;
+      if (fixed(0, topEdge) && fixed(H - botEdge, botEdge)) {
+        m.topFixedChrome |= fixedChrome(0, topEdge);
+        m.botFixedChrome |= fixedChrome(H - botEdge, botEdge);
+      }
+      m.movedLast = false;
+    }
   }
   std::vector<uint8_t> weak(stay.size(), 0);
   for (size_t i = 0; i < stay.size(); ++i) {
@@ -458,6 +536,82 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
   const PinVotes evidence{stay, stayFlat, move, astray, beyond, apart};
   learnGround(cur, ref, d, evidence);
   finishPinMask(cur, ref, d, evidence, weak);
+}
+
+// Observe in-place textured changes while the page stands still (NoMovement),
+// right before last_ swaps to cur, so a live chat updating between wheel bursts
+// is recorded directly without mistaking scroll-end footer motion for rest ticks (#3759).
+void ScrollTracker::observeRestChange(const Signature& cur, const Signature& ref) {
+  if (cur.cell == ref.cell || colMotion_.empty()) return;
+  const int H = height_, C = cells_, R = opts_.blockRows;
+  const unsigned tol = unsigned(opts_.cellTolerance);
+  const unsigned bgCell = pageSwitched_ ? activeBgCell_ : pageCell_;
+  const int topEdge = std::min(std::max(1, H / 12), 40);
+  const int botEdge = std::min(std::max(1, H / 10), 64);
+  std::vector<int> bandOfCell;
+  if (hasDyn_) {
+    bandOfCell.assign(static_cast<size_t>(C), -1);
+    const int B = int(bandLo_.size()) - 1;
+    for (int k = 0; k < B; ++k)
+      for (int c = k == 0 ? 0 : bandLo_[size_t(k)]; c < (k == B - 1 ? C : bandLo_[size_t(k) + 1]); ++c)
+        bandOfCell[size_t(c)] = k;
+  }
+  std::vector<int> changedTex(size_t(C), 0);
+  std::vector<int> topVis(size_t(C), 0), botVis(size_t(C), 0), botAboveVis(size_t(C), 0);
+  std::vector<uint8_t> topDiff(size_t(C), 0), botDiff(size_t(C), 0), botAboveDiff(size_t(C), 0);
+  std::vector<uint8_t> topChrome(size_t(C), 0), botChrome(size_t(C), 0);
+  const int botAbove0 = std::max(H / 2, H - 3 * botEdge);
+  for (int y = 0; y < H; ++y) {
+    const int br = std::min(y / R, blockRowCount_ - 1);
+    const size_t rowBase = size_t(br) * C;
+    const uint16_t* cc = cur.cellRow(y);
+    const uint16_t* rc = ref.cellRow(y);
+    const uint16_t* ct = cur.cellTexRow(y);
+    const uint16_t* rt = ref.cellTexRow(y);
+    const bool inTop = y < topEdge, inBot = y >= H - botEdge, inBotAbove = y >= botAbove0 && y < H - botEdge;
+    const long long p = lastPos_ + y;
+    const bool hasRow = hasDyn_ && store_->has(p);
+    for (int c = 0; c < C; ++c) {
+      const size_t i = rowBase + size_t(c);
+      if (excl_[i] || exclRef_[i]) continue;
+      const bool diff = absDiff(cc[c], rc[c]) > tol;
+      if (inTop) {
+        ++topVis[size_t(c)];
+        topDiff[size_t(c)] |= uint8_t(diff);
+        if (!ghost_[i] && (ct[c] || absDiff(cc[c], bgCell) > tol)) topChrome[size_t(c)] = 1;
+      }
+      if (inBot) {
+        ++botVis[size_t(c)];
+        botDiff[size_t(c)] |= uint8_t(diff);
+        if (!ghost_[i] && (ct[c] || absDiff(cc[c], bgCell) > tol)) botChrome[size_t(c)] = 1;
+      }
+      if (inBotAbove) {
+        ++botAboveVis[size_t(c)];
+        botAboveDiff[size_t(c)] |= uint8_t(diff);
+      }
+      if (ghost_[i] || (!ct[c] && !rt[c])) continue;
+      if (diff && (!hasRow || bandOfCell[size_t(c)] < 0 || !store_->isDyn(p, bandOfCell[size_t(c)])))
+        ++changedTex[size_t(c)];
+    }
+  }
+  for (int c = 0; c < C; ++c) {
+    const int ch = changedTex[size_t(c)];
+    if (ch < 6) continue;
+    const bool botOk = botVis[size_t(c)] > 0 ? !botDiff[size_t(c)]
+                                             : (botAboveVis[size_t(c)] > 0 && !botAboveDiff[size_t(c)]);
+    const bool bothEdges = topVis[size_t(c)] > 0 && !topDiff[size_t(c)] && botOk;
+    if (ch < H / 12 && !bothEdges) continue;
+    ColMotion& m = colMotion_[size_t(c)];
+    if (bothEdges) {
+      m.topFixedChrome |= topChrome[size_t(c)] != 0;
+      m.botFixedChrome |= botChrome[size_t(c)] != 0;
+    }
+    if (!m.restChanged) {
+      ++m.change;
+      if (bothEdges) ++m.fixedChange;
+      m.restChanged = true;
+    }
+  }
 }
 
 }  // namespace putgd::scroll

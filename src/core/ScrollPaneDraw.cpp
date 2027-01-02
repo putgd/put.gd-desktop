@@ -684,98 +684,255 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
   }
 }
 
-// A live chat can advance between wheel turns. Its letters then look static
-// in some columns and like the page in others (#3759). Keep the pane whole
-// only when the same messages demonstrably moved less than the article.
-void ScrollTracker::finishLiveChat(const FrameView& screen, std::vector<uint8_t>& staticCols) {
-  const int W = width_, H = height_, P = opts_.cellPx;
+// Viewport-fixed columns that keep changing in place (such as a live chat
+// panel) are told from the scrolling page by their step motion alone (#3759):
+// across moving steps they stand still or change independently rather than
+// moving with the page on consecutive steps. Restore each such narrow panel
+// whole from the opening frame once, with its modal background below.
+void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uint8_t>& staticCols,
+                                        const std::vector<int>& coveredRow) {
+  const int W = width_, H = height_, P = opts_.cellPx, BR = opts_.blockRows, C = cells_, R = blockRowCount_;
   const auto& first = topCopy_;
-  if (!screen.data || screen.width != W || screen.height != H || H < 128 || staticOff_ ||
-      first.pos != top_ || lastPos_ <= top_ || bottom_ - top_ < H || staticPairs_ < kStaticMinPairs) return;
-  const auto row = [&](int y) { return first.px.data() + size_t(y) * W * 4; };
-  // Look for a separate right-hand pane with a solid heading and a plain
-  // bottom margin. Neither a page-wide bar nor a scroll bar is a pane.
-  const uint32_t heading = px(row(0) + (W - 1) * 4);
-  const uint32_t ground = px(row(H - 1) + (W - 1) * 4);
-  if (heading == ground) return;
-  int x = W;
-  while (x > 0 && px(row(0) + (x - 1) * 4) == heading) --x;
-  const int width = W - x;
-  if (width < 12 * P || width > W / 2) return;
-  for (int r = 0; r < blockRowCount_; ++r)
-    for (int c = x / P; c < cells_; ++c) {
-      const size_t i = size_t(r) * cells_ + c;
-      // Only the opening frame supplies pixels. Its tags exclude loose
-      // parts there. A later message can itself look loose at the end.
-      if (first.tag[i] != first.serial || excl_[i]) return;
-    }
-  const auto same = [&](int y, int oldY) {
-    const auto* now = screen.row(y);
-    const auto* was = row(oldY);
-    if (!std::memcmp(now + x * 4, was + x * 4, size_t(width) * 4)) return true;
-    for (int j = x; j < W; ++j)
-      if (px(now + j * 4) != px(was + j * 4)) return false;
-    return true;
+  if (staticOff_ || viewMoved_ || staticPairs_ < kStaticMinPairs || learnedSteps_ < 4 ||
+      !first.syncedAt || first.pos != top_ || bottom_ - top_ <= H || first.px.empty())
+    return;
+  const auto hasExcl = [&](int c) {
+    for (int r = 0; r < R; ++r)
+      if (first.excl[size_t(r) * C + size_t(c)] || excl_[size_t(r) * C + size_t(c)]) return true;
+    return false;
   };
-  int start = H, changedRows = 0, blank = 0, foot = 0, messages = 0;
-  const int firstCell = (x + P - 1) / P;
-  bool separated = true;
-  for (int y = 0; y < H; ++y) {
-    int ink = 0;
-    for (int j = x; j < W; ++j) ink += px(row(y) + j * 4) != ground;
-    if (same(y, y)) {
-      if (ink > width / 2) ++foot;
-      if (!ink && y >= H / 8 && y < H - H / 8 && px(row(y) + (x - 1) * 4) != ground) {
-        // Text scrolling at another speed crosses the gaps between lines.
-        const auto* ever = &everChanged_[size_t(y) * cells_];
-        if (std::find(ever + firstCell, ever + cells_, 1) != ever + cells_) continue;
-        ++blank;
-        separated = true;
+  const auto topUnexcludedValid = [&](int c) {
+    if (size_t(c) < coveredRow.size() && coveredRow[size_t(c)] >= 0) return false;
+    int kept = 0;
+    for (int r = 0; r < R; ++r) {
+      const size_t i = size_t(r) * C + size_t(c);
+      if (first.excl[i] || excl_[i]) continue;
+      if (first.tag[i] != first.serial) return false;
+      ++kept;
+    }
+    return kept > 0;
+  };
+  const auto nonScrolling = [](const ColMotion& m) {
+    return !m.movedTwice && !m.movedThisStep && m.stay + m.change >= 4 * m.move;
+  };
+  const auto modalOf = [&](const uint8_t* data, std::ptrdiff_t stride, int x0, int x1, int y0, int y1, int& best,
+                           int& total, bool skipExcl = false) {
+    std::unordered_map<uint32_t, int> counts;
+    total = 0;
+    for (int y = y0; y < y1; y += 2) {
+      const uint8_t* row = data + std::ptrdiff_t(y) * stride;
+      const int br = std::min(y / BR, R - 1);
+      for (int x = x0; x < x1; x += 2) {
+        if (skipExcl) {
+          const size_t i = size_t(br) * C + size_t(x / P);
+          if (first.excl[i] || excl_[i]) continue;
+        }
+        ++counts[px(row + size_t(x) * 4)];
+        ++total;
       }
+    }
+    uint32_t bg = pageColour_;
+    best = 0;
+    for (const auto& [col, n] : counts)
+      if (n > best || (n == best && col < bg)) {
+        best = n;
+        bg = col;
+      }
+    return bg;
+  };
+  // 1. Core columns whose motion across steps is clearly viewport-fixed and changing.
+  std::vector<uint8_t> core(size_t(C), 0);
+  for (int c = 0; c < C; ++c) {
+    const ColMotion& m = colMotion_[size_t(c)];
+    if (m.fixedChange < 1 || (m.stay < 2 && m.fixedChange < 2) || !nonScrolling(m)) continue;
+    if (topUnexcludedValid(c)) core[size_t(c)] = 1;
+  }
+  // Bridge 1-2 cell interior gaps (margins/gutters between badges and names) that never scrolled.
+  std::vector<uint8_t> span = core;
+  for (int c = 0, last = -1; c < C; ++c) {
+    if (!core[size_t(c)]) continue;
+    if (last >= 0 && c - last > 1 && c - last - 1 <= 2) {
+      bool ok = true;
+      for (int k = last + 1; k < c && ok; ++k) ok = nonScrolling(colMotion_[size_t(k)]) && topUnexcludedValid(k);
+      for (int k = last + 1; ok && k < c; ++k) span[size_t(k)] = 1;
+    }
+    last = c;
+  }
+  const auto hasPinned = [&](int c) {
+    for (int r = 0; r < R; ++r)
+      if (pinned_[size_t(r) * C + size_t(c)] || closed_[size_t(r) * C + size_t(c)]) return true;
+    return false;
+  };
+  const int topEdge = std::min(std::max(1, H / 12), 40);
+  const int botEdge = std::min(std::max(1, H / 10), 64);
+  // 2. Restore each qualifying narrow fixed-changing pane once from topCopy_.
+  for (int k = 0; k < C;) {
+    if (!span[size_t(k)]) {
+      ++k;
       continue;
     }
-    // A taller window adds messages without enlarging the heading or input.
-    if (y < std::min(H / 20, 24) || y >= H - std::min(H / 12, 32)) return;
-    foot = 0;  // Only count the unchanged field below the last changed row.
-    start = std::min(start, y);
-    ++changedRows;
-    messages += separated;
-    separated = false;
-  }
-  // Text separated by blank rows, above an unchanged input field. Leave
-  // still lists, cursors and solid moving pictures to their existing rules.
-  if (foot < std::min(H / 48, 12) || messages < 4 || changedRows < H / 8 || blank < H / 8) return;
-  // A scrolling list can have its own fixed heading and footer too.
-  // Leave it alone when the article's step brought its text along.
-  int moved = 0;
-  for (int c = firstCell; c < cells_; ++c) moved += colArrived_[size_t(c)] >= 16;
-  const bool followedPage = moved * P >= width / 4;
-  // Match a strip of complete rows, including the badges and the spaces
-  // between messages. A long capture can run out of shared messages.
-  const int strip = H / 8;
-  for (int d = 1; d < lastPos_ - top_ && start + d + strip <= H; ++d) {
-    if (!same(start, start + d)) continue;
-    int n = 0, changed = 0;
-    while (n < strip && same(start + n, start + d + n)) {
-      changed += !same(start + n, start + n);
-      ++n;
+    int e = k, coreCount = 0;
+    while (e < C && span[size_t(e)]) {
+      coreCount += core[size_t(e)];
+      ++e;
     }
-    if (n != strip || changed < strip / 4) continue;
-    // One turn can coincide with an update. The strip moved less overall,
-    // but the conflicting evidence rules out replacing the column.
-    if (followedPage) {
+    int c0 = k, c1 = e;
+    k = e;
+    if (coreCount < 3) continue;
+    int best = 0, total = 0;
+    const uint32_t ground =
+        modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c0 * P, std::min(W, c1 * P), 0, H, best, total, true);
+    if (total == 0 || best * 4 < total) continue;
+    const bool pageGround = sameColour(ground, pageColour_);
+    const auto samePaneEdge = [&](int c, int dist, int dir) {
+      if (c < 0 || c >= C || !topUnexcludedValid(c)) return false;
+      const ColMotion& m = colMotion_[size_t(c)];
+      const bool nonScroll = nonScrolling(m);
+      // A narrow repeating column inside a non-page-ground pane (such as cycling
+      // chat badges) can hit coincident matches while keeping both fixed edges
+      // and the pane's own background at both ends.
+      const bool badgeLike =
+          !pageGround && ((!m.movedTwice && m.stay + m.change >= 2 * m.move) ||
+                          (dist <= 3 && m.edgeStayMidMove && m.stay + m.change >= m.move));
+      if (!nonScroll && !badgeLike) return false;
+      int cb = 0, ct = 0;
+      const uint32_t bg =
+          modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c * P, std::min(W, (c + 1) * P), 0, H, cb, ct, true);
+      if (ct == 0 || !sameColour(bg, ground)) return false;
+      const bool pinnedNear = dist <= 3 && hasPinned(c);
+      if (pageGround && cb == ct) {
+        // Bridge a narrow (<= 6 cell) blank interior gutter inside a same-ground
+        // chat only when a non-blank static column of the same pane follows it.
+        if (!nonScroll) return false;
+        bool bridged = false;
+        for (int g = 1; g <= 6; ++g) {
+          const int nc = c + g * dir;
+          if (nc < 0 || nc >= C || !topUnexcludedValid(nc) || !nonScrolling(colMotion_[size_t(nc)])) break;
+          int nb = 0, nt = 0;
+          const uint32_t nbg =
+              modalOf(first.px.data(), std::ptrdiff_t(W) * 4, nc * P, std::min(W, (nc + 1) * P), 0, H, nb, nt, true);
+          if (nt == 0 || !sameColour(nbg, ground)) break;
+          if (nb < nt) {
+            bridged = staticCols[size_t(nc)] != 0;
+            break;
+          }
+        }
+        if (!bridged) return false;
+      } else {
+        if (!staticCols[size_t(c)] && m.stay < 2 && m.change == 0 && !pinnedNear) return false;
+        if (pageGround && !staticCols[size_t(c)] && !pinnedNear) return false;
+      }
+      if (!nonScroll && screen && screen->data && screen->width == W && screen->height == H) {
+        int sb = 0, st = 0;
+        const uint32_t sbg = modalOf(screen->data, screen->stride, c * P, std::min(W, (c + 1) * P), 0, H, sb, st, true);
+        if (st == 0 || !sameColour(sbg, ground)) return false;
+      }
+      return true;
+    };
+    for (int dist = 1; samePaneEdge(c0 - 1, dist, -1); ++dist) --c0;
+    for (int dist = 1; samePaneEdge(c1, dist, 1); ++dist) ++c1;
+    if (c1 - c0 < 4 || (c1 - c0) * 2 > C) continue;
+    int x0 = c0 * P, x1 = std::min(W, c1 * P);
+    const auto subEdge = [&](int x) {
+      if (pxChanged_[size_t(x)] || columnRepeats(x) || pageGround) return false;
+      int rows = 0, page = 0;
+      for (int y = 0; y < H; ++y) {
+        ++rows;
+        page += sameColour(px(&first.px[(size_t(y) * W + size_t(x)) * 4]), pageColour_);
+      }
+      return rows > 0 && 2 * page < rows;
+    };
+    for (int x = x0 - 1; c0 > 0 && x >= (c0 - 1) * P && subEdge(x); --x) x0 = x;
+    for (int x = x1; c1 < C && x < std::min(W, (c1 + 1) * P) && subEdge(x); ++x) x1 = x + 1;
+    // Check whether put.gd's own bar overlaps this pane (or an adjacent column
+    // of the same pane). When it does, leave the whole pane alone and warn.
+    bool anyExcl = false;
+    bool paneTopChrome = false, paneBotChrome = false;
+    for (int c = c0; c < c1; ++c) {
+      anyExcl |= hasExcl(c);
+      paneTopChrome |= colMotion_[size_t(c)].topFixedChrome;
+      paneBotChrome |= colMotion_[size_t(c)].botFixedChrome;
+    }
+    const auto excludedSamePane = [&](int c) {
+      if (c < 0 || c >= C || !hasExcl(c)) return false;
+      int eb = 0, et = 0;
+      const uint32_t bg =
+          modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c * P, std::min(W, (c + 1) * P), 0, H, eb, et, true);
+      return et == 0 || sameColour(bg, ground);
+    };
+    anyExcl |= excludedSamePane(c0 - 1) || excludedSamePane(c1);
+    if (!paneTopChrome || (!anyExcl && !paneBotChrome)) continue;
+    // Require content in both halves of the opening frame so a sticky header
+    // button or floating corner button over an empty margin is never restored.
+    {
+      int tb = 0, tt = 0, bb = 0, bt = 0;
+      const uint32_t ft = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, x0, x1, 0, H / 2, tb, tt, true);
+      const uint32_t fb = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, x0, x1, H / 2, H, bb, bt, true);
+      if ((sameColour(ft, ground) && tt - tb < 16) || (sameColour(fb, ground) && bt - bb < 16)) continue;
+    }
+    // Require real fixed chrome matching between opening and closing screens
+    // across the pane's top and bottom bands (not necessarily in the same column).
+    const auto edgeChromeMatches = [&](int y0, int y1) {
+      int matched = 0;
+      const bool haveScreen = screen && screen->data && screen->width == W && screen->height == H;
+      for (int y = y0; y < y1; y += 2) {
+        const int br = std::min(y / BR, R - 1);
+        const uint8_t* fRow = &first.px[size_t(y) * W * 4];
+        const uint8_t* sRow = haveScreen ? screen->row(y) : nullptr;
+        for (int x = x0; x < x1; ++x) {
+          const size_t i = size_t(br) * C + size_t(x / P);
+          if (first.excl[i] || excl_[i]) continue;
+          const uint32_t fv = px(fRow + size_t(x) * 4);
+          if (sameColour(fv, ground)) continue;
+          if (!sRow || sameColour(fv, px(sRow + size_t(x) * 4))) ++matched;
+        }
+      }
+      return matched >= 16;
+    };
+    const int botCheck0 = anyExcl ? std::max(H / 2, H - 3 * botEdge) : H - botEdge;
+    if (!edgeChromeMatches(0, topEdge) || !edgeChromeMatches(botCheck0, H)) continue;
+    if (screen && screen->data && screen->width == W && screen->height == H) {
+      int tb = 0, tt = 0, bb = 0, bt = 0;
+      const uint32_t endTop = modalOf(screen->data, screen->stride, x0, x1, 0, H / 2, tb, tt, true);
+      const uint32_t endBot = modalOf(screen->data, screen->stride, x0, x1, H / 2, H, bb, bt, true);
+      if (tt == 0 || bt == 0 || !sameColour(ground, endTop) || !sameColour(ground, endBot)) continue;
+    }
+    if (anyExcl) {
       if (!totals_.mismatched) ++totals_.mismatched;
-      return;
+      k = std::max(k, c1);
+      continue;
     }
-    for (int y = 0; y < H; ++y) canvas_.writeSpan(top_ + y, x, W, row(y) + x * 4);
-    std::vector<uint32_t> fill(size_t(width), ground | 0xff000000u);
-    for (long long p = top_ + H; p < bottom_; ++p)
-      canvas_.writeSpan(p, x, W, reinterpret_cast<const uint8_t*>(fill.data()));
-    // Keep the article's share of a boundary cell in the warning checks.
-    std::fill(staticCols.begin() + firstCell, staticCols.end(), 1);
-    return;
+    const int n = x1 - x0;
+    std::vector<uint32_t> bgRow(size_t(n), ground | 0xff000000u);
+    for (int x = x0; x < x1; ++x) {
+      if (pxChanged_[size_t(x)]) continue;
+      int bestN = 0, colT = 0;
+      const uint32_t colBest = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, x, x + 1, 0, H, bestN, colT);
+      if (colT > 0 && bestN * 5 >= colT * 4) bgRow[size_t(x - x0)] = colBest | 0xff000000u;
+    }
+    for (int y = 0; y < H; ++y) canvas_.writeSpan(top_ + y, x0, x1, &first.px[(size_t(y) * W + size_t(x0)) * 4]);
+    const auto* fillBytes = reinterpret_cast<const uint8_t*>(bgRow.data());
+    for (long long p = top_ + H; p < bottom_; ++p) canvas_.writeSpan(p, x0, x1, fillBytes);
+    std::fill(staticCols.begin() + c0, staticCols.begin() + c1, 1);
+    k = std::max(k, c1);
   }
-  if (!followedPage && !totals_.mismatched) ++totals_.mismatched;
+  // 3. Warn if a narrow unrestored column stood still on most steps but had a
+  // middle move while both top and bottom edges stayed fixed (e.g. a chat jump
+  // matching the wheel step, including on the final step or twice in a row).
+  if (!totals_.mismatched && bottom_ - top_ >= H + H / 2) {
+    int run = 0;
+    for (int c = 0; c < C; ++c) {
+      const ColMotion& m = colMotion_[size_t(c)];
+      if (!staticCols[size_t(c)] && m.edgeStayMidMove && m.midStay >= 4 && m.move <= 2 && m.stay >= 2 * m.move) {
+        if (++run >= 4) {
+          ++totals_.mismatched;
+          break;
+        }
+      } else {
+        run = 0;
+      }
+    }
+  }
 }
 
 }  // namespace putgd::scroll
