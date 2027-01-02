@@ -599,16 +599,19 @@ void OperationService::invoke(const QString& action,JsonReply reply,const QJsonO
  emit explicitRequest();
  if(!ready_) {reply(notReadyError(),{});return;}
  const auto restoreOutput=qScopeGuard([this,before=captureOutput_]{captureOutput_=before;});
- captureOutput_.reset();sessionOutput_.reset();
+ captureOutput_.reset();
+ // A scrolling capture or recording under way keeps the output it was started with, whatever is pressed meanwhile.
+ const bool session=action=="scroll"||action==Settings::recordingActionName(),underWay=(scroll_&&scroll_->active())||(recording_&&recording_->active());
+ if(!underWay)sessionOutput_.reset();
  if(!hotkey.isEmpty()){
   const auto snapshot=settings_.snapshot();const auto extra=Settings::extraHotkey(snapshot.document,hotkey);
   if(extra.id.isEmpty()||extra.action!=action){reply({"invalid_action",putgd::strings::resident::operation_service::unknown_sharing_action(),{}},{});return;}
   if(extra.output=="upload"&&!snapshot.profiles.contains(extra.profileId)){reply({"hotkey_destination_removed",putgd::strings::resident::operation_service::hotkey_destination_removed(commandtext::hotkeyText(extra.shortcut)),{{"hotkey",hotkey}}},{});return;}
   if(extra.output=="copy"){copyRegionImage(stripped,std::move(reply),Settings::imageCopyActionName(),action);return;}
   const auto settings=snapshot.withOutput(action,extra.output,extra.profileId);
-  if(action=="scroll"||action==Settings::recordingActionName())sessionOutput_=SessionOutput{action,settings};
-  else captureOutput_=settings;
-  if(extra.encrypt&&!sessionOutput_)stripped["encrypt"]=true;
+  if(!session)captureOutput_=settings;
+  else if(!underWay)sessionOutput_=SessionOutput{action,settings};
+  if(extra.encrypt&&!session)stripped["encrypt"]=true;
  }else if(action==Settings::repeatActionName()&&repeatOutput_){
   const auto last=*repeatOutput_;const auto snapshot=settings_.snapshot();
   if(last.copy){copyRegionImage(stripped,std::move(reply),Settings::imageCopyActionName(),action);return;}
@@ -2277,7 +2280,7 @@ Error OperationService::acceptRecording(Operation& op) {
 void OperationService::recordingCommand(const QString& command,const QJsonObject& params,JsonReply reply) {
  if(command=="prepare"&&scroll_->active()){reply({"scroll_active",putgd::strings::resident::failure::scroll_active(),{{"operationId",scroll_->activeId()}}},{});return;}
  // recording.prepare opens the recording selector; the other commands drive the session it opened.
- if(command=="prepare")emit explicitRequest();
+ if(command=="prepare"){emit explicitRequest();if(!recording_->active())sessionOutput_.reset();}
  if(!ready_&&command!="capabilities"&&command!="windows"&&command!="microphones") {reply(notReadyError(),{});return;}
  recording_->command(command,params,std::move(reply));
 }
