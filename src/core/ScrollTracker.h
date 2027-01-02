@@ -711,6 +711,7 @@ class ScrollTracker {
     const std::array<std::vector<uint16_t>, 4>& apart;
   };
   void learn(const Signature& cur, const Signature& ref, int d);
+  void observeRestChange(const Signature& cur, const Signature& ref);
   void learnGround(const Signature& cur, const Signature& ref, int d, const PinVotes& evidence);
   void finishPinMask(const Signature& cur, const Signature& ref, int d, const PinVotes& evidence, std::vector<uint8_t>& weak);
   void closeMask();
@@ -1022,7 +1023,6 @@ class ScrollTracker {
     bool movedLast = false, movedTwice = false, movedThisStep = false, edgeStayMidMove = false;
   };
   std::vector<ColMotion> colMotion_;  // Per-column motion step counts across learn() (#3759).
-  int lastLearnStep_ = 0;
   // The pinned mask, per block: steps it stayed, steps it moved, pinned.
   std::vector<uint8_t> stayed_, wandering_, everWandering_, pinned_, closed_, stillNow_;
   // Last changing observation, used only to expire the extra composition veto.

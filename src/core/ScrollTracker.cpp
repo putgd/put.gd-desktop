@@ -1804,7 +1804,6 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     stayed_.assign(blocks, 0);
     liveSteps_.assign(size_t(cells_), 0);
     colMotion_.assign(size_t(cells_), {});
-    lastLearnStep_ = 0;
     wandering_.assign(blocks, 0);
     wanderingAt_.assign(blocks, 0);
     stationaryForComposition_.assign(blocks, 0);
@@ -2045,6 +2044,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!passing && prevHasPos_ && prevPos_ == lastPos_ && prevSig())
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
     if (!passing && !viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
+    if (still && !passing && !viewMoved_ && !redrawn) observeRestChange(cur, ref);
     if (still) {
       std::swap(last_, work_);
       prevStood_ = false;

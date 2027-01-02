@@ -734,40 +734,11 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
       }
     return bg;
   };
-  const auto endDiffTexRows = [&](int c) {
-    if (!screen || !screen->data || screen->width != W || screen->height != H) return 0;
-    const int cx0 = c * P, cx1 = std::min(W, cx0 + P);
-    const int tx0 = std::max(0, cx0 - 1), tx1 = std::min(W, cx1 + 1);
-    // Ignore rows newly uncovered by the last step so a textured footer or
-    // header arriving in a single large step never counts as an in-place change.
-    const int yLo = lastLearnStep_ < 0 ? std::min(H, -lastLearnStep_) : 0;
-    const int yHi = lastLearnStep_ > 0 ? std::max(0, H - lastLearnStep_) : H;
-    int rows = 0;
-    for (int y = yLo; y < yHi; ++y) {
-      const uint8_t* now = screen->row(y);
-      const uint8_t* was = &first.px[size_t(y) * W * 4];
-      bool diff = false;
-      for (int x = cx0; !diff && x < cx1; ++x) diff = px(now + size_t(x) * 4) != px(was + size_t(x) * 4);
-      if (!diff) continue;
-      const uint32_t n0 = px(now + size_t(tx0) * 4), w0 = px(was + size_t(tx0) * 4);
-      bool tex = false;
-      for (int x = tx0 + 1; !tex && x < tx1; ++x)
-        tex = !sameColour(px(now + size_t(x) * 4), n0) || !sameColour(px(was + size_t(x) * 4), w0);
-      rows += tex;
-    }
-    return rows;
-  };
   // 1. Core columns whose motion across steps is clearly viewport-fixed and changing.
-  // A chat tick can also land while the page is at rest (NoMovement swaps last_
-  // before learn() runs), so a column that never moved with the page (m.move == 0)
-  // and has >= H/8 textured changed rows against the final screen also qualifies;
-  // requiring texture prevents a flat band or plain footer arriving in one large
-  // step from looking like a changing pane.
   std::vector<uint8_t> core(size_t(C), 0);
   for (int c = 0; c < C; ++c) {
     const ColMotion& m = colMotion_[size_t(c)];
-    const bool changed = m.change >= 1 || (m.move == 0 && endDiffTexRows(c) >= H / 8);
-    if (!changed || (m.stay < 2 && m.fixedChange < 2) || !nonScrolling(m)) continue;
+    if (m.fixedChange < 1 || (m.stay < 2 && m.fixedChange < 2) || !nonScrolling(m)) continue;
     if (topValid(c)) core[size_t(c)] = 1;
   }
   // Bridge 1-2 cell interior gaps (margins/gutters between badges and names) that never scrolled.
@@ -804,21 +775,22 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
     const uint32_t ground = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c0 * P, std::min(W, c1 * P), 0, H, best, total);
     if (total == 0 || best * 4 < total) continue;
     const bool pageGround = sameColour(ground, pageColour_);
-    const auto samePaneEdge = [&](int c) {
+    const auto samePaneEdge = [&](int c, int dist) {
       if (c < 0 || c >= C || !topValid(c)) return false;
       const ColMotion& m = colMotion_[size_t(c)];
-      if (m.movedTwice) return false;
       const bool nonScroll = nonScrolling(m);
       // A narrow repeating column inside a non-page-ground pane (such as cycling
-      // chat badges) can hit a single coincident match on the final step while
-      // keeping the pane's own background at both ends.
-      const bool badgeLike = !pageGround && m.stay + m.change >= 2 * m.move;
+      // chat badges) can hit coincident matches while keeping both fixed edges
+      // and the pane's own background at both ends.
+      const bool badgeLike =
+          !pageGround && ((!m.movedTwice && m.stay + m.change >= 2 * m.move) ||
+                          (dist <= 3 && m.edgeStayMidMove && m.stay + m.change >= m.move));
       if (!nonScroll && !badgeLike) return false;
       if (!staticCols[size_t(c)] && m.stay < 2 && m.change == 0 && !hasPinned(c)) return false;
       int cb = 0, ct = 0;
       const uint32_t bg = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c * P, std::min(W, (c + 1) * P), 0, H, cb, ct);
       if (ct == 0 || !sameColour(bg, ground)) return false;
-      if (pageGround && (!staticCols[size_t(c)] || cb == ct)) return false;
+      if (pageGround && ((!staticCols[size_t(c)] && !hasPinned(c)) || cb == ct)) return false;
       if (!nonScroll && screen && screen->data && screen->width == W && screen->height == H) {
         int sb = 0, st = 0;
         const uint32_t sbg = modalOf(screen->data, screen->stride, c * P, std::min(W, (c + 1) * P), 0, H, sb, st);
@@ -826,8 +798,8 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
       }
       return true;
     };
-    while (samePaneEdge(c0 - 1)) --c0;
-    while (samePaneEdge(c1)) ++c1;
+    for (int dist = 1; samePaneEdge(c0 - 1, dist); ++dist) --c0;
+    for (int dist = 1; samePaneEdge(c1, dist); ++dist) ++c1;
     if (c1 - c0 < 4 || (c1 - c0) * 2 > C) continue;
     int x0 = c0 * P, x1 = std::min(W, c1 * P);
     const auto subEdge = [&](int x) {
