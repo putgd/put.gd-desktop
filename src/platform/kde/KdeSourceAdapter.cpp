@@ -247,6 +247,7 @@ void KdeSourceAdapter::capture(QString action,QList<CaptureFrame> frozen,quint64
    region_.start(frozen,CaptureSequence::afterSelection(guard,frozen,revision,limits,generation,delay,remember,std::move(cb)),outcome,{},captureAppearance_);return;
   }
   auto* selector=new LayerShellRegionOverlay(frozen,this,false,outcome);overlay_=selector;auto reply=std::make_shared<std::function<void(PayloadResult)>>(std::move(cb));const auto generation=generation_;
+  selector->requireClearFrame();
   connect(selector,&LayerShellRegionOverlay::selected,this,[this,selector,frozen,revision,limits,reply,generation,delay,remember](QRectF selection){
    overlay_=nullptr;
    connect(selector,&QObject::destroyed,this,[this,frozen,revision,selection,limits,reply,generation,delay,remember]{

@@ -85,6 +85,11 @@ public:
   frame.nativeRect=native;
   return true;
  }
+ bool paintClearFrame(){
+  cleared_=false;
+  repaint();
+  return cleared_;
+ }
 protected:
  void paintEvent(QPaintEvent* e) override{
   if(syncOutputScale())QTimer::singleShot(0,this,[this]{if(!owner_.finished_)updateSelection();});
@@ -95,7 +100,8 @@ protected:
   // page before the selector could map: 7 ms per 1080p output, in front of the
   // crosshair. A later buffer can hold the previous frame, so it is cleared.
   if(!std::exchange(fresh_,false)){p.setCompositionMode(QPainter::CompositionMode_Source);p.fillRect(rect(),Qt::transparent);p.setCompositionMode(QPainter::CompositionMode_SourceOver);}
-  if(owner_.clearing_||owner_.awaitingInputFocus_)return;
+  if(owner_.clearing_){cleared_=e->region()==QRegion(rect());return;}
+  if(owner_.awaitingInputFocus_)return;
   const int own=ownScreen();
   if(owner_.frozen_&&!owner_.frames_[own].pixels.isNull())p.drawImage(rect(),owner_.frames_[own].pixels);
   // No scrim on any display (#629): the outline, a fading hint and the size.
@@ -158,7 +164,7 @@ protected:
   }
  }
  void closeEvent(QCloseEvent* e) override{owner_.cancel({"display_changed",putgd::strings::platform::layer_shell_region_overlay::the_compositor_dismissed_a_selection(),{}});e->accept();}
-private:LayerShellRegionOverlay& owner_;QRectF logicalRect_;QString identity_;QRegion painted_;bool fresh_=true;
+private:LayerShellRegionOverlay& owner_;QRectF logicalRect_;QString identity_;QRegion painted_;bool fresh_=true,cleared_=false;
 };
 LayerShellRegionOverlay::LayerShellRegionOverlay(QList<CaptureFrame> frames,QObject* parent,bool recording,QString outcome,bool frozen):QObject(parent),frames_(std::move(frames)),outcome_(std::move(outcome)),recording_(recording),frozen_(frozen){
  explicitScale_.reserve(frames_.size());
@@ -276,8 +282,24 @@ void LayerShellRegionOverlay::accept(){
  // fully transparent content and wait until KWin has rendered it: Qt Wayland
  // requests a frame callback with each committed buffer and withholds
  // requestUpdate() until it fires. Only then unmap, so the close animation has
- // nothing visible to fade. The bound covers a compositor that never renders.
+ // nothing visible to fade.
  finished_=true;clearing_=true;
+ if(requireClearFrame_){
+  // Qt Wayland shares a pending frame callback across commits. Drain any
+  // outstanding drag frame before committing the transparent one (#4697).
+  for(auto* surface:surfaces_){
+   auto* window=surface->windowHandle();
+   if(!window){cancel();return;}
+   awaitingPrevious_.insert(window,surface);
+   window->installEventFilter(this);
+   window->requestUpdate();
+  }
+  // A stalled output must never authorize a screenshot.
+  QTimer::singleShot(3000,this,[this]{
+   if(!dismissing_)cancel({"region_unavailable",strings::platform::layer_shell_region_overlay::could_not_clear_selection(),{}});
+  });
+  return;
+ }
  for(auto* surface:surfaces_){surface->repaint();if(auto* window=surface->windowHandle()){awaitingFrames_.insert(window);window->installEventFilter(this);window->requestUpdate();}}
  QTimer::singleShot(250,this,[this]{if(!awaitingFrames_.isEmpty()){awaitingFrames_.clear();dismiss();}});
  if(awaitingFrames_.isEmpty())dismiss();
@@ -286,8 +308,17 @@ void LayerShellRegionOverlay::accept(){
 #endif
 }
 bool LayerShellRegionOverlay::eventFilter(QObject* watched,QEvent* event){
- if(event->type()==QEvent::UpdateRequest&&awaitingMapped_.remove(static_cast<QWindow*>(watched))&&awaitingMapped_.isEmpty())QTimer::singleShot(0,this,[this]{acceptKeyboardOnDemand();});
- if(event->type()==QEvent::UpdateRequest&&awaitingFrames_.remove(static_cast<QWindow*>(watched))&&awaitingFrames_.isEmpty())QTimer::singleShot(0,this,[this]{dismiss();});
+ if(event->type()==QEvent::UpdateRequest){
+  auto* window=static_cast<QWindow*>(watched);
+  if(auto* surface=awaitingPrevious_.take(window)){
+   if(!surface->paintClearFrame()){cancel({"region_unavailable",strings::platform::layer_shell_region_overlay::could_not_clear_selection(),{}});return false;}
+   awaitingFrames_.insert(window);
+   window->requestUpdate();
+  }else if(awaitingFrames_.remove(window)&&awaitingFrames_.isEmpty()&&awaitingPrevious_.isEmpty()){
+   QTimer::singleShot(0,this,[this]{dismiss();});
+  }
+  if(awaitingMapped_.remove(window)&&awaitingMapped_.isEmpty())QTimer::singleShot(0,this,[this]{acceptKeyboardOnDemand();});
+ }
  return QObject::eventFilter(watched,event);
 }
 void LayerShellRegionOverlay::dismiss(){
@@ -313,7 +344,7 @@ void LayerShellRegionOverlay::cancel(Error error){
  if(finished_){
 #ifdef PUTGD_NATIVE_REGION
   if(!dismissal_&&(dismissing_||!clearing_))return;
-  awaitingFrames_.clear();dismissing_=true;finish();
+  awaitingPrevious_.clear();awaitingFrames_.clear();dismissing_=true;finish();
   if(dismissal_){wl_callback_destroy(dismissal_);dismissal_=nullptr;}
 #else
   return;

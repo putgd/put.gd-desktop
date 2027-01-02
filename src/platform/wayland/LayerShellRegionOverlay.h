@@ -3,6 +3,7 @@
 #include "platform/Geometry.h"
 #include "ui/RegionSelection.h"
 #include <QObject>
+#include <QHash>
 #include <QWidget>
 #include <QSet>
 #include <thread>
@@ -36,6 +37,8 @@ public:
  QJsonObject reading() const {return tool_.reading();}
  ~LayerShellRegionOverlay() override;
  void start();
+ // KWin ScreenShot2 includes the closing animation of a live selector.
+ void requireClearFrame(){requireClearFrame_=true;}
  void cancel();
  void cancel(Error);
  // The first font metrics populate Qt's whole font database. This does it on a
@@ -68,6 +71,8 @@ private:
  int keyboardScreen_=-1;bool screenChosen_=false;
  QList<CaptureFrame> frames_;QList<bool> explicitScale_;ScreenTool tool_{frames_};QString outcome_;QList<Surface*> surfaces_;QRectF selection_;QPointF anchor_;bool dragging_=false,finished_=false,clearing_=false,dismissing_=false;QSet<QWindow*> awaitingFrames_;
  bool recording_=false,frozen_=false;
+ bool requireClearFrame_=false;
+ QHash<QWindow*,Surface*> awaitingPrevious_;
  int hintScreen_=0;
  RegionPaintStats stats_;bool logged_=false;
  void repaint();

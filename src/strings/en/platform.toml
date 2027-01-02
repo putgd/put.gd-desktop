@@ -1373,6 +1373,10 @@ context = "User feedback and command results for the region selector."
 text = "Capture region"
 context = "Accessible name of the Wayland region selection overlay."
 
+[platform.layer_shell_region_overlay.could_not_clear_selection]
+text = "The desktop didn’t finish clearing the selection outline. Try again."
+context = "The compositor did not acknowledge a clear frame before a live region capture."
+
 [platform.layer_shell_region_overlay.display_active_screen]
 text = "Display %{active_screen}"
 params = {active_screen = "int"}
