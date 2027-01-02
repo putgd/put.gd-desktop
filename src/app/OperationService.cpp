@@ -2020,9 +2020,9 @@ QImage decodeTextImage(const QByteArray& bytes,const ResourceLimits& limits,Erro
  if(imageFormatHint(bytes)=="png") {
   // Detection off: Qt 6.4.2 and 6.8.2 load every image plugin otherwise.
   auto copy=bytes;QBuffer buffer(&copy);buffer.open(QIODevice::ReadOnly);QImageReader reader(&buffer,"png");reader.setAutoDetectImageFormat(false);
-  const auto size=reader.size();
-  if(!size.isValid()){error=textSourceUnsupported();return {};}
-  if(qint64(size.width())*size.height()>std::min<qint64>(limits.imagePixels,textjob::maximumInputPixels)||qint64(size.width())*size.height()>limits.imageBytes/4){error=textjob::failure("input_excessive");return {};}
+  const auto admitted=admitImageReader(reader,std::min<qint64>(limits.imagePixels,textjob::maximumInputPixels),limits.imageBytes);
+  if(admitted==ImageReaderAdmission::Invalid){error=textSourceUnsupported();return {};}
+  if(admitted==ImageReaderAdmission::Excessive){error=textjob::failure("input_excessive");return {};}
   auto image=reader.read();if(image.isNull()){error=textSourceUnsupported();return {};}
   if(image.sizeInBytes()>limits.imageBytes){error=textjob::failure("input_excessive");return {};}
   return image;
