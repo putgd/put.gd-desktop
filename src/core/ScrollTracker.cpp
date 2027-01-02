@@ -2928,7 +2928,9 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         judge(c, bands, cells, 0, height_ - step);
         cands.push_back(std::move(c));
       }
-      if (cands[exact].rows >= opts_.minEvidenceRows && spansPage(cands[exact])) {
+      if (cands[exact].rows >= opts_.minEvidenceRows &&
+          (spansPage(cands[exact]) ||
+           (hint.settledStep && matches(0, step, height_ - step, true, true) && !cachedRepeats(step, true)))) {
         pick = int(exact);
         byExp = false;
         why = SkipReason::None;
