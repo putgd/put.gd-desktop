@@ -1695,6 +1695,53 @@ void ScrollTracker::narrowPending(Pending& pend, const std::vector<uint64_t>& bl
   }
 }
 
+// When a still frame settles on a new picture (e.g. icons or pictures that
+// finish drawing a moment after a step, #4503), bring the last placed frame's
+// waiting rows up to date so neither the next pair nor finish() keeps the
+// stale picture.
+void ScrollTracker::refreshPending(const FrameView& f, const Signature& cur) {
+  if (!taken_.empty() && takenPos_ && *takenPos_ == lastPos_) {
+    for (int y = 0; y < height_; ++y) std::memcpy(&taken_[size_t(y) * width_ * 4], f.row(y), size_t(width_) * 4);
+  }
+  if (pending_.empty() || pending_.back().pos != lastPos_) return;
+  Pending& pend = pending_.back();
+  const int words = store_->words, C = cells_, B = cur.bands, P = opts_.cellPx, R = opts_.blockRows;
+  for (size_t slot = 0; slot < pend.rows.size(); ++slot) {
+    const int y = pend.rows[slot];
+    const int brow = std::min(y / R, blockRowCount_ - 1);
+    std::memcpy(&pend.cells[slot * size_t(C)], cur.cellRow(y), size_t(C) * sizeof(uint16_t));
+    std::memcpy(&pend.bands[slot * size_t(B) * 2], cur.bandRow(y), size_t(B) * sizeof(uint16_t));
+    std::memcpy(&pend.bands[slot * size_t(B) * 2 + size_t(B)], cur.bandTexRow(y), size_t(B) * sizeof(uint16_t));
+    uint64_t* pl = &pend.plain[slot * size_t(words)];
+    std::fill(pl, pl + words, 0);
+    const uint16_t* t = cur.cellTexRow(y);
+    for (int c = 0; c < C; ++c)
+      if (!t[c] && !excl_[size_t(brow) * C + c] && !ghost_[size_t(brow) * C + c]) pl[c >> 6] |= 1ull << (c & 63);
+    const uint8_t* row = f.row(y);
+    uint8_t* to = &pend.pixels[slot * size_t(width_) * 4];
+    for (int w = 0; w < words; ++w) {
+      uint64_t bits = pend.open[slot * size_t(words) + size_t(w)];
+      while (bits) {
+        const int c = w * 64 + std::countr_zero(bits);
+        int e = c + 1;
+        bits &= bits - 1;
+        while (bits && w * 64 + std::countr_zero(bits) == e) {
+          ++e;
+          bits &= bits - 1;
+        }
+        const int x0 = c * P, x1 = std::min(width_, e * P);
+        std::memcpy(to + size_t(x0) * 4, row + size_t(x0) * 4, size_t(x1 - x0) * 4);
+      }
+    }
+  }
+  for (PendingEdge& pe : pend.edges) {
+    const int x0 = pe.cell * P, nPx = std::min(width_ - x0, P);
+    if (x0 < 0 || nPx <= 0) continue;
+    for (size_t eSlot = 0; eSlot < pe.rows.size(); ++eSlot)
+      std::memcpy(&pe.px[eSlot * size_t(P) * 4], f.row(pe.rows[eSlot]) + size_t(x0) * 4, size_t(nPx) * 4);
+  }
+}
+
 void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signature* ref, int d, long long pos,
                                TrackResult& r) {
   ++frameSerial_;
@@ -2026,7 +2073,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!repeatsAtRest) repeatsAtRest = changedInMostRows() && overlapRepeats(cur, ref, 0);
     return *repeatsAtRest;
   };
-  const auto noMovement = [&](bool still, bool passing = false) {
+  const auto noMovement = [&](bool still, bool passing = false, bool settled = false) {
     // An unproved change in place must not reset a lost run (#1847).
     if (lostManual && (!still || share < opts_.stillShare || recoveryConflict(cur, lastPos_))) {
       prevViewMoved_ = false;
@@ -2047,6 +2094,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
     if (!passing && !viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
     if (still) {
+      if (settled) refreshPending(frame, cur);
       std::swap(last_, work_);
       prevStood_ = false;
       shiftOfLast_ = false;
@@ -3475,7 +3523,16 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       refusedKnown = true;
     }
   }
-  if (!lostManual && pick < 0 && why != SkipReason::Ambiguous && (share >= opts_.stillFallback || still)) return noMovement(false);
+  if (!lostManual && pick < 0 && why != SkipReason::Ambiguous && (share >= opts_.stillFallback || still)) {
+    // A settled still picture (same as the previous rest frame at this
+    // position) replaces the stale reference and its pending rows without
+    // moving lastPos_ (#4503).
+    double prevShare = 0;
+    const bool settled = !viewMoved_ && lastMove_ != 0 && (!hinted || std::abs(expected) <= uncertainty) &&
+                         prevHasPos_ && !prevIsLast_ && prevPos_ == lastPos_ && prevSig() &&
+                         stillFrame(cur, *prevSig(), lastPos_, &prevShare) && prevShare >= kStillSure;
+    return noMovement(settled, false, settled);
+  }
   bool placeholderConfirmed = false;
   if (pick < 0 && why != SkipReason::NoEvidence) {
     // Not where the last frame says: look in the image (the user scrolled
