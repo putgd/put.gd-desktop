@@ -627,11 +627,19 @@ targets and records the preset's full test list. In parallel, `all-1` through
 `all-5` each build and run one group of tests and their runtime helpers.
 `tools/ci/asan-seconds.json` supplies the measured times used to balance the
 groups. A new test gets the median time until it has a measurement.
-`sanitizer-report` compares the five JUnit reports with the full list. Missing,
-duplicate or unexpected tests and unreadable reports fail the run.
+`sanitizer-report` runs `tools/ci/sanitizer_report.py` to compare the five JUnit reports
+with the full list. Missing, duplicate or unexpected tests, unreadable reports and failed
+tests fail the run.
 
-- **A failure shows.** A failed test fails the nightly workflow run. The shard log shows
-  the test name and its output.
+- **A failure shows and opens a tracking issue.** A failed run on `nightly` opens one
+  tracking issue ("Tests fail under ASan/UBSan in the nightly run of every test", labelled
+  `area: tests`), or adds a comment to the open one, with the failed test names, the first
+  report lines inside a fenced code block and the run link. Untrusted test output is
+  sanitized so mentions do not notify anyone. When the next complete run passes every test,
+  the job comments and closes that issue. Only `nightly.yml`'s `sanitizer-report` job holds
+  `issues: write` (with `persist-credentials: false` on checkout), under its own
+  `nightly-sanitizer-issue` concurrency group; `ci.yml`'s manual `full_sanitizers` run stays
+  read-only and does not touch the tracking issue.
 - **It never gates publication.** Only the publisher holds the
   `nightly-publication` lock, from tag reservation through retention.
   A later nightly can publish while these tests, the UI catalog, the
