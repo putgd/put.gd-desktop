@@ -570,13 +570,33 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   side-column borders at the bottom, `keepCopy()` skips tagging `weakHold_` blocks that
   are neither `closed_` nor `stillNow_` in `bottomCopy_` unless a `closed_` cell sits in
   the same column in rows `r..r + 4` (or at least 4 `closed_` cells sit anywhere across
-  those 5 rows while the same column has nothing `closed_` in rows `r - 4..r - 1`), and
-  `finish()` drops `weakHold_` cells from the bottom copy's hole fill unless they fall
-  within the combined column span of all bottom-anchored parts (`!topAnchored`) whose
-  `[r0 - 4, r1]` rows contain the cell's row. Both `thinStayed_` and `weakHold_` start at
-  zero in `place()` and are cleared alongside `stayed_` by `applyExcluded()` and
-  `followPinned()`; on the excluded or loose path in `learn()`, `thinStayed_` is cleared
-  and `weakHold_` is rebuilt with those cells excluded.
+  those 5 rows while the same column has nothing `closed_` in rows `r - 4..r - 1`) or the
+  column is in `sideColumn_`; blocks kept only via `sideColumn_` are flagged in
+  `bottomCopy_.weak` with the copy serial. `finish()` drops cells marked in `weakHold_` or
+  `bottomCopy_.weak` from the bottom copy's hole fill unless they fall within the combined
+  column span of all bottom-anchored parts (`!topAnchored`) whose `[r0 - 4, r1]` rows
+  contain the cell's row, or within a covered side column's lower end (below). Both
+  `thinStayed_` and `weakHold_` start at zero in `place()` and are cleared alongside
+  `stayed_` by `applyExcluded()` and `followPinned()`; on the excluded or loose path in
+  `learn()`, `thinStayed_` is cleared and `weakHold_` is rebuilt with those cells excluded.
+- **Page footer covering the lower end of a sticky side column**
+  ([#4427](https://github.com/putgd/put.gd-desktop/issues/4427),
+  [#4374](https://github.com/putgd/put.gd-desktop/issues/4374),
+  [#4747](https://github.com/putgd/put.gd-desktop/pull/4747)): when a page footer rises
+  over a narrow sticky side menu on large wheel steps, `finish()` checks each narrow
+  top-anchored pinned group (`width < cells / 3`) on `bottomCopy_` against `topCopy_`. If
+  the group's upper rows (`[r0..end]`) still match `topCopy_` (`>= 85%`, `>= kLooseCells`),
+  its lower rows (`r > end`) no longer match (`< 20%`, `>= kLooseCells`) and did not wander
+  in place (`< 3` or `< 10%`), and the tracker has positive proof that the scrolling page
+  took over those rows — either at least two blocks in the cleared tail moved cleanly with
+  the page while pinned/closed near `bottomCopy_.pos` (`pinnedMovedPos_`), or a
+  non-page-background horizontal border or band continues unbroken across the group's left
+  or right edge from at least `2 * cellPx` inside `[c0..c1]` into at least `2 * cellPx` of
+  unpinned moving page columns — `finish()` records `coveredBelow` / `coveredRow` for that
+  group. That allows `bottomCopy_` to fill holes below `end` (including thin-line footer
+  borders kept in `bottomCopy_` for `sideColumn_`) and drops those columns from
+  `staticCols_` and `watchCols_` so `drawStaticColumns()` neither overwrites the footer nor
+  splits the side menu further down.
 - **Loose sticky parts that stick again at a new row**
   ([#3937](https://github.com/putgd/put.gd-desktop/issues/3937),
   [#3971](https://github.com/putgd/put.gd-desktop/pull/3971)): a narrow sticky header
