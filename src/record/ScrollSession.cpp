@@ -731,18 +731,18 @@ void ScrollSession::observeHeld(const FrameView& view, int64_t t) {
     // Before overwriting a previous changed mid-glide frame, pass it to the
     // tracker so learnHeld() gets up to 4 spaced intermediate signatures
     // without touching non-animating 1-frame steps or writing any pixels.
-    // On an unmeasured first step also keep up to 12 spaced mid-step frames
+    // On an unmeasured first step also keep up to 16 spaced mid-step frames
     // so a snap-scrolling jump (#2510) that cannot place from the settled
     // frame alone can fall back to streaming those frames.
     if (diffPrev && holdChanged_ && !holdPixels_.empty() && holdW_ == view.width && holdH_ == view.height) {
-        if (holdNoted_ < 4 && (holdLastNotedAt_ < 0 || holdFrameT_ - holdLastNotedAt_ >= 40)) {
+        if (stats_.pxPerNotch > 0 && holdNoted_ < 4 && (holdLastNotedAt_ < 0 || holdFrameT_ - holdLastNotedAt_ >= 40)) {
             const FrameView prevHeld{holdPixels_.data(), holdW_, holdH_, std::ptrdiff_t(holdW_) * 4};
             tracker_->noteHeld(prevHeld);
             ++holdNoted_;
             holdLastNotedAt_ = holdFrameT_;
         }
-        if (stats_.pxPerNotch <= 0 && holdMid_.size() < 12 &&
-            (holdMid_.empty() || holdFrameT_ - holdMid_.back().t >= 20)) {
+        if (stats_.pxPerNotch <= 0 && holdMid_.size() < 16 &&
+            (holdMid_.empty() || holdFrameT_ - holdMid_.back().t >= 12)) {
             holdMid_.push_back({std::move(holdPixels_), holdW_, holdH_, holdFrameT_});
         }
     }
@@ -781,10 +781,9 @@ void ScrollSession::releaseHeld(bool settled) {
     const FrameView held{holdPixels_.data(), holdW_, holdH_, std::ptrdiff_t(holdW_) * 4};
     settledHint_ = settled;
     replayingHeld_ = true;
-    feedTracker(held, holdFrameT_);
+    TrackStatus lastStatus = feedTracker(held, holdFrameT_);
     settledHint_ = false;
-    if (firstStep && !capped_ && !sizeChanged_ && stepFirstMoveAt_ < 0 &&
-        (lastSkipped_ || !lastProvedStill_) && !holdMid_.empty()) {
+    if (firstStep && !capped_ && !sizeChanged_ && stepFirstMoveAt_ < 0 && !holdMid_.empty()) {
         if (couldReset) {
             canvas_.clear();
             tracker_ = std::make_unique<scroll::ScrollTracker>(canvas_, opts_.tracker);
@@ -803,9 +802,9 @@ void ScrollSession::releaseHeld(bool settled) {
         }
         for (const HeldFrame& mid : holdMid_) {
             if (capped_ || sizeChanged_) break;
-            feedTracker({mid.pixels.data(), mid.w, mid.h, std::ptrdiff_t(mid.w) * 4}, mid.t);
+            lastStatus = feedTracker({mid.pixels.data(), mid.w, mid.h, std::ptrdiff_t(mid.w) * 4}, mid.t);
         }
-        if (!capped_ && !sizeChanged_) feedTracker(held, holdFrameT_);
+        if (!capped_ && !sizeChanged_) lastStatus = feedTracker(held, holdFrameT_);
     }
     replayingHeld_ = false;
     if (settled && stepFirstMoveAt_ >= 0) {
@@ -815,7 +814,7 @@ void ScrollSession::releaseHeld(bool settled) {
         if (holdStillRun_ >= opts_.restFrames) {
             lastStill_ = true;
             stillRun_ = holdStillRun_;
-            if (!lastSkipped_) lastProvedStill_ = true;
+            if (lastStatus == TrackStatus::Placed) lastProvedStill_ = true;
         }
         ownWay_.still = true;
         holdAnimMs_ = std::clamp(std::max(int(0.7 * holdAnimMs_), int(holdChangedAt_ - holdFirstChangeAt_)), 0, 250);
@@ -825,7 +824,7 @@ void ScrollSession::releaseHeld(bool settled) {
     clearHoldBuffers(movedYet_);
 }
 
-void ScrollSession::feedTracker(const FrameView& view, int64_t t) {
+TrackStatus ScrollSession::feedTracker(const FrameView& view, int64_t t) {
     ++framesSinceStep_;
     lastFrameAt_ = clock_.nowMs();
     TrackerHint hint = hintFor(t);
@@ -861,6 +860,7 @@ void ScrollSession::feedTracker(const FrameView& view, int64_t t) {
         holdStart_.w = holdStart_.h = 0;
     }
     if (!movedYet_ && !replayingHeld_) opening_.frame(view, t, tracker_->state() == TrackState::Lost);
+    return r.status;
 }
 
 // The hint (#1515): auto-scroll's own wheel steps say how far the page will
@@ -905,7 +905,6 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
         lastHintAt_ = t;
         TrackerHint hint;
         hint.stepLeft = unmeasured;
-        hint.settledStep = settledHint_;
         return hint;
     }
     double share = 0;
@@ -1526,8 +1525,8 @@ void ScrollSession::autoTick() {
                 releaseHeld(false);
                 if (heldContinuous_) clearHoldBuffers();
             } else if ((rested || quiet) && (!opts_.blindVisits || now > blindUntil_)) {
-                if (!holdBaseDigest_.empty() && !holdPrevDigest_.empty() &&
-                    differingRows(holdPrevDigest_, holdBaseDigest_) <= samePictureRows) {
+                if (!(stats_.pxPerNotch <= 0 && !holdMid_.empty()) && !holdBaseDigest_.empty() &&
+                    !holdPrevDigest_.empty() && differingRows(holdPrevDigest_, holdBaseDigest_) <= samePictureRows) {
                     holdChanged_ = false;
                     holdFirstChangeAt_ = holdChangedAt_ = -1;
                     holdStillRun_ = 0;

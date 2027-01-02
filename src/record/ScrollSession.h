@@ -335,7 +335,7 @@ private:
     void expireSkips(int64_t now);
     void accountWaited();
     void placeWaiting();
-    void feedTracker(const scroll::FrameView&, int64_t t);
+    scroll::TrackStatus feedTracker(const scroll::FrameView&, int64_t t);
     void observeHeld(const scroll::FrameView&, int64_t t);
     void releaseHeld(bool settled);
     void clearHoldBuffers(bool dropStart = false);
@@ -475,10 +475,12 @@ private:
     long long emitted_ = 0;
     bool chainHinted_ = true;    // every frame since the tracker's last placed one had a hint
     int64_t lastHintAt_ = -1;
-    // Settled-step holding (#4624, #3121): when auto-scroll knows pxPerNotch,
-    // the planned step is <= half the view, and no dynamic/video content is
-    // active, hold intermediate animation frames until the step settles and
-    // feed the settled frame once with the full-step hint. Falls back to
+    // Settled-step holding (#4624, #3121, #4644): when no dynamic/video content
+    // is active, hold intermediate animation frames until the step settles —
+    // both on auto-scroll's unmeasured first single-notch step (keeping spaced
+    // mid-step frames to replay if the settled frame places no movement, e.g.
+    // snap-scrolling #2510 or a repeating opening screen) and on measured steps
+    // <= half the view — and feed the settled frame once. Falls back to
     // per-frame streaming if content keeps changing past 300 ms.
     bool holdingStep_ = false;
     bool settledHint_ = false;
