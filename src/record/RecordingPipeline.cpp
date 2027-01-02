@@ -793,7 +793,7 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
         // out of the shared monitor (crop values are stream-relative) before
         // the colour conversion, so only the recorded pixels are converted.
         description = pipewireSourceDescription(frameSource.isEmpty() ? QStringLiteral("pipewiresrc") : frameSource, options.pipewireNode, pipewireFd, frameSource.isEmpty(), true)
-            + (unthrottled ? pipewireUnthrottledCaps() : QString()) + captureQueue();
+            + (unthrottled ? pipewireRateCaps(options.pipewireMaxFps) : QString()) + captureQueue();
         // Frames that change size while recording, with the display's scale, are fitted into the first one's:
         // a clip with pictures of two sizes can't be saved everywhere (AMD's decoder resets).
         if (options.followSize) description += QStringLiteral(" ! videocrop name=scrop ! video/x-raw,pixel-aspect-ratio=1/1 ! videoscale n-threads=%1 add-borders=true ! capsfilter name=ssize").arg(cpuThreads(2, 4, options.allCores));
@@ -1070,7 +1070,11 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     }
     const QString converterName = useGpuConvert ? gpuConverter : QStringLiteral("videoconvert");
     if (GstClock* clock = gst_pipeline_get_clock(GST_PIPELINE(pipeline))) { clockName_ = QString::fromUtf8(G_OBJECT_TYPE_NAME(clock)); gst_object_unref(clock); }
-    debugLog("started with " + encoder + " (convert: " + converterName + ")" + (audioEncoder.isEmpty() ? QString() : " + " + audioEncoder + (mixed ? QStringLiteral(" (system audio and microphone mixed)") : options.microphone ? QStringLiteral(" (microphone)") : QStringLiteral(" (system audio)"))) + " on " + clockName_ + (options.pipewireNode ? (unthrottled ? QStringLiteral(", max_framerate unthrottled") : QStringLiteral(", max_framerate throttled")) : QString()));
+    const QString rateNote = !options.pipewireNode ? QString()
+        : !unthrottled ? QStringLiteral(", max_framerate throttled")
+        : options.pipewireMaxFps > 0 ? QStringLiteral(", max_framerate %1/1").arg(options.pipewireMaxFps)
+        : QStringLiteral(", max_framerate unthrottled");
+    debugLog("started with " + encoder + " (convert: " + converterName + ")" + (audioEncoder.isEmpty() ? QString() : " + " + audioEncoder + (mixed ? QStringLiteral(" (system audio and microphone mixed)") : options.microphone ? QStringLiteral(" (microphone)") : QStringLiteral(" (system audio)"))) + " on " + clockName_ + rateNote);
     pipeline_ = pipeline;
     options_ = options;
     converter_ = converterName;
@@ -1127,10 +1131,11 @@ Error RecordingPipeline::start(const Options& options) {
     return {"recording_start_failed", putgd::strings::record::recording_pipeline::no_h_264_encoder_could(), {{"attempts", QJsonArray::fromStringList(failures)}}};
 }
 bool RecordingPipeline::launchAny(const Options& options, const QString& audioEncoder, QStringList& failures, bool* microphoneFailed) {
-    // A PipeWire stream first asks for max_framerate 0/1; a compositor that
-    // refuses it (Mutter's range starts at 1/1) gets the plain request. Owned
-    // here: a conditional between two braced lists leaves the loop reading arrays
-    // that ended with the condition, and GCC never stores their values (#1115).
+    // A PipeWire stream first asks for pipewireRateCaps(options.pipewireMaxFps)
+    // (0/1 by default, or <fps>/1 on KWin >= 6.8); a compositor that refuses it
+    // (Mutter excluding 0/1, or a KWin display slower than <fps>/1) gets the plain
+    // request. Owned here: a conditional between two braced lists leaves the loop
+    // reading arrays that ended with the condition, and GCC never stores their values (#1115).
     const QList<bool> requests = options.pipewireNode ? QList<bool>{true, false} : QList<bool>{false};
     for (const auto& encoder : options.encoders) {
         const QString gpuConv = allowGpuConvert_ ? resolveGpuConverter(encoder) : QString();
@@ -1317,10 +1322,13 @@ void RecordingPipeline::poll() {
             const bool dropGpu = gpuConvert_ && (!unthrottled_ || srcName == "vconv");
             const bool dropUnthrottled = unthrottled_ && !dropGpu;
             if (dropUnthrottled && gpuConvert_) droppedUnthrottledOnGpu_ = true;
+            const QString failedMode = dropGpu ? QStringLiteral("GPU-converted")
+                : options_.pipewireMaxFps > 0 ? QStringLiteral("max_framerate %1/1").arg(options_.pipewireMaxFps)
+                : QStringLiteral("unthrottled");
             debugLog(QStringLiteral("%1 stream failed before any frame (%2); relaunching%3")
-                         .arg(dropGpu ? QStringLiteral("GPU-converted") : QStringLiteral("unthrottled"),
+                         .arg(failedMode,
                               e ? QString::fromUtf8(e->message) : QString(),
-                              dropGpu ? QStringLiteral(" with CPU videoconvert") : QStringLiteral(" throttled")));
+                              dropGpu ? QStringLiteral(" with CPU videoconvert") : QStringLiteral(" without max_framerate")));
             if (e) g_error_free(e);
             g_free(debug);
             gst_message_unref(message);
@@ -1481,6 +1489,17 @@ bool RecordingPipeline::reopenSource() {
     gst_util_set_object_arg(G_OBJECT(fresh), "keepalive-time", "1000");
     gst_util_set_object_arg(G_OBJECT(fresh), "resend-last", "true");
     if (!stamped) gst_util_set_object_arg(G_OBJECT(fresh), "do-timestamp", "true");
+    // On KWin >= 6.8 a window moved to a slower display can fail renegotiation against
+    // a fixed max-framerate=<fps>/1; relax to plain video/x-raw so reopen succeeds.
+    // Older KWin keeps 0/1 so #981's 48 fps throttle does not return.
+    if (options_.pipewireMaxFps > 0) {
+        if (GstElement* rate = gst_bin_get_by_name(GST_BIN(pipeline_), "pwrate")) {
+            GstCaps* relaxed = gst_caps_new_empty_simple("video/x-raw");
+            g_object_set(rate, "caps", relaxed, nullptr);
+            gst_caps_unref(relaxed);
+            gst_object_unref(rate);
+        }
+    }
     gst_bin_add(GST_BIN(pipeline_), fresh);
     GstPad* freshPad = gst_element_get_static_pad(fresh, "src");
     const bool linked = freshPad && gst_pad_link(freshPad, peer) == GST_PAD_LINK_OK;
