@@ -1031,17 +1031,29 @@ void testLiveChatSnapshot() {
       drawLetters(f, left + 40, y, std::to_string(2654435761u * (id + 1)), 0xeeeeee, 16, 16);
     }
   };
-  struct Case { int height, stride, jump; };
-  constexpr Case cases[] = {{560, 61, 1}, {560, 64, 2}, {560, 61, 17}};
-  for (const auto& [H, stride, jump] : cases) {
+  struct Case { int height, stride, jump; bool alsoCoincide, atRest; };
+  constexpr Case cases[] = {
+      {560, 61, 1, false, false}, {560, 64, 2, false, false}, {560, 61, 17, false, false},
+      {560, 64, 1, true, false},  {560, 61, 1, false, true},
+  };
+  for (const auto& [H, stride, jump, alsoCoincide, atRest] : cases) {
     constexpr int steps = 12;
     const Buf page = makePage(W, H + steps * stride);
     MemoryCanvas canvas(W);
     ScrollTracker tracker(canvas);
     Buf frame;
     for (int k = 0; k <= steps; ++k) {
+      if (atRest && k == 6) {
+        // Chat ticks while the page stands still between wheel bursts.
+        frame = cropFrame(page, (k - 1) * stride, H);
+        chat(frame, H, jump);
+        tracker.addFrame(frame.view(), {}, k * 200 - 100);
+      }
       frame = cropFrame(page, k * stride, H);
-      chat(frame, H, k < 6 ? 0 : jump);
+      int off = 0;
+      if (alsoCoincide) off = k < 4 ? 0 : k < 8 ? 2 : 3;  // step 4 matches stride (64px); step 8 does not (32px)
+      else off = k < 6 ? 0 : jump;
+      chat(frame, H, off);
       const auto result = tracker.addFrame(frame.view(), {}, k * 200);
       check("live chat follows the article", result.status == TrackStatus::Placed && result.position == k * stride);
     }
@@ -1049,13 +1061,11 @@ void testLiveChatSnapshot() {
     const auto t = tracker.finish(&screen);
     if (jump == 2) {
       check("a chat update in step with one turn warns", t.mismatched > 0);
-    } else if (jump == 1) {
+    } else {
       Buf expected = page;
       chat(expected, H, 0);
       check("live chat keeps one snapshot and its own background", canvas.image(t.top, t.bottom) == expected.px);
       check("restored chat stays quiet", !t.mismatched);
-    } else {
-      check("no shared messages warns even after one update", t.mismatched > 0);
     }
   }
 }

@@ -759,7 +759,7 @@ class ScrollTracker {
   // and is told from a pane only by looking like itself a step away
   // (drawStaticColumns).
   void noteStatic(const FrameView& frame, int d, const FrameView* raw = nullptr);
-  void finishLiveChat(const FrameView& screen, std::vector<uint8_t>& staticCols);
+  void finishChangingPanes(const FrameView* screen, std::vector<uint8_t>& staticCols);
   uint32_t printAt(const uint8_t* row, int c) const;
   // anchored: per block of a pinned part, 1 where its rules draw it at the image's top, 2 at its end.
   // fromFrames: per row of the image and cell (words per row), the cells a
@@ -1017,6 +1017,13 @@ class ScrollTracker {
   long long waitingSince_ = -1;
   std::optional<TrackResult> waited_;
   std::vector<uint8_t> liveSteps_;  // Steps with independent motion, per cell column (#3844).
+  struct ColMotion {
+    uint16_t stay = 0, change = 0, fixedChange = 0, move = 0;
+    uint16_t moveRun = 0, maxMoveRun = 0;
+    int lastMoveStep = 0;
+    uint8_t stayDir = 0, moveAfterStayDir = 0, stayAfterMove = 0;
+  };
+  std::vector<ColMotion> colMotion_;  // Per-column motion step counts across learn() (#3759).
   // The pinned mask, per block: steps it stayed, steps it moved, pinned.
   std::vector<uint8_t> stayed_, wandering_, everWandering_, pinned_, closed_, stillNow_;
   // Last changing observation, used only to expire the extra composition veto.

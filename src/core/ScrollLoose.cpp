@@ -383,6 +383,39 @@ void ScrollTracker::followPinned(const Signature& cur, const Signature& ref, int
       int s = INT_MIN;
       if (here < kInPlace && 10 * stale <= part.values.size()) {
         s = findLoose(part, cur, -d, std::min(0, -d) - kLooseSlack, std::max(0, -d) + kLooseSlack);
+        // An internal list shifting inside a fixed panel (such as a live chat
+        // advancing one message) leaves the panel's top or bottom chrome in
+        // place at s == 0 while the messages match at s != 0 (#3759). A real
+        // sticky panel coming loose moves as one piece.
+        if (s != INT_MIN && std::abs(s) >= R) {
+          const int edge = std::max(4 * R, H / 12);
+          const int topLim = part.r0 * R + edge;
+          const int botLim = std::min(H, (part.r1 + 1) * R) - edge;
+          if (topLim < botLim) {
+            const unsigned tol = unsigned(opts_.cellTolerance);
+            int topN = 0, topStay = 0, topRep = 0, botN = 0, botStay = 0, botRep = 0;
+            for (size_t k = 0; k < part.values.size(); ++k) {
+              const int y = part.ys[k], c = part.cs[k];
+              if (y >= topLim && y < botLim) continue;
+              const bool at0 = absDiff(cur.cellRow(y)[c], part.values[k]) <= tol;
+              const bool fromShift = y - s >= 0 && y - s < H && absDiff(cur.cellRow(y)[c], ref.cellRow(y - s)[c]) <= tol;
+              const bool fromPage = y + d >= 0 && y + d < H && absDiff(cur.cellRow(y)[c], ref.cellRow(y + d)[c]) <= tol;
+              if (y < topLim) {
+                ++topN;
+                topStay += at0;
+                topRep += at0 && (fromShift || fromPage);
+              } else {
+                ++botN;
+                botStay += at0;
+                botRep += at0 && (fromShift || fromPage);
+              }
+            }
+            const auto endStayed = [](int n, int stay, int rep) {
+              return n >= 16 && stay * 20 >= n * 17 && rep * 2 < stay;
+            };
+            if (endStayed(topN, topStay, topRep) || endStayed(botN, botStay, botRep)) s = INT_MIN;
+          }
+        }
         // Not within the page's move: perhaps the whole view moved (below).
         if (s == INT_MIN) {
           const int wide = findLoose(part, cur, -d, -H / 4, H / 4);

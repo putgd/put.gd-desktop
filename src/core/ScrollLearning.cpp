@@ -301,23 +301,24 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
     }
     return totalRows > 0 && 2 * dynRows >= totalRows;
   };
-  // A chat may update only between some steps. Count changes by column,
-  // excluding video that belongs to the scrolling page and our own bar.
+  // A chat may update only between some steps. Count per-column motion by
+  // step (not raw pixels in one frame), excluding video that belongs to the
+  // scrolling page and our own bar (#3844, #3759).
+  const int edge = std::max(1, H / 12);
+  const uint8_t dir = d > 0 ? 1 : 2;
   for (int c = 0; !viewMoved_ && c < C; ++c) {
-    if (liveSteps_[size_t(c)] >= kLivePanelUpdates) continue;
-    int independent = 0, scrolling = 0;
+    int independent = 0, rawAstray = 0, scrolling = 0, stayTex = 0, stayAll = 0;
     for (int r = 0; r < blockRowCount_; ++r) {
       const size_t i = size_t(r) * C + c;
       if (excl_[i] || exclRef_[i] || ghost_[i]) continue;
       scrolling += move[i];
-      if (astray[i] && !blockOnDynPage(i) && (!confirmedPage[i] || fixedOverlay[i]))
-        independent += astray[i];
+      stayTex += stay[i];
+      stayAll += stay[i] + stayFlat[i];
+      if (astray[i] && !blockOnDynPage(i)) {
+        rawAstray += astray[i];
+        if (!confirmedPage[i] || fixedOverlay[i]) independent += astray[i];
+      }
     }
-    if (independent < 6 || independent <= scrolling) continue;
-    // A second text pane scrolling at its own pace disagrees with both
-    // positions too. Look for a stationary header or foot, unless changes
-    // are dense enough to cover a full-height animation.
-    const int edge = std::max(1, H / 12);
     const auto fixed = [&](int first) {
       int visible = 0;
       for (int y = first; y < first + edge; ++y) {
@@ -328,7 +329,27 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       }
       return visible > 0;
     };
-    if (independent >= H / 4 || fixed(0) || fixed(H - edge)) ++liveSteps_[size_t(c)];
+    const bool hasFixedEdge = (independent >= 6 || rawAstray >= 6) && (fixed(0) || fixed(H - edge));
+    if (liveSteps_[size_t(c)] < kLivePanelUpdates && independent >= 6 && independent > scrolling &&
+        (independent >= H / 4 || hasFixedEdge))
+      ++liveSteps_[size_t(c)];
+    ColMotion& m = colMotion_[size_t(c)];
+    if ((scrolling >= 16 && scrolling > rawAstray) || (scrolling >= 6 && scrolling > stayTex + rawAstray)) {
+      if (m.move < 65535) ++m.move;
+      if (m.moveRun < 65535) ++m.moveRun;
+      if (m.moveRun > m.maxMoveRun) m.maxMoveRun = m.moveRun;
+      m.lastMoveStep = learnedSteps_;
+      if (m.stayDir & dir) m.moveAfterStayDir |= dir;
+    } else if (rawAstray >= 6 && rawAstray > scrolling && (rawAstray >= H / 12 || hasFixedEdge)) {
+      if (m.change < 65535) ++m.change;
+      if (hasFixedEdge && m.fixedChange < 65535) ++m.fixedChange;
+      m.moveRun = 0;
+    } else if ((stayTex >= 6 || (stayAll >= 6 && stayTex >= 3)) && stayTex > scrolling + rawAstray) {
+      if (m.stay < 65535) ++m.stay;
+      m.moveRun = 0;
+      m.stayDir |= dir;
+      if (m.moveAfterStayDir & dir) m.stayAfterMove = 1;
+    }
   }
   std::vector<uint8_t> weak(stay.size(), 0);
   for (size_t i = 0; i < stay.size(); ++i) {
