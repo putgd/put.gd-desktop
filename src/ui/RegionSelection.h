@@ -144,7 +144,10 @@ inline void describeRegion(QWidget* surface, const QRectF& selection, bool recor
 // start and fades; afterwards only a compact output-pixel size label follows the
 // selection. The full keyboard help and outcome stay in the accessible description.
 inline constexpr int regionHintHoldMs=1700,regionHintFadeMs=300;
-inline QString regionHint(){return putgd::strings::ui::region_selection::drag_to_select_esc_to();}
+inline QString regionHint(const QString& outcome={}){
+    const auto help=putgd::strings::ui::region_selection::drag_to_select_esc_to();
+    return outcome.isEmpty()?help:outcome+QStringLiteral("  ·  ")+help;
+}
 inline qreal regionHintOpacity(qint64 elapsed){
     if(elapsed<=regionHintHoldMs)return 1;
     if(elapsed>=regionHintHoldMs+regionHintFadeMs)return 0;
@@ -216,17 +219,17 @@ inline QRegion selectionOutlineArea(const QRectF& local){
 // Everything one selector state paints on a surface: the outline, the hint
 // pill while it shows and the size label when this display carries it. The
 // union of the previous and next state is the damage one update needs.
-inline QRegion regionChromeArea(const QRect& bounds,const QFontMetrics& metrics,const QRectF& local,const QString& size,bool hint,bool label){
+inline QRegion regionChromeArea(const QRect& bounds,const QFontMetrics& metrics,const QRectF& local,const QString& size,bool hint,bool label,const QString& outcome={}){
     QRegion area=selectionOutlineArea(local).intersected(bounds);
-    if(hint){const auto box=regionHintBox(bounds,metrics,regionHint(),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
+    if(hint){const auto box=regionHintBox(bounds,metrics,regionHint(outcome),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
     if(label){const auto box=regionSizeBox(bounds,metrics,size,local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
     return area;
 }
 // Hint, then size label, in one surface's local coordinates. The hint shows
 // only on the active display; the label only on the display chosen above.
-inline void paintRegionChrome(QPainter& painter,const QRect& bounds,const QRectF& selection,const QString& size,bool hint,qreal hintOpacity,bool label){
+inline void paintRegionChrome(QPainter& painter,const QRect& bounds,const QRectF& selection,const QString& size,bool hint,qreal hintOpacity,bool label,const QString& outcome={}){
     const QFontMetrics metrics(painter.font());
-    if(hint)paintRegionPill(painter,regionHintBox(bounds,metrics,regionHint(),selection),regionHint(),hintOpacity);
+    if(hint)paintRegionPill(painter,regionHintBox(bounds,metrics,regionHint(outcome),selection),regionHint(outcome),hintOpacity);
     if(label)paintRegionPill(painter,regionSizeBox(bounds,metrics,size,selection),size);
 }
 // Lab diagnostics: PUTGD_REGION_DEBUG_LOG=<file> appends one summary line per

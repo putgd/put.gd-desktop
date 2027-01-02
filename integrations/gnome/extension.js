@@ -967,7 +967,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         // The resident resolves System/Dark/Light and supplies the app tokens.
         const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         const style = RegionSelection.pillStyle(appearance.tokens ?? RegionSelection.pillTokens(settings.get_string('color-scheme')));
-        this._hint = new St.Label({reactive: false, text: RegionSelection.hint, style});
+        this._hint = new St.Label({reactive: false, text: outcome ? outcome + "  ·  " + RegionSelection.hint : RegionSelection.hint, style});
         this.add_child(this._hint);
         this._size = new St.Label({reactive: false, visible: false, text: '', style});
         this.add_child(this._size);
@@ -1802,7 +1802,10 @@ export default class PutgdExtension extends Extension {
         });
     }
 
-    async _hotkey(action) {
+    async _hotkey(binding) {
+        let action = binding.startsWith('to_') ? binding.split('_')[1] : binding;
+        if (action === 'save')
+            action = 'region';
         const id = GLib.uuid_string_random();
         try {
             const sender = Gio.DBus.session.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
@@ -1815,7 +1818,7 @@ export default class PutgdExtension extends Extension {
             // Recording, scroll and UI-opening commands need no frozen capture target; only the key press is relayed.
             if (['record', 'scroll', 'scrolledit', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten'].includes(action)) {
                 if (this._enabled)
-                    this._dbus.emit_signal('Action', new GLib.Variant('(ss)', [action, id]));
+                    this._dbus.emit_signal('Action', new GLib.Variant('(ss)', [binding, id]));
                 return;
             }
             try {
@@ -1827,7 +1830,7 @@ export default class PutgdExtension extends Extension {
                 request.error = error.bridgeCode ? error : failure('helper_failed', str('gnome.bridge.cannot_freeze_hotkey_source'));
             }
             if (this._enabled && this._requests.has(id))
-                this._dbus.emit_signal('Action', new GLib.Variant('(ss)', [action, id]));
+                this._dbus.emit_signal('Action', new GLib.Variant('(ss)', [binding, id]));
         } catch {
             // No resident bridge: binding has no capture or clipboard effect.
             this._drop(id);
@@ -3118,7 +3121,9 @@ export default class PutgdExtension extends Extension {
             const requested = JSON.parse(json);
             this._unbind();
             const bindings = {};
-            for (const action of ACTIONS) {
+            const extra = Object.keys(requested).filter(key => key === 'to_save_local' ||
+                /^to_(region|regionencrypted|window|monitor|desktop|scroll|edit)_[0-9a-f]+$/.test(key));
+            for (const action of [...ACTIONS, ...extra]) {
                 const entry = requested[action] ?? {};
                 const status = {requested: String(entry.requested ?? ''), bound: false};
                 if (!status.requested) {

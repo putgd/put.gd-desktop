@@ -204,6 +204,18 @@ void KdeShortcuts::clearShortcut(const QString& action,std::function<void(Error)
  bindOne(action,QString{},generation,actionGen,true,false,std::move(reply));
 }
 void KdeShortcuts::bind(const QHash<QString,QString>& desired,std::function<void(Error)> reply){
+ // A destination removed while recording (or while put.gd was closed)
+ // must also relinquish Plasma's persistent assignment.
+ auto retired = lastApplied_.keys();
+ retired.append(requested_.keys());
+ retired.removeDuplicates();
+ for(const auto& id : std::as_const(retired)){
+  if(!id.startsWith("to_") || desired.contains(id)) continue;
+  call("setShortcutKeys",{actionId(id),QVariant::fromValue(QList<KdeKeySequence>{}),uint(6)});
+  call("unRegister",{actionId(id)});
+  lastApplied_.remove(id);lastAppliedWire_.remove(id);previous_.remove(id);
+  desktopChanged_.remove(id);desktopActual_.remove(id);saveState();
+ }
  // An explicit change in put.gd (live or made offline while stopped) clears any desktop override for that action.
  bool stateChanged=false;
  for(auto it=desired.cbegin();it!=desired.cend();++it){

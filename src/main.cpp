@@ -1,3 +1,4 @@
+#include "core/DestinationKeys.h"
 #include "ui/Ui.h"
 #include "putgd/strings/resident.h"
 #include "core/ActivationToken.h"
@@ -597,7 +598,7 @@ int main(int argc,char* argv[]) {
  watchProfiles(*dropbox,putgd::dropbox::providerId);
  std::unique_ptr<putgd::SourceAdapter> source;
  std::function<void()> bindSource;
- const auto bindings=[&settings]{QHash<QString,QString> result;const auto snapshot=settings.snapshot();for(auto i=snapshot.actions.cbegin();i!=snapshot.actions.cend();++i)result.insert(i.key(),i.value().shortcut);return result;};
+ const auto bindings=[&settings]{const auto snapshot=settings.snapshot();auto result=putgd::destinationkeys::assigned(snapshot.document);for(auto i=snapshot.actions.cbegin();i!=snapshot.actions.cend();++i)result.insert(i.key(),i.value().shortcut);return result;};
  const auto wayland=gnomeCoreResident||kdeCoreResident||budgieCoreResident||hyprlandCoreResident||(!coreResident&&QGuiApplication::platformName().startsWith("wayland")&&qEnvironmentVariable("XDG_SESSION_TYPE")=="wayland");
  const auto desktop=qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(':',Qt::SkipEmptyParts);
 

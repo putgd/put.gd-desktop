@@ -199,6 +199,16 @@ private:
  void buildShortenersPage();
  void buildTextPage();
  void buildShortcutsPage();
+ void wireKeyRecorder(ShortcutEditor*);
+ void updateDestinationKeys();
+ void updateKeyIndex();
+ void openDestinationKeys(const QString& id,bool local=false);
+ void saveDestinationKey(const QString& id,const QString& key,QWidget* control);
+ QWidget *keyIndex_=nullptr,*keyCard_=nullptr,*computerPage_=nullptr;
+ ShortcutEditor *destinationKeys_=nullptr,*computerKeys_=nullptr;
+ QPushButton *computerButton_=nullptr,*moreKeys_=nullptr;
+ QString keysProfile_;
+ QStringList indexContent_;
  void buildAdvancedPage();
  void buildErrorsPage();
  void ensureDestinations();

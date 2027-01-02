@@ -633,6 +633,8 @@ private:
  QHash<QString,Operation> checkOperations_;
  QHash<QString,std::shared_ptr<Job>> checkJobs_;
  QHash<QString,QString> sensitiveModes_;
+ QString repeatDestinationKey_, scrollDestinationKey_;
+ QSet<QString> saveOnlyOperations_;
  QString scrollSensitiveMode_=QStringLiteral("report");
  void observe(const QJsonObject&);
  QJsonObject currentObservation(QJsonObject) const;

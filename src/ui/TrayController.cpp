@@ -1,3 +1,4 @@
+#include "core/DestinationKeys.h"
 #include "TrayController.h"
 #include "app/OperationService.h"
 #include "core/StringsList.h"
@@ -825,6 +826,8 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   }
   // Whole sentences, said in order.
   QStringList parts{page?strings::tray::completion::album_uploaded():items.size()>1?strings::tray::completion::files_uploaded(items.size()):strings::tray::completion::uploaded()};
+  if(const auto place=operation["destinationLabel"].toString();!place.isEmpty()&&!page&&items.size()==1)
+   parts.first()=strings::tray::diagnostics::uploaded(place);
   // Image-only council 2026-12-08: an upload its own destination sent to the linked one says where and why.
   if(const auto request=operation["request"].toObject();request.contains("routedFrom")){
    const auto to=request["label"].toString(),from=request["routedFrom"].toObject()["label"].toString();const auto because=request["because"].toString();
@@ -1324,6 +1327,11 @@ void TrayController::dispatchShortcut(const QString& action, const QString& acti
  const auto previousToken = std::exchange(activationToken_, activationToken);
  const auto previousUser = std::exchange(userInitiated_, true);
  const auto restoreToken = qScopeGuard([this, previousToken, previousUser] { activationToken_ = previousToken; userInitiated_ = previousUser; });
+ if (action.startsWith("to_")) {
+  if (destinationkeys::assigned(operations_.settingsSnapshot().document).contains(action))
+   invokeAction(destinationkeys::action(action), true, {{"destinationKey", action}});
+  return;
+ }
  // The five hotkey-only commands dispatch with the tray's exact semantics, never falling back to unencrypted.
  if (action == Settings::regionEncryptedActionName()) {
   const auto encrypt = operations_.encryptStateFor("region");

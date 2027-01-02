@@ -8084,3 +8084,76 @@ context = "Link shorteners. shorteners clipboard."
 [settings.shorteners.clipboard_hint]
 text = "Shorten clipboard link sends the full address to this service, including private links and access codes."
 context = "Link shorteners. shorteners clipboard hint."
+
+[settings.destination_keys.title]
+text = "Hotkeys"
+context = "Keys for a destination or local captures."
+
+[settings.destination_keys.computer]
+text = "This computer"
+context = "Destinations sidebar entry for local captures."
+
+[settings.destination_keys.local]
+text = "These captures never upload."
+context = "Description of This computer in Destinations."
+
+[settings.destination_keys.save]
+text = "Saves to %{folder}. Leaves the clipboard alone."
+params = {folder = "path"}
+context = "Where Save region locally puts captures."
+
+[settings.destination_keys.copy_image]
+text = "Copies the image without saving a file."
+context = "Explains the existing Copy image hotkey in Destinations."
+
+[settings.destination_keys.more]
+text = "Other captures"
+context = "Expand window, monitor, desktop, scroll and edit key assignments."
+
+[settings.destination_keys.upload]
+text = "Uploads to %{name}."
+params = {name = "string"}
+context = "The key always uploads to this destination even if the default changes."
+
+[settings.destination_keys.edit]
+text = "Opens the editor. Upload sends the result to %{name}."
+params = {name = "string"}
+context = "Effect of an edit key for this destination."
+
+[settings.destination_keys.protected_upload]
+text = "Uploads encrypted to %{name}."
+params = {name = "string"}
+context = "Effect of a destination key whose upload is encrypted."
+
+[settings.destination_keys.plain_copy]
+text = "The local copy is not encrypted."
+context = "A copy kept on the computer is saved in plain form."
+
+[settings.destination_keys.test_again]
+text = "Test the destination again before using this hotkey."
+context = "A saved key remains editable when a test expires."
+
+[settings.destination_keys.index]
+text = "Destination hotkeys"
+context = "Hotkeys overview of keys whose settings live under Destinations."
+
+[settings.destination_keys.discover]
+text = "Set a hotkey in Destinations to send a capture to a specific place."
+context = "Link from Hotkeys before the first destination key has been set."
+
+[settings.destination_keys.remove]
+text = "These hotkeys will also be removed."
+context = "List of assigned keys in the destination removal confirmation."
+
+[settings.destination_keys.inactive]
+text = "Unavailable"
+context = "A key that the desktop did not register."
+
+[settings.destination_keys.pending]
+text = "Waiting for the desktop"
+context = "A hotkey that is awaiting confirmation from the desktop."
+
+[settings.destination_keys.encrypted]
+text = "%{name} · Encrypted"
+params = {name = "string"}
+context = "Encrypted destination in the hotkey overview."

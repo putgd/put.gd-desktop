@@ -84,6 +84,8 @@ UploadRequest OperationItem::uploadRequest(const Destination& d,std::optional<in
 QJsonObject Operation::toJson() const {QJsonArray array; for(const auto& i:items) array.append(i.toJson()); QJsonObject out{{"note",note},{"id",id},{"action",action},{"state",stateName()},{"phase",phase},{"settingsRevision",settingsRevision},{"settings",settings.document},{"destination",destination.toJson()},{"requestTimeoutMs",requestTimeoutMs?QJsonValue(*requestTimeoutMs):QJsonValue(QJsonValue::Null)},{"created",created},{"items",array},{"invocation",QString::number(invocation)},{"clipboardRevision",QString::number(clipboardRevision)},{"copyStatus",copyStatus},{"cancelled",cancelled},{"error",error.toJson()}};if(!sensitive.isEmpty())out["sensitive"]=sensitive;if(!style.isEmpty())out["style"]=style;if(!encrypt.isEmpty())out["encrypt"]=encrypt;if(!copy.isEmpty())out["copy"]=copy;if(!request.isEmpty())out["request"]=request;return out;}
 QJsonObject Operation::publicJson() const {
  auto result=toJson();
+ if(!destination.profileId.isEmpty())
+  result["destinationLabel"]=settings.profiles.value(destination.profileId).value("label");
  result.remove("settings");
  // A request that split (image-only council 2026-12-08): every part's operation, this one included.
  if(const auto parts=request.value("parts").toArray();parts.size()>1)result["operations"]=parts;

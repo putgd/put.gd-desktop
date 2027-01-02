@@ -563,7 +563,9 @@ struct ShortcutEditor::Row {
  bool longTrigger = false;
 };
 
-ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
+ShortcutEditor::ShortcutEditor(QWidget* parent, const QStringList& destinationActions)
+ : QWidget(parent), order_(destinationActions.isEmpty()?Settings::shortcutOrder():destinationActions),
+   destinationMode_(!destinationActions.isEmpty()) {
  ensureAccessibleFactoryInstalled();
  Ui::apply(*qApp);
 
@@ -619,7 +621,10 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
  layout->addWidget(groups_);
 
  int cardIndex = 0;
- for (const auto& group : Settings::hotkeyGroups()) {
+ const auto sections=destinationMode_
+  ? QList<Settings::HotkeyGroup>{{strings::settings::destination_keys::title(), order_}}
+  : Settings::hotkeyGroups();
+ for (const auto& group : sections) {
   auto* section = new QWidget(groups_);
   section->setProperty("preferenceSection", true);
   section->setObjectName(QStringLiteral("shortcutSection%1").arg(cardIndex));
@@ -784,6 +789,12 @@ ShortcutEditor::~ShortcutEditor() {
  rows_.clear();
 }
 
+void ShortcutEditor::describeOutputs(const QHash<QString,QString>& hints, const QStringList& visible) {
+ hints_=hints;
+ for (const auto& id : order_) rows_.value(id)->wrapper->setVisible(visible.contains(id));
+ refreshAll();
+}
+
 void ShortcutEditor::setActions(const QJsonObject& actions) {
  cancelRecording();
  for (auto it = editors_.begin(); it != editors_.end(); ++it) {
@@ -818,7 +829,7 @@ void ShortcutEditor::setStatus(const QJsonObject& status) {
  checkError_.clear();
  const auto bindings = status_["bindings"].toObject();
  bool anyPending = false;
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : order_) {
   const auto entry = bindings[action].toObject();
   const auto st = entry["state"].toString();
   const auto draft = editors_.value(action) ? editors_.value(action)->text() : QString{};
@@ -917,7 +928,10 @@ QString ShortcutEditor::findDuplicateAction(const QString& excludingAction, cons
  const auto target = QKeySequence::fromString(portable, QKeySequence::PortableText);
  if (target.isEmpty()) return {};
  const auto bindings = status_["bindings"].toObject();
- for (const auto& action : Settings::shortcutOrder()) {
+ const auto others=otherKeys_?otherKeys_():QHash<QString,QString>{};
+ QStringList candidates=order_;
+ for (const auto& id : others.keys()) if (!editors_.contains(id)) candidates.append(id);
+ for (const auto& action : std::as_const(candidates)) {
   if (action == excludingAction) continue;
   const auto entry = bindings[action].toObject();
   if (entry["state"].toString() == QLatin1String("changed")) {
@@ -927,7 +941,7 @@ QString ShortcutEditor::findDuplicateAction(const QString& excludingAction, cons
    continue;
   }
   if (entry["state"].toString() == QLatin1String("removed")) continue;
-  const auto saved = editors_.value(action) ? editors_.value(action)->text() : QString{};
+  const auto saved = editors_.value(action) ? editors_.value(action)->text() : others.value(action);
   if (!saved.isEmpty() && QKeySequence::fromString(saved, QKeySequence::PortableText) == target) return action;
  }
  return {};
@@ -1355,10 +1369,11 @@ void ShortcutEditor::refreshAll() {
  bool anyDanger = false;
  int pendingPast2sCount = 0;
 
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : order_) {
   auto* r = rows_.value(action);
   if (!r) continue;
-  const auto p = computeRow(action);
+  auto p = computeRow(action);
+  if (hints_.contains(action)) p.commandNote=hints_.value(action);
 
   if (p.countsAttention) {
    ++attentionCount;
@@ -1492,7 +1507,7 @@ void ShortcutEditor::refreshAll() {
   statusSlot_->hide();
  } else {
   unavailableBanner_->hide();
-  holder_->show();
+  holder_->setVisible(!destinationMode_);
 
   // Holder line: swaps to accent recording text while recording (gated by 150 ms timer for Preparing).
   const bool showPaused = !recordingAction_.isEmpty() && (recordingReady_ || recordingPreparingShown_);
@@ -1529,7 +1544,7 @@ void ShortcutEditor::refreshAll() {
   } else {
    statusNote->setContent({}, QStringLiteral("muted"), {});
    if (wasActionFocused) {
-    for (const auto& action : Settings::shortcutOrder()) {
+    for (const auto& action : order_) {
      if (auto* r = rows_.value(action); r && r->keyButton->isEnabled()) {
       r->keyButton->setFocus(Qt::OtherFocusReason);
       break;
@@ -1577,7 +1592,7 @@ void ShortcutEditor::updateWidthsAndStacking() {
  shared = qMax(shared, int(std::ceil(sansFm.horizontalAdvance(putgd::strings::settings::shortcut_editor::press_keys()))) + pad);
 
  QHash<QString, bool> wideKey;
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : order_) {
   auto* r = rows_.value(action);
   if (!r) continue;
   const int w = r->keyButton->idealInlineWidth(r->keyButton->text());
@@ -1589,7 +1604,7 @@ void ShortcutEditor::updateWidthsAndStacking() {
  }
  sharedKeyWidth_ = qMin(capW, shared);
 
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : order_) {
   auto* r = rows_.value(action);
   if (!r) continue;
   const bool longTrigger = wideKey.value(action, false);
@@ -1865,7 +1880,7 @@ void ShortcutEditor::triggerCheck(std::function<void(Error)> done) {
   // Snapshot pre-check problem state for unchanged-result announcement (§11 / override #2).
   int count = 0;
   bool anyCantFire = false;
-  for (const auto& action : Settings::shortcutOrder()) {
+  for (const auto& action : order_) {
    const auto p = computeRow(action);
    if (p.countsAttention) {
     ++count;
@@ -1907,7 +1922,7 @@ void ShortcutEditor::triggerCheck(std::function<void(Error)> done) {
    // Recompute post-check state for unchanged announcement.
    int afterCount = 0;
    bool afterCantFire = false;
-   for (const auto& action : Settings::shortcutOrder()) {
+   for (const auto& action : guard->order_) {
     const auto p = guard->computeRow(action);
     if (p.countsAttention) {
      ++afterCount;
@@ -1929,7 +1944,7 @@ void ShortcutEditor::triggerCheck(std::function<void(Error)> done) {
     if (guard->statusSlot_->isVisible() && !guard->statusAction_->isHidden()) {
      guard->statusAction_->setFocus(Qt::OtherFocusReason);
     } else if (!guard->statusSlot_->isVisible() && !guard->unavailableBanner_->isVisible()) {
-     for (const auto& action : Settings::shortcutOrder()) {
+     for (const auto& action : guard->order_) {
       if (auto* r = guard->rows_.value(action); r && r->keyButton->isEnabled()) {
        r->keyButton->setFocus(Qt::OtherFocusReason);
        break;
@@ -2243,7 +2258,7 @@ QJsonObject ShortcutEditor::inspectState() const {
  }
 
  QJsonArray rowList;
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : order_) {
   const auto p = computeRow(action);
   QJsonArray actualArr;
   for (const auto& k : p.actual) actualArr.append(k);

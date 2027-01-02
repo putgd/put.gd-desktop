@@ -1,6 +1,7 @@
 #include "core/AnnotationDefaults.h"
 #include "core/ByteSize.h"
 #include "Settings.h"
+#include "DestinationKeys.h"
 #include "Shorteners.h"
 #include "RecordingModel.h"
 #include "TextJobProtocol.h"
@@ -117,6 +118,8 @@ const QList<Settings::Command>& Settings::actionTable() {
     return table;
 }
 QString Settings::actionLabel(const QString& action) {
+    if (action == destinationkeys::saveId()) return strings::core::destination_keys::save();
+    if (action.startsWith("to_")) return actionLabel(action.section('_', 1, 1));
     for (const auto& c : actionTable()) if (c.action == action) return c.label;
     if (action == regionEncryptedActionName()) return putgd::strings::core::settings::capture_region_encrypted();
     if (action == uploadFilesActionName()) return putgd::strings::core::settings::upload_files();
@@ -386,6 +389,14 @@ Error Settings::validate(const QJsonObject& original, const ProfileValidator& va
         if (!entry.isObject()) return invalid("/profiles", putgd::strings::core::settings::each_profile_must_be_an());
         const auto profile = entry.toObject();
         QStringList fields{"id", "label", "provider", "settings", "credentials"};
+        if (profile.contains("hotkeys")) {
+            fields.append("hotkeys");
+            if (!profile["hotkeys"].isObject()) return invalid("/profiles/hotkeys", strings::core::settings::profile_fields_identifiers_are_invalid());
+            const auto hotkeys = profile["hotkeys"].toObject();
+            for (auto it = hotkeys.begin(); it != hotkeys.end(); ++it)
+                if (!destinationkeys::captures().contains(it.key()) || !text(it.value(), 1, 128) || validateShortcut(it.value().toString()))
+                    return invalid("/profiles/hotkeys", strings::core::settings::hotkeys_must_contain_one_valid());
+        }
         if (profile.contains("encrypt")) fields.append("encrypt");
         if (profile.contains("shortener")) {
             fields.append("shortener");
@@ -529,7 +540,13 @@ Error Settings::validate(const QJsonObject& original, const ProfileValidator& va
         }
     }
     const auto archive = doc["archive"].toObject();
-    if (!doc["archive"].isObject() || !keys(archive, {"keepUploads", "root", "folders"}) ||
+    auto archiveFields = archive;
+    if (archiveFields.contains("saveShortcut")) {
+        const auto save = archiveFields.take("saveShortcut");
+        if (!text(save, 0, 128) || (!save.toString().isEmpty() && validateShortcut(save.toString())))
+            return invalid("/archive/saveShortcut", strings::core::settings::hotkeys_must_contain_one_valid());
+    }
+    if (!doc["archive"].isObject() || !keys(archiveFields, {"keepUploads", "root", "folders"}) ||
         !archive["keepUploads"].isBool() || !folder(archive["root"], false) || !archive["folders"].isObject() ||
         !keys(archive["folders"].toObject(), {"images", "videos", "text", "other"}))
         return invalid("/archive", putgd::strings::core::settings::archive_settings_require_an_absolute());

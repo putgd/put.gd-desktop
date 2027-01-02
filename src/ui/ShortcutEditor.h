@@ -21,7 +21,9 @@ class ShortcutKeyboard;
 
 class ShortcutEditor final : public QWidget {
 public:
- explicit ShortcutEditor(QWidget* parent = nullptr);
+ explicit ShortcutEditor(QWidget* parent = nullptr, const QStringList& destinationActions = {});
+ void describeOutputs(const QHash<QString,QString>& hints, const QStringList& visible);
+ void setOtherKeys(std::function<QHash<QString,QString>()> read) { otherKeys_=std::move(read); }
  ~ShortcutEditor() override;
 
  using RecordingControl = std::function<void(bool, std::function<void(Error)>)>;
@@ -55,6 +57,10 @@ protected:
  bool eventFilter(QObject*, QEvent*) override;
 
 private:
+ QStringList order_;
+ bool destinationMode_=false;
+ QHash<QString,QString> hints_;
+ std::function<QHash<QString,QString>()> otherKeys_;
  struct Row;
  struct PendingAnnouncement {
   QString action;

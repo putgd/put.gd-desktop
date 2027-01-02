@@ -2687,3 +2687,19 @@ context = "Pin to screen. A position or size change is in progress."
 [core.native_upgrade.restart]
 text = "Restart put.gd to use the new version. Your settings and History will stay in place."
 context = "A system package replaced the running app. Shown in the restart dialog and returned by the command line when asked to open a window."
+
+[core.destination_keys.save]
+text = "Save region locally"
+context = "Hotkey on This computer that saves a file and leaves the clipboard alone."
+
+[core.destination_keys.missing]
+text = "This destination is no longer available. Choose another capture hotkey."
+context = "Refuse a shortcut or Repeat after the destination was removed."
+
+[core.destination_keys.encrypted]
+text = "Encrypted link"
+context = "Sharing method shown in the selector for a capture encrypted before upload."
+
+[core.destination_keys.save_hint]
+text = "Saves a file without changing the clipboard"
+context = "Outcome shown while selecting a local-only region."

@@ -1,3 +1,4 @@
+#include "core/DestinationKeys.h"
 #include "core/ScreenReading.h"
 #include "platform/ProcessStat.h"
 #include "KdeSourceAdapter.h"
@@ -163,7 +164,7 @@ void KdeSourceAdapter::countdown(int seconds,std::function<void(Error)> reply){
 void KdeSourceAdapter::sessionLocked(std::function<void(bool)> reply){querySessionLocked(this,std::move(reply));}
 void KdeSourceAdapter::shortcutActivated(const QString& action){
 #if defined(PUTGD_HAVE_LAYER_SHELL) && QT_VERSION >= QT_VERSION_CHECK(6,5,0)
- const bool live=core_&&SourceAdapter::selectsRegion(action)&&!regionScreenshotFirst_&&!overlay_&&!region_.busy()&&!region_.cleanupRequired();
+ const bool live=core_&&SourceAdapter::selectsRegion(destinationkeys::action(action))&&!regionScreenshotFirst_&&!overlay_&&!region_.busy()&&!region_.cleanupRequired();
  if(live) {
   // First thing at the press, as X11's crosshair hold: the crosshair in about a
   // frame, and the selector's helper loading while the operation is accepted.

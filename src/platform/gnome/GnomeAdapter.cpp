@@ -1,3 +1,4 @@
+#include "core/DestinationKeys.h"
 #include "GnomeAdapter.h"
 #include "core/ScreenReading.h"
 #include "platform/SessionLock.h"
@@ -179,19 +180,21 @@ void GnomeAdapter::dconfNotified(const QString& prefix,const QStringList& change
  }
 }
 void GnomeAdapter::invalidateShortcutBindings(){
- bindings_={};for(const auto& action:Settings::shortcutOrder()){
+ bindings_={};for(const auto& action:requested_.keys()){
   const auto text=requested_.value(action);
   bindings_[action]=QJsonObject{{"requested",text},{"bound",false},{"error",text.isEmpty()?"disabled":"helper_unavailable"}};
  }
 }
 void GnomeAdapter::helperAction(const QString& action,const QString& ticket){
- if(!ready_||!Settings::shortcutOrder().contains(action)||ticket.size()!=36)return;
+ if(!ready_||!requested_.keys().contains(action)||ticket.size()!=36)return;
  if(recording_||!supportsShortcut(action)){release(ticket);return;}
  // Recording, scroll and UI-opening actions prepare no frozen Shell source; only the key press is relayed.
  if(action=="scroll"||action==Settings::scrollEditActionName()||action==Settings::recordingActionName()||
     action==Settings::uploadFilesActionName()||action==Settings::uploadEncryptedActionName()||
     action==Settings::albumActionName()||action==Settings::albumImagesActionName()||action==Settings::shortenActionName()){emit actionRequested(action);return;}
- const QString preparedKey=action==Settings::regionEncryptedActionName()?QStringLiteral("region"):action;
+ const auto source=destinationkeys::action(action);
+ if(source=="scroll"){emit actionRequested(action);return;}
+ const QString preparedKey=source==Settings::regionEncryptedActionName()||source=="edit"?QStringLiteral("region"):source;
  hotkeyPrepared_[preparedKey].append(ticket);emit actionRequested(action);
  // Rejected actions (or encrypted region opening its check card) do not leave unused frozen targets behind.
  if(hotkeyPrepared_[preparedKey].removeOne(ticket))release(ticket);
@@ -588,7 +591,7 @@ bool GnomeAdapter::supportsShortcut(const QString& action)const{
 QJsonObject GnomeAdapter::shortcutStatus()const{
  // Setup may finish after Bind. Resolve recovery from the latest installation result.
  auto result=bindings_;
- if(ready_&&!recording_)for(const auto& action:Settings::shortcutOrder()){
+ if(ready_&&!recording_)for(const auto& action:requested_.keys()){
   if(supportsShortcut(action)||requested_.value(action).isEmpty())continue;
   auto entry=result[action].toObject();
   const auto error=featureError(strings::platform::gnome_adapter::shortcut_unsupported(Settings::actionLabel(action)));
@@ -599,7 +602,7 @@ QJsonObject GnomeAdapter::shortcutStatus()const{
 }
 void GnomeAdapter::applyShortcutBindings(std::function<void(Error)> reply){
  const auto generation=++bindingGeneration_;QJsonObject entries;bindings_={};
- for(const auto& action:Settings::shortcutOrder()){
+ for(const auto& action:requested_.keys()){
   const auto saved=requested_.value(action);const auto text=recording_||(ready_&&!supportsShortcut(action))?QString{}:saved;
   const auto gtk=text.isEmpty()?QString{}:accelerator(text);QJsonObject entry{{"requested",saved},{"bound",false}};
   if(recording_)entry["state"]="recording";
@@ -611,7 +614,7 @@ void GnomeAdapter::applyShortcutBindings(std::function<void(Error)> reply){
   if(generation!=bindingGeneration_){if(reply)reply({"shortcut_recording_interrupted",putgd::strings::platform::failure::hotkey_config_changed(),{}});return;}
   if(!ready_)invalidateShortcutBindings();else if(!error){
    bindings_=result["bindings"].toObject();
-   for(const auto& action:Settings::shortcutOrder()){
+   for(const auto& action:requested_.keys()){
     auto entry=bindings_[action].toObject();entry["requested"]=requested_.value(action);
     const bool supported=supportsShortcut(action);
     if(recording_){entry["state"]="recording";if(supported&&(!entry["bound"].isBool()||entry["bound"].toBool()))error={"shortcut_recording_failed",putgd::strings::platform::gnome_adapter::gnome_did_not_release_all(),{}};}
@@ -619,7 +622,7 @@ void GnomeAdapter::applyShortcutBindings(std::function<void(Error)> reply){
     if(!supported&&!recording_){entry["bound"]=false;entry["error"]="disabled";}
     bindings_[action]=entry;
    }
-  }else for(const auto& action:Settings::shortcutOrder()){auto entry=bindings_[action].toObject();if(!entry.contains("error"))entry["error"]=error.code;bindings_[action]=entry;}
+  }else for(const auto& action:requested_.keys()){auto entry=bindings_[action].toObject();if(!entry.contains("error"))entry["error"]=error.code;bindings_[action]=entry;}
   emit capabilitiesChanged();if(reply)reply(error);
  });
 }
