@@ -8137,21 +8137,13 @@ context = "Link from Hotkeys before the first destination key has been set."
 text = "These hotkeys will also be removed."
 context = "List of assigned keys in the destination removal confirmation."
 
-[settings.destination_keys.inactive]
-text = "Unavailable"
-context = "A key that the desktop did not register."
-
-[settings.destination_keys.pending]
-text = "Waiting for the desktop"
-context = "A hotkey that is awaiting confirmation from the desktop."
-
 [settings.destination_keys.encrypted]
 text = "%{name} · Encrypted"
 params = {name = "string"}
 context = "Encrypted destination in the hotkey overview."
 
 [settings.destination_keys.same_destination]
-text = "%{key} sends here while %{name} is the default. A key set here stays with %{name}."
+text = "%{key} follows the default. A key set here always sends to %{name}."
 params = {key = "string", name = "string"}
 context = "How the ordinary region shortcut differs from one assigned to the current default destination."
 
@@ -8159,10 +8151,6 @@ context = "How the ordinary region shortcut differs from one assigned to the cur
 text = "%{action} for %{name}"
 params = {action = "string", name = "string"}
 context = "Name the other destination in a duplicate hotkey warning."
-
-[settings.destination_keys.local_discover]
-text = "Save or copy a region without uploading"
-context = "Link from Hotkeys to local actions on This computer."
 
 [settings.destination_keys.press_new]
 text = "Press keys, then release. Esc cancels."
@@ -8172,13 +8160,9 @@ context = "The previous hotkey was empty, so Delete would have nothing to clear.
 text = "Last region’s output"
 context = "Repeat uses the previous region’s target, including encryption when used."
 
-[settings.destination_keys.blocked]
-text = "Test again to use encrypted hotkeys."
-context = "An encrypted capture cannot start until the destination passes a new test."
-
-[settings.destination_keys.standard]
-text = "Standard capture keys, including unset keys"
-context = "Disclosure showing all built-in screen capture hotkey editors below the assigned keys."
+[settings.destination_keys.another_key]
+text = "Set another key"
+context = "Empty region key on a destination the default key already uses."
 
 [settings.destination_keys.pin]
 text = "Pinned on screen"
@@ -8188,7 +8172,3 @@ context = "Where a region goes when captured with the Pin hotkey."
 text = "Editor · %{name}"
 params = {name = "string"}
 context = "An edit hotkey opens the editor and its upload button points to this place."
-
-[settings.destination_keys.clipboard]
-text = "Clipboard only"
-context = "A local capture that copies an image and saves no file."

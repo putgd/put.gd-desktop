@@ -2701,7 +2701,8 @@ text = "Encrypted link"
 context = "Sharing method shown in the selector for a capture encrypted before upload."
 
 [core.destination_keys.save_hint]
-text = "Saves a file without changing the clipboard"
+text = "Saves to %{folder} · Clipboard unchanged"
+params = {folder = "path"}
 context = "Outcome shown while selecting a local-only region."
 
 [core.destination_keys.test_again]
@@ -2714,5 +2715,6 @@ params = {name = "string"}
 context = "Notification title for an encrypted key blocked before capture."
 
 [core.destination_keys.saved]
-text = "Saved a file and left the clipboard unchanged."
+text = "Saved to %{folder}."
+params = {folder = "path"}
 context = "A local-only image has been saved without copying it."

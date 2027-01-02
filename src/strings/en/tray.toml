@@ -1190,8 +1190,12 @@ context = "tray.reason.unreachable as a sentence of its own."
 
 # Other tray notifications (src/ui/TrayController.cpp).
 
+[tray.notice.image_copied_title]
+text = "Image copied"
+context = "Notification title for a successful clipboard-only capture."
+
 [tray.notice.image_copied]
-text = "Image copied to the clipboard (%{width} × %{height} px)"
+text = "%{width} × %{height} px on the clipboard."
 params = {width = "int", height = "int"}
 context = "Notification body after Copy image from region; the size is in pixels."
 

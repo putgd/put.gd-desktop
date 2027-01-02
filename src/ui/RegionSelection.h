@@ -141,7 +141,8 @@ inline void describeRegion(QWidget* surface, const QRectF& selection, bool recor
     QAccessible::updateAccessibility(&changed);
 }
 // Selectors draw no scrim on any monitor (#629). A one-line hint pill shows at
-// start and fades. The output and dimensions then travel with the
+// start. When an output is named, keep it until the size label takes over.
+// The output and dimensions then travel with the
 // selection. The full keyboard help and outcome stay in the accessible description.
 inline constexpr int regionHintHoldMs=1700,regionHintFadeMs=300;
 inline QString regionHint(const QString& outcome={}){
@@ -201,7 +202,7 @@ inline void paintRegionPill(QPainter& painter,const QRect& box,const QString& te
     painter.setRenderHint(QPainter::Antialiasing);
     const auto& colors=Theme::current();
     const qreal radius=box.height()/2.0;
-    Ui::paintRoundedBox(&painter,QRectF(box),colors.surfaceRaised,{},radius);
+    Ui::paintRoundedBox(&painter,QRectF(box),colors.surfaceRaised,colors.borderStrong,radius);
     painter.setPen(colors.text);
     painter.drawText(box,Qt::AlignCenter,text);
     painter.restore();

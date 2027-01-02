@@ -1,4 +1,5 @@
 #include "core/DestinationKeys.h"
+#include "core/LocalArchive.h"
 #include "core/Recovery.h"
 #include "OperationService.h"
 #include "ShortenerClient.h"
@@ -761,7 +762,10 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
  }else {
   const auto output=uploadReviewOptions(op,providers_);
   source_.setCaptureOutcome(action=="edit"?putgd::strings::resident::operation_service::opens_the_image_editor():upload?putgd::strings::resident::operation_service::uploads_right_away_to(output["destination"].toString(),output["sharingMode"]=="private"?strings::core::command_text::private_upload():output["links"].toBool(true)?strings::core::command_text::shared_link():strings::core::command_text::upload_only()):putgd::strings::resident::operation_service::saves_locally());
-  if(destinationKey==destinationkeys::saveId())source_.setCaptureOutcome(strings::core::destination_keys::save_hint());
+  if(destinationKey==destinationkeys::saveId()){
+   const auto folder=LocalArchive::folder(snapshot.archive,"images");
+   source_.setCaptureOutcome(strings::core::destination_keys::save_hint(destinationkeys::folderLabel(folder)));
+  }
   else if(upload&&action!="edit"&&encryptWanted(op))
    source_.setCaptureOutcome(strings::resident::operation_service::uploads_right_away_to(output["destination"].toString(),strings::core::destination_keys::encrypted()));
   const bool screenshotFirst=snapshot.regionSelectionMode=="screenshot_first";

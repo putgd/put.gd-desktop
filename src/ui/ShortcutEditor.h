@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 
+class QFormLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -22,7 +23,16 @@ class ShortcutKeyboard;
 class ShortcutEditor final : public QWidget {
 public:
  explicit ShortcutEditor(QWidget* parent = nullptr, const QStringList& destinationActions = {}, QPushButton* disclosure = nullptr, QWidget* warning = nullptr);
- void describeOutputs(const QHash<QString,QString>& hints, const QStringList& visible);
+ void describeOutputs(const QHash<QString,QString>& hints, const QStringList& visible, const QString& defaultKey={}, const QSet<QString>& blocked={});
+ struct CaptureKey {
+  QString binding;
+  QString key;
+  QString place;
+  bool blocked=false;
+ };
+ void showCaptureKeys(const QList<CaptureKey>& keys);
+ void onDestinationEdit(std::function<void(const QString&,const QString&,QWidget*)> edit){ editDestination_=std::move(edit); }
+ void onDestinationLink(std::function<void(const QString&)> open){ openDestination_=std::move(open); }
  void setKeyDescription(std::function<QString(const QString&)> describe){ keyDescription_=std::move(describe); }
  void setOtherKeys(std::function<QHash<QString,QString>()> read) { otherKeys_=std::move(read); }
  ~ShortcutEditor() override;
@@ -61,9 +71,15 @@ private:
  QStringList order_;
  bool destinationMode_=false;
  QHash<QString,QString> hints_;
+ QString defaultKey_;
  std::function<QHash<QString,QString>()> otherKeys_;
  std::function<QString(const QString&)> keyDescription_;
  struct Row;
+ Row* makeRow(QWidget* card,const QString& group,const QString& action);
+ QFormLayout* captureForm_=nullptr;
+ QSet<QString> blocked_;
+ std::function<void(const QString&,const QString&,QWidget*)> editDestination_;
+ std::function<void(const QString&)> openDestination_;
  struct PendingAnnouncement {
   QString action;
   QString key;

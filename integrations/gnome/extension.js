@@ -1106,6 +1106,8 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         this._hint.set_position(...RegionSelection.hintPosition(hintArea, this._hint.get_preferred_width(-1)[1],
             this._hint.get_preferred_height(-1)[1], selected ? this._region : null));
         const labelMonitor = selected ? RegionSelection.labelMonitor(Main.layoutManager.monitors, this._region) : null;
+        if (this._outcome && !this._tool)
+            this._hint.visible = !labelMonitor;
         if (!labelMonitor) {
             this._size.hide();
             return;
@@ -1164,6 +1166,8 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
                     str('gnome.bridge.cannot_acquire_selection_grab'));
                 // A timer, not ease()'s delay: with animations off the Shell drops
                 // the delay as well, and the hint went before it was drawn (#2861).
+                if (this._outcome)
+                    return; // The destination moves to the size label in _placeInstructions.
                 this._hintTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RegionSelection.hintHoldMs, () => {
                     this._hintTimer = 0;
                     this._hint.ease({opacity: 0, duration: RegionSelection.hintFadeMs, mode: Clutter.AnimationMode.EASE_OUT_QUAD});

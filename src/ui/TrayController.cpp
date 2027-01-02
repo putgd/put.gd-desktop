@@ -422,7 +422,7 @@ TrayController::TrayController(OperationService& operations,
    if(record["copyStatus"]=="suppressed")notifyMessage("copy_suppressed",Settings::actionLabel(record["action"].toString()),strings::core::screen_tools::suppressed(),false);
    return;
   }
-  if(record["copyStatus"]=="copied")notifyMessage("image_copied",putgd::strings::tray::tray_controller::copy_image(),strings::tray::notice::image_copied(record["width"].toInt(),record["height"].toInt()),false);
+  if(record["copyStatus"]=="copied")notifyMessage("image_copied",strings::tray::notice::image_copied_title(),strings::tray::notice::image_copied(record["width"].toInt(),record["height"].toInt()),false);
   else if(record["copyStatus"]=="suppressed")notifyMessage("image_copy_suppressed",putgd::strings::tray::tray_controller::copy_image(),putgd::strings::tray::tray_controller::image_not_copied_clipboard_changed(),false);
  });
  connect(&operations_,&OperationService::storageActivityChanged,this,&TrayController::refreshActivity);
@@ -819,8 +819,10 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   if(localOnly) {
    auto text=copy=="copied"?strings::tray::completion::saved_locally_copied():copy=="failed"?strings::tray::completion::saved_locally_copy_failed():copy=="suppressed"?strings::tray::completion::saved_locally_copy_suppressed():strings::tray::completion::saved_locally();
    if(copy=="no_result"&&operation["action"]=="region"&&state=="completed"&&
-      !operation.contains("sensitive")&&operation["note"].toString().isEmpty())
-    text=strings::core::destination_keys::saved();
+      !operation.contains("sensitive")&&operation["note"].toString().isEmpty()){
+    const auto file=items.first().toObject()["local"].toObject()["path"].toString();
+    if(!file.isEmpty())text=strings::core::destination_keys::saved(destinationkeys::folderLabel(QFileInfo(file).absolutePath()));
+   }
    // #4571: meant to be uploaded, but the check for sensitive text couldn't run. Never leave that out.
    const auto note=operation["note"].toString();
    for(const auto& why:{strings::resident::operation_service::sensitive_check_updated(),strings::resident::operation_service::sensitive_check_failed()})

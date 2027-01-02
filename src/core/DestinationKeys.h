@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Settings.h"
+#include <QDir>
 #include "putgd/strings/core.h"
 #include <QKeySequence>
 
@@ -15,6 +16,12 @@ inline QString keyId(const QString& profileId, const QString& capture) {
     return "to_" + capture + "_" + QString::fromLatin1(profileId.toUtf8().toHex());
 }
 inline QString saveId() { return QStringLiteral("to_save_local"); }
+// Keep the home directory out of the selector and desktop notifications.
+inline QString folderLabel(const QString& path) {
+    const auto home = QDir::homePath() + '/';
+    const auto label = path.startsWith(home) ? path.mid(home.size()) : path;
+    return label.size() <= 100 ? label : QStringLiteral("…/") + label.right(96);
+}
 inline QString action(const QString& id) {
     if (!id.startsWith("to_")) return id;
     const auto kind = id.section('_', 1, 1);
