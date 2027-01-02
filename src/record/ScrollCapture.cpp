@@ -1829,6 +1829,11 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
             };
             options.onStep = [](int notches, RunPoint at) { debugLog(QStringLiteral("scroll step: %1 notches at %2,%3").arg(notches).arg(at.x).arg(at.y)); };
             options.onMarginEnd = [](bool still, int changedRows, bool cutShort) { debugLog(QStringLiteral("scroll end: from the margin, still %1, %2 rows changed, the last step cut short %3").arg(still).arg(changedRows).arg(cutShort)); };
+            options.onMarginStep = [](bool left, int totalDiff, int oppDiff, int oppTextured, bool sidePane) {
+                debugLog(QStringLiteral("scroll margin: %1 side, %2 differing rows, %3 opposite (%4 textured) -> %5")
+                             .arg(left ? QStringLiteral("left") : QStringLiteral("right")).arg(totalDiff).arg(oppDiff).arg(oppTextured)
+                             .arg(sidePane ? QStringLiteral("side pane") : QStringLiteral("page")));
+            };
         }
         debugLog(QStringLiteral("scroll: frames %1x%2 for %3x%4, cap %5 rows, excluded %6, driver %7").arg(width).arg(height).arg(r.width()).arg(r.height()).arg(applied)
                      .arg(excluded.empty() ? QStringLiteral("none") : QStringLiteral("%1,%2 %3x%4").arg(excluded.x).arg(excluded.y).arg(excluded.w).arg(excluded.h))
