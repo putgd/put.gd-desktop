@@ -271,8 +271,10 @@ void ScrollTracker::refreshLanes() {
 
 void ScrollTracker::setExcluded(TrackerRect rect) {
   // A provisional frame must not vouch for rows it could not see.
-  if (rect.x != excludedRect_.x || rect.y != excludedRect_.y || rect.w != excludedRect_.w || rect.h != excludedRect_.h)
+  if (rect.x != excludedRect_.x || rect.y != excludedRect_.y || rect.w != excludedRect_.w || rect.h != excludedRect_.h) {
     pendingRecovery_ = false;
+    restPending_ = false;
+  }
   excludedRect_ = rect;
   if (cells_ > 0) applyExcluded();
 }
@@ -987,6 +989,29 @@ void ScrollTracker::compose(const FrameView& f, const Signature& cur, const Sign
   // holds up to a whole frame of pixels, at most 8 of them, and spare_ keeps
   // their buffers: about 9 frames at the peak (at 3840x2160 some 300 MB),
   // whatever the session's length.
+  // If `ref` was promoted at rest (#4503), drop any waiting cells from the
+  // pre-repaint frame whose promoted replacements just proved they moved with
+  // the page: textured ones were written above at level 2 and plain ones are
+  // recorded below, while a hover card or tooltip that did not move stays out
+  // of the image.
+  if (lastPromoted_ && ref && d != 0 && pos == lastPos_ + d && !pending_.empty() && pending_.back().pos == lastPos_) {
+    Pending& pend = pending_.back();
+    const int tol = opts_.cellTolerance;
+    for (size_t slot = 0; slot < pend.rows.size(); ++slot) {
+      const int y = pend.rows[slot], yc = y - d;
+      if (yc < 0 || yc >= H) continue;
+      const int brow = std::min(yc / opts_.blockRows, blockRowCount_ - 1);
+      const uint64_t* blk = &blocked[size_t(brow) * words];
+      const uint16_t* a = cur.cellRow(yc);
+      const uint16_t* b = ref->cellRow(y);
+      uint64_t* open = &pend.open[slot * size_t(words)];
+      for (int w = 0; w < words; ++w)
+        for (uint64_t bits = open[w] & ~blk[w]; bits; bits &= bits - 1) {
+          const int c = w * 64 + std::countr_zero(bits);
+          if (absDiff(a[c], b[c]) <= tol) open[w] &= ~(1ull << (c & 63));
+        }
+    }
+  }
   if (!pending_.empty()) narrowPending(pending_.back(), blocked, cur, pos);
   const bool young = youngMask && pending_.size() < 8;
   if (!young) {
@@ -1720,10 +1745,36 @@ void ScrollTracker::narrowPending(Pending& pend, const std::vector<uint64_t>& bl
   }
 }
 
+void ScrollTracker::promoteRest() {
+  restPending_ = false;
+  if (!hasFrame_ || !prevHasPos_ || prevIsLast_ || prevPos_ != lastPos_ || !prev_) return;
+  std::swap(last_, prev_);
+  lastPromoted_ = true;
+  prevStood_ = false;
+  shiftOfLast_ = false;
+  lastSide_ = restSide_;
+  lastGiven_ = restGiven_;
+  lastUprights_ = restUprights_;
+  exclRef_ = restExcl_;
+  prevIsLast_ = true;
+  prevPos_ = lastPos_;
+  prevHasPos_ = true;
+  prevPlaceKnown_ = true;
+  prevViewMoved_ = false;
+  framesSincePlaced_ = 0;
+  skipsSincePlaced_ = 0;
+  hintSum_ = 0;
+  hintUnc_ = 0;
+  hintKnown_ = true;
+  velocity_ = 0;
+}
+
 void ScrollTracker::placeFrame(const FrameView& f, Signature& cur, const Signature* ref, int d, long long pos,
                                TrackResult& r) {
+  restPending_ = false;
   ++frameSerial_;
   compose(f, cur, ref, d, pos, r);
+  lastPromoted_ = false;
   lastGiven_ = given_;
   lastUprights_ = uprights_;
   if (!taken_.empty()) {
@@ -1969,10 +2020,12 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     store_->init(cells_, B);
     applyExcluded();
   }
+  if (hasFrame_ && restPending_ && atMs >= 0 && restAt_ >= 0 && atMs - restAt_ >= kRestSettleMs) promoteRest();
   newest_ = nullptr;
   const FrameView given = onSameColumns(seen);
   if (mayWait && hasFrame_ && looksHalfDrawn(*work_)) {
     // Until it is placed the frame counts for nothing: what was known before it still is.
+    restPending_ = false;
     std::swap(waitingSig_, work_);
     waitingOffered_ = false;
     pendingRecovery_ = hadRecovery;
@@ -2079,6 +2132,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   }
   if (!skipRun_) skippedInsert_ = 0;
   const auto skip = [&](SkipReason reason) {
+    restPending_ = false;
     // A notch finishes before the first second tells us this is a video.
     // Keep its evidence on skipped frames only. No wait on a normal page.
     if (watchEdge && !hint.openingVideo) pageBelowVideo(frame, hint.driven);
@@ -2097,7 +2151,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
   // it is, so that a row of a list fits into each, on every textured cell outside pinned blocks. The pair's own tally leaves
   // out the cells that stayed where they were, so it would find every changed row
   // disagreeing.
-  const auto changedInMostRows = [&] {
+  const auto changedInMostRows = [&](bool allowSubpixel = true) {
     const int H = cur.h, C = cur.cells, lo = cellLo_, n = cellHi_ - cellLo_;
     // Not where everything only sits up to a pixel higher or lower, as Dolphin's
     // icons do in every row when a smooth scroll ends. In one of the two frames a
@@ -2130,7 +2184,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       unsigned differ = 0, inf = 0, agree = 0;
       stillCounts(cur.cellRow(y) + lo, ref.cellRow(y) + lo, cur.cellTexRow(y) + lo, ref.cellTexRow(y) + lo,
                   &closed16_[size_t(brow) * C + lo], n, unsigned(opts_.cellTolerance), differ, inf, agree);
-      if (agree < inf && mixed) mixed = settled(y, mixed);
+      if (agree < inf && mixed) mixed = allowSubpixel ? settled(y, mixed) : 0;
       if (inf) rows[size_t(y / kStrip)] = mixed ? 1 : 2;
     }
     return disagreesInMostRows(rows);
@@ -2146,7 +2200,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!repeatsAtRest) repeatsAtRest = changedInMostRows() && overlapRepeats(cur, ref, 0);
     return *repeatsAtRest;
   };
-  const auto noMovement = [&](bool still, bool passing = false) {
+  const auto noMovement = [&](bool still, bool passing = false, bool settled = false, bool localized = false) {
     // An unproved change in place must not reset a lost run (#1847).
     if (lostManual && (!still || share < opts_.stillShare || recoveryConflict(cur, lastPos_))) {
       prevViewMoved_ = false;
@@ -2166,8 +2220,10 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     if (!passing && prevHasPos_ && prevPos_ == lastPos_ && prevSig())
       observeOnce(cur, *prevSig(), lastPos_, lastPos_, nullptr, -1, !still || redrawn);
     if (!passing && !viewMoved_ && (still || !hinted)) latePictures(frame, cur, ref, 0, lastPos_, nullptr);
-    if (still && !passing && !viewMoved_ && !redrawn) observeRestChange(cur, ref);
+    if (still && !settled && !passing && !viewMoved_ && !redrawn) observeRestChange(cur, ref);
     if (still) {
+      restPending_ = false;
+      lastPromoted_ |= settled;
       std::swap(last_, work_);
       prevStood_ = false;
       shiftOfLast_ = false;
@@ -2188,6 +2244,7 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       hintKnown_ = true;
       velocity_ = 0;
     } else {
+      restPending_ = false;
       // A hinted jump that leaves less than half a frame in common has not
       // proved where this frame is. Keeping it at lastPos_ as the previous
       // anchor lets a later sparse stripe alias place against that invented
@@ -2206,6 +2263,14 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
         prevHasPos_ = true;
         prevPlaceKnown_ = true;
         prevViewMoved_ = false;
+        if (localized && frameAt_ >= 0) {
+          restPending_ = true;
+          restAt_ = frameAt_;
+          restSide_ = side_;
+          restGiven_ = given_;
+          restUprights_ = uprights_;
+          restExcl_ = excl_;
+        }
       }
       r.hintsKept = true;
       r.passing = passing;
@@ -3601,7 +3666,23 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
       refusedKnown = true;
     }
   }
-  if (!lostManual && pick < 0 && why != SkipReason::Ambiguous && (share >= opts_.stillFallback || still)) return noMovement(false);
+  if (!lostManual && pick < 0 && why != SkipReason::Ambiguous && (share >= opts_.stillFallback || still)) {
+    // During manual scrolling (!hint.driven), a localized still repaint
+    // (strictly not most rows of the frame and no accepted nonzero movement
+    // candidate) replaces the stale reference without moving lastPos_ once it
+    // holds across a second frame or stays damage-free for kRestSettleMs
+    // (#4503). Auto-scroll already holds settled frames in ScrollSession
+    // (#4751). Waiting pixels stay untouched until the next scroll step proves
+    // the new ones moved with the page.
+    const bool hasAcceptedMove =
+        std::any_of(cands.begin(), cands.end(), [](const Candidate& c) { return c.accepted && c.d != 0; });
+    const bool localized = !hint.driven && !viewMoved_ && lastMove_ != 0 && !hasAcceptedMove && !changedInMostRows(false) &&
+                           (!hinted || std::abs(expected) <= uncertainty);
+    double prevShare = 0;
+    const bool settled = localized && prevHasPos_ && !prevIsLast_ && prevPos_ == lastPos_ && prevSig() &&
+                         stillFrame(cur, *prevSig(), lastPos_, &prevShare) && prevShare >= kStillSure;
+    return noMovement(settled, false, settled, localized);
+  }
   bool placeholderConfirmed = false;
   if (pick < 0 && why != SkipReason::NoEvidence) {
     // Not where the last frame says: look in the image (the user scrolled
