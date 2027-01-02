@@ -37,6 +37,13 @@ constexpr int inputFocusWaitMs=1500;
 // Overlays that drew frames without pills meanwhile; GUI thread only.
 QList<QPointer<LayerShellRegionOverlay>> fontWaiters;
 bool pillsReady(){return pillFonts.load()!=1;}
+#ifdef PUTGD_NATIVE_REGION
+bool kdeSession(){
+ for(const auto& desktop:qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(':',Qt::SkipEmptyParts))
+  if(desktop.compare("KDE",Qt::CaseInsensitive)==0)return true;
+ return false;
+}
+#endif
 }
 class LayerShellRegionOverlay::Surface final:public QWidget {
 public:
@@ -50,7 +57,12 @@ public:
 #ifdef PUTGD_NATIVE_REGION
   // An individual layer role is applied before show; ordinary app windows keep
   // their normal xdg-shell integration. Never mutate QT_WAYLAND_SHELL_INTEGRATION.
-  winId();auto* layer=LayerShellQt::Window::get(windowHandle());layer->setScope("putgd-region-selector");layer->setLayer(LayerShellQt::Window::LayerOverlay);
+  // KWin maps unknown scopes to WindowType::Normal and animates closing them
+  // (scale, fade, glide), which ScreenShot2 renders (#4697). Its "utility"
+  // scope maps to WindowType::Utility, skipped by built-in close animations.
+  winId();auto* layer=LayerShellQt::Window::get(windowHandle());
+  layer->setScope(kdeSession()?QStringLiteral("utility"):QStringLiteral("putgd-region-selector"));
+  layer->setLayer(LayerShellQt::Window::LayerOverlay);
   const auto anchors=LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop)
    |LayerShellQt::Window::AnchorBottom|LayerShellQt::Window::AnchorLeft
    |LayerShellQt::Window::AnchorRight;
@@ -86,6 +98,7 @@ public:
   frame.nativeRect=native;
   return true;
  }
+ bool intersects(const QRectF& area)const{return logicalRect_.intersects(area);}
 protected:
  void paintEvent(QPaintEvent* e) override{
   if(syncOutputScale())QTimer::singleShot(0,this,[this]{if(!owner_.finished_)updateSelection();});
@@ -261,7 +274,8 @@ void LayerShellRegionOverlay::pointerEntered(int screen){
 }
 void LayerShellRegionOverlay::press(QPointF p){if(finished_)return;if(tool_.active()){tool_.press(p);repaint();return;}inputReceived();screenChosen_=true;keyboardScreen_=-1;anchor_=waylandRegionEdge(p);dragging_=true;selection_=QRectF(anchor_,QSizeF{});for(auto* surface:surfaces_)surface->updateSelection();}
 void LayerShellRegionOverlay::move(QPointF p){if(tool_.active()&&!finished_){if(tool_.move(p))repaint();return;}if(!dragging_||finished_)return;const auto endpoint=waylandRegionEdge(p);selection_=QRectF(anchor_,endpoint).normalized();++stats_.moves;for(auto* surface:surfaces_)surface->updateSelection();}
-void LayerShellRegionOverlay::release(QPointF p){if(tool_.active()&&!finished_){if(tool_.release(p)){accept();}else repaint();return;}if(!dragging_||finished_)return;move(p);
+void LayerShellRegionOverlay::release(QPointF p){if(tool_.active()&&!finished_){if(tool_.release(p)){accept();}else repaint();return;}if(!dragging_||finished_)return;
+ selection_=QRectF(anchor_,waylandRegionEdge(p)).normalized();
  // A recording takes 4 px as put.gd's own picker does: less is a slip of the hand. A still image can be one pixel.
  const int smallest=recording_?4:1;if(selection_.width()<smallest||selection_.height()<smallest){cancel();return;}accept();
 }
@@ -272,15 +286,22 @@ void LayerShellRegionOverlay::accept(){
  // does not clear it. Hide it before the transparent frame and its fence.
  for(auto* surface:std::as_const(surfaces_))surface->setCursor(Qt::BlankCursor);
 #ifdef PUTGD_NATIVE_REGION
- // KWin animates closing surfaces on real GPUs, starting from the last frame it
- // rendered for them, and ScreenShot2 renders that animation. So first commit
- // fully transparent content and wait until KWin has rendered it: Qt Wayland
- // requests a frame callback with each committed buffer and withholds
- // requestUpdate() until it fires. Only then unmap, so the close animation has
- // nothing visible to fade. The bound covers a compositor that never renders.
+ // KWin's built-in close effects skip the "utility" layer scope, so a normal
+ // KDE capture does not animate the closing surface (#4697). Still commit a
+ // transparent frame and wait for the compositor to render it on captured
+ // outputs (covering custom close effects and other compositors), with a 10 s
+ // fallback so an unpresented output never drops a capture.
  finished_=true;clearing_=true;
- for(auto* surface:surfaces_){surface->repaint();if(auto* window=surface->windowHandle()){awaitingFrames_.insert(window);window->installEventFilter(this);window->requestUpdate();}}
- QTimer::singleShot(250,this,[this]{if(!awaitingFrames_.isEmpty()){awaitingFrames_.clear();dismiss();}});
+ for(auto* surface:surfaces_){
+  surface->repaint();
+  if(!selection_.isEmpty()&&!surface->intersects(selection_))continue;
+  if(auto* window=surface->windowHandle()){awaitingFrames_.insert(window);window->installEventFilter(this);window->requestUpdate();}
+ }
+ QTimer::singleShot(10000,this,[this]{
+  if(dismissing_||awaitingFrames_.isEmpty())return;
+  qWarning("Region selector frame acknowledgement timed out after 10 s; continuing capture");
+  awaitingFrames_.clear();dismiss();
+ });
  if(awaitingFrames_.isEmpty())dismiss();
 #else
  finish();emit selected(selection_);
