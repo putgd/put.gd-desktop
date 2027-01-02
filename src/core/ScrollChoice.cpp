@@ -552,6 +552,28 @@ int ScrollTracker::choose(std::vector<Candidate>& cands, int expected, int uncer
   for (int i : ok)
     if (cands[size_t(i)].cells >= best - opts_.tieCells) tied.push_back(i);
   if (tied.size() == 1) return tied[0];
+  // On a repeating list (numbered rows), a settled or partial auto-scroll step
+  // can agree in every cell while every shifted row-multiple disagrees in most
+  // rows yet stays inside tieCells (#4624). When exactly one tied candidate
+  // matches every cell in the expected direction within the step budget and
+  // every other tied candidate disagrees in most rows, pixels alone decide it.
+  if (hinted && skipRun_ == 0 && expected != 0) {
+    int exact = -1, exactCount = 0;
+    bool othersDisagree = true;
+    for (int i : tied) {
+      const Candidate& c = cands[size_t(i)];
+      if (c.cells >= 1.0) {
+        exact = i;
+        ++exactCount;
+      } else if (!disagreesInMostRows(c.rowVerdicts)) {
+        othersDisagree = false;
+      }
+    }
+    if (exactCount == 1 && othersDisagree) {
+      const Candidate& c = cands[size_t(exact)];
+      if ((c.d > 0) == (expected > 0) && std::abs(c.d) <= std::abs(expected) + uncertainty) return exact;
+    }
+  }
   // Content repeats: the nearest to the expected offset, if no other is near it.
   std::sort(tied.begin(), tied.end(), [&](int a, int b) {
     return std::abs(cands[size_t(a)].d - expected) < std::abs(cands[size_t(b)].d - expected);
