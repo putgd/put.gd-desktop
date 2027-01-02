@@ -746,6 +746,9 @@ class ScrollTracker {
     // Per block: the serial of the copy that kept a weakHold_ side-column cell
     // so finish() still drops it if weakHold_ later clears (e.g. scrolling back).
     std::vector<uint32_t> weak;
+    // Per block: the serial of the bottom copy that kept an unblocked
+    // side-column cell solely to fill uncovered footer holes (#4624, #4427).
+    std::vector<uint32_t> side;
     std::vector<uint8_t> excl;
   };
   // Static columns: a column of the screen that never shows the page (a side

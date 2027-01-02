@@ -373,6 +373,7 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
   copy.tag.resize(size_t(R) * C, 0);
   copy.beyond.resize(size_t(R) * C, 0);
   copy.weak.resize(size_t(R) * C, 0);
+  copy.side.resize(size_t(R) * C, 0);
   ++copy.serial;
   copy.pos = pos;
   copy.bgCell = activeBgCell_;
@@ -504,6 +505,30 @@ void ScrollTracker::keepCopy(const FrameView& f, const Signature& cur, FrameCopy
         std::memcpy(&copy.px[(size_t(y) * width_ + x0) * 4], f.row(y) + size_t(x0) * 4, size_t(x1 - x0) * 4);
       c = e;
     }
+  // On the bottom screen, also keep unblocked side-column cells separately in
+  // copy.side so finish() can close empty holes beside blocked blocks only
+  // where #4427 proved a footer uncovered the side column (#4624).
+  if (bottomSide) {
+    for (int r = std::max(0, fromRow) / BR; r < R; ++r)
+      for (int c = 0; c < C;) {
+        const size_t bi = size_t(r) * C + size_t(c);
+        if (!sideColumn_[size_t(c)] || excl_[bi] || ghost_[bi] || copy.tag[bi] == copy.serial) {
+          ++c;
+          continue;
+        }
+        int e = c;
+        while (e < C) {
+          const size_t ei = size_t(r) * C + size_t(e);
+          if (!sideColumn_[size_t(e)] || excl_[ei] || ghost_[ei] || copy.tag[ei] == copy.serial) break;
+          copy.side[ei] = copy.serial;
+          ++e;
+        }
+        const int x0 = c * P, x1 = std::min(width_, e * P);
+        for (int y = r * BR; y < std::min(height_, (r + 1) * BR); ++y)
+          std::memcpy(&copy.px[(size_t(y) * width_ + x0) * 4], f.row(y) + size_t(x0) * 4, size_t(x1 - x0) * 4);
+        c = e;
+      }
+  }
 }
 
 // Hold changing side parts before their blocks finish pinning. Motion used
@@ -4663,13 +4688,15 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
         // heading only that screen showed clear.
         auto hole = [&](int cc) {
           const int l = owner[size_t(r) * C + cc];
-          const bool held = copy->tag[size_t(r) * C + cc] == copy->serial ||
-                            (beyondRow && copy->beyond[size_t(r) * C + cc] == copy->serial &&
-                             !(hasDyn_ && store_->isDyn(p, bandOfCell[size_t(cc)])));
+          const size_t bi = size_t(r) * C + size_t(cc);
           const bool uncovered =
               !topSide && ((coveredRow[size_t(cc)] >= 0 && r > coveredRow[size_t(cc)]) ||
                            (l >= 0 && coveredBelow[size_t(find(l))] >= 0 && r > coveredBelow[size_t(find(l))]));
-          const size_t bi = size_t(r) * C + size_t(cc);
+          const bool sideFill =
+              !topSide && uncovered && copy->side.size() == size_t(R) * C && copy->side[bi] == copy->serial;
+          const bool held = copy->tag[bi] == copy->serial || sideFill ||
+                            (beyondRow && copy->beyond[bi] == copy->serial &&
+                             !(hasDyn_ && store_->isDyn(p, bandOfCell[size_t(cc)])));
           const bool weak = weakHold_[bi] || (copy->weak.size() == size_t(R) * C && copy->weak[bi] == copy->serial);
           const bool dropWeak = !topSide && weak && !isBottomBarBorder(r, cc) && !uncovered;
           if (!held || dropWeak || (l >= 0 && bool(topAnchored[size_t(l)]) != topSide && !uncovered) ||
