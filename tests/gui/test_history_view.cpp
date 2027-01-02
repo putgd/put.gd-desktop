@@ -35,7 +35,7 @@ private slots:
  void deleteKeyProtectsLocalFiles(){
   QTemporaryDir d;const auto home=qgetenv("HOME"),share=qgetenv("XDG_DATA_HOME");const auto restore=qScopeGuard([&]{qputenv("HOME",home);if(share.isNull())qunsetenv("XDG_DATA_HOME");else qputenv("XDG_DATA_HOME",share);});
   qputenv("HOME",QFile::encodeName(d.path()));qputenv("XDG_DATA_HOME",QFile::encodeName(d.filePath("share")));QVERIFY(QDir(d.path()).mkpath("share"));
-  ProviderRegistry registry;registry.add("opaque",std::make_shared<OpaqueProvider>());const auto keeps=std::make_shared<OpaqueProvider>();keeps->allowDelete=false;registry.add("keeps",keeps);
+  ProviderRegistry registry;const auto provider=std::make_shared<OpaqueProvider>();registry.add("opaque",provider);const auto keeps=std::make_shared<OpaqueProvider>();keeps->allowDelete=false;registry.add("keeps",keeps);
   auto doc=configuration(d.path(),true);auto profiles=configuration(d.path())["profiles"].toArray();auto other=profiles.first().toObject();other["id"]="kept";other["label"]="Uguu";other["provider"]="keeps";profiles.append(other);doc["profiles"]=profiles;
   SettingsService settings(d.filePath("config.json"),[&](auto id,auto value){return registry.validate(id,value);});QVERIFY(settings.save(doc,{}));
   Source source;OperationService operations(d.filePath("data"),settings,registry,source);PUTGD_TRY_VERIFY(operations.ready());
@@ -60,8 +60,13 @@ private slots:
   // Pressed again before the question is there, the key doesn't ask twice.
   pressDelete({0,1});QTest::keyClick(list,Qt::Key_Delete);PUTGD_TRY_VERIFY(!asked.isEmpty());PUTGD_VERIFY_STEADY(!QApplication::activeModalWidget(),300);for(const auto* part:{"Delete 2 items from this computer?","saved.png","kept.png","Uguu"})QVERIFY2(asked.contains(part)||asked.contains(d.filePath(part)),part);
   QCOMPARE(list->model()->rowCount(),3);QVERIFY(QFile::exists(d.filePath("saved.png"))&&QFile::exists(d.filePath("kept.png")));
-  // On an upload that can be deleted online the key does nothing, as before.
-  pressDelete({2});PUTGD_VERIFY_STEADY(asked.isEmpty(),300);answer.stop();
+  // #4676: On an upload that can be deleted online (or a mixed selection) Delete opens Delete from destination… with Cancel as default, never deleting on its own.
+  QString remoteAsked;bool cancelDefault=false;QTimer remoteAnswer;remoteAnswer.setInterval(20);connect(&remoteAnswer,&QTimer::timeout,&view,[&]{
+   auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dialog||dialog->objectName()!="confirmAction")return;
+   remoteAnswer.stop();auto* text=dialog->findChild<QLabel*>("deleteConfirmationText");auto* cancel=dialog->findChild<QPushButton*>("confirmCancel");auto* confirm=dialog->findChild<QPushButton*>("confirmActionButton");
+   remoteAsked=text?text->text():QString();cancelDefault=cancel&&cancel->isDefault()&&(!confirm||!confirm->autoDefault());if(cancel)cancel->click();});
+  remoteAnswer.start();pressDelete({2});answer.stop();PUTGD_TRY_VERIFY(!remoteAsked.isEmpty());QVERIFY(cancelDefault);QCOMPARE(provider->deletes.load(),0);
+  remoteAsked.clear();remoteAnswer.start();pressDelete({0,2});answer.stop();PUTGD_TRY_VERIFY(remoteAsked.contains("It stays in History and on this computer."));QCOMPARE(provider->deletes.load(),0);QVERIFY(QFile::exists(d.filePath("saved.png")));
   // Without a trash the person is told, and the file and its item stay.
   const auto refused=[&]{return QJsonDocument(view.historyState()["errorNotice"].toObject()).toJson(QJsonDocument::Compact);};const auto trash=d.filePath("share/Trash");
   QVERIFY(!QFile::exists(trash));QFile blocked(trash);QVERIFY(blocked.open(QIODevice::WriteOnly));blocked.close();
