@@ -8,6 +8,7 @@
 #include "ui/CountdownPill.h"
 #include "ui/FontconfigWarmup.h"
 #include "platform/CountdownProcess.h"
+#include "platform/NativeSession.h"
 #include "core/ScreenReading.h"
 #include "core/Settings.h"
 #include "core/BuildInfo.h"
@@ -244,6 +245,8 @@ int main(int argc,char** argv) {
    if(begun || !putgd::waylandRegionLayoutsMatch(frozen,layout())) { if(begun) close(4); else fail("display_changed"); return; }
    begun=true; deadline.start(120000);
    selector=std::make_unique<putgd::LayerShellRegionOverlay>(screenshotFirst?backdrop:frozen,nullptr,false,outcome,screenshotFirst);
+   // The Plasma core resident reads the live screen after this helper exits.
+   if(!screenshotFirst&&putgd::kdeCoreSessionEnvironment())selector->requireClearFrame();
    selector->setTool(tool,windows);
    QObject::connect(selector.get(),&putgd::LayerShellRegionOverlay::cancelled,&app,[&](const putgd::Error& error){
     // Destroy outside the emitting Surface event handler.
