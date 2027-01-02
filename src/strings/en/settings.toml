@@ -4223,7 +4223,7 @@ text = "Switch to an older version"
 context = "Text shown to users in Updates in Settings. The window's topic: core.window.title puts it in the window title, and a dialog drawn without a title bar shows it as its heading."
 
 [settings.settings_window.total_memory_uncompressed_images_waiting]
-text = "Total memory for uncompressed images waiting for or being encoded (default: 64 MB). One image always runs when nothing else is queued; further ones that don't fit fail with image_memory_limit. This doesn't cap put.gd's total memory."
+text = "Total memory for uncompressed images waiting for or being encoded (default: 64 MB), not put.gd's total memory. One image within the image limits runs when no other is queued or encoding. Further images that don't fit fail with image_memory_limit."
 context = "Setting description and default in Settings."
 
 [settings.settings_window.tray]
