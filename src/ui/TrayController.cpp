@@ -818,6 +818,9 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
  if(!QStringList{"failed","partial","interrupted"}.contains(state)) {
   if(localOnly) {
    auto text=copy=="copied"?strings::tray::completion::saved_locally_copied():copy=="failed"?strings::tray::completion::saved_locally_copy_failed():copy=="suppressed"?strings::tray::completion::saved_locally_copy_suppressed():strings::tray::completion::saved_locally();
+   if(copy=="no_result"&&operation["action"]=="region"&&state=="completed"&&
+      !operation.contains("sensitive")&&operation["note"].toString().isEmpty())
+    text=strings::core::destination_keys::saved();
    // #4571: meant to be uploaded, but the check for sensitive text couldn't run. Never leave that out.
    const auto note=operation["note"].toString();
    for(const auto& why:{strings::resident::operation_service::sensitive_check_updated(),strings::resident::operation_service::sensitive_check_failed()})

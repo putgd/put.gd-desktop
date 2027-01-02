@@ -1,5 +1,6 @@
 #include "ScrollCaptureService.h"
 #include "core/EditorJob.h"
+#include "core/DestinationKeys.h"
 #include "core/CommandText.h"
 #include <QDir>
 #include <QFileInfo>
@@ -65,22 +66,30 @@ void ScrollCaptureService::releaseHeld(){
  held_=false;std::exchange(heldRun_,{})();
 }
 // Pressed again, an action's own key is Done; the other scroll action never finishes a capture that goes elsewhere (#2183).
-void ScrollCaptureService::invoke(bool edit,JsonReply reply){if(active()){if(edit!=edit_){reply({"scroll_active",putgd::strings::resident::failure::scroll_active(),{{"operationId",id_}}},{});return;}command("stop",{{"id",id_}},reply);return;}prepare({},edit,true,reply);}
-void ScrollCaptureService::prepare(QJsonObject p,bool edit,bool autoStart,JsonReply reply){
+void ScrollCaptureService::invoke(bool edit,JsonReply reply,const QString& destinationKey){if(active()){if(edit!=edit_||(!destinationKey.isEmpty()&&destinationKey!=destinationKey_)){reply({"scroll_active",putgd::strings::resident::failure::scroll_active(),{{"operationId",id_}}},{});return;}command("stop",{{"id",id_}},reply);return;}prepare({},edit,true,reply,destinationKey);}
+void ScrollCaptureService::prepare(QJsonObject p,bool edit,bool autoStart,JsonReply reply,const QString& destinationKey){
  QPointer<ScrollCaptureService> g(this);
- backend_->refreshCapabilities([g,p,edit,autoStart,reply]{if(g)QMetaObject::invokeMethod(g,[g,p,edit,autoStart,reply]{if(g)g->prepareProbed(p,edit,autoStart,reply);},Qt::QueuedConnection);});
+ // Capture the binding by value. The capability probe completes after
+ // invoke returns, before the operation owns its immutable output.
+ backend_->refreshCapabilities([g,p,edit,autoStart,reply,destinationKey]{
+  if(g)QMetaObject::invokeMethod(g,[g,p,edit,autoStart,reply,destinationKey]{
+   if(g)g->prepareProbed(p,edit,autoStart,reply,destinationKey);
+  },Qt::QueuedConnection);
+ });
 }
-void ScrollCaptureService::prepareProbed(QJsonObject p,bool edit,bool autoStart,JsonReply reply){
+void ScrollCaptureService::prepareProbed(QJsonObject p,bool edit,bool autoStart,JsonReply reply,const QString& destinationKey){
  if(!fields(p,{"rect","maxHeight","driver"})||(p.contains("driver")&&p["driver"]!="user"&&p["driver"]!="putgd")||(p.contains("rect")&&!rect(p["rect"]))||(p.contains("maxHeight")&&(!p["maxHeight"].isDouble()||p["maxHeight"].toDouble()!=p["maxHeight"].toInt()||p["maxHeight"].toInt()<2000||p["maxHeight"].toInt()>60000))){reply(invalid(),{});return;}
  if(active()){reply({"scroll_active",putgd::strings::resident::failure::scroll_active(),{{"operationId",id_}}},{});return;}
  const auto snapshot=host_.settings();const auto route=snapshot.actions.value(edit?"edit":"scroll");
- if(!(route.destination=="upload"&&!route.profileId.isEmpty())&&!snapshot.archive.keepUploads){reply({"output_required",putgd::strings::resident::failure::output_disabled(),{}},{});return;}
+ if(destinationKey.isEmpty()&&!(route.destination=="upload"&&!route.profileId.isEmpty())&&!snapshot.archive.keepUploads){reply({"output_required",putgd::strings::resident::failure::output_disabled(),{}},{});return;}
  const auto backend=backend_->capabilities();
  if(!backend["available"].toBool()){const auto message=backend["message"].toString();reply({"scroll_unavailable",message.isEmpty()?putgd::strings::resident::failure::scroll_unavailable():message,{{"reason",backend["reason"]}}},{});return;}
  // No selector in this build: no capture, for a caller that names the rectangle either (see probeScroll).
  if(!shell_&&backend["selection"]=="none"){reply({"scroll_unavailable",putgd::strings::resident::scroll_capture_service::desktop_doesnt_have_a_region(),{{"reason","region_unavailable"}}},{});return;}
  if(shell_&&!shell_->selectsRegions()){reply(shell_->regionError(),{});return;}
- op_={};op_.action=edit?"edit":"scroll";if(auto e=host_.accept(op_)){reply(e,{});return;}
+ op_={};op_.action=destinationKey.isEmpty()?(edit?"edit":"scroll"):destinationKey;
+ if(auto e=host_.accept(op_)){reply(e,{});return;}
+ destinationKey_=destinationKey;
  // A command an earlier session's hold still keeps back is answered now: its session has ended.
  notBefore_=0;holdTimer_.stop();releaseHeld();
  shownFrame_={};edit_=edit;id_=op_.id;held_=false;cancelling_=false;emit preparing();directory_=root_+"/"+id_;QDir().mkpath(directory_);QFile::setPermissions(directory_,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
@@ -91,7 +100,8 @@ void ScrollCaptureService::prepareProbed(QJsonObject p,bool edit,bool autoStart,
  view_["driver"]=p["driver"];view_["paused"]=false;
  // An edit's own key (#2183) is Capture scrolling region & edit's.
  // The key the desktop confirms for it (commandtext::boundHotkey), else the configured one.
- {const auto action=edit?Settings::scrollEditActionName():QStringLiteral("scroll");const auto configured=settings.actions.value(action).shortcut;
+ {const auto action=!destinationKey.isEmpty()?destinationKey:edit?Settings::scrollEditActionName():QStringLiteral("scroll");
+  const auto configured=destinationKey.isEmpty()?settings.actions.value(action).shortcut:destinationkeys::assigned(settings.document).value(destinationKey);
   const auto bound=host_.shortcuts?commandtext::boundHotkey(host_.shortcuts(),action,configured):QString{};
   const auto key=commandtext::hotkeyText(bound.isEmpty()?configured:bound);if(!key.isEmpty())p["finishKey"]=key;}
  // #2183: the editor route captures the whole page too. A result over the editor's admission opens the

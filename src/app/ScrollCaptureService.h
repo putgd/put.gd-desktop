@@ -20,7 +20,7 @@ public:
  QString activeId() const { return id_; }
  QJsonObject capabilities() const;
  void command(const QString&,const QJsonObject&,JsonReply);
- void invoke(bool edit,JsonReply);
+ void invoke(bool edit,JsonReply, const QString& destinationKey={});
  void shutdown();
  // Capturing begins no sooner than this long from now: whoever heard
  // preparing() and took something off the screen (put.gd's own notifications)
@@ -39,8 +39,8 @@ signals:
  // The session reached its end (done, failed or cancelled).
  void ended();
 private:
- void prepare(QJsonObject,bool edit,bool autoStart,JsonReply);
- void prepareProbed(QJsonObject,bool,bool,JsonReply);
+ void prepare(QJsonObject,bool edit,bool autoStart,JsonReply,const QString& destinationKey={});
+ void prepareProbed(QJsonObject,bool,bool,JsonReply,const QString& destinationKey);
  void placeShellBar();
  void event(QJsonObject);
  void paused(const QJsonObject&);
@@ -48,7 +48,7 @@ private:
  void rememberResult();
  void terminate(Error,bool cancelled=false);
  void update(QString);
- QString root_,id_,directory_,pending_;
+ QString root_,id_,directory_,pending_,destinationKey_;
  Host host_;
  Operation op_;
  QJsonObject view_,shownFrame_;

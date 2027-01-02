@@ -2172,7 +2172,7 @@ void SettingsWindow::updateDestinationKeys(){
   QString hint;
   if(kind=="edit")hint=trkeys::edit(label);
   else if(protect)hint=trkeys::protected_upload(label);
-  else if(kind=="region")hint=trkeys::upload(label);
+  else if(kind=="region"||keys.contains(kind))hint=trkeys::upload(label);
   const auto ordinary=Settings::effectiveAction(doc,kind);
   const auto shortcut=ordinary["shortcut"].toString();
   if(kind=="region"&&ordinary["profileId"]==id&&!shortcut.isEmpty()&&
@@ -2221,7 +2221,8 @@ void SettingsWindow::openDestinationKeys(const QString& id,bool local,const QStr
     destinationScroll_->verticalScrollBar()->setValue(0);
     destinationScroll_->ensureWidgetVisible(target,0,space(Space::xxl));
    }
-   target->setFocus(Qt::OtherFocusReason);
+   target->setFocus(Qt::TabFocusReason);
+   target->window()->setAttribute(Qt::WA_KeyboardFocusChange);
   }
  });
 }
@@ -2308,7 +2309,8 @@ void SettingsWindow::updateKeyIndex(){
  original->setVisible(rows.isEmpty()||standardKeysOpen_);
  const auto offer=[&](bool local){
   auto* link=new QPushButton(local?trkeys::local_discover():trkeys::discover(),keyIndex_);
-  Ui::role(link,"link");
+  Ui::role(link,"textAction");
+  link->setProperty("uiFlush",true);
   box->addWidget(link,0,Qt::AlignLeft);
   connect(link,&QPushButton::clicked,this,[this,firstTested,local]{
    openDestinationKeys(firstTested,local,local?destinationkeys::saveId():QString{});
@@ -2342,7 +2344,16 @@ void SettingsWindow::updateKeyIndex(){
   detail->setSpacing(0);
   detail->addWidget(field(entry.what,"body"));
   const auto needsTest=entry.where.contains(strings::settings::settings_window::state::needs_testing());
-  detail->addWidget(field(entry.where,needsTest?"warning":"secondary"));
+  if(needsTest){
+   auto* warning=new QHBoxLayout;
+   warning->setSpacing(space(Space::xs));
+   auto* marker=new QLabel(button);
+   marker->setAttribute(Qt::WA_TransparentForMouseEvents);
+   marker->setPixmap(Ui::icon("alert",Theme::current().warning).pixmap(Ui::scaled(14)));
+   warning->addWidget(marker);
+   warning->addWidget(field(entry.where,"warning"),1);
+   detail->addLayout(warning);
+  }else detail->addWidget(field(entry.where,"secondary"));
   line->addLayout(detail,5);
   auto* arrow=new QLabel(button);
   arrow->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -2368,6 +2379,7 @@ void SettingsWindow::updateKeyIndex(){
  box->addWidget(card);
  standardKeys_=new QPushButton(trkeys::standard(),keyIndex_);
  standardKeys_->setCheckable(true);
+ standardKeys_->setProperty("uiDisclosure",true);
  Ui::role(standardKeys_,"quiet");
  standardKeys_->setChecked(standardKeysOpen_);
  standardKeys_->setIcon(Ui::chromeIcon(standardKeysOpen_?"chevron-down":"chevron-right"));
@@ -2720,7 +2732,8 @@ void SettingsWindow::ensureDestinations(){
  computerKeys_->setMaximumWidth(Ui::contentWidth(QWIDGETSIZE_MAX,false));
  computerLayout->addWidget(computerKeys_);
  auto* folderLink=new QPushButton(strings::settings::settings_window::local_copy_settings(),computerPage_);
- Ui::role(folderLink,"link");
+ Ui::role(folderLink,"textAction");
+ folderLink->setProperty("uiFlush",true);
  connect(folderLink,&QPushButton::clicked,this,&SettingsWindow::localCopiesRequested);
  computerLayout->addWidget(folderLink,0,Qt::AlignLeft);
  computerLayout->addStretch();
@@ -3014,6 +3027,7 @@ void SettingsWindow::ensureDestinations(){
  keyStack->setSpacing(space(Space::xs));
  moreKeys_=new QPushButton(keytext::more(),keyCard_);
  moreKeys_->setCheckable(true);
+ moreKeys_->setProperty("uiDisclosure",true);
  Ui::role(moreKeys_,"quiet");
  keyWarning_=new QWidget(keyCard_);
  auto* warningLine=new QHBoxLayout(keyWarning_);
@@ -3021,6 +3035,9 @@ void SettingsWindow::ensureDestinations(){
  auto* reason=Ui::label(keytext::blocked(),"warning",keyWarning_);
  reason->setObjectName("keyWarningText");
  reason->setWordWrap(true);
+ auto* alert=new QLabel(keyWarning_);
+ alert->setPixmap(Ui::icon("alert",Theme::current().warning).pixmap(Ui::scaled(16)));
+ warningLine->addWidget(alert);
  warningLine->addWidget(reason,1);
  keyTest_=new QPushButton(test->text(),keyWarning_);
  connect(keyTest_,&QPushButton::clicked,test,&QPushButton::click);

@@ -2712,3 +2712,7 @@ context = "A directed encrypted capture was refused before selection."
 text = "%{name} needs testing"
 params = {name = "string"}
 context = "Notification title for an encrypted key blocked before capture."
+
+[core.destination_keys.saved]
+text = "Saved a file and left the clipboard unchanged."
+context = "A local-only image has been saved without copying it."

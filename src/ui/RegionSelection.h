@@ -219,6 +219,13 @@ inline QRegion selectionOutlineArea(const QRectF& local){
 // Everything one selector state paints on a surface: the outline, the hint
 // pill while it shows and the size label when this display carries it. The
 // union of the previous and next state is the damage one update needs.
+inline QString fittedRegionHint(const QRect& bounds,const QFontMetrics& metrics,const QString& outcome){
+    const auto help=regionHint();
+    const auto separator=QStringLiteral("  ·  ");
+    const int room=bounds.width()-2*Ui::space(Ui::Space::l)-regionPillSize(metrics,separator+help).width();
+    if(outcome.isEmpty()||room<=0)return help;
+    return regionHint(metrics.elidedText(outcome,Qt::ElideMiddle,room));
+}
 inline QString regionDragLabel(const QRect& bounds,const QFontMetrics& metrics,const QString& size,const QString& outcome){
     if(size.isEmpty()||outcome.isEmpty())return size;
     const auto prefix=size+QStringLiteral("  ·  ");
@@ -227,7 +234,7 @@ inline QString regionDragLabel(const QRect& bounds,const QFontMetrics& metrics,c
 }
 inline QRegion regionChromeArea(const QRect& bounds,const QFontMetrics& metrics,const QRectF& local,const QString& size,bool hint,bool label,const QString& outcome={}){
     QRegion area=selectionOutlineArea(local).intersected(bounds);
-    if(hint&&size.isEmpty()){const auto box=regionHintBox(bounds,metrics,regionHint(outcome),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
+    if(hint&&size.isEmpty()){const auto box=regionHintBox(bounds,metrics,fittedRegionHint(bounds,metrics,outcome),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
     if(label){const auto box=regionSizeBox(bounds,metrics,regionDragLabel(bounds,metrics,size,outcome),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
     return area;
 }
@@ -235,7 +242,10 @@ inline QRegion regionChromeArea(const QRect& bounds,const QFontMetrics& metrics,
 // only on the active display; the label only on the display chosen above.
 inline void paintRegionChrome(QPainter& painter,const QRect& bounds,const QRectF& selection,const QString& size,bool hint,qreal hintOpacity,bool label,const QString& outcome={}){
     const QFontMetrics metrics(painter.font());
-    if(hint&&size.isEmpty())paintRegionPill(painter,regionHintBox(bounds,metrics,regionHint(outcome),selection),regionHint(outcome),hintOpacity);
+    if(hint&&size.isEmpty()){
+        const auto text=fittedRegionHint(bounds,metrics,outcome);
+        paintRegionPill(painter,regionHintBox(bounds,metrics,text,selection),text,hintOpacity);
+    }
     if(label){
         const auto text=regionDragLabel(bounds,metrics,size,outcome);
         paintRegionPill(painter,regionSizeBox(bounds,metrics,text,selection),text);

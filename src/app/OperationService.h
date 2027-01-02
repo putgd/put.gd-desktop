@@ -633,7 +633,7 @@ private:
  QHash<QString,Operation> checkOperations_;
  QHash<QString,std::shared_ptr<Job>> checkJobs_;
  QHash<QString,QString> sensitiveModes_;
- QString repeatDestinationKey_, scrollDestinationKey_;
+ QString repeatDestinationKey_;
  QSet<QString> saveOnlyOperations_;
  QString scrollSensitiveMode_=QStringLiteral("report");
  void observe(const QJsonObject&);
@@ -780,7 +780,7 @@ private:
  Error acceptDestination(Destination&) const;
  QHash<QString,std::function<void()>> scrollEditorReleases_;
  std::unique_ptr<ScrollCaptureService> scroll_;
- Error acceptRecording(Operation&);
+ Error acceptRecording(Operation&,const QString& destinationKey={});
  std::unique_ptr<RecordingService> recording_;
  QJsonArray recoveredRecordingCopies_;
  Error acceptText(Operation&,const TextService::Acceptance&);

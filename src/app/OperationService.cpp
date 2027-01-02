@@ -610,8 +610,8 @@ void OperationService::invoke(const QString& action,JsonReply reply,const QJsonO
    reply({"destination_missing",strings::core::destination_keys::missing(),{}},{});return;
   }
   if(const auto refusal=desktopLoginRefusal()){reply(refusal,{});return;}
-  if(!scroll_->active()){scrollSensitiveMode_=sensitiveMode;scrollDestinationKey_=id;}
-  scroll_->invoke(false,reply);scrollDestinationKey_.clear();return;
+  if(!scroll_->active())scrollSensitiveMode_=sensitiveMode;
+  scroll_->invoke(false,reply,id);return;
  }
  if(action=="scroll"||(action=="edit"&&options["source"]=="scroll")){if((action=="scroll"&&!options.isEmpty())||(action=="edit"&&options.size()!=1)){reply({"invalid_request",putgd::strings::resident::operation_service::invalid_scroll_action_parameters(),{}},{});return;}if(const auto refusal=desktopLoginRefusal()){reply(refusal,{});return;}if(!scroll_->active())scrollSensitiveMode_=sensitiveMode; /* a running capture keeps the mode it started with */scroll_->invoke(action=="edit",reply);return;}
  if(scroll_->active()){reply({"scroll_active",putgd::strings::resident::failure::scroll_active(),{{"operationId",scroll_->activeId()}}},{});return;}
@@ -2004,8 +2004,10 @@ Error OperationService::acceptDestination(Destination& destination) const {
 }
 Error OperationService::acceptScroll(Operation& op) {
  if(recording_->active())return {"recording_active",putgd::strings::resident::failure::recording_active(),{}};
+ const auto key=op.action.startsWith("to_scroll_")?op.action:QString{};
+ if(!key.isEmpty())op.action="scroll";
  const auto action=op.action;
- auto e=acceptRecording(op);if(e)return e;
+ auto e=acceptRecording(op,key);if(e)return e;
  op.action=action;const auto route=op.settings.actions.value(action);op.destination={};
  if(route.destination=="upload"&&!route.profileId.isEmpty()){const auto profile=op.settings.profiles.value(route.profileId);op.destination={profile["provider"].toString(),route.profileId,settings_.revision(),profile["settings"].toObject(),profile["credentials"].toObject()};if(auto bindErr=acceptDestination(op.destination)){releaseActive(op.id);return bindErr;}}
  return {};
@@ -2257,20 +2259,26 @@ void OperationService::textCommand(const QString& command,const QJsonObject& par
  else if(command=="cancel")text_->cancel(id,std::move(reply));
  else reply({"not_implemented",putgd::strings::resident::operation_service::text_recognition_method_is_not(),{}},{});
 }
-Error OperationService::acceptRecording(Operation& op) {
+Error OperationService::acceptRecording(Operation& op,const QString& destinationKey) {
  if(scroll_&&scroll_->active())return {"scroll_active",putgd::strings::resident::failure::scroll_active(),{}};
  if(!ready_)return notReadyError();
  if(editor_)return {"editor_active",putgd::strings::resident::operation_service::an_image_edit_is_already(),{{"operationId",editingId_}}};
  if(!selectingId_.isEmpty())return {"busy_selecting",putgd::strings::resident::failure::selection_active(),{}};
  auto snapshot=settings_.snapshot();if(active_.size()>=snapshot.limits.pendingOperations+snapshot.limits.concurrentUploads)return {"queue_full",putgd::strings::resident::failure::action_limit(),{}};
  const auto acceptedAction=op.action.isEmpty()?Settings::recordingActionName():op.action;
- if(acceptedAction=="scroll"&&!scrollDestinationKey_.isEmpty()&&!destinationkeys::route(snapshot,scrollDestinationKey_,acceptedAction))
+ if(!destinationKey.isEmpty()&&(!destinationkeys::assigned(snapshot.document).contains(destinationKey)||
+    !destinationkeys::route(snapshot,destinationKey,acceptedAction)))
   return {"destination_missing",strings::core::destination_keys::missing(),{}};
  const auto route=snapshot.actions.value(acceptedAction);
  const bool upload=route.destination=="upload"&&!route.profileId.isEmpty();
  if(!upload&&!snapshot.archive.keepUploads)return {"output_required",putgd::strings::resident::failure::output_disabled(),{}};
  op.id=uuid();op.action=acceptedAction;op.settings=snapshot;op.settingsRevision=settings_.revision();op.created=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);op.invocation=upload?++invocation_:invalidateCopyEligibility();op.clipboardRevision=source_.clipboardRevision();
  if(upload) {const auto profile=snapshot.profiles.value(route.profileId);op.destination={profile["provider"].toString(),route.profileId,settings_.revision(),profile["settings"].toObject(),profile["credentials"].toObject()};if(auto bindErr=acceptDestination(op.destination))return bindErr;}
+ if(!destinationKey.isEmpty()&&upload&&destinationkeys::encrypted(snapshot.profiles.value(route.profileId))){
+  const auto check=encryptOptions(op);
+  if(!check["available"].toBool())return {"encrypt_check_required",strings::core::destination_keys::test_again(),{{"profileId",route.profileId}}};
+  op.encrypt={{"requested",true}};
+ }
  auto flag=std::make_shared<std::atomic_bool>(false);active_.insert(op.id,flag);if(upload)beginUploadCopies(op,false);
  if(upload){std::lock_guard lock(encryptHooksMutex_);encryptOpen_.insert(op.id);}
 #ifdef __GLIBC__
