@@ -391,8 +391,9 @@ Fit fit(const Rows& r, const uint16_t* onScreen, int d, bool column = false) {
 int period(const Fit& f) {
   const int n = f.hi - f.lo, all = f.only[0] + f.only[1];
   std::vector<int> a, b;
-  int from = 0, to = 0, least = all / 50 + 1;
-  for (int p = 2 * kLineRows; 2 * p <= n; ++p) {
+  int from = 0, to = 0;
+  long long bestNum = 0, bestDen = 1;
+  for (int p = 2 * kLineRows; 3 * p <= 2 * n; ++p) {
     a.assign(size_t(p), 0);
     b.assign(size_t(p), 0);
     for (int y = f.lo; y < f.hi; ++y) {
@@ -402,18 +403,32 @@ int period(const Fit& f) {
     }
     int off = 0;
     for (size_t k = 0; k < size_t(p); ++k) off += std::min(a[k], b[k]);
-    // The first stretch of periods that fit; in it the ones that fit best.
-    if (off > all / 50) {
+    int same[2] = {0, 0}, tested = 0;
+    for (int y = f.lo; y + p < f.hi; ++y) {
+      const uint8_t u = f.row[size_t(y)] & 3, w = f.row[size_t(y + p)] & 3;
+      const bool u1 = u == 1 || u == 2, w1 = w == 1 || w == 2;
+      if (!u1 && !w1) continue;
+      ++tested;
+      if (u == w) ++same[u - 1];
+    }
+    const int matched = same[0] + same[1];
+    // The first stretch of periods that fit modulo p and actually repeat both
+    // offsets across lag p; pick the sharpest alignment peak inside it (#4483).
+    if (off > all / 50 || !same[0] || !same[1] || matched < 2 * kEachRows || 3 * matched < tested) {
       if (from) break;
       continue;
     }
-    if (off < least) {
-      from = p;
-      least = off;
+    const long long num = matched - off;
+    const long long lhs = num * bestDen, rhs = bestNum * tested;
+    if (!from || lhs > rhs) {
+      from = to = p;
+      bestNum = num;
+      bestDen = tested;
+    } else if (lhs == rhs) {
+      to = p;
     }
-    if (off == least) to = p;
   }
-  return (from + to) / 2;
+  return from && to - from <= 4 ? (from + to) / 2 : 0;
 }
 
 // Which of the two offsets each row of the frame has: 0 or 1. Of the cells [from, to)
