@@ -125,9 +125,8 @@ Every release's notes start with a "What's changed" section, written by
 `tools/releases/changelog.py` when `publish.py` stages the release, followed by
 "Downloads and sources" with a full comparison link against the previous tag:
 
-- **Nightly:** lists the pull requests whose merge commits are in
-  `<previous>..<tag>`, since the previous published nightly tag reachable from
-  this one.
+- **Nightly:** lists the pull requests merged in `<previous>..<tag>`, since the
+  previous published nightly tag reachable from this one.
 - **Stable:** shows the curated `[Unreleased]` section of `CHANGELOG.md` when it
   is present and differs from the previous published stable release's section
   (rewriting relative repository links so they work on the release page).
@@ -135,9 +134,9 @@ Every release's notes start with a "What's changed" section, written by
   carries the previous release's section, it lists the pull requests since the
   previous published stable release, folding documentation, lab and test pull
   requests into one "Also N documentation, lab and test changes" line. Either
-  way, the change list is cut at a line break within 110,000 characters with a
-  note pointing to the full comparison, because GitHub refuses release notes
-  over 125,000 characters.
+  way, a change list over 110,000 characters is cut at a line break with a note
+  pointing to the full comparison, because GitHub refuses release notes over
+  125,000 characters.
 - Only published releases count as the previous one. A stable tag whose
   acceptance failed, or a nightly whose publication failed, is skipped. The
   publisher reads the list with `gh`; with `--offline` every tag counts.
@@ -148,11 +147,10 @@ Every release's notes start with a "What's changed" section, written by
 
 When listing pull requests, entries are grouped as Features, Fixes, Recording,
 Uploads, Packaging and releases, Other changes, Documentation, Lab, and Tests
-and CI. A pull request's
-labels decide its group (`bug`, `enhancement`, `documentation`, or a group name
-such as `recording`); otherwise its title prefix does (`feat:`, `fix:`,
-`feat(s3):`, `docs:`, `lab:`, `test:`, `ci:`, `Recording:`, `AppImage:`...).
-Unrecognised prefixes go under Other changes. Each entry links its pull request
+and CI. A pull request's labels decide its group (`bug`, `enhancement`,
+`documentation`, or a group name such as `recording`); otherwise its title
+prefix does (`feat:`, `fix:`, `feat(s3):`, `docs:`, `lab:`, `test:`, `ci:`,
+`Recording:`, `AppImage:`...). Unrecognised prefixes go under Other changes. Each entry links its pull request
 and the issues it closes. The labels and closing issues come from one GitHub
 GraphQL query per 50 pull requests, which is why the `publish` and `draft` jobs
 have `pull-requests: read` and `issues: read`. If that query fails, the issue
