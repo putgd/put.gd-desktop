@@ -37,7 +37,8 @@ const SOURCES = ['region', 'window', 'desktop', 'clipboard', 'monitor', 'repeat'
 // the scrolling capture selects its own region. Version 28 adds the five remaining
 // command hotkeys: regionencrypted (prepares a region selection), uploadfiles,
 // uploadencrypted, album and albumimages (relayed to open the picker or composer).
-const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', 'pickcolor', 'ruler', 'pin'];
+const EXTRA_HOTKEYS = ['hotkeya', 'hotkeyb', 'hotkeyc', 'hotkeyd', 'hotkeye', 'hotkeyf', 'hotkeyg', 'hotkeyh'];
+const ACTIONS = [...SOURCES, 'edit', 'record', 'scroll', 'text', 'copyimage', 'scrolledit', 'regionencrypted', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', 'pickcolor', 'ruler', 'pin', ...EXTRA_HOTKEYS];
 const DELAYS = [3, 5, 10];
 const XML = `<node><interface name="${IFACE}">
 <method name="Hello"><arg type="s" direction="out"/></method>
@@ -99,6 +100,8 @@ function limitsFrom(json) {
         value.imageMimes.every(m => typeof m === 'string' && m.length <= 128 && m.startsWith('image/')),
     'bridge_protocol', str('gnome.bridge.invalid_supported_image_mime_list'));
     check(value.outcome === undefined || (typeof value.outcome === 'string' && value.outcome.length <= 256),
+        'bridge_protocol', str('gnome.bridge.invalid_capture_outcome'));
+    check(value.hint === undefined || (typeof value.hint === 'string' && value.hint.length <= 128),
         'bridge_protocol', str('gnome.bridge.invalid_capture_outcome'));
     check(value.regionMode === undefined || value.regionMode === 'screenshot_first',
         'bridge_protocol', str('gnome.bridge.invalid_region_selection_mode'));
@@ -945,10 +948,12 @@ class ScreenTool {
 const RegionSelector = GObject.registerClass(class RegionSelector extends St.Widget {
     // frozen (#629): the stage screenshot taken before selection, drawn as the
     // backdrop; without it the selector is transparent over the live desktop.
-    _init(recording = false, outputs = null, outcome = '', frozen = null, appearance = {}) {
+    _init(recording = false, outputs = null, outcome = '', frozen = null, appearance = {}, hint = '') {
         super._init({reactive: true, visible: false, accessible_name: recording ? str('gnome.region_selection.recording_region') : str('gnome.region_selection.capture_region'), x: 0, y: 0});
         this._outputs = outputs;
         this._outcome = outcome;
+        this._hintText = hint ? str('gnome.region_selection.hint_with_target', {target: hint}) : RegionSelection.hint;
+        this._hintPersistent = Boolean(hint);
         this.add_constraint(new Clutter.BindConstraint({source: global.stage, coordinate: Clutter.BindCoordinate.ALL}));
         this.set_cursor_type(Clutter.CursorType.CROSSHAIR);
         if (frozen) {
@@ -967,7 +972,7 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
         // The resident resolves System/Dark/Light and supplies the app tokens.
         const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         const style = RegionSelection.pillStyle(appearance.tokens ?? RegionSelection.pillTokens(settings.get_string('color-scheme')));
-        this._hint = new St.Label({reactive: false, text: RegionSelection.hint, style});
+        this._hint = new St.Label({reactive: false, text: this._hintText, style});
         this.add_child(this._hint);
         this._size = new St.Label({reactive: false, visible: false, text: '', style});
         this.add_child(this._size);
@@ -1160,11 +1165,13 @@ const RegionSelector = GObject.registerClass(class RegionSelector extends St.Wid
                     str('gnome.bridge.cannot_acquire_selection_grab'));
                 // A timer, not ease()'s delay: with animations off the Shell drops
                 // the delay as well, and the hint went before it was drawn (#2861).
-                this._hintTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RegionSelection.hintHoldMs, () => {
-                    this._hintTimer = 0;
-                    this._hint.ease({opacity: 0, duration: RegionSelection.hintFadeMs, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
-                    return GLib.SOURCE_REMOVE;
-                });
+                if (!this._hintPersistent) {
+                    this._hintTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RegionSelection.hintHoldMs, () => {
+                        this._hintTimer = 0;
+                        this._hint.ease({opacity: 0, duration: RegionSelection.hintFadeMs, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
             } catch (error) {
                 this._finish = null;
                 this._reject = null;
@@ -1812,8 +1819,8 @@ export default class PutgdExtension extends Extension {
             // holds, and must not show that menu (#924).
             if (!['desktop', 'window', 'monitor', 'repeat'].includes(action))
                 this._closeTrayMenu(sender);
-            // Recording, scroll and UI-opening commands need no frozen capture target; only the key press is relayed.
-            if (['record', 'scroll', 'scrolledit', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten'].includes(action)) {
+            // Recording, scroll, UI-opening and extra hotkey commands need no pre-frozen Shell source; only the key press is relayed.
+            if (['record', 'scroll', 'scrolledit', 'uploadfiles', 'uploadencrypted', 'album', 'albumimages', 'shorten', ...EXTRA_HOTKEYS].includes(action)) {
                 if (this._enabled)
                     this._dbus.emit_signal('Action', new GLib.Variant('(ss)', [action, id]));
                 return;
@@ -2069,6 +2076,8 @@ export default class PutgdExtension extends Extension {
             const options = JSON.parse(json);
             check(options.outcome === undefined || (typeof options.outcome === 'string' && options.outcome.length <= 256),
                 'bridge_protocol', str('gnome.bridge.invalid_capture_outcome'));
+            check(options.hint === undefined || (typeof options.hint === 'string' && options.hint.length <= 128),
+                'bridge_protocol', str('gnome.bridge.invalid_capture_outcome'));
             check(options.ownNotificationIds === undefined || (Array.isArray(options.ownNotificationIds) &&
                 options.ownNotificationIds.length <= 64 &&
                 options.ownNotificationIds.every(n => Number.isSafeInteger(n) && n > 0 && n <= 0xffffffff)),
@@ -2078,7 +2087,7 @@ export default class PutgdExtension extends Extension {
             if (request.error || !this._enabled || request.action !== 'region' || request.started || request.preview || this._selector)
                 return {version: 1, requestId: id, shown: false};
             this._dismissOwnBanners(sender, options.ownNotificationIds);
-            const selector = new RegionSelector(false, request.layout.map(m => ({x: m.logical[0], y: m.logical[1], width: m.logical[2], height: m.logical[3], density: m.density})), options.outcome ?? '', null, options.appearance ?? {});
+            const selector = new RegionSelector(false, request.layout.map(m => ({x: m.logical[0], y: m.logical[1], width: m.logical[2], height: m.logical[3], density: m.density})), options.outcome ?? '', null, options.appearance ?? {}, options.hint ?? '');
             this._selector = request.selector = selector;
             request.stage = 'region-select';
             request.preview = selector.selectAsync().then(selected => ({selected}), error => ({error})).then(result => {
@@ -2228,7 +2237,7 @@ export default class PutgdExtension extends Extension {
                             throw error;
                         }
                     }
-                    const selector = new RegionSelector(false, request.layout.map(m => ({x: m.logical[0], y: m.logical[1], width: m.logical[2], height: m.logical[3], density: frozen ? frozen.scale : m.density})), request.limits.outcome, frozen?.content ?? null, request.limits.appearance ?? {});
+                    const selector = new RegionSelector(false, request.layout.map(m => ({x: m.logical[0], y: m.logical[1], width: m.logical[2], height: m.logical[3], density: frozen ? frozen.scale : m.density})), request.limits.outcome, frozen?.content ?? null, request.limits.appearance ?? {}, request.limits.hint ?? '');
                     this._selector = request.selector = selector;
                     if (limits.tool)
                         selector._tool = new ScreenTool(selector, limits.tool, frozen.scale, sampler, request.layout);

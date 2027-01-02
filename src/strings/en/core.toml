@@ -2687,3 +2687,32 @@ context = "Pin to screen. A position or size change is in progress."
 [core.native_upgrade.restart]
 text = "Restart put.gd to use the new version. Your settings and History will stay in place."
 context = "A system package replaced the running app. Shown in the restart dialog and returned by the command line when asked to open a window."
+
+[core.extra_hotkeys.slot_label]
+text = "Extra hotkey %{number}"
+params = {number = "int"}
+context = "Fallback label for an extra capture hotkey slot (1 to 8) in desktop shortcut lists such as System Settings or Hyprland."
+
+[core.extra_hotkeys.invalid_list]
+text = "Extra hotkeys must be an array of at most 8 entries."
+context = "Settings::validate error when the top-level hotkeys array is invalid or has more than 8 entries."
+
+[core.extra_hotkeys.invalid_entry]
+text = "An extra hotkey entry has missing or unsupported fields."
+context = "Settings::validate error when an entry in the top-level hotkeys array has invalid fields."
+
+[core.extra_hotkeys.duplicate_id]
+text = "Each extra hotkey must use a unique slot identifier."
+context = "Settings::validate error when two entries in hotkeys share the same id."
+
+[core.extra_hotkeys.duplicate_shortcut]
+text = "Two hotkeys cannot use the same key combination."
+context = "Settings::validate error when an extra hotkey uses the same shortcut as another action or extra hotkey."
+
+[core.extra_hotkeys.clipboard_unsupported]
+text = "Clipboard only is available for region, window, monitor and desktop captures."
+context = "Settings::validate error when an extra hotkey uses output clipboard with an unsupported capture action."
+
+[core.extra_hotkeys.encrypt_unsupported]
+text = "This destination type can't encrypt links."
+context = "Settings::validate error when an extra hotkey enables encrypt on a destination that cannot encrypt."

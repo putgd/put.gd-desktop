@@ -82,7 +82,7 @@ public:
  // The outline never waits for the fonts, only the pills do.
  QRegion chromeArea()const{
   if(owner_.tool_.active())return owner_.tool_.draw(ownScreen(),rect(),QFontMetrics(font()));
-  if(!pillsReady())return selectionOutlineArea(owner_.selection_.translated(-logicalRect_.topLeft())).intersected(rect());const int own=ownScreen();QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);return regionChromeArea(rect(),QFontMetrics(font()),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_&&owner_.hint_.visible(),regionLabelDisplay(displays,owner_.selection_)==own);}
+  if(!pillsReady())return selectionOutlineArea(owner_.selection_.translated(-logicalRect_.topLeft())).intersected(rect());const int own=ownScreen();QList<QRectF> displays;for(const auto& frame:std::as_const(owner_.frames_))displays.append(frame.logicalRect);return regionChromeArea(rect(),QFontMetrics(font()),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_&&owner_.hint_.visible(),regionLabelDisplay(displays,owner_.selection_)==own,owner_.hintTarget_);}
  // When the caller supplied logical geometry only, fill the frame's output scale
  // from the surface's live devicePixelRatioF() so the size label still shows pixels.
  bool syncOutputScale(){
@@ -136,7 +136,7 @@ protected:
   else{
    // The hint may move to another monitor before the next update, which then has to erase it here.
    if(painted_.isEmpty())painted_=chromeArea();
-   paintRegionChrome(p,rect(),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_,owner_.hint_.opacity(),regionLabelDisplay(displays,owner_.selection_)==own);
+   paintRegionChrome(p,rect(),owner_.selection_.translated(-logicalRect_.topLeft()),regionSizeLabel(owner_.selection_,owner_.frames_),own==owner_.hintScreen_,owner_.hint_.opacity(),regionLabelDisplay(displays,owner_.selection_)==own,owner_.hintTarget_);
   }
   owner_.stats_.painted(work.nsecsElapsed()/1e6);
   owner_.surfacePainted(this);

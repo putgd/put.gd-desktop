@@ -18,6 +18,17 @@ struct ActionSettings {
     QString shortcut;
     QString publicationMode="default";
 };
+struct ExtraHotkey {
+    QString id;              // hotkeya .. hotkeyh
+    QString action;          // region, window, monitor, desktop, scroll, edit
+    QString output;          // upload, clipboard, local
+    QString profileId;       // empty/null when clipboard, local, or removed destination
+    QString publicationMode = "default"; // default, share, private
+    bool encrypt = false;
+    QString shortcut;        // Qt PortableText
+    QJsonObject toJson() const;
+    static ExtraHotkey fromJson(const QJsonObject&);
+};
 struct ArchiveSettings {
     bool keepUploads = false;
     QString root;
@@ -35,6 +46,7 @@ struct RandomNameSettings {
 struct Settings {
     QJsonObject document;
     QHash<QString, ActionSettings> actions;
+    QList<ExtraHotkey> extraHotkeys;
     QHash<QString, QJsonObject> profiles;
     ArchiveSettings archive;
     ResourceLimits limits;
@@ -201,6 +213,13 @@ struct Settings {
     static const QList<HotkeyGroup>& hotkeyGroups();
     // All hotkey action IDs in Settings → Hotkeys order.
     static QStringList shortcutOrder();
+    // Fixed lowercase slots (hotkeya .. hotkeyh) for extra capture hotkeys (#2514).
+    static const QStringList& extraHotkeySlots();
+    static bool isExtraHotkeySlot(const QString& action);
+    static QStringList allShortcutSlots();
+    static QStringList extraHotkeyCaptureActions();
+    static QStringList extraHotkeyClipboardActions();
+    const ExtraHotkey* extraHotkeyById(const QString& id) const;
     // One row per command the tray, the window's action bar, Settings → Hotkeys
     // and the output lists show: its action ID, full name, the bar's label
     // (empty when the bar has no button for it) and its group. The order is the

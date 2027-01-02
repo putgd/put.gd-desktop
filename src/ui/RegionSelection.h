@@ -144,7 +144,7 @@ inline void describeRegion(QWidget* surface, const QRectF& selection, bool recor
 // start and fades; afterwards only a compact output-pixel size label follows the
 // selection. The full keyboard help and outcome stay in the accessible description.
 inline constexpr int regionHintHoldMs=1700,regionHintFadeMs=300;
-inline QString regionHint(){return putgd::strings::ui::region_selection::drag_to_select_esc_to();}
+inline QString regionHint(const QString& target={}){return target.isEmpty()?putgd::strings::ui::region_selection::drag_to_select_esc_to():putgd::strings::ui::region_selection::hint_with_target(target);}
 inline qreal regionHintOpacity(qint64 elapsed){
     if(elapsed<=regionHintHoldMs)return 1;
     if(elapsed>=regionHintHoldMs+regionHintFadeMs)return 0;
@@ -216,17 +216,18 @@ inline QRegion selectionOutlineArea(const QRectF& local){
 // Everything one selector state paints on a surface: the outline, the hint
 // pill while it shows and the size label when this display carries it. The
 // union of the previous and next state is the damage one update needs.
-inline QRegion regionChromeArea(const QRect& bounds,const QFontMetrics& metrics,const QRectF& local,const QString& size,bool hint,bool label){
+inline QRegion regionChromeArea(const QRect& bounds,const QFontMetrics& metrics,const QRectF& local,const QString& size,bool hint,bool label,const QString& hintTarget={}){
     QRegion area=selectionOutlineArea(local).intersected(bounds);
-    if(hint){const auto box=regionHintBox(bounds,metrics,regionHint(),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
+    if(hint){const auto box=regionHintBox(bounds,metrics,regionHint(hintTarget),local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
     if(label){const auto box=regionSizeBox(bounds,metrics,size,local);if(!box.isEmpty())area+=box.adjusted(-1,-1,1,1);}
     return area;
 }
 // Hint, then size label, in one surface's local coordinates. The hint shows
 // only on the active display; the label only on the display chosen above.
-inline void paintRegionChrome(QPainter& painter,const QRect& bounds,const QRectF& selection,const QString& size,bool hint,qreal hintOpacity,bool label){
+inline void paintRegionChrome(QPainter& painter,const QRect& bounds,const QRectF& selection,const QString& size,bool hint,qreal hintOpacity,bool label,const QString& hintTarget={}){
     const QFontMetrics metrics(painter.font());
-    if(hint)paintRegionPill(painter,regionHintBox(bounds,metrics,regionHint(),selection),regionHint(),hintOpacity);
+    const auto hintText=regionHint(hintTarget);
+    if(hint)paintRegionPill(painter,regionHintBox(bounds,metrics,hintText,selection),hintText,hintOpacity);
     if(label)paintRegionPill(painter,regionSizeBox(bounds,metrics,size,selection),size);
 }
 // Lab diagnostics: PUTGD_REGION_DEBUG_LOG=<file> appends one summary line per
@@ -256,13 +257,14 @@ public:
         timer_.setInterval(33);
         QObject::connect(&timer_,&QTimer::timeout,&timer_,[this]{const auto now=opacity();if(now!=last_){last_=now;repaint_();}if(now<=0)timer_.stop();});
     }
-    void start(){clock_.start();expired_=false;last_=1;timer_.start();}
+    void setPersistent(bool persistent){persistent_=persistent;if(persistent_){timer_.stop();expired_=false;last_=1;}}
+    void start(){if(persistent_){expired_=false;last_=1;return;}clock_.start();expired_=false;last_=1;timer_.start();}
     void stop(){timer_.stop();}
     // Hide at once (tests, and selectors that close).
     void expire(){expired_=true;timer_.stop();}
     // Synthetic captures choose a fade phase independently of renderer speed.
     static void setElapsedForTesting(qint64 elapsed=-1){testElapsedMs_=elapsed;}
-    qreal opacity()const{return expired_?0:testElapsedMs_>=0?regionHintOpacity(testElapsedMs_):clock_.isValid()?regionHintOpacity(clock_.elapsed()):1;}
+    qreal opacity()const{if(expired_)return 0;if(persistent_)return 1;return testElapsedMs_>=0?regionHintOpacity(testElapsedMs_):clock_.isValid()?regionHintOpacity(clock_.elapsed()):1;}
     bool visible()const{return opacity()>0;}
 private:
     std::function<void()> repaint_;
@@ -270,6 +272,7 @@ private:
     QTimer timer_;
     qreal last_=1;
     bool expired_=false;
+    bool persistent_=false;
     inline static qint64 testElapsedMs_=-1;
 };
 }

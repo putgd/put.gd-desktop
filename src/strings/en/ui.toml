@@ -1938,3 +1938,41 @@ context = "Darkroom capture toolbar."
 [ui.main_window.short_album]
 text = "Album"
 context = "Darkroom capture toolbar."
+
+[ui.region_selection.hint_with_target]
+text = "%{target} · Drag to select · Esc to cancel"
+params = {target = "string"}
+context = "Region selector hint pill when a capture names its destination or encryption; stays visible during drag."
+
+[ui.region_selection.target_destination]
+text = "To %{destination}"
+params = {destination = "string"}
+context = "Short destination label prefixed to the region selector hint."
+
+[ui.region_selection.target_destination_encrypted]
+text = "To %{destination}, encrypted"
+params = {destination = "string"}
+context = "Short destination and encryption label prefixed to the region selector hint."
+
+[ui.region_selection.target_destination_private]
+text = "To %{destination}, private"
+params = {destination = "string"}
+context = "Short private destination label prefixed to the region selector hint."
+
+[ui.region_selection.target_destination_private_encrypted]
+text = "To %{destination}, private, encrypted"
+params = {destination = "string"}
+context = "Short private encrypted destination label prefixed to the region selector hint."
+
+[ui.region_selection.target_clipboard]
+text = "Clipboard only"
+context = "Short label prefixed to the region selector hint for clipboard-only captures."
+
+[ui.region_selection.target_local]
+text = "To this computer"
+context = "Short label prefixed to the region selector hint for local-only captures."
+
+[ui.main_window.repeat_with_target]
+text = "Repeat last region (%{target})"
+params = {target = "string"}
+context = "Repeat last region menu entry in the main capture menu when repeating a capture with a specific output."

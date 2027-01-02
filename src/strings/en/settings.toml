@@ -8084,3 +8084,180 @@ context = "Link shorteners. shorteners clipboard."
 [settings.shorteners.clipboard_hint]
 text = "Shorten clipboard link sends the full address to this service, including private links and access codes."
 context = "Link shorteners. shorteners clipboard hint."
+
+[settings.extra_hotkeys.add_row]
+text = "Add a hotkey…"
+context = "Quiet add row at the foot of Settings → Hotkeys → Screen capture."
+
+[settings.extra_hotkeys.add_title]
+text = "Add a hotkey"
+context = "Heading and window title topic for the dialog that adds an extra capture hotkey."
+
+[settings.extra_hotkeys.edit_title]
+text = "Edit hotkey"
+context = "Heading and window title topic for the dialog that edits an existing extra capture hotkey."
+
+[settings.extra_hotkeys.add_button]
+text = "Add hotkey"
+context = "Primary confirmation button in the Add a hotkey dialog."
+
+[settings.extra_hotkeys.save_button]
+text = "Save"
+context = "Primary confirmation button in the Edit hotkey dialog."
+
+[settings.extra_hotkeys.capture_label]
+text = "Capture"
+context = "Form label for choosing the capture kind in Add/Edit a hotkey."
+
+[settings.extra_hotkeys.send_to_label]
+text = "Send to"
+context = "Form label for choosing the output destination or place in Add/Edit a hotkey."
+
+[settings.extra_hotkeys.choose_place]
+text = "Choose where it goes"
+context = "Initial empty placeholder item in the Send to dropdown of Add a hotkey."
+
+[settings.extra_hotkeys.clipboard_only]
+text = "Clipboard only"
+context = "Option in Send to that copies the captured image straight to the clipboard."
+
+[settings.extra_hotkeys.this_computer_only]
+text = "This computer only"
+context = "Option in Send to that saves the capture only to the Local copies folder."
+
+[settings.extra_hotkeys.clipboard_hint]
+text = "Not saved or added to History."
+context = "Muted hint under Send to when Clipboard only is chosen."
+
+[settings.extra_hotkeys.local_hint]
+text = "Saves to your Local copies folder, even when Keep a local copy is off."
+context = "Muted hint under Send to when This computer only is chosen."
+
+[settings.extra_hotkeys.encrypt_checkbox]
+text = "Encrypt"
+context = "Checkbox in Add/Edit a hotkey to upload as an encrypted link."
+
+[settings.extra_hotkeys.always_encrypted]
+text = "%{destination} encrypts every upload."
+params = {destination = "string"}
+context = "Muted line replacing the Encrypt checkbox when the chosen destination always encrypts."
+
+[settings.extra_hotkeys.local_copy_unencrypted]
+text = "Your local copy is saved unencrypted."
+context = "Short honest note beside Encrypt when both Encrypt and global Keep a local copy are on."
+
+[settings.extra_hotkeys.encrypt_needs_test]
+text = "Run Test upload and link in Destinations before using encrypted links here."
+context = "Warning note under Encrypt when the chosen destination has not yet passed its encrypted-link test."
+
+[settings.extra_hotkeys.sharing_label]
+text = "Sharing"
+context = "Form label for choosing link sharing mode in Add/Edit a hotkey."
+
+[settings.extra_hotkeys.hotkey_label]
+text = "Hotkey"
+context = "Form label for recording the keyboard shortcut in Add/Edit a hotkey."
+
+[settings.extra_hotkeys.select_to_set]
+text = "Select to set a hotkey"
+context = "Placeholder label on the keycap button inside Add/Edit a hotkey before a key is set."
+
+[settings.extra_hotkeys.limit_reached]
+text = "You can add up to 8 hotkeys. Remove one to add another."
+context = "Muted note shown at the foot of Screen capture when all 8 extra hotkey slots are used."
+
+[settings.extra_hotkeys.row_to_destination]
+text = "to %{destination}"
+params = {destination = "string"}
+context = "Indented child row caption in Settings → Hotkeys under a capture action for a plain upload destination."
+
+[settings.extra_hotkeys.row_to_destination_encrypted]
+text = "to %{destination}, encrypted"
+params = {destination = "string"}
+context = "Indented child row caption in Settings → Hotkeys under a capture action for an encrypted upload."
+
+[settings.extra_hotkeys.row_to_destination_private]
+text = "to %{destination}, private"
+params = {destination = "string"}
+context = "Indented child row caption in Settings → Hotkeys under a capture action for a private upload."
+
+[settings.extra_hotkeys.row_to_destination_private_encrypted]
+text = "to %{destination}, private, encrypted"
+params = {destination = "string"}
+context = "Indented child row caption in Settings → Hotkeys under a capture action for a private encrypted upload."
+
+[settings.extra_hotkeys.row_to_clipboard]
+text = "to Clipboard only"
+context = "Indented child row caption in Settings → Hotkeys under a capture action that copies image only."
+
+[settings.extra_hotkeys.row_to_local]
+text = "to This computer only"
+context = "Indented child row caption in Settings → Hotkeys under a capture action that saves locally only."
+
+[settings.extra_hotkeys.row_removed_destination]
+text = "to a removed destination"
+context = "Indented child row caption in Settings → Hotkeys when the hotkey's destination was deleted."
+
+[settings.extra_hotkeys.row_removed_note]
+text = "Choose where it goes."
+context = "Warning note under an extra hotkey row whose destination was removed."
+
+[settings.extra_hotkeys.row_edit]
+text = "Edit…"
+context = "Menu item and inline recovery button to edit an extra hotkey."
+
+[settings.extra_hotkeys.row_remove]
+text = "Remove"
+context = "Menu item to remove an extra hotkey immediately."
+
+[settings.extra_hotkeys.row_more_accessible]
+text = "More options for %{name}"
+params = {name = "string"}
+context = "Accessible name of the ⋯ button on an extra hotkey row; name is the full phrase such as Capture region to Imgur."
+
+[settings.extra_hotkeys.full_name]
+text = "%{capture} %{target}"
+params = {capture = "string", target = "string"}
+context = "Full accessible and conflict-message phrase for an extra hotkey; capture is the action label and target is the row caption such as to Imgur."
+
+[settings.extra_hotkeys.parent_output_local]
+text = "This computer only"
+context = "Muted output line under a parent capture action when its ordinary output is local saving only."
+
+[settings.extra_hotkeys.parent_output_none]
+text = "No output"
+context = "Muted output line under a parent capture action when neither upload nor local copy is enabled."
+
+[settings.extra_hotkeys.parent_output_encrypted]
+text = "%{destination}, encrypted"
+params = {destination = "string"}
+context = "Muted output line under a parent capture action when its ordinary destination encrypts every upload."
+
+[settings.extra_hotkeys.parent_output_private]
+text = "%{destination}, private"
+params = {destination = "string"}
+context = "Muted output line under a parent capture action when its ordinary output is private."
+
+[settings.extra_hotkeys.output_pointer]
+text = "To send one kind of capture to several places, add a hotkey in Settings → Hotkeys."
+context = "Quiet pointer line inside Settings → Save & share → Different output for some actions."
+
+[settings.extra_hotkeys.open_hotkeys]
+text = "Open Hotkeys"
+context = "Quiet button beside the pointer line inside Different output for some actions."
+
+[settings.extra_hotkeys.remove_destination_hotkeys]
+one = "1 hotkey sends captures here: %{keys}. It won't capture until you choose another destination."
+other = "%{count} hotkeys send captures here: %{keys}. They won't capture until you choose another destination."
+count = "count"
+params = {count = "number", keys = "string"}
+context = "Additional sentence in the Remove destination confirmation when extra hotkeys point to that destination; keys lists their shortcuts."
+
+[settings.extra_hotkeys.copy_image_assigned]
+text = "Assigned to Copy image from region."
+context = "Live announcement when adding Capture region to Clipboard only populates the existing empty Copy image from region row."
+
+[settings.extra_hotkeys.duplicate_conflict]
+text = "%{action} already uses %{key}. Choose another key."
+params = {action = "string", key = "string"}
+context = "Conflict notice inside Add/Edit a hotkey when the recorded chord is already used by another hotkey."

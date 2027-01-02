@@ -43,6 +43,7 @@
 #include <QTimer>
 #include <QSignalBlocker>
 #include "ShortcutEditor.h"
+#include "ExtraHotkeyDialog.h"
 #include "PreferenceRows.h"
 #include "FormLayout.h"
 #include "core/ByteSize.h"
@@ -1735,7 +1736,8 @@ void SettingsWindow::buildOutputPage(){
  // config, view-state and agent paths.
  auto* exceptionBody=new QWidget;exceptionBody->setObjectName("captureExceptions");auto* exceptionBox=new QVBoxLayout(exceptionBody);exceptionBox->setContentsMargins(0,0,0,0);exceptionBox->setSpacing(space(Space::m));qobject_cast<QVBoxLayout*>(PreferenceRows::sectionFor(captureDefaults)->layout())->addWidget(exceptionBody);exceptionBox->setContentsMargins(0,space(Space::xs),0,0);exceptionBody->hide();
  auto* exceptionRows=captureExceptionRows_=new QGridLayout;exceptionRows->setContentsMargins(0,0,0,0);exceptionRows->setHorizontalSpacing(space(Space::m));exceptionRows->setVerticalSpacing(space(Space::s));exceptionBox->addLayout(exceptionRows);auto* addException=new QToolButton;addException->setObjectName("addCaptureException");addException->setText(putgd::strings::settings::settings_window::add_an_exception());addException->setIcon(Ui::icon("add"));addException->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);Ui::role(addException,"quiet");addException->setProperty("uiFlush",true);addException->setProperty("preferenceAddRow",true);addException->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);addException->setProperty("alignLeft",true);addException->setProperty("noChevron",true);addException->setPopupMode(QToolButton::InstantPopup);auto* exceptionMenu=new QMenu(addException);addException->setMenu(exceptionMenu);captureDefaults->addRow(addException);addException->hide();
- connect(captureExceptions_,&QToolButton::toggled,this,[=,this](bool open){bool overrides=false;for(auto* inherit:std::as_const(useCaptureDefault_))overrides|=!inherit->isChecked();exceptionBody->setVisible(open&&overrides);addException->setVisible(open);emit viewStateChanged();});
+ auto* extraPointer=new QWidget;extraPointer->setObjectName("extraHotkeysPointerRow");auto* pointerLine=new QHBoxLayout(extraPointer);pointerLine->setContentsMargins(space(Space::l),space(Space::xs),space(Space::l),space(Space::s));pointerLine->setSpacing(space(Space::s));auto* pointerText=Ui::label(putgd::strings::settings::extra_hotkeys::output_pointer(),"muted",extraPointer);pointerText->setWordWrap(true);auto* openHotkeys=new QPushButton(putgd::strings::settings::extra_hotkeys::open_hotkeys(),extraPointer);openHotkeys->setObjectName("openHotkeysFromOutput");Ui::role(openHotkeys,"quiet");openHotkeys->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);connect(openHotkeys,&QPushButton::clicked,this,[this]{showPage("Shortcuts");});pointerLine->addWidget(pointerText,1);pointerLine->addWidget(openHotkeys,0,Qt::AlignVCenter);captureDefaults->addRow(extraPointer);extraPointer->hide();
+ connect(captureExceptions_,&QToolButton::toggled,this,[=,this](bool open){bool overrides=false;for(auto* inherit:std::as_const(useCaptureDefault_))overrides|=!inherit->isChecked();exceptionBody->setVisible(open&&overrides);addException->setVisible(open);extraPointer->setVisible(open);emit viewStateChanged();});
  for(const auto& action:Settings::presentationOrder()){
   auto* inherit=useCaptureDefault_[action]=new QCheckBox(action=="record"?putgd::strings::settings::settings_window::use_capture_region_output():putgd::strings::settings::settings_window::use_default(),exceptionBody);inherit->setObjectName("useDefault"+title(action));inherit->setAccessibleName(actionLabel(action)+(action=="record"?putgd::strings::settings::settings_window::region_output_suffix():putgd::strings::settings::settings_window::use_output()));inherit->hide();
   auto* line=new QWidget;line->setObjectName("captureRow"+title(action));auto* lineLayout=new QHBoxLayout(line);lineLayout->setContentsMargins(0,0,0,0);lineLayout->setSpacing(space(Space::m));
@@ -2061,6 +2063,10 @@ void SettingsWindow::buildShortcutsPage(){
    if(done)done(error,result["shortcuts"].toObject());
   });
  });
+ shortcuts_->setAddExtraHotkeyAction([this]{openAddExtraHotkeyDialog();});
+ shortcuts_->setEditExtraHotkeyAction([this](const QString& id){openEditExtraHotkeyDialog(id);});
+ shortcuts_->setRemoveExtraHotkeyAction([this](const QString& id){removeExtraHotkey(id);});
+ shortcuts_->setExtraHotkeyKeyChanged([this](const QString& id,const QString& key){updateExtraHotkeyKey(id,key);});
  for(const auto& action:Settings::shortcutOrder()){auto* edit=shortcuts_->editors().value(action);bind(edit,"/actions/"+action+"/shortcut");}
  finishPreferencePage("Shortcuts",scroll,shortcutsPage,{},true);
  {const QScopedValueRollback quiet(loading_,true);populateShortcuts();}
@@ -2670,6 +2676,20 @@ void SettingsWindow::ensureDestinations(){
  auto files=uploaded<0?putgd::strings::settings::settings_window::files_stay():uploaded==0?putgd::strings::settings::settings_window::no_history_items_uploaded():putgd::strings::settings::settings_window::history_items_uploaded(uploaded);
  const auto removing=all[at].toObject()["id"].toString();
  if(signsOutOfProton(removing))files=putgd::strings::storage::common::two_sentences(files,putgd::strings::settings::settings_window::removal_signs_out_of_proton());
+ {
+  QStringList affectedKeys;
+  for(const auto& entry:draft_["hotkeys"].toArray()){
+   const auto hk=ExtraHotkey::fromJson(entry.toObject());
+   if(hk.output==QLatin1String("upload")&&hk.profileId==removing){
+    const auto k=commandtext::hotkeyText(hk.shortcut);
+    affectedKeys.append(k.isEmpty()?Settings::actionLabel(hk.action):k);
+   }
+  }
+  if(!affectedKeys.isEmpty()){
+   const auto joined=putgd::strings::list(affectedKeys,putgd::strings::Conjunction::And);
+   files=putgd::strings::storage::common::two_sentences(files,putgd::strings::settings::extra_hotkeys::remove_destination_hotkeys(int(affectedKeys.size()),joined));
+  }
+ }
  if(!loginForgetting_.isEmpty())return;     // the keychain may be asking for its password
  if(loginRemoving_!=removing&&davRemoving_!=removing&&gdriveRemoving_!=removing&&dropboxRemoving_!=removing&&!Ui::confirm(this,putgd::strings::settings::settings_window::remove_destination_title(),putgd::strings::settings::settings_window::remove_destination_body(label,files),putgd::strings::settings::settings_window::remove_destination(),true))return;
  // #1872: a Nextcloud destination's app password is revoked on the server first (SettingsDav.cpp);
@@ -2694,6 +2714,16 @@ void SettingsWindow::ensureDestinations(){
   profiles.removeAt(index);
   // A destination that sent its other uploads here sends them nowhere now (Settings::normalized does the same for any document).
   for(qsizetype i=0;i<profiles.size();++i){auto other=profiles.at(i).toObject();if(other.value("otherUploads")==QJsonValue(id)){other.remove("otherUploads");profiles[i]=other;}}
+  // Extra hotkeys targeting this destination keep their rows with profileId = null so they never fall back silently.
+  if(draft_.value("hotkeys").isArray()){
+   auto hotkeys=draft_.value("hotkeys").toArray();
+   bool touched=false;
+   for(qsizetype i=0;i<hotkeys.size();++i){
+    auto hk=hotkeys.at(i).toObject();
+    if(hk.value("profileId")==QJsonValue(id)){hk["profileId"]=QJsonValue::Null;hotkeys[i]=hk;touched=true;}
+   }
+   if(touched){draft_["hotkeys"]=hotkeys;if(shortcutsBuilt_&&shortcuts_)shortcuts_->setExtraHotkeys(draft_);}
+  }
   if(index<profileEditors_.size())profileEditors_.removeAt(index);if(index<credentialDrafts_.size())credentialDrafts_.removeAt(index);draft_["profiles"]=profiles;rebuildProfiles(qMin(index,int(profiles.size())-1));queueRemoval(id);refreshDestinationList();};
  connect(remove,&QPushButton::clicked,this,removeShown_);
  connect(dev,&QPushButton::clicked,this,&SettingsWindow::importDevelopmentProfile);
@@ -3644,6 +3674,93 @@ void SettingsWindow::populateOutput(){
 void SettingsWindow::populateShortcuts(){
  if(!shortcutsBuilt_||!shortcuts_)return;
  shortcuts_->setActions(draft_["actions"].toObject());
+ shortcuts_->setExtraHotkeys(draft_);
+}
+void SettingsWindow::queueExtraHotkeys(const QJsonArray& hotkeys,QWidget* control){
+ draft_["hotkeys"]=hotkeys;
+ if(shortcutsBuilt_&&shortcuts_)shortcuts_->setExtraHotkeys(draft_);
+ queueGlobal("extraHotkeys",{"/hotkeys"},control);
+}
+void SettingsWindow::openAddExtraHotkeyDialog(){
+ if(!shortcuts_)return;
+ const auto doc=candidate();
+ const auto existing=doc["hotkeys"].toArray();
+ if(existing.size()>=Settings::extraHotkeySlots().size())return;
+ const auto data=settings_.diagnostics();
+ const auto source=data["capabilities"].toObject()["source"].toObject();
+ const auto shortcutStatus=data.contains("shortcuts")?data["shortcuts"].toObject():source["shortcuts"].toObject();
+ QHash<QString,bool> encryptChecked;
+ for(auto it=testOutcomes_.cbegin();it!=testOutcomes_.cend();++it)
+  encryptChecked.insert(it.key(),it.value()["encryptedOk"].toBool(true));
+ ExtraHotkeyDialog dialog(doc,shortcutStatus,encryptChecked,
+  [session=&settings_,editor=shortcuts_](bool active,std::function<void(Error)> reply){session->setShortcutRecording(active,editor,std::move(reply));},
+  std::nullopt,this);
+ if(dialog.exec()!=QDialog::Accepted)return;
+ const auto hk=dialog.result();
+ // Capture region + Clipboard only when Copy image from region has no key assigns that built-in row directly.
+ if(dialog.assignsBuiltInCopyImage()){
+  if(auto* copyEdit=shortcuts_->editors().value(Settings::imageCopyActionName())){
+   copyEdit->setText(hk.shortcut);
+   shortcuts_->focusActionRow(Settings::imageCopyActionName(),putgd::strings::settings::extra_hotkeys::copy_image_assigned());
+  }
+  return;
+ }
+ QSet<QString> usedIds;
+ for(const auto& entry:existing)usedIds.insert(entry.toObject()["id"].toString());
+ QString nextSlot;
+ for(const auto& slot:Settings::extraHotkeySlots())if(!usedIds.contains(slot)){nextSlot=slot;break;}
+ if(nextSlot.isEmpty())return;
+ ExtraHotkey saved=hk;
+ saved.id=nextSlot;
+ auto updated=existing;
+ updated.append(saved.toJson());
+ queueExtraHotkeys(updated,shortcuts_);
+}
+void SettingsWindow::openEditExtraHotkeyDialog(const QString& id){
+ if(!shortcuts_)return;
+ const auto doc=candidate();
+ const auto existing=doc["hotkeys"].toArray();
+ int found=-1;
+ ExtraHotkey current;
+ for(int i=0;i<existing.size();++i){
+  if(existing[i].toObject()["id"].toString()==id){found=i;current=ExtraHotkey::fromJson(existing[i].toObject());break;}
+ }
+ if(found<0)return;
+ const auto data=settings_.diagnostics();
+ const auto source=data["capabilities"].toObject()["source"].toObject();
+ const auto shortcutStatus=data.contains("shortcuts")?data["shortcuts"].toObject():source["shortcuts"].toObject();
+ QHash<QString,bool> encryptChecked;
+ for(auto it=testOutcomes_.cbegin();it!=testOutcomes_.cend();++it)
+  encryptChecked.insert(it.key(),it.value()["encryptedOk"].toBool(true));
+ ExtraHotkeyDialog dialog(doc,shortcutStatus,encryptChecked,
+  [session=&settings_,editor=shortcuts_](bool active,std::function<void(Error)> reply){session->setShortcutRecording(active,editor,std::move(reply));},
+  current,this);
+ if(dialog.exec()!=QDialog::Accepted)return;
+ auto updated=existing;
+ updated[found]=dialog.result().toJson();
+ queueExtraHotkeys(updated,shortcuts_);
+}
+void SettingsWindow::removeExtraHotkey(const QString& id){
+ auto updated=candidate()["hotkeys"].toArray();
+ for(int i=0;i<updated.size();++i){
+  if(updated[i].toObject()["id"].toString()==id){updated.removeAt(i);break;}
+ }
+ queueExtraHotkeys(updated,shortcuts_);
+}
+void SettingsWindow::updateExtraHotkeyKey(const QString& id,const QString& shortcut){
+ auto updated=draft_["hotkeys"].toArray();
+ bool changed=false;
+ for(int i=0;i<updated.size();++i){
+  auto entry=updated[i].toObject();
+  if(entry["id"].toString()==id){
+   if(entry["shortcut"].toString()==shortcut)return;
+   entry["shortcut"]=shortcut;
+   updated[i]=entry;
+   changed=true;
+   break;
+  }
+ }
+ if(changed)queueExtraHotkeys(updated,shortcuts_);
 }
 void SettingsWindow::populateText(){
  if(!textBuilt_)return;
@@ -4842,6 +4959,14 @@ QJsonObject SettingsWindow::applyOperation(QJsonObject doc,const SaveOperation& 
   // The routes that still name it fall back to no destination, as the form shows them.
   auto actions=doc.value("actions").toObject();for(auto it=actions.begin();it!=actions.end();++it){auto action=it.value().toObject();if(action.value("profileId")==QJsonValue(op.id)){action["destination"]="local";action["profileId"]=QJsonValue::Null;it.value()=action;}}doc["actions"]=actions;
   if(auto capture=doc.value("captureDefaults").toObject();capture.value("profileId")==QJsonValue(op.id)){capture["destination"]="local";capture["profileId"]=QJsonValue::Null;doc["captureDefaults"]=capture;}
+  if(doc.value("hotkeys").isArray()){
+   auto hotkeys=doc.value("hotkeys").toArray();
+   for(qsizetype i=0;i<hotkeys.size();++i){
+    auto hk=hotkeys.at(i).toObject();
+    if(hk.value("profileId")==QJsonValue(op.id)){hk["profileId"]=QJsonValue::Null;hotkeys[i]=hk;}
+   }
+   doc["hotkeys"]=hotkeys;
+  }
  }
  QJsonValue value=doc;for(auto it=op.values.cbegin();it!=op.values.cend();++it)value=withValue(value,pathParts(it.key()),0,it.value());
  auto result=value.toObject();

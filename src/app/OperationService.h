@@ -144,7 +144,7 @@ public:
  // listed in History, and no sensitive text check runs, because nothing is shared.
  // Answers {operationId, state: "accepted"}; operation.inspect and operation.cancel
  // follow it from memory (the last 32 are kept, nothing on disk).
- void copyRegionImage(const QJsonObject& options,JsonReply,const QString& action=Settings::imageCopyActionName());
+ void copyRegionImage(const QJsonObject& options,JsonReply,const QString& action=Settings::imageCopyActionName(),const QString& hint={});
  void pinCommand(const QString& command,const QJsonObject& params,JsonReply);
  void closePins();
  // The live or terminal record of a Copy image operation; false when the ID is not one.
@@ -695,7 +695,18 @@ private:
  void admitImported(Operation,std::shared_ptr<std::atomic_bool>,ClipboardPayload);
  void startEditing(Operation,std::shared_ptr<std::atomic_bool>,ClipboardPayload);
  // The sharing actions and Repeat last region, after invoke() has handled recording.
- void invokeCapture(const QString& action,JsonReply,const QJsonObject& options,const QString& activationToken,const QString& sensitiveMode);
+ void invokeCapture(const QString& action,JsonReply,const QJsonObject& options,const QString& activationToken,const QString& sensitiveMode,const std::optional<ExtraHotkey>& extra={});
+ struct LastRegionRoute {
+  bool active=false;
+  QString output;
+  QString profileId;
+  QString publicationMode="default";
+  bool encrypt=false;
+  QString targetSummary;
+ };
+ LastRegionRoute lastRegionRoute_;
+ std::optional<ExtraHotkey> pendingScrollOverride_;
+ Error encryptRefusalForProfile(const Settings& snapshot,const QString& profileId,const QString& publicationMode) const;
  QString editorDestination(const Operation&) const;
  void copyEditedImage(const QString& id,QByteArray png,std::function<void(Error)> done);
  // The editor's Copy text (#1428): recognized text or a code's content, as an explicit copy.

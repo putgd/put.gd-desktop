@@ -42,10 +42,14 @@ public:
   return action=="pickcolor"?pickerFormat_:action=="ruler"?action:QString{};
  }
  void setCaptureOutcome(const QString& outcome) { captureOutcome_=outcome; }
+ // Optional short destination/encryption target shown on the region selector pill
+ // and kept visible during the drag (#2514). Empty keeps the default fading hint.
+ void setCaptureHint(const QString& hint) { captureHint_=hint; }
  // Region screenshots only (#629): freeze every monitor before selection and
  // cut the result from those frames. Recording selection always stays live.
  void setRegionScreenshotFirst(bool frozen) { regionScreenshotFirst_=frozen; }
  QString captureOutcome() const { return captureOutcome_; }
+ QString captureHint() const { return captureHint_; }
  // Delayed capture (#1363), in seconds. Only a live region reads it, when it is
  // prepared: the area is chosen first, then the countdown runs, then the pixels
  // are read. Every other delayed capture counts down before its target is
@@ -141,6 +145,7 @@ protected:
  QJsonObject captureAppearance_;
  QString pickerFormat_="hex";
  QString captureOutcome_;
+ QString captureHint_;
  bool regionScreenshotFirst_=false;
  int captureDelay_=0;
  bool chooseWindow_=false;

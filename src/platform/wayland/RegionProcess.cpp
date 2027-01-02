@@ -113,7 +113,8 @@ void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function
  });
  // A live selection counts down in the helper, after the area is chosen (#1363).
  const int delay=pixels.isEmpty()?std::exchange(delaySeconds_,0):0; delaySeconds_=0; delayMs_=delay*1000;
- const auto started=[this,child,epoch,layout,outcome,frozen,appearance,delay]{
+ const QString hint=std::exchange(hintTarget_,{});
+ const auto started=[this,child,epoch,layout,outcome,hint,frozen,appearance,delay]{
   if(process_!=child || generation_!=epoch) return;
   launchPid_=child->processId(); launchStartTicks_=processStartTicks(launchPid_);
   output_.started(launchPid_,{{"generation",QString::number(generation_)}});
@@ -121,6 +122,7 @@ void WaylandRegionProcess::start(const QList<CaptureFrame>& frames,std::function
   if(const auto early=child->readAllStandardError(); !early.isEmpty()) output_.append(early);
   if(launchStartTicks_.isEmpty()) { fail(unavailable("capture_start_failed")); return; }
   QJsonObject bootstrap{{"appearance",appearance},{"build",build()},{"nonce",nonce_},{"generation",QString::number(generation_)},{"layout",layout},{"outcome",outcome}};
+  if(!hint.isEmpty())bootstrap["hint"]=hint;
   if(!tool_.isEmpty())bootstrap["tool"]=tool_;
   if(!windows_.isEmpty())bootstrap["windows"]=windows_;
   if(frozen.fd>=0) bootstrap["frozen"]=QJsonObject{{"fd",frozen.fd},{"frames",frozen.frames}};

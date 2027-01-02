@@ -50,6 +50,7 @@
 #include "core/ReleaseLink.h"
 #include "core/CommandText.h"
 #include "putgd/strings/core.h"
+#include "putgd/strings/settings.h"
 #include "putgd/strings/ui.h"
 static void initializeHmlArtwork() { Q_INIT_RESOURCE(hml_artwork); }
 
@@ -537,7 +538,8 @@ MainWindow::MainWindow(UiSession& session,QWidget* parent):QMainWindow(parent),s
  connect(&session_,&UiSession::accepted,this,[this,updateDestination]{updateDestination();updateSaveStatus();});
  const auto currentGaps=[this]{QString gaps=desktopSetupWarning(session_.diagnostics())+'\n';auto actions=Settings::presentationOrder();actions<<Settings::textActionName()<<Settings::imageCopyActionName();for(const auto& action:std::as_const(actions))gaps+=unavailableSource(session_.diagnostics(),action)+'\n';
   // A hotkey the desktop now confirms differently changes the rows' shortcut column and the tooltips too.
-  {const auto document=session_.document();for(const auto& action:Settings::shortcutOrder())gaps+=shownHotkey(session_.diagnostics(),action,Settings::effectiveAction(document,action)["shortcut"].toString())+'\n';}
+  {const auto document=session_.document();for(const auto& action:Settings::allShortcutSlots())gaps+=shownHotkey(session_.diagnostics(),action,Settings::isExtraHotkeySlot(action)?QString{}:Settings::effectiveAction(document,action)["shortcut"].toString())+'\n';}
+  gaps+=session_.diagnostics()["capabilities"].toObject()["source"].toObject()["capture"].toObject()["repeat"].toObject()["targetSummary"].toString()+'\n';
   // So do the encrypted ▾ entries, which show where the resident says the tray's do.
   {const auto capabilities=session_.diagnostics()["capabilities"].toObject();gaps+=QString::fromUtf8(QJsonDocument(QJsonObject{{"region",capabilities["encryptedRegion"]},{"files",capabilities["uploadFiles"].toObject()["encryptedEntry"].toObject()["shown"]}}).toJson(QJsonDocument::Compact));}return gaps;};
  // Seeded now: the first snapshot is not a change, and rebuilding an open popup for it re-lays out its labels (#1303).
@@ -687,7 +689,40 @@ void MainWindow::refreshCommands(){
  // Upload encrypted with put.gd (#2136), as the resident reports them.
  {const auto capabilities=session_.diagnostics()["capabilities"].toObject();
   if(auto* row=findChild<QAction*>("captureRegionEncrypted"))row->setVisible(capabilities["encryptedRegion"].toObject()["shown"].toBool());
-  if(auto* row=findChild<QAction*>("uploadEncryptedFiles"))row->setVisible(capabilities["uploadFiles"].toObject()["encryptedEntry"].toObject()["shown"].toBool());}
+  if(auto* row=findChild<QAction*>("uploadEncryptedFiles"))row->setVisible(capabilities["uploadFiles"].toObject()["encryptedEntry"].toObject()["shown"].toBool());
+  const auto repeatTarget=capabilities["source"].toObject()["capture"].toObject()["repeat"].toObject()["targetSummary"].toString();
+  if(auto* row=findChild<QAction*>("repeatLastRegion")){
+   const auto key=commandtext::hotkeyText(shownHotkey(session_.diagnostics(),Settings::repeatActionName(),Settings::effectiveAction(document,Settings::repeatActionName())["shortcut"].toString()));
+   const auto baseLabel=repeatTarget.isEmpty()?Settings::actionLabel(Settings::repeatActionName()):putgd::strings::ui::main_window::repeat_with_target(repeatTarget);
+   row->setText(QString(baseLabel).replace('&',QStringLiteral("&&"))+(key.isEmpty()?QString{}:"\t"+key));
+  }}
+ // Extra capture hotkeys (#2514) at the end of the main capture ▾ menu.
+ if(auto* menu=findChild<QMenu*>("captureRegionMenu")){
+  for(auto* old:menu->actions())if(old->property("extraHotkeyRow").toBool()){menu->removeAction(old);old->deleteLater();}
+  const auto effective=Settings::fromValidated(document);
+  if(!effective.extraHotkeys.isEmpty()){
+   auto* sep=menu->addSeparator();sep->setProperty("extraHotkeyRow",true);
+   for(const auto& hk:effective.extraHotkeys){
+    QString target;
+    if(hk.output=="clipboard")target=putgd::strings::settings::extra_hotkeys::row_to_clipboard();
+    else if(hk.output=="local")target=putgd::strings::settings::extra_hotkeys::row_to_local();
+    else if(hk.profileId.isEmpty()||!effective.profiles.contains(hk.profileId))target=putgd::strings::settings::extra_hotkeys::row_removed_destination();
+    else{
+     const auto profile=effective.profiles.value(hk.profileId);
+     const auto lbl=profile["label"].toString().trimmed().isEmpty()?hk.profileId:profile["label"].toString().trimmed();
+     const bool enc=hk.encrypt||profile["encrypt"].toObject().value("mode").toString("off")!="off";
+     const bool priv=hk.publicationMode=="private";
+     target=(priv&&enc)?putgd::strings::settings::extra_hotkeys::row_to_destination_private_encrypted(lbl):enc?putgd::strings::settings::extra_hotkeys::row_to_destination_encrypted(lbl):priv?putgd::strings::settings::extra_hotkeys::row_to_destination_private(lbl):putgd::strings::settings::extra_hotkeys::row_to_destination(lbl);
+    }
+    const auto fullLabel=putgd::strings::settings::extra_hotkeys::full_name(Settings::actionLabel(hk.action),target);
+    const auto key=commandtext::hotkeyText(shownHotkey(session_.diagnostics(),hk.id,hk.shortcut));
+    auto* entry=menu->addAction(Ui::icon(hk.encrypt?"lock":hk.output=="clipboard"?"copy-image":"region"),QString(fullLabel).replace('&',QStringLiteral("&&"))+(key.isEmpty()?QString{}:"\t"+key));
+    entry->setObjectName("extraHotkeyMenu_"+hk.id);
+    entry->setProperty("extraHotkeyRow",true);
+    connect(entry,&QAction::triggered,this,[this,id=hk.id]{if(!blockUnavailableCapture())emit actionRequested(id);});
+   }
+  }
+ }
  // The unfinished album (amendment 2): its count, or "•" for typed text only, on Make an album; the label stays.
  const int albumItems=session_.pageDraftRows();const bool unfinished=session_.pageDraftExists();
  const auto albumState=unfinished?(albumItems>0?putgd::strings::ui::main_window::unfinished_album(albumItems):putgd::strings::ui::main_window::unfinished_album_no_items_yet()):QString{};

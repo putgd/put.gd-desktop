@@ -4244,3 +4244,20 @@ context = "Delete… in History stopped halfway; moved is the original file alre
 text = "“%{name}” changed while put.gd was moving it to the trash. It's in the trash now: restore it there to get it back."
 params = {name = "string"}
 context = "Delete… in History stopped because another file took the saved file's place at that moment."
+
+[resident.extra_hotkey.destination_removed]
+text = "The destination for this hotkey was removed. Choose another in Settings → Hotkeys."
+context = "Error message when an extra hotkey runs after its destination was deleted."
+
+[resident.extra_hotkey.destination_removed_key]
+text = "The destination for %{key} was removed. Choose another in Settings → Hotkeys."
+params = {key = "string"}
+context = "Error message when an extra hotkey with a key runs after its destination was deleted."
+
+[resident.extra_hotkey.repeat_destination_removed]
+text = "The destination used for the last region was removed."
+context = "Error message when Repeat last region runs after the last region's destination was deleted."
+
+[resident.extra_hotkey.copy_image_unsupported]
+text = "This capture type can't copy directly to the clipboard."
+context = "Error message when a clipboard-only capture is requested for an unsupported capture source."

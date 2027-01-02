@@ -30,6 +30,14 @@ struct State {
  bool encryptedUpload = false;             // the file manager's encrypted entry shows (OperationService::encryptedEntryState)
  int albumItems = 0;                       // the unfinished album's (page draft's) items
  bool albumTyped = false;                  // it holds typed text (a title or a caption)
+ struct ExtraItem {
+  QString id;
+  QString label;
+  QString shortcut;
+  bool operator==(const ExtraItem&) const = default;
+ };
+ QList<ExtraItem> extraHotkeys;            // extra capture hotkeys appended inside Other captures
+ QString repeatTarget;                     // destination/encryption label for Repeat last region, if remembered
  bool albumsAvailable = true;              // a destination can show albums (OperationService::albumEntry)
  bool operator==(const State&) const = default;
 };

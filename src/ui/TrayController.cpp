@@ -1,4 +1,5 @@
 #include "TrayController.h"
+#include "putgd/strings/settings.h"
 #include "app/OperationService.h"
 #include "core/StringsList.h"
 #include "app/FileUploads.h"
@@ -825,6 +826,9 @@ QString TrayController::completionMessage(const QJsonObject& operation,bool hasL
   }
   // Whole sentences, said in order.
   QStringList parts{page?strings::tray::completion::album_uploaded():items.size()>1?strings::tray::completion::files_uploaded(items.size()):strings::tray::completion::uploaded()};
+  // Extra hotkeys and Repeat last region name where the picture went.
+  if(const auto destLabel=operation["request"].toObject()["destinationLabel"].toString();!destLabel.isEmpty()&&!page&&items.size()==1&&!operation["request"].toObject().contains("routedFrom"))
+   parts.first()=strings::tray::completion::uploaded_to(destLabel);
   // Image-only council 2026-12-08: an upload its own destination sent to the linked one says where and why.
   if(const auto request=operation["request"].toObject();request.contains("routedFrom")){
    const auto to=request["label"].toString(),from=request["routedFrom"].toObject()["label"].toString();const auto because=request["because"].toString();
@@ -970,7 +974,7 @@ void TrayController::acknowledgeFailures(){const auto view=attentionView_;failed
 void TrayController::refreshMenu() {
  QHash<QString,QString> shortcuts;const auto settings=operations_.settingsSnapshot();const auto shortcutStatus=operations_.shortcutStatus();
  // The key the desktop holds for the configured one, as the Hotkeys page names it (KDE reports Ctrl+Shift+1 as Ctrl+!).
- for(const auto& action:Settings::shortcutOrder())if(const auto key=commandtext::boundHotkey(shortcutStatus,action,settings.actions.value(action).shortcut);!key.isEmpty())shortcuts.insert(action,key);
+ for(const auto& action:Settings::allShortcutSlots())if(const auto key=commandtext::boundHotkey(shortcutStatus,action,Settings::isExtraHotkeySlot(action)?(settings.extraHotkeyById(action)?settings.extraHotkeyById(action)->shortcut:QString{}):settings.actions.value(action).shortcut);!key.isEmpty())shortcuts.insert(action,key);
  const auto attention=attention_==Attention::FailedUploads?strings::tray::menu::failed_uploads_count(failedItems_.size()):attentionLabel();
  int files=0,uploads=0;bool uploading=false;for(const auto& value:operations_.activeObservations()){
   const auto op=value.toObject();if(op["destination"].toObject()["providerId"].toString().isEmpty()||(op["action"]=="record"&&!recordingHandedOver(op)))continue;uploading=true;++uploads;
@@ -1010,6 +1014,22 @@ void TrayController::refreshMenu() {
  state.encryptedUpload=operations_.encryptedEntryState()["shown"].toBool();
  state.albumItems=pageDraft_.value("rows").toInt();state.albumTyped=pageDraft_.value("typed").toBool();
  state.albumsAvailable=operations_.albumEntry()["available"].toBool();
+ state.repeatTarget=operations_.capabilities()["source"].toObject()["capture"].toObject()["repeat"].toObject()["targetSummary"].toString();
+ for(const auto& hk:settings.extraHotkeys){
+  const QString shortAction=hk.action=="region"?strings::tray::menu::extra_short_region():hk.action=="window"?strings::tray::menu::extra_short_window():hk.action=="monitor"?strings::tray::menu::extra_short_monitor():hk.action=="desktop"?strings::tray::menu::extra_short_desktop():hk.action=="scroll"?strings::tray::menu::extra_short_scroll():strings::tray::menu::extra_short_edit();
+  QString target;
+  if(hk.output=="clipboard")target=strings::settings::extra_hotkeys::row_to_clipboard();
+  else if(hk.output=="local")target=strings::settings::extra_hotkeys::row_to_local();
+  else if(hk.profileId.isEmpty()||!settings.profiles.contains(hk.profileId))target=strings::settings::extra_hotkeys::row_removed_destination();
+  else{
+   const auto profile=settings.profiles.value(hk.profileId);
+   const auto lbl=profile["label"].toString().trimmed().isEmpty()?hk.profileId:profile["label"].toString().trimmed();
+   const bool enc=hk.encrypt||profile["encrypt"].toObject().value("mode").toString("off")!="off";
+   const bool priv=hk.publicationMode=="private";
+   target=(priv&&enc)?strings::settings::extra_hotkeys::row_to_destination_private_encrypted(lbl):enc?strings::settings::extra_hotkeys::row_to_destination_encrypted(lbl):priv?strings::settings::extra_hotkeys::row_to_destination_private(lbl):strings::settings::extra_hotkeys::row_to_destination(lbl);
+  }
+  state.extraHotkeys.append({hk.id,strings::tray::menu::extra_entry(shortAction,target),shortcuts.value(hk.id)});
+ }
 #ifdef Q_OS_LINUX
  if(native_){native_->setMenu(state);return;}
 #endif
@@ -1208,7 +1228,7 @@ void TrayController::runCommand(const QString& action) {
  if (action=="close-pins") operations_.closePins();
  // #4331: the way to this entry can have moved the focus to another window.
  else if (action=="window") invokeAction(action, false, {{"choose", true}});
- else if (Settings::invocableActionNames().contains(action)) invokeAction(action);
+ else if (Settings::invocableActionNames().contains(action) || Settings::isExtraHotkeySlot(action)) invokeAction(action);
  else if (action.startsWith("delay-")) operations_.setCaptureDelayPreference(action.mid(6).toInt());
  // Raises the recording's bar or review window; with none running (it ended
  // while the menu was open) it does nothing rather than start one.
@@ -1403,6 +1423,11 @@ void TrayController::invokeAction(const QString& action, bool fromShortcut, cons
    // A second Copy text press while one runs: say so and change nothing else.
    if (error.code == "text_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("text_busy", putgd::strings::tray::tray_controller::copy_text(), error.message, false); return; }
    if (error.code == "copy_image_busy") { if (guard->operations_.settingsSnapshot().notifications) guard->notifyMessage("copy_image_busy", Settings::actionLabel(action), error.message, false); return; }
+   if (error.code == "destination_removed") {
+    if (guard->operations_.settingsSnapshot().notifications)
+     guard->notifyMessage("destination_removed", strings::tray::extra_hotkey::capture_didnt_start(), error.message, true);
+    return;
+   }
    if (fromShortcut) {
     // Re-entry must not map a view over selection or startup recovery.
     if (error.code == "busy_selecting" || error.code == "initializing") return;
@@ -1440,7 +1465,7 @@ void TrayController::beginOwnBannerDismissal(const QString& source) {
  static const QStringList screenSources{"region","region-encrypted","repeat","monitor","desktop","edit","text","copyimage","pickcolor","ruler","pin"};
  // Cinnamon's window capture reads the pixels on screen inside the window's bounds.
  const bool window=source=="window"&&cinnamonCoreSessionEnvironment();
- if((!window&&!screenSources.contains(source))||!operations_.hasBannerGate()||operations_.sourceHidesOwnBanners()||!native_)return;
+ if((!window&&!screenSources.contains(source)&&!Settings::isExtraHotkeySlot(source))||!operations_.hasBannerGate()||operations_.sourceHidesOwnBanners()||!native_)return;
  const int windowMs=qMax(NativeTray::recentBannerWindowMs,NativeTray::notificationTimeoutMs(native_->notificationServer(),false)+1000);
  const quint64 generation=bannerDismissGeneration_+1;
  const int closed=native_->closeRecentBanners([guard=QPointer<TrayController>(this),generation,source]() mutable {

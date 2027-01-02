@@ -189,6 +189,7 @@ SourceAdapter::PreparedAcquisition KdeSourceAdapter::prepareAcquisition(const QS
  if(!frozen.isEmpty()&&!overlay_&&!region_.busy()&&!region_.cleanupRequired()&&unchanged(frozen,revision)){
   QPointer<KdeSourceAdapter> guard(this);const auto generation=generation_;const int delay=captureDelay_;
   region_.setDelaySeconds(delay);
+  region_.setHintTarget(captureHint_);
   auto ticket=region_.prepare(frozen,captureOutcome_,captureAppearance_,std::move(terminal),std::move(released));
   return [guard,ticket,frozen,revision,acceptedLimits,generation,delay,text](const ResourceLimits& limits,std::function<void(PayloadResult)> cb){
    if(!guard){cb({{},{"source_unavailable",putgd::strings::platform::failure::adapter_closed(),{}}});return;}
@@ -244,9 +245,10 @@ void KdeSourceAdapter::capture(QString action,QList<CaptureFrame> frozen,quint64
   if(core_){
    const auto generation=generation_;QPointer<KdeSourceAdapter> guard(this);
    region_.setDelaySeconds(delay);
+   region_.setHintTarget(captureHint_);
    region_.start(frozen,CaptureSequence::afterSelection(guard,frozen,revision,limits,generation,delay,remember,std::move(cb)),outcome,{},captureAppearance_);return;
   }
-  auto* selector=new LayerShellRegionOverlay(frozen,this,false,outcome);overlay_=selector;auto reply=std::make_shared<std::function<void(PayloadResult)>>(std::move(cb));const auto generation=generation_;
+  auto* selector=new LayerShellRegionOverlay(frozen,this,false,outcome);selector->setHintTarget(captureHint_);overlay_=selector;auto reply=std::make_shared<std::function<void(PayloadResult)>>(std::move(cb));const auto generation=generation_;
   connect(selector,&LayerShellRegionOverlay::selected,this,[this,selector,frozen,revision,limits,reply,generation,delay,remember](QRectF selection){
    overlay_=nullptr;
    connect(selector,&QObject::destroyed,this,[this,frozen,revision,selection,limits,reply,generation,delay,remember]{
@@ -301,8 +303,8 @@ void KdeSourceAdapter::selectFrozen(QList<CaptureFrame> frozen,quint64 revision,
    if(!tool.isEmpty()){(*reply)(screen::payload(*reading));return;}
    guard->compose(std::move(*pixels),layout,revision,selection,limits,guard->remembering(selection,layout,std::move(*reply),remember));
   };
-  if(guard->core_){guard->region_.start(layout,std::move(selected),outcome,*pixels,guard->captureAppearance_,tool,reading);return;}
-  auto* selector=new LayerShellRegionOverlay(*pixels,guard,false,outcome,true);guard->overlay_=selector;selector->setTool(tool);
+  if(guard->core_){guard->region_.setHintTarget(guard->captureHint_);guard->region_.start(layout,std::move(selected),outcome,*pixels,guard->captureAppearance_,tool,reading);return;}
+  auto* selector=new LayerShellRegionOverlay(*pixels,guard,false,outcome,true);selector->setHintTarget(guard->captureHint_);guard->overlay_=selector;selector->setTool(tool);
   connect(selector,&LayerShellRegionOverlay::selected,guard,[guard,selector,selected,reading](QRectF selection){
    *reading=selector->reading();
    guard->overlay_=nullptr;connect(selector,&QObject::destroyed,guard,[selected,selection]{selected(selection,{});});selector->deleteLater();

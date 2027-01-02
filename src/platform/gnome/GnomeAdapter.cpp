@@ -179,18 +179,19 @@ void GnomeAdapter::dconfNotified(const QString& prefix,const QStringList& change
  }
 }
 void GnomeAdapter::invalidateShortcutBindings(){
- bindings_={};for(const auto& action:Settings::shortcutOrder()){
+ bindings_={};for(const auto& action:Settings::allShortcutSlots()){
   const auto text=requested_.value(action);
   bindings_[action]=QJsonObject{{"requested",text},{"bound",false},{"error",text.isEmpty()?"disabled":"helper_unavailable"}};
  }
 }
 void GnomeAdapter::helperAction(const QString& action,const QString& ticket){
- if(!ready_||!Settings::shortcutOrder().contains(action)||ticket.size()!=36)return;
+ if(!ready_||!Settings::allShortcutSlots().contains(action)||ticket.size()!=36)return;
  if(recording_||!supportsShortcut(action)){release(ticket);return;}
- // Recording, scroll and UI-opening actions prepare no frozen Shell source; only the key press is relayed.
+ // Recording, scroll, UI-opening and extra hotkey actions prepare no frozen Shell source; only the key press is relayed.
  if(action=="scroll"||action==Settings::scrollEditActionName()||action==Settings::recordingActionName()||
     action==Settings::uploadFilesActionName()||action==Settings::uploadEncryptedActionName()||
-    action==Settings::albumActionName()||action==Settings::albumImagesActionName()||action==Settings::shortenActionName()){emit actionRequested(action);return;}
+    action==Settings::albumActionName()||action==Settings::albumImagesActionName()||action==Settings::shortenActionName()||
+    Settings::isExtraHotkeySlot(action)){emit actionRequested(action);return;}
  const QString preparedKey=action==Settings::regionEncryptedActionName()?QStringLiteral("region"):action;
  hotkeyPrepared_[preparedKey].append(ticket);emit actionRequested(action);
  // Rejected actions (or encrypted region opening its check card) do not leave unused frozen targets behind.
@@ -248,6 +249,7 @@ SourceAdapter::PreparedAcquisition GnomeAdapter::prepareAcquisition(const QStrin
  auto started=std::make_shared<std::atomic_bool>(false);std::shared_ptr<void> preview;
  if(!error&&action=="region"&&!regionScreenshotFirst_){
   QJsonObject previewOptions{{"appearance",captureAppearance_},{"outcome",captureOutcome_}};
+  if(!captureHint_.isEmpty()&&helper_["extensionVersion"].toInt()>=37)previewOptions["hint"]=captureHint_;
   if(const auto ids=ownNotificationIdsJson();!ids.isEmpty())previewOptions["ownNotificationIds"]=ids;
   call("Preview",{id,json(previewOptions)},[](Error,QJsonObject){});
   preview=std::shared_ptr<void>(nullptr,[guard,id,started](void*){
@@ -255,7 +257,7 @@ SourceAdapter::PreparedAcquisition GnomeAdapter::prepareAcquisition(const QStrin
    QMetaObject::invokeMethod(guard,[guard,id]{if(guard&&guard->prepared_.removeOne(id))guard->release(id);},Qt::QueuedConnection);
   });
  }
- return [guard,id,action,error,text,tool=screenToolMode(requested),outcome=captureOutcome_,screenshot=action=="region"&&regionScreenshotFirst_,started,preview,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0,repeat=action=="repeat"?lastRegion_:std::optional<RegionMemory>{}](const ResourceLimits& limits,std::function<void(PayloadResult)> reply){started->store(true);if(error){reply({{},error});return;}if(!guard){reply({{},{"source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed(),{}}});return;}guard->start(id,action,limits,std::move(reply),outcome,screenshot,delay,repeat,!text,tool);};
+ return [guard,id,action,error,text,tool=screenToolMode(requested),outcome=captureOutcome_,hint=captureHint_,screenshot=action=="region"&&regionScreenshotFirst_,started,preview,delay=action=="region"&&!regionScreenshotFirst_?captureDelay_:0,repeat=action=="repeat"?lastRegion_:std::optional<RegionMemory>{}](const ResourceLimits& limits,std::function<void(PayloadResult)> reply){started->store(true);if(error){reply({{},error});return;}if(!guard){reply({{},{"source_unavailable",putgd::strings::platform::gnome_adapter::gnome_adapter_closed(),{}}});return;}guard->start(id,action,limits,std::move(reply),outcome,hint,screenshot,delay,repeat,!text,tool);};
 }
 Error GnomeAdapter::featureError(const QString& feature)const{
  const auto loaded=helper_["extensionVersion"].toInt();
@@ -317,11 +319,11 @@ void GnomeAdapter::lockAware(Error error,std::function<void(Error)> reply,int at
 }
 void GnomeAdapter::sessionLocked(std::function<void(bool)> reply){querySessionLocked(this,std::move(reply));}
 void GnomeAdapter::acquire(const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> reply){prepareAcquisition(action)(limits,std::move(reply));}
-void GnomeAdapter::start(const QString& id,const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> reply,const QString& outcome,bool screenshotFirst,int delaySeconds,const std::optional<RegionMemory>& repeat,bool remember,QString tool){
+void GnomeAdapter::start(const QString& id,const QString& action,const ResourceLimits& limits,std::function<void(PayloadResult)> reply,const QString& outcome,const QString& hint,bool screenshotFirst,int delaySeconds,const std::optional<RegionMemory>& repeat,bool remember,QString tool){
  if(!prepared_.removeOne(id)){reply({{},{"bridge_protocol",putgd::strings::platform::gnome_adapter::gnome_capture_request_expired_was(),{}}});return;}
  // A delayed live region counts down inside Acquire: the same lock question as countdown().
  if(delaySeconds>0){auto inner=std::move(reply);reply=[this,inner=std::move(inner)](PayloadResult result){if(!result.error){inner(std::move(result));return;}lockAware(std::move(result.error),[inner](Error error){inner({{},std::move(error)});});};}
- auto transfer=std::make_shared<Transfer>();transfer->id=id;transfer->tool=tool;transfer->outcome=outcome;transfer->action=action;transfer->delaySeconds=delaySeconds;if(repeat){transfer->area=repeat->area;transfer->layoutKey=repeat->layoutKey;}transfer->screenshotFirst=screenshotFirst;transfer->remember=remember;transfer->limits=limits;transfer->reply=std::move(reply);transfer->generation=generation_;transfers_[id]=transfer;
+ auto transfer=std::make_shared<Transfer>();transfer->id=id;transfer->tool=tool;transfer->outcome=outcome;transfer->hint=hint;transfer->action=action;transfer->delaySeconds=delaySeconds;if(repeat){transfer->area=repeat->area;transfer->layoutKey=repeat->layoutKey;}transfer->screenshotFirst=screenshotFirst;transfer->remember=remember;transfer->limits=limits;transfer->reply=std::move(reply);transfer->generation=generation_;transfers_[id]=transfer;
  // Only clipboard imports choose among image types; screen captures are PNG.
  // Listing Qt's readers instantiates every installed image plugin (30 plugins,
  // 12 MiB with KDE's kimageformats), so the transient image job lists them,
@@ -344,6 +346,7 @@ void GnomeAdapter::start(const QString& id,const QString& action,const ResourceL
 void GnomeAdapter::requestTransfer(const std::shared_ptr<Transfer>& transfer,const QJsonArray& imageMimes){
  const auto limits=transfer->limits;
  QJsonObject bounds{{"appearance",captureAppearance_},{"outcome",transfer->outcome},{"imageMimes",imageMimes},{"textBytes",double(limits.clipboardTextBytes)},{"imageBytes",double(limits.imageBytes)},{"imagePixels",double(limits.imagePixels)},{"maxFiles",limits.maxFiles}};
+ if(!transfer->hint.isEmpty()&&helper_["extensionVersion"].toInt()>=37)bounds["hint"]=transfer->hint;
  // Screenshot first (#629): the Shell freezes the stage before selecting.
  if(!transfer->tool.isEmpty())bounds["tool"]=transfer->tool;
  if(transfer->screenshotFirst)bounds["regionMode"]="screenshot_first";
@@ -574,6 +577,7 @@ void GnomeAdapter::setShortcutRecording(bool active,std::function<void(Error)> r
 }
 bool GnomeAdapter::supportsShortcut(const QString& action)const{
  const int version=helper_["extensionVersion"].toInt();
+ if(Settings::isExtraHotkeySlot(action))return version>=37;
  if(action=="pin")return version>=34&&helper_["pinVersion"].toInt()==1;
  if(Settings::screenTool(action))return version>=34;
  if(action==Settings::shortenActionName())return version>=30;
@@ -588,7 +592,7 @@ bool GnomeAdapter::supportsShortcut(const QString& action)const{
 QJsonObject GnomeAdapter::shortcutStatus()const{
  // Setup may finish after Bind. Resolve recovery from the latest installation result.
  auto result=bindings_;
- if(ready_&&!recording_)for(const auto& action:Settings::shortcutOrder()){
+ if(ready_&&!recording_)for(const auto& action:Settings::allShortcutSlots()){
   if(supportsShortcut(action)||requested_.value(action).isEmpty())continue;
   auto entry=result[action].toObject();
   const auto error=featureError(strings::platform::gnome_adapter::shortcut_unsupported(Settings::actionLabel(action)));
@@ -599,7 +603,7 @@ QJsonObject GnomeAdapter::shortcutStatus()const{
 }
 void GnomeAdapter::applyShortcutBindings(std::function<void(Error)> reply){
  const auto generation=++bindingGeneration_;QJsonObject entries;bindings_={};
- for(const auto& action:Settings::shortcutOrder()){
+ for(const auto& action:Settings::allShortcutSlots()){
   const auto saved=requested_.value(action);const auto text=recording_||(ready_&&!supportsShortcut(action))?QString{}:saved;
   const auto gtk=text.isEmpty()?QString{}:accelerator(text);QJsonObject entry{{"requested",saved},{"bound",false}};
   if(recording_)entry["state"]="recording";
@@ -611,7 +615,7 @@ void GnomeAdapter::applyShortcutBindings(std::function<void(Error)> reply){
   if(generation!=bindingGeneration_){if(reply)reply({"shortcut_recording_interrupted",putgd::strings::platform::failure::hotkey_config_changed(),{}});return;}
   if(!ready_)invalidateShortcutBindings();else if(!error){
    bindings_=result["bindings"].toObject();
-   for(const auto& action:Settings::shortcutOrder()){
+   for(const auto& action:Settings::allShortcutSlots()){
     auto entry=bindings_[action].toObject();entry["requested"]=requested_.value(action);
     const bool supported=supportsShortcut(action);
     if(recording_){entry["state"]="recording";if(supported&&(!entry["bound"].isBool()||entry["bound"].toBool()))error={"shortcut_recording_failed",putgd::strings::platform::gnome_adapter::gnome_did_not_release_all(),{}};}
@@ -619,7 +623,7 @@ void GnomeAdapter::applyShortcutBindings(std::function<void(Error)> reply){
     if(!supported&&!recording_){entry["bound"]=false;entry["error"]="disabled";}
     bindings_[action]=entry;
    }
-  }else for(const auto& action:Settings::shortcutOrder()){auto entry=bindings_[action].toObject();if(!entry.contains("error"))entry["error"]=error.code;bindings_[action]=entry;}
+  }else for(const auto& action:Settings::allShortcutSlots()){auto entry=bindings_[action].toObject();if(!entry.contains("error"))entry["error"]=error.code;bindings_[action]=entry;}
   emit capabilitiesChanged();if(reply)reply(error);
  });
 }

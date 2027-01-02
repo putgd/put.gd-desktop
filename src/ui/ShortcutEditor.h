@@ -14,6 +14,8 @@
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QToolButton;
+class QVBoxLayout;
 
 namespace putgd {
 namespace Ui { class Banner; }
@@ -33,9 +35,15 @@ public:
  void setRestoreAction(ActionCallback action) { restoreAction_ = std::move(action); }
  void setClearBackendAction(ActionCallback action) { clearBackendAction_ = std::move(action); }
  void setPromptChanged(std::function<void()> action) { promptChanged_ = std::move(action); }
+ void setAddExtraHotkeyAction(std::function<void()> action) { addExtraAction_ = std::move(action); }
+ void setEditExtraHotkeyAction(std::function<void(const QString&)> action) { editExtraAction_ = std::move(action); }
+ void setRemoveExtraHotkeyAction(std::function<void(const QString&)> action) { removeExtraAction_ = std::move(action); }
+ void setExtraHotkeyKeyChanged(std::function<void(const QString&, const QString&)> action) { extraKeyChanged_ = std::move(action); }
 
  void cancelRecording();
  void setActions(const QJsonObject&);
+ void setExtraHotkeys(const QJsonObject& document);
+ void focusActionRow(const QString& action, const QString& announcement = {});
  QJsonObject actions(const QJsonObject&) const;
  void setStatus(const QJsonObject&);
  void setCommandReadiness(const QJsonObject& capabilities);
@@ -103,6 +111,10 @@ private:
  bool wholePageUnavailable() const;
  bool captureAvailable() const;
  QString findDuplicateAction(const QString& excludingAction, const QString& portable) const;
+ QStringList allRowIds() const;
+ QString rowDisplayName(const QString& id) const;
+ QString parentOutputSummary(const QString& action) const;
+ void rebuildExtraRows();
 
  QLabel* holder_ = nullptr;
  QWidget* statusSlot_ = nullptr;
@@ -111,6 +123,13 @@ private:
  Ui::Banner* unavailableBanner_ = nullptr;
  QLabel* announcer_ = nullptr;
  QWidget* groups_ = nullptr;
+ QToolButton* addExtraButton_ = nullptr;
+ QWidget* limitNoteWrap_ = nullptr;
+ QLabel* limitNote_ = nullptr;
+ QHash<QString, QWidget*> childHosts_;
+ QHash<QString, QVBoxLayout*> childLayouts_;
+ QJsonObject document_;
+ QStringList extraOrder_;
 
  QHash<QString, Row*> rows_;
  QHash<QString, QLineEdit*> editors_;
@@ -122,6 +141,10 @@ private:
  ActionCallback restoreAction_;
  ActionCallback clearBackendAction_;
  std::function<void()> promptChanged_;
+ std::function<void()> addExtraAction_;
+ std::function<void(const QString&)> editExtraAction_;
+ std::function<void(const QString&)> removeExtraAction_;
+ std::function<void(const QString&, const QString&)> extraKeyChanged_;
 
  std::unique_ptr<ShortcutKeyboard> keyboard_;
  QString recordingAction_;

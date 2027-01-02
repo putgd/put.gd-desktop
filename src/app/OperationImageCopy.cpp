@@ -78,7 +78,7 @@ Error OperationService::imageCopySourceError(const QString& action) const {
  return {status.value("code").toString(object.value("code").toString("source_unavailable")),message.isEmpty()?putgd::strings::resident::operation_image_copy::desktop_cant_select_a_region():message,{}};
 }
 
-void OperationService::copyRegionImage(const QJsonObject& options,JsonReply reply,const QString& action) {
+void OperationService::copyRegionImage(const QJsonObject& options,JsonReply reply,const QString& action,const QString& hint) {
  const bool tool=Settings::screenTool(action);
  if(tool&&!options.isEmpty()){reply({"invalid_request",strings::core::screen_tools::no_options(),{}},{});return;}
  const bool pin=action=="pin";
@@ -122,20 +122,21 @@ void OperationService::copyRegionImage(const QJsonObject& options,JsonReply repl
  };
  // The adapter's own action: a region selected as Capture region selects it, never remembered for Repeat.
  source_.setColorPickerFormat(snapshot.colorPickerFormat);
- const bool screenshotFirst=tool||snapshot.regionSelectionMode=="screenshot_first";
+ const bool isRegion=action==Settings::imageCopyActionName()||action=="pin"||Settings::screenTool(action);
+ const bool screenshotFirst=tool||(isRegion&&snapshot.regionSelectionMode=="screenshot_first");
  const QString outcome=tool?Settings::actionLabel(action):pin?strings::core::pins::outcome():putgd::strings::resident::operation_image_copy::copies_image();
- source_.setCaptureOutcome(outcome);source_.setRegionScreenshotFirst(screenshotFirst);
+ source_.setCaptureOutcome(outcome);source_.setCaptureHint(isRegion?hint:QString{});source_.setRegionScreenshotFirst(screenshotFirst);
  SourceAdapter::PreparedAcquisition prepared;
- if(delay>0&&screenshotFirst) {
+ if(delay>0&&(screenshotFirst||!isRegion)) {
   // The countdown runs first and the screen is frozen when it ends, as for a capture.
-  prepared=[owner,id,action,delay,screenshotFirst,outcome,early,released](const ResourceLimits& limits,std::function<void(PayloadResult)> done) {
+  prepared=[owner,id,action,delay,isRegion,screenshotFirst,outcome,hint,early,released](const ResourceLimits& limits,std::function<void(PayloadResult)> done) {
    if(!owner){done({{},{"source_unavailable",putgd::strings::resident::failure::capture_shutdown(),{}}});return;}
-   owner->source_.delayed(delay,[owner,id,action,screenshotFirst,outcome,early,released,limits,done=std::move(done)](Error error) mutable {
+   owner->source_.delayed(delay,[owner,id,action,isRegion,screenshotFirst,outcome,hint,early,released,limits,done=std::move(done)](Error error) mutable {
     if(!owner||owner->stopping_||!owner->imageCopy_||owner->imageCopy_->op.id!=id||owner->imageCopy_->cancel->load()){done({{},{"cancelled",putgd::strings::resident::failure::capture_cancelled(),{}}});return;}
     if(error){done({{},std::move(error)});return;}
-    owner->afterOwnBanners(QStringLiteral("region"),[owner,id,action,screenshotFirst,outcome,early,released,limits,done=std::move(done)]() mutable {
+    owner->afterOwnBanners(isRegion?QStringLiteral("region"):action,[owner,id,action,isRegion,screenshotFirst,outcome,hint,early,released,limits,done=std::move(done)]() mutable {
      if(!owner||owner->stopping_||!owner->imageCopy_||owner->imageCopy_->op.id!=id||owner->imageCopy_->cancel->load()){done({{},{"cancelled",putgd::strings::resident::failure::capture_cancelled(),{}}});return;}
-     owner->source_.setCaptureOutcome(outcome);owner->source_.setRegionScreenshotFirst(screenshotFirst);owner->source_.setCaptureDelay(0);
+     owner->source_.setCaptureOutcome(outcome);owner->source_.setCaptureHint(isRegion?hint:QString{});owner->source_.setRegionScreenshotFirst(screenshotFirst);owner->source_.setCaptureDelay(0);
      owner->preparedOwners_.insert(id);
      owner->source_.prepareAcquisition(action,limits,early,released)(limits,std::move(done));
     });
@@ -156,8 +157,8 @@ void OperationService::copyRegionImage(const QJsonObject& options,JsonReply repl
   if(!owner||owner->stopping_||!owner->imageCopy_||owner->imageCopy_->op.id!=id||owner->imageCopy_->cancel->load()){deliver({{},{"cancelled",putgd::strings::resident::failure::capture_cancelled(),{}}});return;}
   prepared(limits,deliver);
  };
- if(delay>0&&screenshotFirst)start();
- else afterOwnBanners(QStringLiteral("region"),std::move(start));
+ if(delay>0&&(screenshotFirst||!isRegion))start();
+ else afterOwnBanners(isRegion?QStringLiteral("region"):action,std::move(start));
 }
 
 void OperationService::imageCopyAcquired(const QString& id,PayloadResult result) {

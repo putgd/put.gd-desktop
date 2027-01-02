@@ -116,12 +116,60 @@ const QList<Settings::Command>& Settings::actionTable() {
     };
     return table;
 }
+QJsonObject ExtraHotkey::toJson() const {
+    QJsonObject obj{
+        {"id", id},
+        {"action", action},
+        {"output", output},
+        {"profileId", profileId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(profileId)},
+        {"shortcut", shortcut},
+    };
+    if (!publicationMode.isEmpty() && publicationMode != QLatin1String("default")) obj["publicationMode"] = publicationMode;
+    if (encrypt) obj["encrypt"] = true;
+    return obj;
+}
+ExtraHotkey ExtraHotkey::fromJson(const QJsonObject& obj) {
+    ExtraHotkey hk;
+    hk.id = obj["id"].toString();
+    hk.action = obj["action"].toString();
+    hk.output = obj["output"].toString();
+    hk.profileId = obj["profileId"].toString();
+    hk.publicationMode = obj["publicationMode"].toString(QStringLiteral("default"));
+    hk.encrypt = obj["encrypt"].toBool(false);
+    hk.shortcut = obj["shortcut"].toString();
+    return hk;
+}
+const QStringList& Settings::extraHotkeySlots() {
+    static const QStringList slots{
+        QStringLiteral("hotkeya"), QStringLiteral("hotkeyb"), QStringLiteral("hotkeyc"), QStringLiteral("hotkeyd"),
+        QStringLiteral("hotkeye"), QStringLiteral("hotkeyf"), QStringLiteral("hotkeyg"), QStringLiteral("hotkeyh"),
+    };
+    return slots;
+}
+bool Settings::isExtraHotkeySlot(const QString& action) { return extraHotkeySlots().contains(action); }
+QStringList Settings::allShortcutSlots() {
+    auto all = shortcutOrder();
+    all.append(extraHotkeySlots());
+    return all;
+}
+QStringList Settings::extraHotkeyCaptureActions() {
+    return {QStringLiteral("region"), QStringLiteral("window"), QStringLiteral("monitor"), QStringLiteral("desktop"), QStringLiteral("scroll"), QStringLiteral("edit")};
+}
+QStringList Settings::extraHotkeyClipboardActions() {
+    return {QStringLiteral("region"), QStringLiteral("window"), QStringLiteral("monitor"), QStringLiteral("desktop")};
+}
+const ExtraHotkey* Settings::extraHotkeyById(const QString& id) const {
+    for (const auto& hk : extraHotkeys) if (hk.id == id) return &hk;
+    return nullptr;
+}
 QString Settings::actionLabel(const QString& action) {
     for (const auto& c : actionTable()) if (c.action == action) return c.label;
     if (action == regionEncryptedActionName()) return putgd::strings::core::settings::capture_region_encrypted();
     if (action == uploadFilesActionName()) return putgd::strings::core::settings::upload_files();
     if (action == uploadEncryptedActionName()) return putgd::strings::core::settings::upload_encrypted_files();
     if (action == albumImagesActionName()) return putgd::strings::core::settings::make_an_album_from_images();
+    if (const int slotIndex = int(extraHotkeySlots().indexOf(action)); slotIndex >= 0)
+        return putgd::strings::core::extra_hotkeys::slot_label(slotIndex + 1);
     return {};
 }
 int Settings::actionGroup(const QString& action) { for (const auto& c : actionTable()) if (c.action == action) return c.group; return -1; }
@@ -208,6 +256,7 @@ QJsonObject Settings::withCleanRedactLists(const QJsonObject& original) {
 static void dropUnsetShorteners(QJsonObject& doc) {
     if (doc.value("shorteners").isArray() && doc.value("shorteners").toArray().isEmpty()) doc.remove("shorteners");
     if (doc.value("clipboardShortener").isNull()) doc.remove("clipboardShortener");
+    if (doc.value("hotkeys").isArray() && doc.value("hotkeys").toArray().isEmpty()) doc.remove("hotkeys");
 }
 
 QJsonObject Settings::withoutUnsetKeys(const QJsonObject& original) {
@@ -249,6 +298,20 @@ QJsonObject Settings::normalized(const QJsonObject& original) {
             profile.remove("otherUploads");profiles[i] = profile;unlinked = true;
         }
         if (unlinked) doc["profiles"] = profiles;
+        if (doc.value("hotkeys").isArray()) {
+            auto hotkeys = doc.value("hotkeys").toArray();
+            bool cleared = false;
+            for (qsizetype i = 0; i < hotkeys.size(); ++i) {
+                auto entry = hotkeys.at(i).toObject();
+                const auto pid = entry.value("profileId");
+                if (pid.isString() && !pid.toString().isEmpty() && !ids.contains(pid.toString())) {
+                    entry["profileId"] = QJsonValue::Null;
+                    hotkeys[i] = entry;
+                    cleared = true;
+                }
+            }
+            if (cleared) doc["hotkeys"] = hotkeys;
+        }
     }
     auto actions = doc.value("actions").toObject();
     if (!doc.value("actions").isObject() || !actions.value("region").isObject()) return doc;
@@ -358,7 +421,7 @@ QJsonObject Settings::developmentTemplate() {
 
 Error Settings::validate(const QJsonObject& original, const ProfileValidator& validateProfile, const CredentialValidator& validateCredentials, bool allowLegacyShortcuts) {
     const auto doc = normalized(original);
-    auto root=doc;root.remove("captureDefaults");root.remove("shorteners");root.remove("clipboardShortener");
+    auto root=doc;root.remove("captureDefaults");root.remove("shorteners");root.remove("clipboardShortener");root.remove("hotkeys");
     if (!keys(root, {"schemaVersion", "actions", "profiles", "archive", "naming", "limits", "retention", "preferences"}))
         return invalid("/", putgd::strings::core::settings::configuration_has_missing_unsupported_fields());
     if (!integer(doc["schemaVersion"], 1, 1)) return invalid("/schemaVersion", putgd::strings::core::settings::unsupported_configuration_version());
@@ -525,6 +588,64 @@ Error Settings::validate(const QJsonObject& original, const ProfileValidator& va
                     error.details["path"] = QStringLiteral("/actions/") + name + QStringLiteral("/shortcut");
                     return error;
                 }
+            }
+        }
+    }
+    if (doc.contains("hotkeys")) {
+        if (!doc["hotkeys"].isArray() || doc["hotkeys"].toArray().size() > extraHotkeySlots().size())
+            return invalid("/hotkeys", putgd::strings::core::extra_hotkeys::invalid_list());
+        QHash<QString, QString> profileProviders;
+        for (const auto& entry : doc["profiles"].toArray())
+            profileProviders.insert(entry.toObject()["id"].toString(), entry.toObject()["provider"].toString());
+        QStringList usedIds;
+        QStringList usedKeys;
+        for (const auto& name : shortcutOrder()) {
+            const auto k = doc["actions"].toObject().value(name).toObject().value("shortcut").toString();
+            if (!k.isEmpty()) usedKeys.append(k);
+        }
+        int idx = 0;
+        for (const auto& value : doc["hotkeys"].toArray()) {
+            const QString basePath = QStringLiteral("/hotkeys/%1").arg(idx++);
+            if (!value.isObject()) return invalid(basePath, putgd::strings::core::extra_hotkeys::invalid_entry());
+            const auto entry = value.toObject();
+            QStringList allowed{"id", "action", "output", "profileId", "shortcut"};
+            if (entry.contains("publicationMode")) allowed.append("publicationMode");
+            if (entry.contains("encrypt")) allowed.append("encrypt");
+            if (!keys(entry, allowed)) return invalid(basePath, putgd::strings::core::extra_hotkeys::invalid_entry());
+            const auto id = entry["id"].toString();
+            const auto act = entry["action"].toString();
+            const auto out = entry["output"].toString();
+            if (!isExtraHotkeySlot(id) || !extraHotkeyCaptureActions().contains(act) || !choice(entry["output"], {"upload", "clipboard", "local"}) || !text(entry["shortcut"], 0, 128))
+                return invalid(basePath, putgd::strings::core::extra_hotkeys::invalid_entry());
+            if (usedIds.contains(id)) return invalid(basePath + "/id", putgd::strings::core::extra_hotkeys::duplicate_id());
+            usedIds.append(id);
+            if (out == QLatin1String("clipboard") && !extraHotkeyClipboardActions().contains(act))
+                return invalid(basePath + "/output", putgd::strings::core::extra_hotkeys::clipboard_unsupported());
+            const auto pid = entry["profileId"];
+            if (out == QLatin1String("upload")) {
+                if (!(pid.isNull() || (identifier(pid) && profileIds.contains(pid.toString()))))
+                    return invalid(basePath + "/profileId", putgd::strings::core::extra_hotkeys::invalid_entry());
+            } else if (!pid.isNull()) {
+                return invalid(basePath + "/profileId", putgd::strings::core::extra_hotkeys::invalid_entry());
+            }
+            if (entry.contains("publicationMode") && !choice(entry["publicationMode"], {"default", "share", "private"}))
+                return invalid(basePath + "/publicationMode", putgd::strings::core::extra_hotkeys::invalid_entry());
+            if (entry.contains("encrypt") && !entry["encrypt"].isBool())
+                return invalid(basePath + "/encrypt", putgd::strings::core::extra_hotkeys::invalid_entry());
+            if (entry["encrypt"].toBool() && out == QLatin1String("upload") && pid.isString() &&
+                encryptRefusingProviders().contains(profileProviders.value(pid.toString())))
+                return invalid(basePath + "/encrypt", putgd::strings::core::extra_hotkeys::encrypt_unsupported());
+            const auto sc = entry["shortcut"].toString();
+            if (!sc.isEmpty()) {
+                if (!allowLegacyShortcuts) {
+                    if (auto error = validateShortcut(sc)) {
+                        error.details["path"] = basePath + QStringLiteral("/shortcut");
+                        return error;
+                    }
+                }
+                if (usedKeys.contains(sc))
+                    return invalid(basePath + "/shortcut", putgd::strings::core::extra_hotkeys::duplicate_shortcut());
+                usedKeys.append(sc);
             }
         }
     }
@@ -811,6 +932,65 @@ Settings Settings::fromValidated(const QJsonObject& original) {
     for (const auto& extra : QStringList{uploadFilesActionName(), uploadEncryptedActionName(), albumActionName(), albumImagesActionName(), shortenActionName(), "pickcolor", "ruler", "pin"})
         settings.actions.insert(extra, {QString{}, QString{}, doc["actions"].toObject().value(extra).toObject().value("shortcut").toString(), QStringLiteral("default")});
     for (const auto& entry : doc["profiles"].toArray()) settings.profiles.insert(entry.toObject()["id"].toString(), entry.toObject());
+    for (const auto& entry : doc["hotkeys"].toArray()) settings.extraHotkeys.append(ExtraHotkey::fromJson(entry.toObject()));
+    if (doc.contains("hotkeys")) {
+        if (!doc["hotkeys"].isArray() || doc["hotkeys"].toArray().size() > extraHotkeySlots().size())
+            return invalid("/hotkeys", putgd::strings::core::extra_hotkeys::invalid_list());
+        QHash<QString, QString> profileProviders;
+        for (const auto& entry : doc["profiles"].toArray())
+            profileProviders.insert(entry.toObject()["id"].toString(), entry.toObject()["provider"].toString());
+        QStringList usedIds;
+        QStringList usedKeys;
+        for (const auto& name : shortcutOrder()) {
+            const auto k = doc["actions"].toObject().value(name).toObject().value("shortcut").toString();
+            if (!k.isEmpty()) usedKeys.append(k);
+        }
+        int idx = 0;
+        for (const auto& value : doc["hotkeys"].toArray()) {
+            const QString basePath = QStringLiteral("/hotkeys/%1").arg(idx++);
+            if (!value.isObject()) return invalid(basePath, putgd::strings::core::extra_hotkeys::invalid_entry());
+            const auto entry = value.toObject();
+            QStringList allowed{"id", "action", "output", "profileId", "shortcut"};
+            if (entry.contains("publicationMode")) allowed.append("publicationMode");
+            if (entry.contains("encrypt")) allowed.append("encrypt");
+            if (!keys(entry, allowed)) return invalid(basePath, putgd::strings::core::extra_hotkeys::invalid_entry());
+            const auto id = entry["id"].toString();
+            const auto act = entry["action"].toString();
+            const auto out = entry["output"].toString();
+            if (!isExtraHotkeySlot(id) || !extraHotkeyCaptureActions().contains(act) || !choice(entry["output"], {"upload", "clipboard", "local"}) || !text(entry["shortcut"], 0, 128))
+                return invalid(basePath, putgd::strings::core::extra_hotkeys::invalid_entry());
+            if (usedIds.contains(id)) return invalid(basePath + "/id", putgd::strings::core::extra_hotkeys::duplicate_id());
+            usedIds.append(id);
+            if (out == QLatin1String("clipboard") && !extraHotkeyClipboardActions().contains(act))
+                return invalid(basePath + "/output", putgd::strings::core::extra_hotkeys::clipboard_unsupported());
+            const auto pid = entry["profileId"];
+            if (out == QLatin1String("upload")) {
+                if (!(pid.isNull() || (identifier(pid) && profileIds.contains(pid.toString()))))
+                    return invalid(basePath + "/profileId", putgd::strings::core::extra_hotkeys::invalid_entry());
+            } else if (!pid.isNull()) {
+                return invalid(basePath + "/profileId", putgd::strings::core::extra_hotkeys::invalid_entry());
+            }
+            if (entry.contains("publicationMode") && !choice(entry["publicationMode"], {"default", "share", "private"}))
+                return invalid(basePath + "/publicationMode", putgd::strings::core::extra_hotkeys::invalid_entry());
+            if (entry.contains("encrypt") && !entry["encrypt"].isBool())
+                return invalid(basePath + "/encrypt", putgd::strings::core::extra_hotkeys::invalid_entry());
+            if (entry["encrypt"].toBool() && out == QLatin1String("upload") && pid.isString() &&
+                encryptRefusingProviders().contains(profileProviders.value(pid.toString())))
+                return invalid(basePath + "/encrypt", putgd::strings::core::extra_hotkeys::encrypt_unsupported());
+            const auto sc = entry["shortcut"].toString();
+            if (!sc.isEmpty()) {
+                if (!allowLegacyShortcuts) {
+                    if (auto error = validateShortcut(sc)) {
+                        error.details["path"] = basePath + QStringLiteral("/shortcut");
+                        return error;
+                    }
+                }
+                if (usedKeys.contains(sc))
+                    return invalid(basePath + "/shortcut", putgd::strings::core::extra_hotkeys::duplicate_shortcut());
+                usedKeys.append(sc);
+            }
+        }
+    }
     const auto archive = doc["archive"].toObject();
     settings.archive.keepUploads = archive["keepUploads"].toBool();
     settings.archive.root = archive["root"].toString();

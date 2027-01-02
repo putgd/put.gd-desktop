@@ -1348,3 +1348,55 @@ context = "Notification body under tray.recording.recovered_title when one recor
 text = "%{count} unfinished recording copies didn't finish saving before put.gd closed. Saved in %{folder}."
 params = {count = "int", folder = "path"}
 context = "Notification body under tray.recording.recovered_title when several recording copies were recovered; count is 2 or more and folder is the recovery folder path."
+
+[tray.menu.extra_entry]
+text = "%{capture} %{target}"
+params = {capture = "string", target = "string"}
+context = "Clickable extra hotkey entry under Other captures in the tray menu; capture is a short name such as Region and target is such as to Imgur."
+
+[tray.menu.extra_short_region]
+text = "Region"
+context = "Short capture kind for an extra hotkey entry in the tray menu."
+
+[tray.menu.extra_short_window]
+text = "Window"
+context = "Short capture kind for an extra hotkey entry in the tray menu."
+
+[tray.menu.extra_short_monitor]
+text = "Monitor"
+context = "Short capture kind for an extra hotkey entry in the tray menu."
+
+[tray.menu.extra_short_desktop]
+text = "Desktop"
+context = "Short capture kind for an extra hotkey entry in the tray menu."
+
+[tray.menu.extra_short_scroll]
+text = "Scroll"
+context = "Short capture kind for an extra hotkey entry in the tray menu."
+
+[tray.menu.extra_short_edit]
+text = "Edit"
+context = "Short capture kind for an extra hotkey entry in the tray menu."
+
+[tray.menu.repeat_with_target]
+text = "Repeat (%{target})"
+params = {target = "string"}
+context = "Compact Repeat last region tray label when repeating a capture with a specific destination or encryption."
+
+[tray.completion.uploaded_to]
+text = "Uploaded to %{destination}."
+params = {destination = "string"}
+context = "Notification body lead sentence for an extra hotkey or repeated capture that uploaded to a named destination."
+
+[tray.extra_hotkey.capture_didnt_start]
+text = "Capture didn't start"
+context = "Notification title when pressing an extra hotkey whose destination was removed."
+
+[tray.extra_hotkey.destination_removed]
+text = "The destination for %{key} was removed. Choose another in Settings → Hotkeys."
+params = {key = "string"}
+context = "Notification body when pressing an extra hotkey whose destination was removed; key is the shortcut text."
+
+[tray.extra_hotkey.destination_removed_menu]
+text = "The destination for this hotkey was removed. Choose another in Settings → Hotkeys."
+context = "Notification body when starting an extra hotkey from a menu after its destination was removed."

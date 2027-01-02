@@ -999,7 +999,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
   const auto hotkeyAction=p["hotkeyAction"].toString();
   const bool needsHotkey=action=="set"||action=="clear"||action=="restore";
   if(!fields(p,{"action"},{"hotkeyAction","shortcut"})||!check("action",p["action"].isString())||!check("action",actions.contains(action))
-     ||(needsHotkey&&(!string(p,"hotkeyAction",32)||!check("hotkeyAction",Settings::shortcutOrder().contains(hotkeyAction))))
+     ||(needsHotkey&&(!string(p,"hotkeyAction",32)||!check("hotkeyAction",Settings::allShortcutSlots().contains(hotkeyAction))))
      ||(!needsHotkey&&!check("hotkeyAction",!p.contains("hotkeyAction")))
      ||!check("shortcut",(action=="set")==p.contains("shortcut"))||(action=="set"&&!string(p,"shortcut",128))){reply(invalid(),{});return;}
   if(!uiCommand_){reply({"ui_unavailable",putgd::strings::resident::failure::headless(),{}},{});return;}
@@ -1012,7 +1012,7 @@ void LocalServer::dispatch(const QJsonObject& request,JsonReply reply) {
  }
  if(method=="shortcuts.restore"||method=="shortcuts.clear") {
   const auto action=p["action"].toString();
-  if(!fields(p,{"action"})||!string(p,"action",32)||!check("action",Settings::shortcutOrder().contains(action))){reply(invalid(),{});return;}
+  if(!fields(p,{"action"})||!string(p,"action",32)||!check("action",Settings::allShortcutSlots().contains(action))){reply(invalid(),{});return;}
   if(!shortcutControl_){reply({"unsupported",putgd::strings::resident::local_server::resident_has_no_shortcut_backend(),{}},{});return;}
   shortcutControl_(method=="shortcuts.restore"?QStringLiteral("restore"):QStringLiteral("clear"),action,std::move(reply));return;
  }

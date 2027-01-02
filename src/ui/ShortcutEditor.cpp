@@ -14,6 +14,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
@@ -21,6 +22,7 @@
 #include <QResizeEvent>
 #include <QStyleOptionButton>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <cmath>
 #include "putgd/strings/settings.h"
@@ -552,15 +554,19 @@ struct ShortcutEditor::Row {
  QWidget* wrapper = nullptr;
  QBoxLayout* line = nullptr;
  QLabel* caption = nullptr;
+ QLabel* outputLine = nullptr;
  QWidget* controlGroup = nullptr;
  KeyButton* keyButton = nullptr;
  QWidget* clearSlot = nullptr;
  QPushButton* clearButton = nullptr;
+ QToolButton* moreButton = nullptr;
  BindingNoteWidget* bindingNote = nullptr;
  QLabel* commandNote = nullptr;
  QLineEdit* bridge = nullptr;
  quint64 editGeneration = 0;
  bool longTrigger = false;
+ bool isExtra = false;
+ bool removedDestination = false;
 };
 
 ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
@@ -636,6 +642,7 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
   auto* cardBox = new QVBoxLayout(card);
   cardBox->setContentsMargins(0, 0, 0, 0);
   cardBox->setSpacing(0);
+  const bool screenCaptureCard = (cardIndex == 0);
   auto* form = new QFormLayout;
   Ui::styleForm(form);
   form->setHorizontalSpacing(0);
@@ -669,12 +676,24 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
    r->line->setSpacing(space(Space::m));
    rowBox->addLayout(r->line);
 
-   r->caption = Ui::label(labelText, "body", r->wrapper);
+   auto* captionBox = new QWidget(r->wrapper);
+   auto* captionCol = new QVBoxLayout(captionBox);
+   captionCol->setContentsMargins(0, 0, 0, 0);
+   captionCol->setSpacing(2);
+   r->caption = Ui::label(labelText, "body", captionBox);
    r->caption->setObjectName("shortcutCaption" + title(action));
    r->caption->setWordWrap(true);
    r->caption->setTextFormat(Qt::PlainText);
    r->caption->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
    r->caption->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+   captionCol->addWidget(r->caption);
+   r->outputLine = Ui::label({}, "muted", captionBox);
+   r->outputLine->setObjectName("shortcutOutput" + title(action));
+   r->outputLine->setWordWrap(true);
+   r->outputLine->setTextFormat(Qt::PlainText);
+   r->outputLine->setFont(Ui::font(Ui::Type::technical));
+   r->outputLine->hide();
+   captionCol->addWidget(r->outputLine);
    r->wrapper->setProperty("preferenceLabel", QVariant::fromValue(static_cast<QObject*>(r->caption)));
 
    r->controlGroup = new QWidget(r->wrapper);
@@ -705,7 +724,7 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
    ctrlLayout->addWidget(r->keyButton, 0, Qt::AlignVCenter);
    ctrlLayout->addWidget(r->clearSlot, 0, Qt::AlignVCenter);
 
-   r->line->addWidget(r->caption, 1);
+   r->line->addWidget(captionBox, 1);
    r->line->addWidget(r->controlGroup, 0, Qt::AlignVCenter);
 
    r->bindingNote = new BindingNoteWidget(r->wrapper);
@@ -755,6 +774,51 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
 
    form->addRow(r->wrapper);
    rows_.insert(action, r);
+
+   if (screenCaptureCard && Settings::extraHotkeyCaptureActions().contains(action)) {
+    auto* childHost = new QWidget(card);
+    childHost->setObjectName("extraHotkeysFor" + title(action));
+    auto* childBox = new QVBoxLayout(childHost);
+    childBox->setContentsMargins(0, 0, 0, 0);
+    childBox->setSpacing(0);
+    childHost->hide();
+    form->addRow(childHost);
+    childHosts_.insert(action, childHost);
+    childLayouts_.insert(action, childBox);
+   }
+  }
+
+  if (screenCaptureCard) {
+   addExtraButton_ = new QToolButton(card);
+   addExtraButton_->setObjectName("addExtraHotkey");
+   addExtraButton_->setText(putgd::strings::settings::extra_hotkeys::add_row());
+   addExtraButton_->setIcon(Ui::icon("add"));
+   addExtraButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+   Ui::role(addExtraButton_, "quiet");
+   addExtraButton_->setProperty("uiFlush", true);
+   addExtraButton_->setProperty("preferenceAddRow", true);
+   addExtraButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+   addExtraButton_->setProperty("alignLeft", true);
+   addExtraButton_->setProperty("noChevron", true);
+   connect(addExtraButton_, &QToolButton::clicked, this, [this] {
+    if (wholePageUnavailable() || extraOrder_.size() >= Settings::extraHotkeySlots().size()) return;
+    if (!recordingAction_.isEmpty()) cancelRecording();
+    if (addExtraAction_) addExtraAction_();
+   });
+   form->addRow(addExtraButton_);
+
+   limitNoteWrap_ = new QWidget(card);
+   limitNoteWrap_->setObjectName("extraHotkeyLimitWrap");
+   auto* limitBox = new QVBoxLayout(limitNoteWrap_);
+   limitBox->setContentsMargins(space(Space::l), 0, space(Space::l), space(Space::s));
+   limitBox->setSpacing(0);
+   limitNote_ = Ui::label(putgd::strings::settings::extra_hotkeys::limit_reached(), "muted", limitNoteWrap_);
+   limitNote_->setObjectName("extraHotkeyLimitNote");
+   limitNote_->setWordWrap(true);
+   limitNote_->setFont(Ui::font(Ui::Type::technical));
+   limitBox->addWidget(limitNote_);
+   limitNoteWrap_->hide();
+   form->addRow(limitNoteWrap_);
   }
  }
 
@@ -770,7 +834,12 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
  pendingTick_.setInterval(500);
  connect(&pendingTick_, &QTimer::timeout, this, [this] { refreshAll(); });
 
- connect(&Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] { updateThemeColors(); });
+ connect(&Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] { if (addExtraButton_) {
+  const bool atLimit = extraOrder_.size() >= Settings::extraHotkeySlots().size();
+  addExtraButton_->setEnabled(!atLimit && !unavailable);
+  if (limitNoteWrap_) limitNoteWrap_->setVisible(atLimit);
+ }
+ updateThemeColors(); });
 
  qApp->installEventFilter(this);
  refreshAll();
@@ -787,6 +856,7 @@ ShortcutEditor::~ShortcutEditor() {
 void ShortcutEditor::setActions(const QJsonObject& actions) {
  cancelRecording();
  for (auto it = editors_.begin(); it != editors_.end(); ++it) {
+  if (Settings::isExtraHotkeySlot(it.key())) continue;
   const auto next = actions[it.key()].toObject()["shortcut"].toString();
   if (it.value()->text() != next) {
    if (auto* r = rows_.value(it.key())) ++r->editGeneration;
@@ -797,9 +867,246 @@ void ShortcutEditor::setActions(const QJsonObject& actions) {
  refreshAll();
 }
 
+QStringList ShortcutEditor::allRowIds() const {
+ auto all = Settings::shortcutOrder();
+ all.append(extraOrder_);
+ return all;
+}
+
+QString ShortcutEditor::rowDisplayName(const QString& id) const {
+ if (auto* r = rows_.value(id); r && !r->label.isEmpty()) return r->label;
+ return Settings::actionLabel(id);
+}
+
+QString ShortcutEditor::parentOutputSummary(const QString& action) const {
+ const auto eff = Settings::effectiveAction(document_, action);
+ const auto dest = eff["destination"].toString();
+ const auto pid = eff["profileId"].toString();
+ if (dest == QLatin1String("upload") && !pid.isEmpty()) {
+  QJsonObject profile;
+  for (const auto& entry : document_["profiles"].toArray())
+   if (entry.toObject()["id"].toString() == pid) { profile = entry.toObject(); break; }
+  const auto lbl = profile["label"].toString().trimmed().isEmpty() ? pid : profile["label"].toString().trimmed();
+  const bool alwaysEnc = profile["encrypt"].toObject().value("mode").toString(QStringLiteral("off")) != QLatin1String("off");
+  const bool priv = eff["publicationMode"].toString(QStringLiteral("default")) == QLatin1String("private");
+  if (alwaysEnc) return putgd::strings::settings::extra_hotkeys::parent_output_encrypted(lbl);
+  if (priv) return putgd::strings::settings::extra_hotkeys::parent_output_private(lbl);
+  return lbl;
+ }
+ if (document_["archive"].toObject()["keepUploads"].toBool(false))
+  return putgd::strings::settings::extra_hotkeys::parent_output_local();
+ return putgd::strings::settings::extra_hotkeys::parent_output_none();
+}
+
+void ShortcutEditor::setExtraHotkeys(const QJsonObject& document) {
+ document_ = document;
+ rebuildExtraRows();
+ refreshAll();
+}
+
+void ShortcutEditor::focusActionRow(const QString& action, const QString& announcement) {
+ if (auto* r = rows_.value(action); r && r->keyButton) r->keyButton->setFocus(Qt::OtherFocusReason);
+ if (!announcement.isEmpty()) announce(announcement);
+}
+
+void ShortcutEditor::rebuildExtraRows() {
+ // Remove existing dynamic extra rows before rebuilding cleanly from document_["hotkeys"].
+ if (Settings::isExtraHotkeySlot(recordingAction_)) cancelRecording();
+ for (const auto& id : std::as_const(extraOrder_)) {
+  if (auto* r = rows_.take(id)) {
+   editors_.remove(id);
+   if (r->wrapper) {
+    r->wrapper->hide();
+    r->wrapper->deleteLater();
+   }
+   delete r;
+  }
+ }
+ extraOrder_.clear();
+ for (auto it = childHosts_.begin(); it != childHosts_.end(); ++it) it.value()->hide();
+
+ QHash<QString, QJsonObject> profilesById;
+ for (const auto& entry : document_["profiles"].toArray())
+  profilesById.insert(entry.toObject()["id"].toString(), entry.toObject());
+
+ QSet<QString> parentsWithChildren;
+ for (const auto& value : document_["hotkeys"].toArray()) {
+  const auto hk = ExtraHotkey::fromJson(value.toObject());
+  if (hk.id.isEmpty() || !childLayouts_.contains(hk.action)) continue;
+  auto* host = childHosts_.value(hk.action);
+  auto* hostLayout = childLayouts_.value(hk.action);
+  parentsWithChildren.insert(hk.action);
+
+  QString targetText;
+  bool removedDest = false;
+  if (hk.output == QLatin1String("clipboard")) {
+   targetText = putgd::strings::settings::extra_hotkeys::row_to_clipboard();
+  } else if (hk.output == QLatin1String("local")) {
+   targetText = putgd::strings::settings::extra_hotkeys::row_to_local();
+  } else if (hk.profileId.isEmpty() || !profilesById.contains(hk.profileId)) {
+   targetText = putgd::strings::settings::extra_hotkeys::row_removed_destination();
+   removedDest = true;
+  } else {
+   const auto profile = profilesById.value(hk.profileId);
+   const auto lbl = profile["label"].toString().trimmed().isEmpty() ? hk.profileId : profile["label"].toString().trimmed();
+   const bool enc = hk.encrypt || profile["encrypt"].toObject().value("mode").toString(QStringLiteral("off")) != QLatin1String("off");
+   const bool priv = hk.publicationMode == QLatin1String("private");
+   if (priv && enc) targetText = putgd::strings::settings::extra_hotkeys::row_to_destination_private_encrypted(lbl);
+   else if (enc) targetText = putgd::strings::settings::extra_hotkeys::row_to_destination_encrypted(lbl);
+   else if (priv) targetText = putgd::strings::settings::extra_hotkeys::row_to_destination_private(lbl);
+   else targetText = putgd::strings::settings::extra_hotkeys::row_to_destination(lbl);
+  }
+  const QString fullName = putgd::strings::settings::extra_hotkeys::full_name(Settings::actionLabel(hk.action), targetText);
+
+  auto* r = new Row;
+  r->action = hk.id;
+  r->label = fullName;
+  r->group = putgd::strings::core::settings::screen_capture();
+  r->isExtra = true;
+  r->removedDestination = removedDest;
+
+  auto* rowWidget = new HotkeyRow(host);
+  const QString slotId = hk.id;
+  rowWidget->widthChanged = [this, slotId] {
+   if (auto* row = rows_.value(slotId); row && recordingAction_.isEmpty()) applyStacking(row);
+  };
+  r->wrapper = rowWidget;
+  r->wrapper->setProperty("preferenceRow", true);
+  r->wrapper->setObjectName("shortcutRow" + title(slotId));
+  auto* rowBox = new QVBoxLayout(r->wrapper);
+  rowBox->setContentsMargins(space(Space::l) + Ui::scaled(16), space(Space::xs), space(Space::l), space(Space::s));
+  rowBox->setSpacing(space(Space::xs));
+
+  r->line = new QBoxLayout(QBoxLayout::LeftToRight);
+  r->line->setContentsMargins(0, 0, 0, 0);
+  r->line->setSpacing(space(Space::m));
+  rowBox->addLayout(r->line);
+
+  r->caption = Ui::label(targetText, "body", r->wrapper);
+  r->caption->setObjectName("shortcutCaption" + title(slotId));
+  r->caption->setWordWrap(true);
+  r->caption->setTextFormat(Qt::PlainText);
+  r->caption->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  r->caption->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  r->wrapper->setProperty("preferenceLabel", QVariant::fromValue(static_cast<QObject*>(r->caption)));
+
+  r->controlGroup = new QWidget(r->wrapper);
+  auto* ctrlLayout = new QHBoxLayout(r->controlGroup);
+  ctrlLayout->setContentsMargins(0, 0, 0, 0);
+  ctrlLayout->setSpacing(space(Space::xs));
+
+  r->keyButton = new KeyButton(r->controlGroup);
+  r->keyButton->setObjectName("record" + title(slotId) + "Shortcut");
+  r->keyButton->installEventFilter(this);
+
+  r->clearSlot = new QWidget(r->controlGroup);
+  r->clearSlot->setFixedWidth(Ui::scaled(32));
+  auto* slotLayout = new QHBoxLayout(r->clearSlot);
+  slotLayout->setContentsMargins(0, 0, 0, 0);
+  slotLayout->setSpacing(0);
+  r->clearButton = new QPushButton(r->clearSlot);
+  r->clearButton->hide();
+
+  r->moreButton = new QToolButton(r->clearSlot);
+  r->moreButton->setObjectName("more" + title(slotId) + "Shortcut");
+  r->moreButton->setIcon(Ui::icon("more"));
+  r->moreButton->setIconSize(QSize(Ui::scaled(14), Ui::scaled(14)));
+  r->moreButton->setFixedSize(Ui::scaled(28), Ui::scaled(28));
+  r->moreButton->setAccessibleName(putgd::strings::settings::extra_hotkeys::row_more_accessible(fullName));
+  r->moreButton->setProperty("noChevron", true);
+  Ui::role(r->moreButton, "quiet");
+  r->moreButton->setPopupMode(QToolButton::InstantPopup);
+  auto* menu = new QMenu(r->moreButton);
+  auto* editAct = menu->addAction(putgd::strings::settings::extra_hotkeys::row_edit());
+  editAct->setObjectName("edit" + title(slotId) + "Shortcut");
+  auto* removeAct = menu->addAction(putgd::strings::settings::extra_hotkeys::row_remove());
+  removeAct->setObjectName("remove" + title(slotId) + "Shortcut");
+  r->moreButton->setMenu(menu);
+  slotLayout->addWidget(r->moreButton, 0, Qt::AlignCenter);
+
+  ctrlLayout->addWidget(r->keyButton, 0, Qt::AlignVCenter);
+  ctrlLayout->addWidget(r->clearSlot, 0, Qt::AlignVCenter);
+
+  r->line->addWidget(r->caption, 1);
+  r->line->addWidget(r->controlGroup, 0, Qt::AlignVCenter);
+
+  r->bindingNote = new BindingNoteWidget(r->wrapper);
+  r->bindingNote->setObjectName("shortcut" + title(slotId) + "Status");
+  r->bindingNote->restoreButton()->setObjectName("restore" + title(slotId) + "Shortcut");
+  r->bindingNote->hide();
+  rowBox->addWidget(r->bindingNote);
+
+  r->commandNote = new QLabel(r->wrapper);
+  r->commandNote->setObjectName("shortcut" + title(slotId) + "CommandNote");
+  r->commandNote->setWordWrap(true);
+  r->commandNote->setTextFormat(Qt::PlainText);
+  r->commandNote->setFont(Ui::font(Ui::Type::technical));
+  r->commandNote->hide();
+  rowBox->addWidget(r->commandNote);
+
+  r->bridge = new QLineEdit(r->wrapper);
+  r->bridge->setObjectName("shortcut" + title(slotId));
+  r->bridge->setFocusPolicy(Qt::NoFocus);
+  r->bridge->setReadOnly(true);
+  r->bridge->setText(hk.shortcut);
+  r->bridge->hide();
+  editors_.insert(slotId, r->bridge);
+
+  connect(r->keyButton, &QPushButton::clicked, this, [this, slotId] {
+   if (wholePageUnavailable()) return;
+   const auto p = computeRow(slotId);
+   if (p.state == QLatin1String("unassigned") && holderKey() == QLatin1String("portal")) {
+    triggerCheck();
+    return;
+   }
+   if (recordingAction_ == slotId) cancelRecording();
+   else startRecording(slotId);
+  });
+  connect(editAct, &QAction::triggered, this, [this, slotId] {
+   if (!recordingAction_.isEmpty()) cancelRecording();
+   if (editExtraAction_) editExtraAction_(slotId);
+  });
+  connect(removeAct, &QAction::triggered, this, [this, slotId] {
+   if (!recordingAction_.isEmpty()) cancelRecording();
+   if (removeExtraAction_) removeExtraAction_(slotId);
+  });
+  connect(r->bindingNote->restoreButton(), &QPushButton::clicked, this, [this, slotId] {
+   if (auto* row = rows_.value(slotId); row && row->removedDestination) {
+    if (editExtraAction_) editExtraAction_(slotId);
+    return;
+   }
+   if (wholePageUnavailable()) return;
+   triggerRestore(slotId);
+  });
+  connect(r->bridge, &QLineEdit::textChanged, this, [this, slotId](const QString& next) {
+   if (extraKeyChanged_) extraKeyChanged_(slotId, next);
+   if (recordingAction_.isEmpty()) refreshAll();
+  });
+
+  hostLayout->addWidget(r->wrapper);
+  host->show();
+  rows_.insert(slotId, r);
+  extraOrder_.append(slotId);
+ }
+
+ // Show each parent action's own resolved output line ONLY when it has extra hotkey children.
+ for (const auto& action : Settings::extraHotkeyCaptureActions()) {
+  if (auto* parentRow = rows_.value(action); parentRow && parentRow->outputLine) {
+   const bool hasChildren = parentsWithChildren.contains(action);
+   parentRow->outputLine->setText(hasChildren ? parentOutputSummary(action) : QString{});
+   parentRow->outputLine->setVisible(hasChildren);
+  }
+ }
+
+ const bool atLimit = extraOrder_.size() >= Settings::extraHotkeySlots().size();
+ if (addExtraButton_) addExtraButton_->setEnabled(!atLimit && !wholePageUnavailable());
+ if (limitNoteWrap_) limitNoteWrap_->setVisible(atLimit);
+}
+
 QJsonObject ShortcutEditor::actions(const QJsonObject& base) const {
  auto out = base;
  for (auto it = editors_.begin(); it != editors_.end(); ++it) {
+  if (Settings::isExtraHotkeySlot(it.key())) continue;
   auto action = out[it.key()].toObject();
   action["shortcut"] = it.value()->text();
   out[it.key()] = action;
@@ -818,7 +1125,7 @@ void ShortcutEditor::setStatus(const QJsonObject& status) {
  checkError_.clear();
  const auto bindings = status_["bindings"].toObject();
  bool anyPending = false;
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : allRowIds()) {
   const auto entry = bindings[action].toObject();
   const auto st = entry["state"].toString();
   const auto draft = editors_.value(action) ? editors_.value(action)->text() : QString{};
@@ -917,7 +1224,7 @@ QString ShortcutEditor::findDuplicateAction(const QString& excludingAction, cons
  const auto target = QKeySequence::fromString(portable, QKeySequence::PortableText);
  if (target.isEmpty()) return {};
  const auto bindings = status_["bindings"].toObject();
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : allRowIds()) {
   if (action == excludingAction) continue;
   const auto entry = bindings[action].toObject();
   if (entry["state"].toString() == QLatin1String("changed")) {
@@ -1355,10 +1662,16 @@ void ShortcutEditor::refreshAll() {
  bool anyDanger = false;
  int pendingPast2sCount = 0;
 
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : allRowIds()) {
   auto* r = rows_.value(action);
   if (!r) continue;
-  const auto p = computeRow(action);
+  auto p = computeRow(action);
+  if (r->isExtra && r->removedDestination) {
+   p.bindingNote = putgd::strings::settings::extra_hotkeys::row_removed_note();
+   p.bindingTone = QStringLiteral("warning");
+   p.canRestore = true;
+   p.restoreLabel = putgd::strings::settings::extra_hotkeys::row_edit();
+  }
 
   if (p.countsAttention) {
    ++attentionCount;
@@ -1421,9 +1734,14 @@ void ShortcutEditor::refreshAll() {
    r->keyButton->setToolTip(p.canClear ? putgd::strings::settings::shortcut_editor::select_to_change() : putgd::strings::settings::shortcut_editor::select_to_set_a_hotkey());
   }
 
-  // Clear / withdraw button (reserved slot keeps right edge aligned).
-  r->clearButton->setVisible(p.canClear && p.editable);
-  r->clearButton->setEnabled(p.canClear && p.editable);
+  // Clear / withdraw button (reserved slot keeps right edge aligned). Extra rows use the ⋯ menu instead.
+  if (r->isExtra) {
+   r->clearButton->hide();
+   if (r->moreButton) r->moreButton->setEnabled(true);
+  } else {
+   r->clearButton->setVisible(p.canClear && p.editable);
+   r->clearButton->setEnabled(p.canClear && p.editable);
+  }
   if (p.portalWithdraw) {
    r->clearButton->setAccessibleName(putgd::strings::settings::shortcut_editor::withdraw_label_hotkey_request(r->label));
    r->clearButton->setToolTip(putgd::strings::settings::shortcut_editor::withdraw_hotkey_request());
@@ -1539,6 +1857,11 @@ void ShortcutEditor::refreshAll() {
   }
  }
 
+ if (addExtraButton_) {
+  const bool atLimit = extraOrder_.size() >= Settings::extraHotkeySlots().size();
+  addExtraButton_->setEnabled(!atLimit && !unavailable);
+  if (limitNoteWrap_) limitNoteWrap_->setVisible(atLimit);
+ }
  updateThemeColors();
  // Never resize keycaps during active chord entry (§11); recalculate only when idle or on resize.
  if (recordingAction_.isEmpty()) updateWidthsAndStacking();
@@ -1556,11 +1879,22 @@ void ShortcutEditor::updateThemeColors() {
  static_cast<BindingNoteWidget*>(statusSlot_)->applyColors();
  for (auto* r : std::as_const(rows_)) {
   r->bindingNote->applyColors();
+  if (r->outputLine) {
+   QPalette pal = r->outputLine->palette();
+   pal.setColor(QPalette::WindowText, c.textMuted);
+   r->outputLine->setPalette(pal);
+   r->outputLine->setFont(Ui::font(Ui::Type::technical));
+  }
   QPalette pal = r->commandNote->palette();
   pal.setColor(QPalette::WindowText, c.textMuted);
   r->commandNote->setPalette(pal);
   r->commandNote->setFont(Ui::font(Ui::Type::technical));
   r->keyButton->update();
+ }
+ if (limitNote_) {
+  QPalette pal = limitNote_->palette();
+  pal.setColor(QPalette::WindowText, c.textMuted);
+  limitNote_->setPalette(pal);
  }
 }
 
@@ -1577,7 +1911,7 @@ void ShortcutEditor::updateWidthsAndStacking() {
  shared = qMax(shared, int(std::ceil(sansFm.horizontalAdvance(putgd::strings::settings::shortcut_editor::press_keys()))) + pad);
 
  QHash<QString, bool> wideKey;
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : allRowIds()) {
   auto* r = rows_.value(action);
   if (!r) continue;
   const int w = r->keyButton->idealInlineWidth(r->keyButton->text());
@@ -1589,7 +1923,7 @@ void ShortcutEditor::updateWidthsAndStacking() {
  }
  sharedKeyWidth_ = qMin(capW, shared);
 
- for (const auto& action : Settings::shortcutOrder()) {
+ for (const auto& action : allRowIds()) {
   auto* r = rows_.value(action);
   if (!r) continue;
   const bool longTrigger = wideKey.value(action, false);
@@ -2113,7 +2447,7 @@ bool ShortcutEditor::eventFilter(QObject* object, QEvent* event) {
      event->type() == QEvent::KeyPress && recordingReady_ && mainMods == Qt::NoModifier && !key->isAutoRepeat()) {
   const QString action = recordingAction_;
   finishRecording(false);
-  clearRow(action, true);
+  if (auto* r = rows_.value(action); !r || !r->isExtra) clearRow(action, true);
   return true;
  }
 
@@ -2161,7 +2495,7 @@ bool ShortcutEditor::eventFilter(QObject* object, QEvent* event) {
    return true;
   }
   if (const auto dup = findDuplicateAction(recordingAction_, portable); !dup.isEmpty()) {
-   refuseInRecorder(putgd::strings::settings::shortcut_editor::dup_already_uses_portable_press(Settings::actionLabel(dup), commandtext::hotkeyText(portable)));
+   refuseInRecorder(putgd::strings::settings::shortcut_editor::dup_already_uses_portable_press(rowDisplayName(dup), commandtext::hotkeyText(portable)));
    return true;
   }
   chord_ = QKeySequence(pressed);

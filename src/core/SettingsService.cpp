@@ -118,6 +118,17 @@ Error currentRules(const QJsonObject& proposed,const QByteArray& current,const P
             return error;
         }
     }
+    int idx = 0;
+    for (const auto& entry : proposedDoc["hotkeys"].toArray()) {
+        const auto next = entry.toObject()["shortcut"].toString();
+        if (!next.isEmpty()) {
+            if (auto error = Settings::validateShortcut(next)) {
+                error.details["path"] = QStringLiteral("/hotkeys/%1/shortcut").arg(idx);
+                return error;
+            }
+        }
+        ++idx;
+    }
     return {};
 }
 // #2803: put.gd copies the configuration beside itself before a save replaces one it can't load,

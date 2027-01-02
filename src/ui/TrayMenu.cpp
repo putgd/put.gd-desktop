@@ -3,6 +3,7 @@
 #include "core/CommandText.h"
 #include "core/Settings.h"
 #include "putgd/strings/tray.h"
+#include <algorithm>
 #include <functional>
 
 namespace putgd::traymenu {
@@ -103,6 +104,16 @@ constexpr Row rows[] {
  /*66*/ {Kind::Command, "ruler", nullptr, 59, "ruler"},
  /*67*/ {Kind::Command, "pin", nullptr, 59, "pin"},
  /*68*/ {Kind::Command, "close-pins", [](){return strings::core::pins::close_all();}, 59, "close-pins"},
+ // From 69, extra capture hotkeys (#2514) appended at the end of Other captures (parent 58).
+ /*69*/ {Kind::Separator, "", nullptr, 58, "traySeparatorExtraHotkeys"},
+ /*70*/ {Kind::Command, "hotkeya", nullptr, 58, "trayExtraHotkey0"},
+ /*71*/ {Kind::Command, "hotkeyb", nullptr, 58, "trayExtraHotkey1"},
+ /*72*/ {Kind::Command, "hotkeyc", nullptr, 58, "trayExtraHotkey2"},
+ /*73*/ {Kind::Command, "hotkeyd", nullptr, 58, "trayExtraHotkey3"},
+ /*74*/ {Kind::Command, "hotkeye", nullptr, 58, "trayExtraHotkey4"},
+ /*75*/ {Kind::Command, "hotkeyf", nullptr, 58, "trayExtraHotkey5"},
+ /*76*/ {Kind::Command, "hotkeyg", nullptr, 58, "trayExtraHotkey6"},
+ /*77*/ {Kind::Command, "hotkeyh", nullptr, 58, "trayExtraHotkey7"},
 };
 constexpr int total = sizeof(rows) / sizeof(rows[0]);
 // Output detail rows in order: the first six, then 38, 40 and 45.
@@ -134,7 +145,7 @@ QList<int> children(int id) {
  if (id == 0) return {19, 20, 22, 21, 1, 58, 5, 13, 59, 16, 43, 53, 4, 60, 47, 33, 23, 48, 8, 7, 17, 12};
  if (id == 13) return {52, 61, 14, 15};
  if (id == 23) return {24, 25, 26, 27, 28, 29, 38, 40, 45, 46, 30};
- if (id == 58) return {32, 2, 31, 3, 39, 50};
+ if (id == 58) return {32, 2, 31, 3, 39, 50, 69, 70, 71, 72, 73, 74, 75, 76, 77};
  if (id == 59) return {41, 51, 65, 66, 67, 68};
  if (id == 60) return {54, 55, 64, 62, 56, 57, 63};
  QList<int> result;
@@ -175,6 +186,19 @@ Shown shown(int id, const State& state) {
  case 57: s.label = strings::tray::menu::album_from_images(); s.enabled = state.albumsAvailable || !unfinishedAlbum(state).isEmpty(); break;
  case 60: if (!unfinishedAlbum(state).isEmpty()) s.label = strings::tray::menu::album_drafts(); break;
  case 63: s.conditional = true; s.visible = !state.albumsAvailable && unfinishedAlbum(state).isEmpty(); break;
+ case 32: if (!state.repeatTarget.isEmpty()) { auto t = strings::tray::menu::repeat_with_target(state.repeatTarget); s.label = t.size() > 24 ? t.left(23) + QChar(0x2026) : t; } break;
+ case 69: s.conditional = true; s.visible = !state.extraHotkeys.isEmpty(); break;
+ case 70: case 71: case 72: case 73: case 74: case 75: case 76: case 77: {
+  s.conditional = true;
+  const auto it = std::find_if(state.extraHotkeys.cbegin(), state.extraHotkeys.cend(), [&command](const State::ExtraItem& item) { return item.id == command; });
+  if (it == state.extraHotkeys.cend()) { s.visible = false; }
+  else {
+   s.visible = true;
+   s.label = it->label.size() > 24 ? it->label.left(23) + QChar(0x2026) : it->label;
+   s.shortcut = it->shortcut;
+  }
+  break;
+ }
  default: break;
  }
  if (r.kind == Kind::Choice) { const int seconds = command.mid(6).toInt(); s.label = commandtext::delayChoice(seconds); s.toggle = seconds == state.delay ? 1 : 0; }
