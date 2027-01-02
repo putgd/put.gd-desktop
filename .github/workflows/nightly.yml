@@ -357,22 +357,10 @@ jobs:
         env:
           TAG: ${{ steps.stable.outputs.tag }}
         run: |
-          report=build/stable-vulnerabilities
-          flagged=$(python3 -c 'import json, sys; print(sum(1 for f in json.load(open(sys.argv[1]))["findings"] if f["status"].startswith(("blocking", "flagged"))))' "$report/vulnerability-report.json")
-          title="Stable $TAG: bundled components with fixed critical or high CVEs"
-          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title $TAG bundled components" --json number,title \
-            --jq "[.[] | select(.title == \"$title\")][0].number // \"\"")
-          {
-            echo "The daily re-scan of \`$TAG\`'s published SBOMs ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)) flags $flagged finding(s)."
-            echo "Policy: \`packaging/sbom/policy.json\`; re-release policy: #420; docs/release/release.md, \"SBOMs and vulnerability scans\"."
-            echo
-            cat "$report/vulnerability-summary.md"
-          } > "$RUNNER_TEMP/issue.md"
-          if [ -n "$number" ]; then
-            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/issue.md"
-          elif [ "$flagged" -gt 0 ]; then
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label 'area: packaging' --label needs-patrick --body-file "$RUNNER_TEMP/issue.md"
-          fi
+          python3 tools/releases/sbom.py issue --channel stable --tag "$TAG" \
+            --report build/stable-vulnerabilities \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.stable.outputs.tag != ''
         with:
@@ -380,6 +368,57 @@ jobs:
           path: build/stable-vulnerabilities/
           if-no-files-found: warn
           retention-days: 90
+
+  nightly-scan:
+    # Keep one tracking issue current when a published nightly's own scan flagged
+    # critical or high bundled findings not already listed by an open stable-scan issue.
+    # Runs after publication and never gates it.
+    needs: [plan, publish, stable-scan]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' &&
+      needs.plan.outputs.skip == 'false' && needs.publish.outputs.published_tag == needs.plan.outputs.tag
+    concurrency:
+      group: nightly-scan-issue
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read  # download the reused push-CI run's vulnerability report
+      issues: write  # keep the nightly tracking issue current
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      REUSED_RUN: ${{ needs.publish.outputs.reused_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 12
+        env: {GIT_HTTP_LOW_SPEED_LIMIT: 1000, GIT_HTTP_LOW_SPEED_TIME: 30}
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.tag }}
+          sparse-checkout: tools/releases
+      - name: Download the reused push-CI run's vulnerability report
+        if: env.REUSED_RUN != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vulnerability-report
+          run-id: ${{ env.REUSED_RUN }}
+          github-token: ${{ github.token }}
+          path: build/nightly-vulnerabilities
+      - name: Download this run's vulnerability report
+        if: env.REUSED_RUN == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vulnerability-report
+          path: build/nightly-vulnerabilities
+      - name: Keep the nightly's tracking issue current
+        run: |
+          scan_run="${REUSED_RUN:-$GITHUB_RUN_ID}"
+          python3 tools/releases/sbom.py issue --channel nightly --tag "$TAG" \
+            --report build/nightly-vulnerabilities \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$scan_run" \
+            --summary "$GITHUB_STEP_SUMMARY"
 
   nix-cache:
     needs: [plan, publish]

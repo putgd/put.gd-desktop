@@ -10,6 +10,9 @@ on:
       cleanup:
         description: How removing old nightlies ended, such as success or failure
         value: ${{ jobs.publish.outputs.cleanup }}
+      reused_run:
+        description: Push-CI run whose packages and scan this nightly published, empty when built here
+        value: ${{ jobs.plan.outputs.reused_run }}
     secrets:
       PUTGD_GDRIVE_OAUTH_CLIENT_ID:
         description: Optional built-in Google Drive Desktop OAuth client_id
