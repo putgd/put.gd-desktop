@@ -592,7 +592,10 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   the page while pinned/closed near `bottomCopy_.pos` (`pinnedMovedPos_`), or a
   non-page-background horizontal border or band continues unbroken across the group's left
   or right edge from at least `2 * cellPx` inside `[c0..c1]` into at least `2 * cellPx` of
-  unpinned moving page columns — `finish()` records `coveredBelow` / `coveredRow` for that
+  unpinned moving page columns (excluding any colour that already runs across the same
+  edge for at least `blockRows` rows in `[max(r0, pageRow0) * blockRows, end * blockRows)`,
+  so a tinted menu's own padding background is rejected) — `finish()` records `coveredBelow`
+  / `coveredRow` for that
   group. That allows `bottomCopy_` to fill holes below `end` (including thin-line footer
   borders kept in `bottomCopy_` for `sideColumn_`) and drops those columns from
   `staticCols_` and `watchCols_` so `drawStaticColumns()` neither overwrites the footer nor
