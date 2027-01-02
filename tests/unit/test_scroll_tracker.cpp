@@ -1568,6 +1568,75 @@ void testHeldSmoothGlideLearns() {
         page.canvas.image(stats.top, stats.bottom) == expected);
 }
 
+// #4556: whole-screen (bar-inside) captures start in the usable work area's right
+// margin instead of the centre, jump straight to the centre after one dead step
+// (unmaximized window / gap), and keep a working opposite margin instead of
+// snapping back to the centre onto a scrolling box.
+void testInsideMarginAvoidsCenteredBoxes() {
+  struct MarginPage : Page {
+    RunPoint pointer{};
+    int dockWidth = 0, winLeft = 0, winRight = 320, boxLeft = 60, boxRight = 260, stickyAt = 1 << 20;
+    int boxScroll = 0, dockHits = 0, startSteps = 0, centreSteps = 0, otherSteps = 0;
+    bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
+    bool scroll(int n) override {
+      if (pointer.x < dockWidth) { ++dockHits; return true; }
+      if (pointer.x < winLeft || pointer.x >= winRight) return true;
+      if (pointer.x >= boxRight && at >= stickyAt) return true;
+      if (pointer.x >= boxLeft && pointer.x < boxRight) { boxScroll += 80 * n; return true; }
+      at = std::clamp(at + 80 * n, 0, page.h - height);
+      return true;
+    }
+  };
+  auto runCase = [](MarginPage& p, int lo, int hi) {
+    p.page = makePage(320, 1400);
+    std::atomic<bool> discard{false};
+    SessionOptions opts;
+    opts.autoScroll = opts.pointer = true;
+    opts.away = {240, height - 30};  // bar inside bottom-right corner
+    opts.insideMarginLo = lo;
+    opts.insideMarginHi = hi;
+    opts.onStep = [&](int, RunPoint pt) {
+      if (pt.x == hi - 1 - insideEdgeInsetPx) ++p.startSteps;
+      else if (pt.x == lo + insideEdgeInsetPx) ++p.otherSteps;
+      else if (pt.x == 160) ++p.centreSteps;
+    };
+    ScrollSession session(p, p, p, p, opts);
+    const SessionEnd end = session.run(p.stop, discard);
+    return std::pair{end, session.stats()};
+  };
+  // 1) Bar inside with dock/sidebar on the left (lo=40) and centered scrolling box: never hits dock or box.
+  {
+    MarginPage p;
+    p.dockWidth = 40;
+    p.boxLeft = 80;
+    p.boxRight = 240;
+    const auto [end, st] = runCase(p, 40, 320);
+    check("bar-inside margin avoids dock and centered box",
+          end == SessionEnd::PageEnd && p.dockHits == 0 && p.boxScroll == 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+  // 2) Unmaximized window (x=80..240): one dead step in margin jumps straight to centre.
+  {
+    MarginPage p;
+    p.winLeft = 80;
+    p.winRight = 240;
+    p.boxLeft = p.boxRight = 0;
+    const auto [end, st] = runCase(p, 0, 320);
+    check("unmaximized window leaves dead margin after one step and finishes at centre",
+          end == SessionEnd::PageEnd && p.startSteps == 1 && p.centreSteps > 0 &&
+          p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+  // 3) Right margin sticks partway down, opposite margin moves page: stays in left margin, never hits box.
+  {
+    MarginPage p;
+    p.stickyAt = 320;
+    const auto [end, st] = runCase(p, 0, 320);
+    check("working opposite margin stays out of centre box",
+          end == SessionEnd::PageEnd && p.otherSteps > 0 && p.centreSteps == 0 &&
+          p.boxScroll == 0 && p.at == p.page.h - height && st.bottom - st.top == p.page.h);
+  }
+}
+
 }  // namespace session_end
 
 void testLoss() {
@@ -1596,6 +1665,7 @@ void testEnd() {
   session_end::testPageUnderBar();
   session_end::testSheetThatFitsEveryFourthNotch();
   session_end::testHeldSmoothGlideLearns();
+  session_end::testInsideMarginAvoidsCenteredBoxes();
 }
 
 struct Group {

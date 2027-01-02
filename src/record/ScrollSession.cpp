@@ -256,20 +256,38 @@ std::optional<RunPoint> ScrollSession::otherMargin(RunPoint entry, int edgeInset
     if (width < 4 * edgeInset || (entry.x != edgeInset && entry.x != width - 1 - edgeInset)) return std::nullopt;
     return RunPoint{width - 1 - entry.x, entry.y};
 }
+// Side-margin start when the pointer rests inside the captured area (whole screen / bar inside, #4556).
+// Starts on the right margin so left-edge docks and navigation sidebars (docs, mail, chat, file managers)
+// are not wheeled, and visits stay close to the bottom-right capture bar.
+std::optional<RunPoint> ScrollSession::insideMarginPoint(int lo, int hi, int inset, int height) {
+    if (inset <= 0 || hi - lo < 4 * inset) return std::nullopt;
+    return RunPoint{hi - 1 - inset, height / 3};
+}
+std::optional<RunPoint> ScrollSession::otherInsideMargin(RunPoint entry, int lo, int hi, int inset) {
+    if (inset <= 0 || hi - lo < 4 * inset || (entry.x != lo + inset && entry.x != hi - 1 - inset)) return std::nullopt;
+    return RunPoint{lo + hi - 1 - entry.x, entry.y};
+}
 std::vector<RunPoint> ScrollSession::wheelPoints(int width, int height) const {
     std::vector<RunPoint> points;
     // Not over the bar inside the region: its rows are left out of the wheel's places.
     const int rows = !opts_.excluded.empty() && opts_.excluded.y > height / 4 ? std::min(opts_.excluded.y, height) : height;
-    // A rest inside the frame (the bar inside the rectangle) is no edge to come in from.
-    if (away_ && (away_->x < 0 || away_->y < 0 || away_->x >= width || away_->y >= height))
+    const bool outside = away_ && (away_->x < 0 || away_->y < 0 || away_->x >= width || away_->y >= height);
+    std::optional<RunPoint> other;
+    if (outside) {
         points.push_back(entryPoint(*away_, opts_.edgeInset, opts_.entryInset, width, rows));
-    const bool enters = !points.empty();
+        other = otherMargin(points.front(), opts_.edgeInset, width);
+    } else if (opts_.insideMarginLo >= 0 && opts_.insideMarginHi <= width) {
+        if (const auto m = insideMarginPoint(opts_.insideMarginLo, opts_.insideMarginHi, opts_.insideEdgeInset, rows)) {
+            points.push_back(*m);
+            other = otherInsideMargin(*m, opts_.insideMarginLo, opts_.insideMarginHi, opts_.insideEdgeInset);
+        }
+    }
     for (int position = 0; position < 3; ++position) points.push_back(parkPoint(position, width, rows));
-    if (const auto other = enters ? otherMargin(points.front(), opts_.edgeInset, width) : std::nullopt) points.push_back(*other);
+    if (other) points.push_back(*other);
     return points;
 }
 int ScrollSession::centreIndex() const {
-    // wheelPoints: the entry point first where the rest is outside the frame, then parkPoint(0).
+    // wheelPoints: the entry/margin point first when present, then parkPoint(0).
     return int(wheelPoints(frameW_, frameRowsFull()).size()) > 3 ? 1 : 0;
 }
 int ScrollSession::otherMarginIndex() const {
@@ -279,6 +297,11 @@ int ScrollSession::otherMarginIndex() const {
 bool ScrollSession::inMargin() const {
     const int other = otherMarginIndex();
     return other >= 0 && (wheelAt_ == 0 || wheelAt_ == other);
+}
+bool ScrollSession::startedInInsideMargin() const {
+    const int rows = frameRowsFull();
+    const bool outside = away_ && (away_->x < 0 || away_->y < 0 || away_->x >= frameW_ || away_->y >= rows);
+    return !outside && otherMarginIndex() >= 0;
 }
 // Whether what the last steps left unmoved is no whole number of notches: the
 // page came to its end on the way. A part of the page that took the wheel takes
@@ -631,7 +654,7 @@ void ScrollSession::feed(const RunFrame& frame) {
         return;
     }
     leftOutAt_ = -1;
-    if (auto_ && phase_ == Phase::Settle && stillSteps_ == 0 && stepFirstMoveAt_ < 0 && wheelAt_ == 0) digestRows(view, seenDigest_);
+    if (auto_ && phase_ == Phase::Settle && stillSteps_ == 0 && stepFirstMoveAt_ < 0 && inMargin()) digestRows(view, seenDigest_);
     width_ = view.width;
     height_ = view.height;
     if (phase_ == Phase::ToTop) {
@@ -883,9 +906,9 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
             }
             resetChain();
             if (d > 0) {
-                // The page goes on, and from the middle: at its other margin a contents list may stick later and
-                // take the wheel.
-                if (provesEnd_) wheelAt_ = centreIndex();
+                // Keep a working margin (including the opposite margin after a
+                // sticky side list took the first one); if something sticks there
+                // later, lookAtEnd() falls back to the centre then (#4556).
                 provesEnd_ = false;
             }
             if (d != 0) {
@@ -1697,8 +1720,11 @@ void ScrollSession::stillStep(int64_t now) {
     }
     unfitSteps_ = lastProvedStill_ ? 0 : unfitSteps_ + 1;
     if (!movedDown_) {
-        // Nothing has scrolled under the wheel yet: two single notches at each of its points.
-        if (++triesHere_ >= 2) {
+        // Nothing has scrolled under the wheel yet: two single notches at each of its points,
+        // except an inside-margin start (whole screen, #4556): if the first notch moves nothing
+        // (wallpaper, WM gap, or a left sidebar), go straight to the centre right away.
+        const int limit = wheelAt_ == 0 && startedInInsideMargin() ? 1 : 2;
+        if (++triesHere_ >= limit) {
             triesHere_ = 0;
             if (++wheelAt_ >= centreIndex() + 3) {
                 wheelAt_ = 0;
@@ -1723,7 +1749,7 @@ void ScrollSession::stillStep(int64_t now) {
         return;
     }
     // What the second step in the margin is compared with (lookAtEnd).
-    if (stillSteps_ == 1 && wheelAt_ == 0) {
+    if (stillSteps_ == 1 && inMargin()) {
         if (seenDigest_.empty())
             if (const auto fresh = source_.freshFrame(2000)) digestRows(fresh->view, seenDigest_);
         marginDigest_ = seenDigest_;
@@ -1788,8 +1814,8 @@ void ScrollSession::lookAtEnd() {
         std::swap(scratchDigest_, marginDigest_);
         const bool cut = cutShort_ || endedOnTheWay();
         if (opts_.onMarginEnd) opts_.onMarginEnd(lastProvedStill_, changed, cut);
-        if (!stands || (wheelAt_ == 0 && !cut)) {
-            proveEndAt(stands ? otherMarginIndex() : centreIndex(), clock_.nowMs());
+        if (!stands || (!provesEnd_ && !cut)) {
+            proveEndAt(stands && wheelAt_ == 0 ? otherMarginIndex() : centreIndex(), clock_.nowMs());
             return;
         }
     }

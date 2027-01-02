@@ -178,6 +178,10 @@ struct SessionStats {
 // How far inside the side edge the wheel is turned first, in desktop pixels: in the page's margin, where no box
 // that scrolls by itself takes it, and with the whole of the watch's hole (8 px across) inside the area.
 inline constexpr int edgeInsetPx = 5;
+// When the bar sits inside the captured area (e.g. whole-screen capture), start on the right side
+// margin of the usable work area, far enough in to clear tiling WM outer gaps (such as Hyprland's
+// 12 px gaps) and a ~15 px vertical scrollbar while avoiding left docks and sidebars (#4556).
+inline constexpr int insideEdgeInsetPx = 32;
 
 struct SessionOptions {
     scroll::TrackerOptions tracker;
@@ -253,7 +257,10 @@ struct SessionOptions {
     // The frames show the pointer (Hyprland paints it whatever was asked):
     // frames from a wheel step's visit, and the next, do not go to the tracker.
     bool blindVisits = false;
-    int edgeInset = edgeInsetPx, entryInset = 48, pointerSettleMs = 60, leaveDelayMs = 30;
+    int edgeInset = edgeInsetPx, insideEdgeInset = insideEdgeInsetPx, entryInset = 48, pointerSettleMs = 60, leaveDelayMs = 30;
+    // Usable horizontal span [insideMarginLo, insideMarginHi) in frame pixels when the pointer rests inside the
+    // captured area (bar inside, e.g. whole-screen capture). Empty (hi <= lo) disables the inside-margin start (#4556).
+    int insideMarginLo = 0, insideMarginHi = 0;
     // The user took the pointer, or auto-scroll is off on the helper's side:
     // nothing may be injected while it returns true (#1514).
     std::function<bool()> paused;
@@ -311,6 +318,9 @@ public:
     static RunPoint entryPoint(RunPoint away, int edgeInset, int entryInset, int width, int height);
     // The margin across from an entry point in a margin, where the end of the page is proved.
     static std::optional<RunPoint> otherMargin(RunPoint entry, int edgeInset, int width);
+    // Side-margin wheel points when the pointer rests inside the captured area (bar inside, #4556).
+    static std::optional<RunPoint> insideMarginPoint(int lo, int hi, int inset, int height);
+    static std::optional<RunPoint> otherInsideMargin(RunPoint entry, int lo, int hi, int inset);
     // Where a visit first puts the pointer: this many pixels beside the wheel
     // point, inside the watch's hole around it (8 px across), so the move onto
     // the point is a motion the application sees (#2408).
@@ -354,6 +364,7 @@ private:
     int centreIndex() const;
     int otherMarginIndex() const;  // -1 where there is none
     bool inMargin() const;  // whether the wheel is turned in one of the two
+    bool startedInInsideMargin() const;  // wheelPoints()[0] is an inside-margin point (bar inside, #4556)
     bool endedOnTheWay() const;
     void proveEndAt(int point, int64_t now);
     int planNotches() const;

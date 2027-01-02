@@ -109,6 +109,8 @@ private:
     void emitProgress();
     // Where the pointer rests between wheel steps, and the surface that sees it.
     void placeRest();
+    // Horizontal span [lo, hi) relative to rect_.left() usable for inside-margin wheel points (#4556).
+    std::pair<int, int> insideMarginSpan() const;
     // The rest and, on layer-shell desktops, the watch: before a run of
     // auto-scroll and during Resume's quiet period.
     void raiseAutoSurfaces();
@@ -170,8 +172,8 @@ private:
     ScrollWatchTakeover watchTakeover_;
     // A pause from an event without a time: the next motion event says
     // whether the hand had moved before the capture's last motion.
-    // GNOME: where the Shell put the bar (the resident's `overlay` rect).
-    QRect shellBar_;
+    // GNOME: where the Shell put the bar and the monitor's work area (`overlay`).
+    QRect shellBar_, workArea_;
     // Why auto-scroll handed the wheel back: pointer, pointer_unavailable, scrolled, lost, no_movement.
     QString pausedBy_, progressState_;
     QJsonObject lastProgress_;

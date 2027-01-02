@@ -367,6 +367,8 @@ struct ScrollCapture::Job {
     // The bar inside the rectangle (#1519), desktop coordinates: the frames'
     // rows from its top down are not the page's. Empty: it is outside.
     QRect insideBar;
+    // Usable horizontal span [insideMarginLo, insideMarginHi) and inset in rect coordinates for bar-inside captures (#4556).
+    int insideMarginLo = 0, insideMarginHi = 0, insideEdgeInset = insideEdgeInsetPx;
     int maxHeight = 0;
     qint64 maxPixels = 0;
     bool fromTop = false, autoStart = false;
@@ -519,6 +521,7 @@ void ScrollCapture::command(const QString& command, const QJsonObject& params, R
         // GNOME: where the Shell put the bar, so the pointer can rest on it;
         // inside: in the rectangle's corner, kept out of the image (#1519).
         if (params.contains("rect")) shellBar_ = rectFromJson(params["rect"]);
+        if (params.contains("workArea")) workArea_ = rectFromJson(params["workArea"]);
         barInside_ = params["inside"].toBool(false) && !shellBar_.isEmpty();
         insideBar_ = barInside_ ? shellBar_ : QRect();
         // Where the bar's buttons are on the desktop, for lab runs that press them.
@@ -695,6 +698,7 @@ Error ScrollCapture::setRect(const QRect& rect) {
     barOutside_ = bar_->place(rect_);
     barInside_ = false;
     insideBar_ = {};
+    workArea_ = {};
     // No room beside the rectangle (#1519): in its corner, its rows kept out of the image.
     if (!barOutside_ && surfaceMode() != SurfaceMode::Compositor && bar_->placeInside(rect_)) {
         barInside_ = true;
@@ -854,6 +858,12 @@ void ScrollCapture::begin(const FrameTap::Source& source, Reply reply) {
     job_->shellPointer = shellPointer_ && surfaceMode() == SurfaceMode::Compositor;
     job_->wantAuto.store(autoAtStart_);
     job_->insideBar = barInside_ ? insideBar_ : QRect();
+    const auto [marginLo, marginHi] = insideMarginSpan();
+    job_->insideMarginLo = marginLo;
+    job_->insideMarginHi = marginHi;
+    job_->insideEdgeInset = surfaceMode() == SurfaceMode::X11
+        ? std::max(insideEdgeInsetPx, barRootPoint(QPointF(insideEdgeInsetPx, 0)).x() - barRootPoint(QPointF(0, 0)).x())
+        : insideEdgeInsetPx;
     // Nothing is injected while the user drives.
     job_->gate.paused.store(!autoAtStart_);
     QPointer<ScrollCapture> guard(this);
@@ -1096,6 +1106,12 @@ void ScrollCapture::raiseAutoSurfaces() {
             const RunPoint e = ScrollSession::entryPoint({at.x(), at.y()}, edgeInsetPx, 48, rect_.width(), rows);
             holes << QPointF(rect_.topLeft()) + QPointF(e.x, e.y);
             other = ScrollSession::otherMargin(e, edgeInsetPx, rect_.width());
+        } else {
+            const auto [marginLo, marginHi] = insideMarginSpan();
+            if (const auto m = ScrollSession::insideMarginPoint(marginLo, marginHi, insideEdgeInsetPx, rows)) {
+                holes << QPointF(rect_.topLeft()) + QPointF(m->x, m->y);
+                other = ScrollSession::otherInsideMargin(*m, marginLo, marginHi, insideEdgeInsetPx);
+            }
         }
         for (int position = 0; position < 3; ++position) {
             const RunPoint p = ScrollSession::parkPoint(position, rect_.width(), rows);
@@ -1214,6 +1230,43 @@ void ScrollCapture::emitProgress() {
     for (auto i = view.begin(); i != view.end(); ++i) if (i.key() != "state") progress[i.key()] = i.value();
     if (!progress.contains("height")) { progress["height"] = 0; progress["placed"] = 0; progress["skipped"] = 0; progress["steps"] = 0; progress["pixelsPerNotch"] = 0; }
     emit event(progress);
+}
+
+// Horizontal span [lo, hi) relative to rect_.left() usable for inside-margin wheel points (#4556):
+// stays inside the screen's work area so Ubuntu's left dock or a vertical panel is never wheeled.
+std::pair<int, int> ScrollCapture::insideMarginSpan() const {
+    const auto mode = surfaceMode();
+    QRect usable = rect_;
+    if (!workArea_.isEmpty()) {
+        usable = rect_.intersected(workArea_);
+    } else if (mode == SurfaceMode::X11) {
+        const QRect logical = barLogicalRect(rect_);
+        for (QScreen* screen : QGuiApplication::screens())
+            if (screen->geometry().contains(logical.center())) {
+                const QRect avail = logical.intersected(screen->availableGeometry());
+                if (!avail.isEmpty())
+                    usable = QRect(barRootPoint(QPointF(avail.topLeft())), barRootPoint(QPointF(avail.bottomRight() + QPoint(1, 1))) - QPoint(1, 1)).intersected(rect_);
+                break;
+            }
+    } else {
+        int screenLeft = rect_.left();
+        for (QScreen* screen : QGuiApplication::screens())
+            if (screen->geometry().contains(rect_.center())) {
+                screenLeft = screen->geometry().left();
+                usable = rect_.intersected(screen->availableGeometry());
+                break;
+            }
+        // On Ubuntu GNOME Wayland Qt can report the full output width even when the dock
+        // occupies the left edge (ScreenFit.cpp). Without the Shell's workArea, keep the centre.
+        if (mode == SurfaceMode::Compositor && usable.left() == screenLeft &&
+            qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(QLatin1Char(':')).contains(QStringLiteral("ubuntu"), Qt::CaseInsensitive))
+            return {0, 0};
+    }
+    const int minInset = mode == SurfaceMode::X11
+        ? std::max(insideEdgeInsetPx, barRootPoint(QPointF(insideEdgeInsetPx, 0)).x() - barRootPoint(QPointF(0, 0)).x())
+        : insideEdgeInsetPx;
+    if (usable.width() < 4 * minInset) return {0, 0};
+    return {usable.left() - rect_.left(), usable.right() + 1 - rect_.left()};
 }
 
 // Where the pointer rests between wheel steps (#1514): on the bar where it is
@@ -1594,6 +1647,9 @@ void ScrollCapture::work(std::shared_ptr<Job> job) {
         }
         options.pointer = true;
         options.edgeInset = std::max(edgeInsetPx, int(std::lround(edgeInsetPx * sx)));
+        options.insideEdgeInset = std::max(insideEdgeInsetPx, int(std::lround(job->insideEdgeInset * sx)));
+        options.insideMarginLo = std::clamp(int(std::lround(job->insideMarginLo * sx)), 0, width);
+        options.insideMarginHi = std::clamp(int(std::lround(job->insideMarginHi * sx)), 0, width);
         options.entryInset = std::max(24, int(std::lround(48 * sy)));
         // Hyprland paints the pointer into the frames whatever was asked: the
         // frames of a wheel step's visit are not the page's.

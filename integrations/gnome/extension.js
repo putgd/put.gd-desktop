@@ -2912,7 +2912,10 @@ export default class PutgdExtension extends Extension {
             this._recordingFrame ??= new RecordingFrame();
             this._recordingFrame._cleared = !!this._frameCleared;
             this._recordingFrame.show(rect, frame.kind, !scroll || frame.state !== 'ready', bar.placed ? bar.rect : null, scroll);
-            return {version: 1, bar};
+            const areas = Main.layoutManager.monitors.map((_monitor, index) => rectangle(Main.layoutManager.getWorkAreaForMonitor(index)));
+            const centre = [rect[0] + rect[2] / 2, rect[1] + rect[3] / 2];
+            const workArea = areas.find(a => centre[0] >= a[0] && centre[0] < a[0] + a[2] && centre[1] >= a[1] && centre[1] < a[1] + a[3]) ?? areas[0] ?? null;
+            return workArea ? {version: 1, bar, workArea} : {version: 1, bar};
         });
     }
 
