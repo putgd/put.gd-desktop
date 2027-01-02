@@ -332,15 +332,16 @@ held, the picture stopped for good while the sound went on. CI checks that the
 plugin holds no buffer once the source rests
 (`tests/native/pipewire/run_buffers.sh`).
 
-KWin 6.7's screencast throttle runs only when
+KWin 6.7 and earlier run a wall-clock screencast throttle only when
 the negotiated `max_framerate` is non-zero, with an integer-millisecond
 interval stamped after its synchronous readback, which stretched every
 interval to about 20 ms (48 records per second, 31 distinct frames in the
 clip before PR #981). KWin offers `maxFramerate` as a range whose minimum is
-0/1, so the source is followed by `video/x-raw,max-framerate=0/1`; a
-compositor whose range starts above zero refuses the link and the pipeline
-retries without the filter. KWin then delivers about 66 records per second
-holding 60 distinct contents. A frame identical to the previous kept one
+0/1, so the source is followed by a named `pwrate` capsfilter asking for
+`video/x-raw,max-framerate=0/1`; a compositor whose range excludes the
+requested rate refuses the link and the pipeline retries without the filter.
+KWin 6.7 then delivers about 66 records per second holding 60 distinct
+contents. A frame identical to the previous kept one
 (the same presentation recorded again after a cursor move or a second
 render) is dropped before the copy, and the rest take cadence-locked stamps:
 each new frame takes the slot one period after the previous stamp as long as
@@ -358,6 +359,28 @@ a 60 fps monitor recording holds 59.6–59.9 distinct frames per second.
 The #983 recheck on nightly `26.1031.3384` measured 59.72 / 59.81 distinct
 frames/s; PR #981 already contains that fix. See the [receipt](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-31-recording-rate/README.md)
 for exact hosts, workloads and limitations.
+
+KWin 6.8 replaced that wall-clock throttle with `VsyncSource`, where `0/1`
+drives a 1,000 Hz screencast timer (~97–125 full-screen `MemFd` frames/s).
+On PipeWire 1.6 (before upstream commit `e5d3471d` refcounted output buffers),
+PipeWire returns `MemFd` buffers to KWin early, so KWin can overwrite a buffer
+while `gstpipewiresrc` (`always-copy=true`) is still copying it, producing
+single torn frames under load (#4710, PR #4746). When `kdeScreencast.kwinVersion`
+parses as KWin 6.8 or later, `pwrate` therefore asks for
+`video/x-raw,max-framerate=<fps>/1` instead of `0/1`, pacing `VsyncSource` at
+the recording rate without the #981 48 fps drop; unknown or unreadable KWin
+versions and KWin 6.7 or earlier keep `0/1`. This pacing can be removed once
+supported distributions ship PipeWire with `e5d3471d`. When a display runs
+slower than the requested recording rate (for example 50 Hz or 59.94 Hz at
+60 fps), KWin refuses the link before any frame is encoded and
+`RecordingPipeline::launchAny()` / `relaunchFallback()` retries without the
+filter so recording still starts. If a window recording on KWin 6.8+ moves to
+a slower display and fails renegotiation, `reopenSource()` relaxes `pwrate` to
+plain `video/x-raw` before relinking so the clip continues (older KWin keeps
+`0/1` on reopen). A monitor or region recording on KWin 6.8+ does not reopen
+the source: it ends early, keeping the clip recorded so far (`stopReason: error`),
+when its display switches to another size and a refresh rate below the
+recording rate.
 
 ### Wayland selection, bounds and bar
 
