@@ -217,7 +217,6 @@ FrameView ScrollTracker::onSameRows(const FrameView& given, LineSplit& split) {
 void ScrollTracker::noteOverlays(const FrameView& given) {
   uprights_.clear();
   overlay_.clear();
-  if (!rounding_.proved) return;
   const auto at = [&](int x, int y) {
     uint32_t v;
     std::memcpy(&v, given.row(y) + size_t(x) * 4, 4);
