@@ -3667,18 +3667,17 @@ TrackResult ScrollTracker::place(const FrameView& seen, TrackerHint hint, long l
     }
   }
   if (!lostManual && pick < 0 && why != SkipReason::Ambiguous && (share >= opts_.stillFallback || still)) {
-    // A localized still repaint (strictly not most rows of the frame, no
-    // accepted nonzero movement candidate, and not while auto-scroll still
-    // owes movement or has an unknown/unplaced step) replaces the stale
-    // reference without moving lastPos_ once it holds across a second frame or
-    // stays damage-free for kRestSettleMs (#4503). Waiting pixels stay
-    // untouched until the next scroll step proves the new ones moved with the
-    // page.
+    // During manual scrolling (!hint.driven), a localized still repaint
+    // (strictly not most rows of the frame and no accepted nonzero movement
+    // candidate) replaces the stale reference without moving lastPos_ once it
+    // holds across a second frame or stays damage-free for kRestSettleMs
+    // (#4503). Auto-scroll already holds settled frames in ScrollSession
+    // (#4751). Waiting pixels stay untouched until the next scroll step proves
+    // the new ones moved with the page.
     const bool hasAcceptedMove =
         std::any_of(cands.begin(), cands.end(), [](const Candidate& c) { return c.accepted && c.d != 0; });
-    const bool localized = !viewMoved_ && lastMove_ != 0 && !hasAcceptedMove && !changedInMostRows(false) &&
-                           (!hinted || std::abs(expected) <= uncertainty) && !hint.provesEnd &&
-                           (!hint.driven || (hint.known && hint.stepLeft <= 0 && hint.sentNotches == 0));
+    const bool localized = !hint.driven && !viewMoved_ && lastMove_ != 0 && !hasAcceptedMove && !changedInMostRows(false) &&
+                           (!hinted || std::abs(expected) <= uncertainty);
     double prevShare = 0;
     const bool settled = localized && prevHasPos_ && !prevIsLast_ && prevPos_ == lastPos_ && prevSig() &&
                          stillFrame(cur, *prevSig(), lastPos_, &prevShare) && prevShare >= kStillSure;
