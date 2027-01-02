@@ -385,6 +385,8 @@ TrayController::TrayController(OperationService& operations,
  // "Finishing" holds the last stage while finished operations are inspected for
  // Complete; an inspection that never answers must not hold it for ever.
  timer(finishingTimer_,"trayFinishingTimer",finishingBoundMs,{});
+ timer(startupShortcutTimer_,"trayStartupShortcutTimer",startupShortcutMs,[this]{expireStartupShortcut();});
+ connect(&operations_,&OperationService::initialized,this,&TrayController::replayStartupShortcut);
  // The panel's colour, not the app theme, picks the tint (#60): re-tint the
  // icon when the desktop switches.
  connect(&panel_,&PanelTone::changed,this,[this]{iconColor_=QColor();refreshActivity();});
@@ -1262,6 +1264,60 @@ void TrayController::showView(const QString& view) {
  open(view, effectiveActivationToken({}, true));
 }
 void TrayController::invokeShortcut(const QString& action, const QString& activationToken) {
+ if (!operations_.ready() && operations_.notReadyError().code == QLatin1String("initializing")) {
+  queueStartupShortcut(action, activationToken);
+  return;
+ }
+ dispatchShortcut(action, activationToken, false);
+}
+void TrayController::queueStartupShortcut(const QString& action, const QString& activationToken) {
+ // Keep one press while journal recovery finishes (#4709). Newest wins so a
+ // changed mind runs the last choice with the freshest activation token, while
+ // keeping the first press's deadline so repeated presses cannot delay the
+ // still-starting notice or open a selector long after startup began.
+ if (!pendingStartupShortcut_) {
+  pendingStartupShortcut_ = PendingStartupShortcut{action, activationToken};
+  startupShortcutTimer_.start();
+ } else if (pendingStartupShortcut_->action != action) {
+  pendingStartupShortcut_->action = action;
+  pendingStartupShortcut_->activationToken = activationToken;
+ } else if (!activationToken.isEmpty()) {
+  pendingStartupShortcut_->activationToken = activationToken;
+ }
+ logging::info(logUi(), "Queued shortcut while put.gd is starting", {{"action", action}});
+}
+void TrayController::replayStartupShortcut() {
+ if (!pendingStartupShortcut_) return;
+ startupShortcutTimer_.stop();
+ const auto pending = *std::exchange(pendingStartupShortcut_, std::nullopt);
+ if (!operations_.ready()) {
+  const auto error = operations_.notReadyError();
+  if (error && error.code != QLatin1String("initializing")) notifyFailure(error);
+  return;
+ }
+ // Nothing may open over a selection on screen, and a toggle must never stop an active session.
+ if (operations_.hasActiveCaptureOrSelection() || operations_.recording().active() ||
+     operations_.scroll().active() || operations_.text().active()) {
+  logging::info(logUi(), "Dropped queued startup shortcut because a capture is active", {{"action", pending.action}});
+  return;
+ }
+ logging::info(logUi(), "Running queued startup shortcut", {{"action", pending.action}});
+ dispatchShortcut(pending.action, pending.activationToken, true);
+}
+void TrayController::expireStartupShortcut() {
+ if (!pendingStartupShortcut_) return;
+ const auto pending = *std::exchange(pendingStartupShortcut_, std::nullopt);
+ if (operations_.ready()) return;
+ logging::info(logUi(), "Dropped queued startup shortcut after timeout", {{"action", pending.action}});
+ if (operations_.settingsSnapshot().notifications) {
+  const auto title = Settings::actionLabel(pending.action);
+  notifyMessage(QStringLiteral("initializing"),
+                title.isEmpty() ? strings::core::name::product() : title,
+                putgd::strings::resident::upload_client::put_gd_is_still_starting(),
+                false);
+ }
+}
+void TrayController::dispatchShortcut(const QString& action, const QString& activationToken, bool replayed) {
  // This tray's own open menu holds the keyboard and mouse a selection needs,
  // so close it first. A desktop or window capture keeps it in the picture (#341).
  if (menu_ && menu_->isVisible() && !QStringList{"desktop", "window", "monitor", "repeat"}.contains(action)) menu_->hide();
@@ -1285,6 +1341,11 @@ void TrayController::invokeShortcut(const QString& action, const QString& activa
  if ((action == Settings::albumActionName() || action == Settings::albumImagesActionName()) && albumRefused()) return;
  if (action == Settings::albumActionName()) { showView("page"); return; }
  if (action == Settings::albumImagesActionName()) { showView("albumImages"); return; }
+ // A delayed replay of Record never toggles an active recording off.
+ if (replayed && action == Settings::recordingActionName()) {
+  invokeAction(action, true, {{"mode", "open"}});
+  return;
+ }
  // A hotkey starts at once: only a row chosen in the menu waits for the menu to go (runMenuCommand, #2081).
  invokeAction(action, true);
 }
