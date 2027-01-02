@@ -994,7 +994,6 @@ void ScrollSession::account(const TrackResult& r, int64_t t) {
                         stillSince_ = false;
                         movedDown_ = true;
                         sidePaneStep_ = skippedSidePane_ = acceptSidePane_ = false;
-                        std::vector<uint8_t>{}.swap(preSidePane_);
                     }
                     // The page went up while auto-scroll turns it down: the user scrolled.
                     // A person's wheel takes the page up over several frames and by a
@@ -1152,7 +1151,6 @@ void ScrollSession::startAuto() {
     proofs_ = 0;
     if (provesEnd_) wheelAt_ = centreIndex();
     answered_ = afterProof_ = stillSince_ = provesEnd_ = cutShort_ = sidePaneStep_ = skippedSidePane_ = acceptSidePane_ = false;
-    std::vector<uint8_t>{}.swap(preSidePane_);
     if (movedYet_) marginDigest_.clear();
     owed_ = asked_ = 0;
     stepSentAt_ = -1;
@@ -1220,7 +1218,6 @@ void ScrollSession::handBack(HandBack why) {
     if (holdingStep_) releaseHeld(false);
     tracker_->clearHeld();
     std::vector<uint8_t>{}.swap(holdPixels_);
-    std::vector<uint8_t>{}.swap(preSidePane_);
     checkOwnWay();  // before the person scrolls
     auto_ = false;
     phase_ = Phase::Off;
@@ -1766,21 +1763,28 @@ void ScrollSession::stillStep(int64_t now) {
                     sidePaneStep_ = false;
                     acceptSidePane_ = true;
                     stillSince_ = false;
-                    phase_ = Phase::Step;
+                    phase_ = Phase::Off;
                     stepSentAt_ = -1;
                     stepNotches_ = 0;
-                    if (!preSidePane_.empty() && preSidePaneW_ == width_ && preSidePaneH_ == height_) {
+                    // Turn the skipped side pane back one notch to its top position, wait for
+                    // it to settle, and re-anchor before capturing it downward (#4782).
+                    const int movedBefore = stats_.movedByPutgd;
+                    if (visit(-1)) pump(std::max(opts_.settleMs * 2, 350));
+                    if (auto_ && !stopping() && !pausedNow()) {
                         canvas_.clear();
                         tracker_ = std::make_unique<scroll::ScrollTracker>(canvas_, opts_.tracker);
                         if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);
                         opening_ = {};
                         ownWay_ = {};
-                        const FrameView saved{preSidePane_.data(), preSidePaneW_, preSidePaneH_, std::ptrdiff_t(preSidePaneW_) * 4};
-                        feedTracker(saved, now);
-                        std::vector<uint8_t>{}.swap(preSidePane_);
+                        movedYet_ = false;
+                        stats_.movedByPutgd = movedBefore;
+                        upSinceStep_ = 0;
+                        upPending_ = false;
+                        unplacedNotches_ = 0;
                         if (const auto fresh = source_.freshFrame(2000)) feedTracker(fresh->view, fresh->timestampMs);
+                        phase_ = Phase::Step;
+                        nextStepAt_ = clock_.nowMs();
                     }
-                    nextStepAt_ = clock_.nowMs();
                     return;
                 }
                 handBack(HandBack::NoMovement);
@@ -1793,17 +1797,6 @@ void ScrollSession::stillStep(int64_t now) {
                 skippedSidePane_ = true;
                 if (tracker_->totals().placed <= 1) {
                     sidePaneStep_ = false;
-                    if (width_ > 0 && height_ > 0 && canvas_.bottom() - canvas_.top() == height_) {
-                        preSidePaneW_ = width_;
-                        preSidePaneH_ = height_;
-                        preSidePane_.resize(size_t(width_) * size_t(height_) * 4);
-                        for (int y = 0; y < height_; ++y) {
-                            if (!canvas_.readRow(canvas_.top() + y, &preSidePane_[size_t(y) * size_t(width_) * 4])) {
-                                std::vector<uint8_t>{}.swap(preSidePane_);
-                                break;
-                            }
-                        }
-                    }
                     canvas_.clear();
                     tracker_ = std::make_unique<scroll::ScrollTracker>(canvas_, opts_.tracker);
                     if (!opts_.excluded.empty()) tracker_->setExcluded(opts_.excluded);

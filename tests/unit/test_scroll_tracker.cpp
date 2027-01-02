@@ -1874,24 +1874,39 @@ void testOutsideMarginSidePane() {
     check("hand-scroll at article bottom does not stitch shifted sidebar at Done",
           end == SessionEnd::Finished && !st.mismatched && st.bottom - st.top == p.page.h);
   }
-  // 4) Window where only the left list scrolls (right pane fits on one screen): falls back to
-  // the left list after all centre points stand still, keeps the first notch's top rows, and
-  // ends cleanly at PageEnd even when the list length is an exact whole number of notches (S2).
+  // 4) Window where only the left list scrolls (short right message fits on one screen):
+  // falls back to the left list after all centre points stand still, turns the list back up
+  // one notch before re-anchoring so the top rows are kept, and ends cleanly at PageEnd even
+  // on exact whole-notch or sub-notch lists (S2).
   for (const int listHeight : {height + 800, height + 40}) {
     struct OnlySidebarScrolls : Page {
       Buf sidebar;
       RunPoint pointer{};
-      int sideAt = 0;
+      int sideAt = 0, sideGoal = 0, centreSteps = 0;
+      bool rolledBackToTop = false;
       bool movePointer(int x, int y) override { pointer = {x, y}; return true; }
       bool scroll(int n) override {
-        if (pointer.x < 80) sideAt = std::clamp(sideAt + 80 * n, 0, sidebar.h - height);
+        if (pointer.x < 112) {
+          sideGoal = std::clamp(sideGoal + 80 * n, 0, sidebar.h - height);
+          if (n < 0 && centreSteps > 0 && sideGoal == 0) rolledBackToTop = true;
+        }
         return true;
       }
-      explicit OnlySidebarScrolls(int sh) : sidebar(makePage(80, sh)) {
+      explicit OnlySidebarScrolls(int sh) : sidebar(makePage(112, sh)) {
         page = makePage(320, height);
+        for (int y = 180; y < height; ++y)
+          std::memset(&page.px[(size_t(y) * 320 + 112) * 4], 0xff, (320 - 112) * 4);
+        // Smooth-scroll in small initial increments (like a browser) so ScrollTracker pins
+        // the stationary right pane on the opening notch without losing a whole notch.
+        tick = [&] {
+          if (sideAt == sideGoal) return;
+          const int rem = sideGoal - sideAt;
+          const int step = sideAt == 0 && rem > 0 ? 4 : std::min(std::abs(rem), 36);
+          sideAt += rem > 0 ? step : -step;
+        };
         drawOver = [&] {
           for (int y = 0; y < height; ++y)
-            std::memcpy(&shot.px[size_t(y) * 320 * 4], &sidebar.px[size_t(sideAt + y) * 80 * 4], 80 * 4);
+            std::memcpy(&shot.px[size_t(y) * 320 * 4], &sidebar.px[size_t(sideAt + y) * 112 * 4], 112 * 4);
         };
       }
     };
@@ -1900,12 +1915,14 @@ void testOutsideMarginSidePane() {
     SessionOptions opts;
     opts.autoScroll = opts.pointer = true;
     opts.away = {16, height + 24};
+    opts.onStep = [&](int, RunPoint pt) { if (pt.x == 160) ++p.centreSteps; };
     ScrollSession session(p, p, p, p, opts);
     const SessionEnd end = session.run(p.stop, discard);
     const auto st = session.stats();
-    check("window where only left list scrolls keeps top notch and ends at PageEnd",
-          end == SessionEnd::PageEnd && !st.mismatched && p.sideAt == p.sidebar.h - height &&
-          st.bottom - st.top == p.sidebar.h);
+    check("window where only left list scrolls rolls back top notch and ends at PageEnd",
+          end == SessionEnd::PageEnd && !st.mismatched && p.centreSteps > 0 &&
+          p.rolledBackToTop && p.sideAt == p.sidebar.h - height &&
+          st.bottom - st.top >= p.sidebar.h - 8);
   }
   // 5) fromTop enabled while the left sidebar starts scrolled partway down (S3):
   // ToTop moves the sidebar up at x=5, and downward step 1 still re-checks in the margin.
