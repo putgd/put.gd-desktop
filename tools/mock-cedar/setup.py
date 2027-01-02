@@ -231,7 +231,7 @@ def ensure_putgd():
 def http_profile(profile_id: str, label: str, bucket: str):
     return {
         "id": profile_id,
-        "provider": "http",
+        "provider": "custom-http",
         "label": label,
         "settings": {
             "accepts": ["image", "text", "file"],
@@ -253,7 +253,7 @@ def http_profile(profile_id: str, label: str, bucket: str):
             "secrets": [],
             "thumbnailUrl": "",
         },
-        "credentials": {"reference": f"mock-cedar-{profile_id}"},
+        "credentials": {"mode": "session", "reference": None},
     }
 
 

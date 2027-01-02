@@ -328,7 +328,7 @@ bool ExtraHotkeyDialog::destinationCanEncrypt(const QJsonObject& profile) const 
  const auto provider = profile["provider"].toString();
  if (refusing.contains(provider)) return false;
  if (provider == QLatin1String("sftp") && profile["settings"].toObject()["publicUrlBase"].toString().trimmed().isEmpty()) return false;
- if (provider == QLatin1String("http")) {
+ if (provider == QLatin1String("custom-http")) {
   const auto accepts = profile["settings"].toObject()["accepts"].toArray();
   if (accepts.size() == 1 && accepts.first().toString() == QLatin1String("image")) return false;
  }

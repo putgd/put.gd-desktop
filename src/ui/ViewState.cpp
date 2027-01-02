@@ -120,12 +120,17 @@ bool safeProfile(const QJsonValue& value){
   &&(!profile.contains("shortener")||profile["shortener"].isString())&&providerSettings(provider,profile["settings"])&&scalars(profile["credentials"],{"mode","reference"})&&(!profile.contains("encrypt")||encryptDraft(profile["encrypt"]))&&(!profile.contains("otherUploads")||profile["otherUploads"].isString());
 }
 bool safeDocument(const QJsonValue& value){
- if(!fields(value,{"schemaVersion","actions","profiles","archive","naming","limits","retention","preferences","captureDefaults","shorteners","clipboardShortener"}))return false;
+ if(!fields(value,{"schemaVersion","actions","profiles","archive","naming","limits","retention","preferences","captureDefaults","shorteners","clipboardShortener","hotkeys"}))return false;
  const auto d=value.toObject();
  if(d.contains("clipboardShortener")&&!d["clipboardShortener"].isNull()&&!d["clipboardShortener"].isString())return false;
  if(d.contains("shorteners")){
   if(!d["shorteners"].isArray()||d["shorteners"].toArray().size()>32)return false;
   for(const auto& def:d["shorteners"].toArray())if(!shorteners::valid(def.toObject()))return false;
+ }
+ if(d.contains("hotkeys")){
+  if(!d["hotkeys"].isArray()||d["hotkeys"].toArray().size()>8)return false;
+  for(const auto& hk:d["hotkeys"].toArray())
+   if(!scalars(hk,{"id","action","output","profileId","publicationMode","encrypt","shortcut"}))return false;
  }
  if(d.contains("captureDefaults")&&!scalars(d["captureDefaults"],{"destination","profileId","publicationMode"}))return false;
  if(d["schemaVersion"]!=1||!fields(d["actions"],{"region","window","desktop","clipboard","edit","scroll","record","monitor","repeat","text","copyimage","pickcolor","ruler","scrolledit","regionencrypted","uploadfiles","uploadencrypted","album","albumimages","shorten","pin"}))return false;

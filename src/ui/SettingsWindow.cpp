@@ -2678,7 +2678,7 @@ void SettingsWindow::ensureDestinations(){
  if(signsOutOfProton(removing))files=putgd::strings::storage::common::two_sentences(files,putgd::strings::settings::settings_window::removal_signs_out_of_proton());
  {
   QStringList affectedKeys;
-  for(const auto& entry:draft_["hotkeys"].toArray()){
+  for(const auto& entry:draft_.value("hotkeys").toArray()){
    const auto hk=ExtraHotkey::fromJson(entry.toObject());
    if(hk.output==QLatin1String("upload")&&hk.profileId==removing){
     const auto k=commandtext::hotkeyText(hk.shortcut);
@@ -3748,7 +3748,7 @@ void SettingsWindow::removeExtraHotkey(const QString& id){
  queueExtraHotkeys(updated,shortcuts_);
 }
 void SettingsWindow::updateExtraHotkeyKey(const QString& id,const QString& shortcut){
- auto updated=draft_["hotkeys"].toArray();
+ auto updated=draft_.value("hotkeys").toArray();
  bool changed=false;
  for(int i=0;i<updated.size();++i){
   auto entry=updated[i].toObject();
