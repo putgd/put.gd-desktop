@@ -337,6 +337,23 @@ protected:
 private:
     QColor color_;
 };
+// Outward padding so the ring and dim strips never touch a captured pixel when
+// an output is scaled (#4680). At 100 % (dpr <= 1.0) nothing moves.
+QRect boundsRect(const QRect& root) {
+    if (root.isEmpty()) return root;
+    const bool x11 = surfaceMode() == SurfaceMode::X11;
+    qreal maxDpr = 1.0;
+    for (QScreen* screen : QGuiApplication::screens()) {
+        const qreal dpr = screen->devicePixelRatio();
+        const QRectF area = x11
+            ? QRectF(QPointF(screen->geometry().topLeft()) * dpr, QSizeF(screen->geometry().size()) * dpr)
+            : QRectF(screen->geometry());
+        if (area.intersects(QRectF(root))) maxDpr = std::max(maxDpr, dpr);
+    }
+    if (maxDpr <= 1.0) return root;
+    const int pad = x11 ? int(std::ceil(maxDpr)) : 1;
+    return root.adjusted(-pad, -pad, pad, pad);
+}
 }
 void BoundsOverlay::add(QList<QWidget*>& into, const QRect& rect, const QColor& color) {
     if (rect.width() < 1 || rect.height() < 1) return;
@@ -361,20 +378,20 @@ void BoundsOverlay::add(QList<QWidget*>& into, const QRect& rect, const QColor& 
 }
 void BoundsOverlay::showBounds(const QRect& root, bool dimmed) {
     hideAll();
-    rect_ = root;
+    rect_ = boundsRect(root);
     dimmed_ = dimmed;
     // KWin layer surfaces and Mutter override-redirect windows follow map order
     // (#127, #599). Map the dim strips before the ring and before the control bar
     // so the crisp outline and the controls always stay above the dim.
     if (dimmed_ || surfaceMode() == SurfaceMode::LayerShell || surfaceMode() == SurfaceMode::X11) addDim(dimmed_ ? dimColor : Qt::transparent);
     constexpr int thickness = 3;
-    const QRect outer = root.adjusted(-thickness, -thickness, thickness, thickness);
-    const QList<QRect> edges{QRect(outer.left(), outer.top(), outer.width(), thickness), QRect(outer.left(), root.bottom() + 1, outer.width(), thickness),
-        QRect(outer.left(), root.top(), thickness, root.height()), QRect(root.right() + 1, root.top(), thickness, root.height())};
+    const QRect outer = rect_.adjusted(-thickness, -thickness, thickness, thickness);
+    const QList<QRect> edges{QRect(outer.left(), outer.top(), outer.width(), thickness), QRect(outer.left(), rect_.bottom() + 1, outer.width(), thickness),
+        QRect(outer.left(), rect_.top(), thickness, rect_.height()), QRect(rect_.right() + 1, rect_.top(), thickness, rect_.height())};
     for (const auto& edge : edges) add(ring_, edge, QColor(255, 255, 255, 235));
     // A dark hairline inside the white ring keeps it visible over light content.
-    const QRect inner = root.adjusted(-1, -1, 1, 1);
-    const QList<QRect> lines{QRect(inner.left(), inner.top(), inner.width(), 1), QRect(inner.left(), root.bottom() + 1, inner.width(), 1), QRect(inner.left(), root.top(), 1, root.height()), QRect(root.right() + 1, root.top(), 1, root.height())};
+    const QRect inner = rect_.adjusted(-1, -1, 1, 1);
+    const QList<QRect> lines{QRect(inner.left(), inner.top(), inner.width(), 1), QRect(inner.left(), rect_.bottom() + 1, inner.width(), 1), QRect(inner.left(), rect_.top(), 1, rect_.height()), QRect(rect_.right() + 1, rect_.top(), 1, rect_.height())};
     for (const auto& line : lines) add(ring_, line, QColor(0, 0, 0, 200));
 }
 void BoundsOverlay::addDim(const QColor& color) {

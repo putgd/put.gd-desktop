@@ -339,9 +339,15 @@ class RecordingFrame {
             Main.uiGroup.add_child(actor);
             this._actors.push(actor);
         };
-        const [x, y, w, h] = rect;
+        // Move the ring and dim strips 1 logical pixel outward on scaled outputs so
+        // fractional rounding never pulls the ring into the captured pixels (#4680).
+        const scaled = Main.layoutManager.monitors.some((m, i) =>
+            overlaps([m.x, m.y, m.width, m.height], rect) &&
+            Math.abs(global.display.get_monitor_scale(i) - 1) > 1e-6);
+        const bounds = scaled ? [rect[0] - 1, rect[1] - 1, rect[2] + 2, rect[3] + 2] : rect;
+        const [x, y, w, h] = bounds;
         if (dimmed) {
-            let strips = subtract([[0, 0, global.stage.width, global.stage.height]], rect);
+            let strips = subtract([[0, 0, global.stage.width, global.stage.height]], bounds);
             if (bar)
                 strips = subtract(strips, bar);
             for (const strip of strips)
