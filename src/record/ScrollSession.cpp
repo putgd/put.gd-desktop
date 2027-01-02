@@ -769,6 +769,10 @@ TrackerHint ScrollSession::hintFor(int64_t t) {
         hint.stepLeft = std::max(unmeasured, int(std::ceil(pending_)));
         return hint;
     }
+    // While holding is armed for a step whose wheel has not been sent yet,
+    // pre-wheel approach frames belong to rest or a late paint from before —
+    // do not attribute the upcoming step's pending_ to them.
+    if (holdingStep_ && holdWheelAt_ < 0) return {};
     // On snap-scrolling feeds where one wheel notch jumps nearly a full
     // viewport with an eased animation, a tight linear hint fights the curve
     // and can trigger strict off-hint rejection on playing video (#2510).
@@ -1266,7 +1270,7 @@ bool ScrollSession::visit(int notches) {
     toTopChanged_ = toTopMaskScrolled_ = false;
     if (!injected(injector_.scroll(notches))) return finishVisit(false);
     if (holdingStep_) {
-        if (tracker_->state() != TrackState::Following || tracker_->hasLate() || stepFirstMoveAt_ >= 0 || lastFedDigest_.empty()) {
+        if (tracker_->state() != TrackState::Following || tracker_->hasLate() || stepFirstMoveAt_ >= 0 || lastSkipped_ || lastFedDigest_.empty()) {
             holdingStep_ = false;
         } else {
             holdWheelAt_ = clock_.nowMs();
