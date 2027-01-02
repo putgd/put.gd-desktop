@@ -585,7 +585,7 @@ up or down, and composes the page into a canvas the helper owns. In brief:
   [#4747](https://github.com/putgd/put.gd-desktop/pull/4747)): when a page footer rises
   over a narrow sticky side menu on large wheel steps, `finish()` checks each narrow
   top-anchored pinned group (`width < cells / 3`) on `bottomCopy_` against `topCopy_`. If
-  the group's upper rows (`[r0..end]`) still match `topCopy_` (`>= 85%`, `>= kLooseCells`),
+  the group's upper rows (`[r0..end]`) still match `topCopy_` (`>= 60%`, `>= kLooseCells`),
   its lower rows (`r > end`) no longer match (`< 20%`, `>= kLooseCells`) and did not wander
   in place (`< 3` or `< 10%`), and the tracker has positive proof that the scrolling page
   took over those rows — either at least two blocks in the cleared tail moved cleanly with
