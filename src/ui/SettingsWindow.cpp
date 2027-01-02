@@ -7329,7 +7329,7 @@ void SettingsWindow::settingsPageCommand(const QJsonObject& params,std::function
  if(action=="show")showPage(key);
  QJsonArray pages;for(const auto& page:pageKeys())pages.append(QJsonObject{{"page",page},{"name",pageName(page)},{"current",page==currentPage()}});
  QJsonArray cards;auto* scroll=qobject_cast<QScrollArea*>(tabs_->widget(pageIndex(key)));
- const auto text=[](QWidget* widget){if(auto* label=qobject_cast<QLabel*>(widget))return label->text();for(auto* label:widget->findChildren<QLabel*>())if(!label->text().isEmpty())return label->text();return QString();};
+ const auto text=[](QWidget* widget){if(!widget)return QString();if(auto* label=qobject_cast<QLabel*>(widget))return label->text();for(auto* label:widget->findChildren<QLabel*>())if(!label->text().isEmpty())return label->text();return QString();};
  // One visible row: its own label, the control it holds and what that control shows.
  const auto describeRow=[&](QWidget* row,const QString& in)->QJsonObject{
   QWidget* control=nullptr;QString kind;

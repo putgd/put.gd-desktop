@@ -638,11 +638,14 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
   auto* heading = Ui::label(group.title, "sectionTitle", section);
   heading->setObjectName(QStringLiteral("shortcutSectionTitle%1").arg(cardIndex));
   if (screenCaptureCard) {
-   auto* headerRow = new QHBoxLayout;
+   auto* headerWidget = new QWidget(section);
+   headerWidget->setObjectName("shortcutScreenCaptureHeader");
+   auto* headerRow = new QHBoxLayout(headerWidget);
    headerRow->setContentsMargins(0, 0, 0, 0);
    headerRow->setSpacing(space(Space::s));
+   heading->setParent(headerWidget);
    headerRow->addWidget(heading, 1, Qt::AlignVCenter);
-   addExtraButton_ = new QToolButton(section);
+   addExtraButton_ = new QToolButton(headerWidget);
    addExtraButton_->setObjectName("addExtraHotkey");
    addExtraButton_->setText(putgd::strings::settings::extra_hotkeys::add_row());
    addExtraButton_->setIcon(Ui::icon("add"));
@@ -656,7 +659,7 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
     if (addExtraAction_) QTimer::singleShot(0, this, [this] { if (addExtraAction_) addExtraAction_(); });
    });
    headerRow->addWidget(addExtraButton_, 0, Qt::AlignVCenter);
-   sectionBox->addLayout(headerRow);
+   sectionBox->addWidget(headerWidget);
 
    limitNoteWrap_ = new QWidget(section);
    limitNoteWrap_->setObjectName("extraHotkeyLimitWrap");
