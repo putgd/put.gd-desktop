@@ -53,14 +53,12 @@ QImage composeFrames(const QList<CaptureFrame>& frames,const QRectF& selection,q
  }
  if(participating.isEmpty()){error={"capture_geometry",putgd::strings::platform::geometry::selection_does_not_intersect_an(),{}};return {};}
  if(participating.size()==1){
-  const auto& f=*participating.first();const auto part=f.logicalRect.intersected(selection);
-  const qreal sx=f.pixels.width()/f.logicalRect.width(),sy=f.pixels.height()/f.logicalRect.height();
-  const int left=int(std::floor((part.left()-f.logicalRect.left())*sx)),top=int(std::floor((part.top()-f.logicalRect.top())*sy));
-  const int right=int(std::ceil((part.right()-f.logicalRect.left())*sx)),bottom=int(std::ceil((part.bottom()-f.logicalRect.top())*sy));
-  if(qint64(right-left)*(bottom-top)>maxPixels){error={"image_limit",putgd::strings::platform::failure::pixel_limit(),{}};return {};}
+  const auto& f=*participating.first();
+  const QRect crop=frameCropRect(f,selection);
+  if(qint64(crop.width())*crop.height()>maxPixels){error={"image_limit",putgd::strings::platform::failure::pixel_limit(),{}};return {};}
   // An entirely single-monitor selection preserves its original pixel grid.
   // Selections extending into layout gaps still need the transparent canvas.
-  if(f.logicalRect.contains(selection))return f.pixels.copy(QRect(left,top,right-left,bottom-top));
+  if(f.logicalRect.contains(selection))return f.pixels.copy(crop);
  }
 
  // Round output boundaries outwards once, then derive every destination rectangle

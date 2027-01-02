@@ -87,10 +87,21 @@ public:
  // from the surface's live devicePixelRatioF() so the size label still shows pixels.
  bool syncOutputScale(){
   const int own=ownScreen();
-  if(own<0||own>=owner_.explicitScale_.size()||owner_.explicitScale_[own])return false;
+  if(own<0||own>=owner_.explicitScale_.size())return false;
   const qreal dpr=devicePixelRatioF();
   if(!std::isfinite(dpr)||dpr<=0)return false;
   auto& frame=owner_.frames_[own];
+  if(owner_.explicitScale_[own]){
+#ifdef PUTGD_NATIVE_REGION
+   // WaylandOutputs sends native/logical width as density; on KDE the surface's
+   // wp_fractional_scale_v1 DPR is the exact scale ScreenShot2 returns (#4745).
+   if(!kdeSession()||owner_.frozen_||!frameDensityMatches(frame.nativeRect.size(),frame.logicalRect,dpr)||std::abs(frame.density-dpr)<1e-6)return false;
+   frame.density=dpr;
+   return true;
+#else
+   return false;
+#endif
+  }
   const QRect native(QPoint(qRound(frame.logicalRect.x()*dpr),qRound(frame.logicalRect.y()*dpr)),
                      QSize(qRound(frame.logicalRect.width()*dpr),qRound(frame.logicalRect.height()*dpr)));
   if(native.isEmpty()||(std::abs(frame.density-dpr)<1e-6&&frame.nativeRect==native))return false;

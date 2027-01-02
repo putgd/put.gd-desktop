@@ -131,6 +131,43 @@ private slots:
         }
     }
 
+    void frameCropRectUsesVerifiedDensityAndPinsFarEdge() {
+        struct Case {
+            const char* name;
+            QRectF logical;
+            QSize native;
+            qreal density;
+            QRectF selection;
+            QRect expected;
+        };
+        const Case cases[] = {
+            {"1080p@175 mid", {0, 0, 1097, 617}, {1920, 1080}, 1.75, {508, 268, 80, 80}, {889, 469, 140, 140}},
+            {"1080p@175 corner", {0, 0, 1097, 617}, {1920, 1080}, 1.75, {1017, 537, 80, 80}, {1779, 939, 141, 141}},
+            {"1080p@175 full", {0, 0, 1097, 617}, {1920, 1080}, 1.75, {0, 0, 1097, 617}, {0, 0, 1920, 1080}},
+            {"1440p@150 mid", {0, 0, 1707, 960}, {2560, 1440}, 1.5, {800, 400, 80, 80}, {1200, 600, 120, 120}},
+            {"1440p@150 corner", {0, 0, 1707, 960}, {2560, 1440}, 1.5, {1627, 880, 80, 80}, {2440, 1320, 120, 120}},
+            {"1440p@150 full", {0, 0, 1707, 960}, {2560, 1440}, 1.5, {0, 0, 1707, 960}, {0, 0, 2560, 1440}},
+            {"1366x768@250 full", {0, 0, 546, 307}, {1366, 768}, 2.5, {0, 0, 546, 307}, {0, 0, 1366, 768}},
+            {"1080p@float32_4/3", {0, 0, 1440, 810}, {1920, 1080}, qreal(float(4.0 / 3.0)), {300, 150, 60, 60}, {400, 200, 80, 80}},
+            {"mismatched density", {0, 0, 960, 540}, {1920, 1080}, 1.0, {100, 50, 40, 30}, {200, 100, 80, 60}},
+        };
+        for (const auto& c : cases) {
+            const CaptureFrame frame{"DP-1", c.logical, QRect(QPoint(0, 0), c.native), c.density, 0, {}};
+            QVERIFY2(frameCropRect(frame, c.selection) == c.expected, c.name);
+        }
+        const QImage full = patternImage(2560, 1440, QImage::Format_RGB32, 7);
+        const QList<CaptureFrame> frames{makeFrame("DP-1", QRectF(0, 0, 1707, 960), full, 1.5)};
+        Error error;
+        const QImage whole = composeFrames(frames, QRectF(0, 0, 1707, 960), 10000000, error);
+        QVERIFY2(!error, qPrintable(error.message));
+        QCOMPARE(whole.size(), QSize(2560, 1440));
+        QCOMPARE(whole.pixelColor(2559, 1439), full.pixelColor(2559, 1439));
+        const QImage mid = composeFrames(frames, QRectF(800, 400, 80, 80), 10000000, error);
+        QVERIFY2(!error, qPrintable(error.message));
+        QCOMPARE(mid.size(), QSize(120, 120));
+        QCOMPARE(mid.pixelColor(0, 0), full.pixelColor(1200, 600));
+    }
+
 };
 
 QTEST_GUILESS_MAIN(GeometryTest)
