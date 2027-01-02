@@ -630,8 +630,13 @@ groups. A new test gets the median time until it has a measurement.
 `sanitizer-report` compares the five JUnit reports with the full list. Missing,
 duplicate or unexpected tests and unreadable reports fail the run.
 
-- **A failure shows.** A failed test fails the nightly workflow run. The shard log shows
-  the test name and its output.
+- **A failure shows and opens a tracking issue.** A failed run on `nightly` opens one
+  issue ("Tests fail under ASan/UBSan in the nightly run of every test", labelled
+  `area: tests`), or comments on the open one, with the failed test names, the first
+  sanitizer lines in a code block and the run link (`tools/ci/sanitizer_report.py`). The
+  next clean run closes that issue. Of the jobs that run or check this suite, only
+  `sanitizer-report` in `nightly.yml` holds `issues: write`, under its own
+  `nightly-sanitizer-issue` concurrency group.
 - **It never gates publication.** Only the publisher holds the
   `nightly-publication` lock, from tag reservation through retention.
   A later nightly can publish while these tests, the UI catalog, the
