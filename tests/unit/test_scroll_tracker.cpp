@@ -1075,13 +1075,18 @@ void testLiveChatSnapshot() {
     }
   }
   // A sticky header button (alone or paired with a floating corner button) over
-  // a plain margin with coloured bands and a short plain footer must not be
-  // misread as a changing full-height pane (#3759).
-  for (const bool bothEnds : {false, true}) {
-    constexpr int H = 560, stride = 60, steps = 10, total = H + steps * stride;
+  // a plain margin with coloured bands or a short plain footer arriving in one
+  // large step must not be misread as a changing full-height pane (#3759).
+  struct PlainMarginCase { int stride, steps; bool bothEnds, hasBand; };
+  constexpr PlainMarginCase marginCases[] = {
+      {60, 10, false, true}, {60, 10, true, true}, {120, 6, true, false},
+  };
+  for (const auto& [stride, steps, bothEnds, hasBand] : marginCases) {
+    constexpr int H = 560;
+    const int total = H + steps * stride;
     Buf page = makePage(W, total);
     fillBox(page, left, 0, W, total, 0xffffff);
-    fillBox(page, left, 420, W, 560, 0xdbeafe);
+    if (hasBand) fillBox(page, left, 420, W, 560, 0xdbeafe);
     fillBox(page, left, total - 110, W, total, 0x1e2430);
     MemoryCanvas canvas(W);
     ScrollTracker tracker(canvas);
@@ -1101,8 +1106,30 @@ void testLiveChatSnapshot() {
     const auto out = canvas.image(t.top, t.bottom);
     check("sticky header button keeps plain footer intact",
           out[(size_t(total - 80) * W + size_t(left + 80)) * 4 + 2] == 0x1e);
-    check("sticky header button keeps plain band intact",
-          out[(size_t(490) * W + size_t(left + 80)) * 4 + 2] == 0xdb);
+    if (hasBand)
+      check("sticky header button keeps plain band intact",
+            out[(size_t(490) * W + size_t(left + 80)) * 4 + 2] == 0xdb);
+  }
+  // A sticky header button above a short right rail that scrolls away leaving
+  // blank margin must not trigger the ambiguous-chat warning (#3759).
+  {
+    constexpr int H = 560, stride = 60, steps = 10, total = H + steps * stride;
+    Buf page = makePage(W, total);
+    fillBox(page, left, 0, W, total, 0xffffff);
+    for (int j = 0; j < 6; ++j)
+      drawLetters(page, left + 24, 60 + j * 32, "RAIL" + std::to_string(j), 0x222222, 16, 16);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    Buf frame;
+    for (int k = 0; k <= steps; ++k) {
+      frame = cropFrame(page, k * stride, H);
+      fillBox(frame, left + 24, 8, left + 168, 40, 0x2563eb);
+      drawLetters(frame, left + 36, 16, "SIGNUP", 0xffffff, 16, 16);
+      tracker.addFrame(frame.view(), {}, k * 200);
+    }
+    const auto screen = frame.view();
+    const auto t = tracker.finish(&screen);
+    check("scrolling rail under sticky header stays quiet", !t.mismatched);
   }
 }
 

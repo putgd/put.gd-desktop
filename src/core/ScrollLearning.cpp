@@ -358,7 +358,7 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       if (m.movedLast) m.movedTwice = true;
       m.movedLast = true;
       m.movedThisStep = true;
-      if (scrolling >= 6 && fixed(0) && fixed(H - edge) && (fixedTex(0) || fixedTex(H - edge)))
+      if (scrolling >= 6 && fixed(0) && fixed(H - edge) && fixedTex(0) && fixedTex(H - edge))
         m.edgeStayMidMove = true;
     } else if (rawAstray >= 6 && rawAstray > scrolling && (rawAstray >= H / 12 || hasFixedEdge)) {
       ++m.change;
