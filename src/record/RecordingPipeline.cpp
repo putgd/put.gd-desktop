@@ -102,6 +102,14 @@ QString audioDescription(const QString& name) {
 // the two by their timestamps, which both sources take from the pipeline
 // clock, and waits `latency` for a late branch before it mixes without it.
 const char* mixFormat = "audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=2";
+// #4707: GStreamer's pulsesrc defaults to latency-time=10000 us (480 samples at 48 kHz),
+// which pipewire-pulse sets as node.latency and PipeWire rounds down to a power-of-two
+// quantum of 256 (5.33 ms), causing XRUNs and ~240 ms SLAVE_SKEW holes under load.
+// 25000 us asks for >=1024 samples at 44.1/48 kHz so PipeWire keeps its 1024-sample quantum
+// while buffer-time stays at 200 ms so real upstream drops still resync instead of drifting.
+QString audioSource(const char* name, const QString& device) {
+    return QStringLiteral(" pulsesrc name=%1 device=%2 latency-time=25000").arg(QString::fromLatin1(name), shellQuote(device));
+}
 QString captureBranch(const char* source, const char* tap, const QString& device) {
     // The microphone's stream is pinned to its device (see pinnedStream in Microphones.h): when the
     // device goes, the sound server leaves the stream unlinked instead of moving it to the default
@@ -116,7 +124,7 @@ QString captureBranch(const char* source, const char* tap, const QString& device
     // of 14 s recorded). Without the offer an X11 pipeline runs on the system audio's clock or the system
     // clock, as a recording without a microphone does, and this source follows it.
     const QString pin = QByteArrayView(source) == "msrc" ? QStringLiteral(" provide-clock=false stream-properties=\"%1\"").arg(QLatin1String(pinnedStream)) : QString();
-    return QStringLiteral(" pulsesrc name=%1 device=%2%5 ! audioconvert ! audioresample ! %3 ! identity name=%4 silent=true").arg(QString::fromLatin1(source), shellQuote(device), QString::fromLatin1(mixFormat), QString::fromLatin1(tap), pin);
+    return audioSource(source, device) + QStringLiteral("%3 ! audioconvert ! audioresample ! %1 ! identity name=%2 silent=true").arg(QString::fromLatin1(mixFormat), QString::fromLatin1(tap), pin);
 }
 QString audioEncodeBranch(const QString& audioEncoder) {
     return QStringLiteral(" ! audioconvert ! audio/x-raw,rate=48000,channels=2 ! %1 name=aenc ! aacparse name=aacp ! queue name=aq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.").arg(audioDescription(audioEncoder));
@@ -836,8 +844,8 @@ bool RecordingPipeline::launch(const Options& options, const QString& encoder, c
     else if (options.microphone && !audioEncoder.isEmpty())
         description += captureBranch("msrc", "mtap", options.microphoneDevice) + audioEncodeBranch(audioEncoder);
     else if (options.audio && !audioEncoder.isEmpty())
-        description += QStringLiteral(" pulsesrc name=asrc device=%1 ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! %2 name=aenc ! aacparse name=aacp ! queue name=aq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.")
-            .arg(shellQuote(options.audioDevice), audioDescription(audioEncoder));
+        description += audioSource("asrc", options.audioDevice) + QStringLiteral(" ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! %1 name=aenc ! aacparse name=aacp ! queue name=aq max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.")
+            .arg(audioDescription(audioEncoder));
     GError* error = nullptr;
     GstElement* pipeline = gst_parse_launch(description.toUtf8().constData(), &error);
     if (!pipeline || error) { failure = error ? QString::fromUtf8(error->message) : putgd::strings::record::recording_pipeline::parse_failed(); if (error) g_error_free(error); if (pipeline) gst_object_unref(pipeline); return false; }
