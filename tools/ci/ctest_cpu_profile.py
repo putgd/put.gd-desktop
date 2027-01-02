@@ -22,7 +22,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import ctest_retry  # noqa: E402
+import ctest_run  # noqa: E402
 
 
 SELECTION = ('-L', '-R', '-LE', '-E', '--label-regex', '--tests-regex', '--label-exclude', '--exclude-regex')
@@ -55,7 +55,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     ctest_args = args.ctest_args[1:] if args.ctest_args[:1] == ['--'] else args.ctest_args
     source = args.source.resolve()
-    tests = ctest_retry.registered(ctest_args, source)
+    tests = ctest_run.registered(ctest_args, source)
     private = Path(tempfile.mkdtemp(prefix='pgcp.', dir='/tmp'))
     environment = dict(os.environ, TMPDIR=str(private))
     base = without_selection(ctest_args)

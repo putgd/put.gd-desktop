@@ -194,7 +194,7 @@ class Selection(unittest.TestCase):
         tests = linux + code('.github/actions/sanitizers/action.yml', 'CMakeLists.txt',
                              *(path.relative_to(ROOT) for path in (ROOT / 'cmake').glob('*.cmake')))
         self.assertIn('tools/releases/build-appimage.sh', packages)
-        self.assertIn('tools/ci/ctest_retry.py', tests)
+        self.assertIn('tools/ci/ctest_run.py', tests)
         for path in changes.PR_NARROWED:
             if path.startswith('tools/'):
                 with self.subTest(path=path):
@@ -401,7 +401,7 @@ class ScrollSelection(unittest.TestCase):
                      'cmake/Ui.cmake', 'cmake/New.cmake', 'CMakeLists.txt', 'CMakePresets.json', 'tools/strings/generate.py',
                      '.github/workflows/ci.yml', '.github/workflows/ci-images.yml', '.github/actions/sanitizers/action.yml',
                      'tools/ci/images/profiles.json', 'tools/ci/images/provision.sh', 'tools/ci/provision-qt-asan.sh',
-                     'tools/ci/ctest_retry.py', 'tools/ci/new_tool.py', 'tests/sanitizer/lsan.supp',
+                     'tools/ci/ctest_run.py', 'tools/ci/new_tool.py', 'tests/sanitizer/lsan.supp',
                      'src/core/ScrollNew.cpp', 'src/core/data.bin', 'new/path'):
             with self.subTest(path=path):
                 self.assertTrue(self.scroll(path))

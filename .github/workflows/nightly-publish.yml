@@ -113,8 +113,6 @@ jobs:
       # ci.yml's prune-caches job declares these; it runs only on nightly pushes.
       actions: write
       pull-requests: read
-      # ci.yml's test jobs record flaky tests in tracker issues.
-      issues: write
       # ci.yml's images job builds a missing CI image (ci-images.yml).
       packages: write
       # ci.yml's cache report reads its jobs' annotations.

@@ -11,7 +11,6 @@ if(BUILD_TESTING)
     set(tracker_test scroll_tracker_contract_${group})
     add_test(NAME ${tracker_test} COMMAND test_scroll_tracker ${group})
     set_tests_properties(${tracker_test} PROPERTIES TIMEOUT 360 RESOURCE_GROUPS "cpu:1" LABELS "asan-scroll-1")
-    list(APPEND PUTGD_SCROLL_TRACKER_TESTS ${tracker_test})
   endforeach()
   # #2721: KWin fractional-scale region alignment and crop math.
   add_executable(test_kde_region_plan tests/unit/test_kde_region_plan.cpp)

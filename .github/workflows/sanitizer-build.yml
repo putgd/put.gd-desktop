@@ -49,9 +49,6 @@ jobs:
         with:
           scope: all
           part: all-build
-          job: Full sanitizer build
-          head-sha: ${{ github.sha }}
-          token: ${{ github.token }}
 
   report:
     # A failed image build or runner setup can prevent any build step from running.

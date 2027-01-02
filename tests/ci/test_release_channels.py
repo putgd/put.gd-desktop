@@ -666,7 +666,6 @@ exit "$STATUS"
         self.assertIn('needs: [plan, images]', sanitizers)
         self.assertIn("if: needs.plan.outputs.skip == 'false'", sanitizers)
         self.assertIn('ref: ${{ needs.plan.outputs.source_sha }}', sanitizers)
-        self.assertIn('issues: write', sanitizers)
         self.assertIn('uses: ./.github/actions/sanitizers', sanitizers)
         self.assertIn("scope: all\n          part: ${{ matrix.part }}", sanitizers)
         self.assertIn("part: [all-build, all-1, all-2, all-3, all-4, all-5]", sanitizers)
@@ -688,7 +687,6 @@ exit "$STATUS"
         for workflow_name in ('ci.yml', 'nightly.yml'):
             report = job(workflow(workflow_name), 'sanitizer-report')
             self.assertIn('!cancelled()', report)
-            self.assertIn('issues: write', report)
             self.assertIn('uses: ./.github/actions/sanitizers/report', report)
             self.assertIn('suite-result: ${{ needs.sanitizers.result }}', report)
             self.assertNotIn('continue-on-error', report)
@@ -699,8 +697,6 @@ exit "$STATUS"
         report_action = (ROOT / '.github/actions/sanitizers/report/action.yml').read_text()
         self.assertIn("if: inputs.suite-result != 'skipped'\n      uses: actions/download-artifact@", report_action)
         self.assertIn('SUITE_RESULT: ${{ inputs.suite-result }}', report_action)
-        self.assertIn('--suite-result "$SUITE_RESULT"', report_action)
-        self.assertIn('flake_ledger.py failures build/reports --shards 5', report_action)
         # clang-asan-all is the whole set but the two uninstrumented binaries; clang-asan keeps its subset.
         presets = {preset['name']: preset for preset in json.loads((ROOT / 'CMakePresets.json').read_text())['testPresets']}
         self.assertEqual(presets['clang-asan-all'].get('filter'),
