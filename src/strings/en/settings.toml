@@ -8187,11 +8187,11 @@ params = {destination = "string"}
 context = "Indented child row caption in Settings → Hotkeys under a capture action for a private encrypted upload."
 
 [settings.extra_hotkeys.row_to_clipboard]
-text = "to Clipboard only"
+text = "to clipboard"
 context = "Indented child row caption in Settings → Hotkeys under a capture action that copies image only."
 
 [settings.extra_hotkeys.row_to_local]
-text = "to This computer only"
+text = "to this computer"
 context = "Indented child row caption in Settings → Hotkeys under a capture action that saves locally only."
 
 [settings.extra_hotkeys.row_removed_destination]

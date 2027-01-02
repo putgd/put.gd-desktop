@@ -186,7 +186,7 @@ Shown shown(int id, const State& state) {
  case 57: s.label = strings::tray::menu::album_from_images(); s.enabled = state.albumsAvailable || !unfinishedAlbum(state).isEmpty(); break;
  case 60: if (!unfinishedAlbum(state).isEmpty()) s.label = strings::tray::menu::album_drafts(); break;
  case 63: s.conditional = true; s.visible = !state.albumsAvailable && unfinishedAlbum(state).isEmpty(); break;
- case 32: if (!state.repeatTarget.isEmpty()) { auto t = strings::tray::menu::repeat_with_target(state.repeatTarget); s.label = t.size() > 24 ? t.left(23) + QChar(0x2026) : t; } break;
+ case 32: if (!state.repeatTarget.isEmpty()) { auto t = strings::tray::menu::repeat_with_target(state.repeatTarget); s.label = t.size() > 36 ? t.left(35) + QChar(0x2026) : t; } break;
  case 69: s.conditional = true; s.visible = !state.extraHotkeys.isEmpty(); break;
  case 70: case 71: case 72: case 73: case 74: case 75: case 76: case 77: {
   s.conditional = true;
@@ -194,7 +194,7 @@ Shown shown(int id, const State& state) {
   if (it == state.extraHotkeys.cend()) { s.visible = false; }
   else {
    s.visible = true;
-   s.label = it->label.size() > 24 ? it->label.left(23) + QChar(0x2026) : it->label;
+   s.label = it->label.size() > 36 ? it->label.left(35) + QChar(0x2026) : it->label;
    s.shortcut = it->shortcut;
   }
   break;

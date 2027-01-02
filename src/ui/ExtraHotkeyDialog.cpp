@@ -120,8 +120,9 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
  setMinimumWidth(Ui::scaled(440));
 
  auto* root = new QVBoxLayout(this);
- root->setContentsMargins(0, 0, 0, 0);
- root->setSpacing(space(Space::l));
+ root->setContentsMargins(space(Space::xl), space(Space::l) + space(Space::xs), space(Space::xl), space(Space::l));
+ root->setSpacing(space(Space::m));
+ root->setSizeConstraint(QLayout::SetFixedSize);
 
  auto* form = new QFormLayout;
  Ui::styleForm(form);
@@ -201,12 +202,16 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
  keyLine->setSpacing(space(Space::xs));
  auto* kb = new DialogKeyButton(keyWrap);
  kb->setObjectName("extraHotkeyRecorder");
+ kb->setAutoDefault(false);
+ kb->setDefault(false);
  kb->setText(putgd::strings::settings::extra_hotkeys::select_to_set());
  kb->installEventFilter(this);
  keyButton_ = kb;
  keyLine->addWidget(keyButton_, 1);
  clearKey_ = new QPushButton(Ui::chromeIcon("close"), {}, keyWrap);
  clearKey_->setObjectName("extraHotkeyClearKey");
+ clearKey_->setAutoDefault(false);
+ clearKey_->setDefault(false);
  clearKey_->setIconSize(QSize(Ui::scaled(12), Ui::scaled(12)));
  clearKey_->setFixedSize(Ui::scaled(28), Ui::scaled(28));
  clearKey_->setAccessibleName(putgd::strings::settings::shortcut_editor::clear_hotkey_tip());
@@ -229,11 +234,14 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
  buttons->addStretch(1);
  auto* cancel = new QPushButton(putgd::strings::settings::shorteners::cancel(), this);
  cancel->setObjectName("extraHotkeyCancel");
+ cancel->setAutoDefault(false);
+ cancel->setDefault(false);
  Ui::role(cancel, "quiet");
  acceptButton_ = new QPushButton(editing_ ? putgd::strings::settings::extra_hotkeys::save_button()
                                           : putgd::strings::settings::extra_hotkeys::add_button(), this);
  acceptButton_->setObjectName("extraHotkeyConfirm");
  Ui::role(acceptButton_, "primary");
+ acceptButton_->setAutoDefault(true);
  acceptButton_->setDefault(true);
  buttons->addWidget(cancel);
  buttons->addWidget(acceptButton_);
@@ -283,6 +291,9 @@ ExtraHotkeyDialog::ExtraHotkeyDialog(const QJsonObject& document,
  updateDynamicRows();
  updateAcceptEnabled();
  Ui::frameDialog(this, Ui::DialogTone::Neutral, heading);
+ if (auto* titleLabel = findChild<QLabel*>("dialogHeading")) {
+  titleLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+ }
 }
 
 ExtraHotkeyDialog::~ExtraHotkeyDialog() { stopRecording(); }

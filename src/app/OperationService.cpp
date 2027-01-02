@@ -680,6 +680,18 @@ QString extraSelectorTarget(const Settings& snapshot,const QString& output,const
  if(priv)return putgd::strings::ui::region_selection::target_destination_private(label);
  return putgd::strings::ui::region_selection::target_destination(label);
 }
+QString repeatTargetLabel(const Settings& snapshot,const QString& output,const QString& profileId,const QString& publicationMode,bool encrypt) {
+ if(output==QLatin1String("clipboard"))return putgd::strings::core::extra_hotkeys::repeat_clipboard();
+ if(output==QLatin1String("local"))return putgd::strings::core::extra_hotkeys::repeat_local();
+ const auto profile=snapshot.profiles.value(profileId);
+ const auto label=profile["label"].toString().trimmed().isEmpty()?profileId:profile["label"].toString().trimmed();
+ const bool effEncrypt=encrypt||profile["encrypt"].toObject().value("mode").toString(QStringLiteral("off"))!=QLatin1String("off");
+ const bool priv=publicationMode==QLatin1String("private");
+ if(priv&&effEncrypt)return putgd::strings::core::extra_hotkeys::repeat_destination_private_encrypted(label);
+ if(effEncrypt)return putgd::strings::core::extra_hotkeys::repeat_destination_encrypted(label);
+ if(priv)return putgd::strings::core::extra_hotkeys::repeat_destination_private(label);
+ return label;
+}
 }
 void OperationService::invokeCapture(const QString& requestedAction,JsonReply reply,const QJsonObject& requested,const QString& activationToken,const QString& sensitiveMode,const std::optional<ExtraHotkey>& extra) {
  // Repeat last region (#1363) is a region capture of a remembered rectangle: it
@@ -781,7 +793,7 @@ void OperationService::invokeCapture(const QString& requestedAction,JsonReply re
   rememberedRoute.profileId=op.destination.profileId;
   rememberedRoute.publicationMode=route.publicationMode;
   rememberedRoute.encrypt=effectiveEncrypt;
-  rememberedRoute.targetSummary=extraSelectorTarget(snapshot,rememberedRoute.output,rememberedRoute.profileId,rememberedRoute.publicationMode,rememberedRoute.encrypt);
+  rememberedRoute.targetSummary=repeatTargetLabel(snapshot,rememberedRoute.output,rememberedRoute.profileId,rememberedRoute.publicationMode,rememberedRoute.encrypt);
  }
  auto flag=std::make_shared<std::atomic_bool>(false);active_.insert(op.id,flag);sensitiveModes_.insert(op.id,sensitiveMode);if(upload)beginUploadCopies(op,source=="clipboard");if(interactive)selectingId_=op.id;if(action=="edit"){editingId_=op.id;editingFile_=sourcePath;editor_=std::make_shared<EditorSession>();{std::lock_guard lock(encryptHooksMutex_);encryptOpen_.insert(op.id);}if((interactive&&snapshot.captureStyle.enabled)||styleValue.toBool())styledEdits_.insert(op.id);}
  // An edit uploads only when its editor is done; every other upload follows its capture at once.

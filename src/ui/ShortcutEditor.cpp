@@ -804,7 +804,7 @@ ShortcutEditor::ShortcutEditor(QWidget* parent) : QWidget(parent) {
    connect(addExtraButton_, &QToolButton::clicked, this, [this] {
     if (wholePageUnavailable() || extraOrder_.size() >= Settings::extraHotkeySlots().size()) return;
     if (!recordingAction_.isEmpty()) cancelRecording();
-    if (addExtraAction_) addExtraAction_();
+    if (addExtraAction_) QTimer::singleShot(0, this, [this] { if (addExtraAction_) addExtraAction_(); });
    });
    form->addRow(addExtraButton_);
 
@@ -970,7 +970,7 @@ void ShortcutEditor::rebuildExtraRows() {
   r->wrapper->setProperty("preferenceRow", true);
   r->wrapper->setObjectName("shortcutRow" + title(slotId));
   auto* rowBox = new QVBoxLayout(r->wrapper);
-  rowBox->setContentsMargins(space(Space::l) + Ui::scaled(16), space(Space::xs), space(Space::l), space(Space::s));
+  rowBox->setContentsMargins(space(Space::l) + Ui::scaled(18), space(Space::xs), space(Space::l), space(Space::xs));
   rowBox->setSpacing(space(Space::xs));
 
   r->line = new QBoxLayout(QBoxLayout::LeftToRight);
@@ -1005,8 +1005,8 @@ void ShortcutEditor::rebuildExtraRows() {
 
   r->moreButton = new QToolButton(r->clearSlot);
   r->moreButton->setObjectName("more" + title(slotId) + "Shortcut");
-  r->moreButton->setIcon(Ui::icon("more"));
-  r->moreButton->setIconSize(QSize(Ui::scaled(14), Ui::scaled(14)));
+  r->moreButton->setIcon(Ui::chromeIcon("more"));
+  r->moreButton->setIconSize(QSize(Ui::scaled(16), Ui::scaled(16)));
   r->moreButton->setFixedSize(Ui::scaled(28), Ui::scaled(28));
   r->moreButton->setAccessibleName(putgd::strings::settings::extra_hotkeys::row_more_accessible(fullName));
   r->moreButton->setProperty("noChevron", true);
@@ -1060,7 +1060,7 @@ void ShortcutEditor::rebuildExtraRows() {
   });
   connect(editAct, &QAction::triggered, this, [this, slotId] {
    if (!recordingAction_.isEmpty()) cancelRecording();
-   if (editExtraAction_) editExtraAction_(slotId);
+   if (editExtraAction_) QTimer::singleShot(0, this, [this, slotId] { if (editExtraAction_) editExtraAction_(slotId); });
   });
   connect(removeAct, &QAction::triggered, this, [this, slotId] {
    if (!recordingAction_.isEmpty()) cancelRecording();
@@ -1068,7 +1068,7 @@ void ShortcutEditor::rebuildExtraRows() {
   });
   connect(r->bindingNote->restoreButton(), &QPushButton::clicked, this, [this, slotId] {
    if (auto* row = rows_.value(slotId); row && row->removedDestination) {
-    if (editExtraAction_) editExtraAction_(slotId);
+    if (editExtraAction_) QTimer::singleShot(0, this, [this, slotId] { if (editExtraAction_) editExtraAction_(slotId); });
     return;
    }
    if (wholePageUnavailable()) return;

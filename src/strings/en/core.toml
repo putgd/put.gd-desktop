@@ -2716,3 +2716,26 @@ context = "Settings::validate error when an extra hotkey uses output clipboard w
 [core.extra_hotkeys.encrypt_unsupported]
 text = "This destination type can't encrypt links."
 context = "Settings::validate error when an extra hotkey enables encrypt on a destination that cannot encrypt."
+
+[core.extra_hotkeys.repeat_clipboard]
+text = "clipboard"
+context = "Compact destination phrase used in Repeat last region menu entries when the repeated capture copies to clipboard."
+
+[core.extra_hotkeys.repeat_local]
+text = "this computer"
+context = "Compact destination phrase used in Repeat last region menu entries when the repeated capture saves locally only."
+
+[core.extra_hotkeys.repeat_destination_encrypted]
+text = "%{destination}, encrypted"
+params = {destination = "string"}
+context = "Compact destination phrase used in Repeat last region menu entries when the repeated capture uploads encrypted."
+
+[core.extra_hotkeys.repeat_destination_private]
+text = "%{destination}, private"
+params = {destination = "string"}
+context = "Compact destination phrase used in Repeat last region menu entries when the repeated capture uploads privately."
+
+[core.extra_hotkeys.repeat_destination_private_encrypted]
+text = "%{destination}, private, encrypted"
+params = {destination = "string"}
+context = "Compact destination phrase used in Repeat last region menu entries when the repeated capture uploads privately and encrypted."

@@ -99,6 +99,7 @@ def run_receiver_server():
             (bucket_dir / stored_name).write_bytes(payload)
 
             url = f"http://{HOST}:{PORT}/files/{bucket}/{stored_name}"
+            delete_url = f"http://{HOST}:{PORT}/delete/{bucket}/{stored_name}"
             record = {
                 "bucket": bucket,
                 "filename": stored_name,
@@ -111,7 +112,7 @@ def run_receiver_server():
                 with (DATA_DIR / "uploads.jsonl").open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(record) + "\n")
 
-            reply = json.dumps({"url": url, "deleteUrl": url}).encode("utf-8")
+            reply = json.dumps({"url": url, "deleteUrl": delete_url}).encode("utf-8")
             self._send_bytes(200, reply, "application/json")
 
         def do_GET(self):
@@ -120,6 +121,14 @@ def run_receiver_server():
                 self._send_bytes(200, b"ok", "text/plain")
                 return
             parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) == 3 and parts[0] == "delete":
+                bucket = re.sub(r"[^a-z0-9_-]", "", parts[1].lower())
+                fname = _safe_name(urllib.parse.unquote(parts[2]))
+                target = DATA_DIR / bucket / fname
+                if target.is_file():
+                    target.unlink()
+                self._send_bytes(200, b"deleted", "text/plain")
+                return
             if len(parts) != 3 or parts[0] != "files":
                 self._send_bytes(404, b"not found", "text/plain")
                 return
@@ -311,17 +320,22 @@ def configure_mock(with_extra_hotkeys: bool = True):
         "actions": {
             "region": {"destination": "default", "profileId": None, "shortcut": "Ctrl+Alt+R"},
             "window": {"destination": "default", "profileId": None, "shortcut": "Ctrl+Alt+W"},
+            "monitor": {"destination": "default", "profileId": None, "shortcut": ""},
             "desktop": {"destination": "default", "profileId": None, "shortcut": "Ctrl+Alt+Shift+D"},
+            "scroll": {"destination": "default", "profileId": None, "shortcut": ""},
+            "edit": {"destination": "default", "profileId": None, "shortcut": ""},
+            "clipboard": {"destination": "default", "profileId": None, "shortcut": ""},
+            "repeat": {"shortcut": "Ctrl+Alt+Shift+P"},
         },
         "hotkeys": hotkeys,
     }
-    res = cli("settings.patch", expectedRevision=revision, patch=patch)
-    revision = res["metadata"]["observedRevision"]
+    cli("settings.patch", expectedRevision=revision, patch=patch)
+    revision = cli("settings.get")["metadata"]["observedRevision"]
     print(f"ok   configured 3 made-up destinations and {len(hotkeys)} extra hotkeys", flush=True)
 
     for prof in profiles:
         started = cli("setup.testDestination", profileId=prof["id"], expectedRevision=revision)
-        job_id = started.get("id") or started.get("jobId")
+        job_id = started.get("setupId") or started.get("id") or started.get("jobId")
         if job_id:
             wait_setup_job(job_id, prof["id"])
 
