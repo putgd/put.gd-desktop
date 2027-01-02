@@ -5093,7 +5093,7 @@ TrackTotals ScrollTracker::finish(const FrameView* screen, bool here) {
       }
     }
   }
-  finishChangingPanes(screen, staticCols);
+  finishChangingPanes(screen, staticCols, coveredRow);
   // A good match on the article says nothing about a live panel beside it
   // (#3844). Ignore isolated changes, narrow marks such as scrollbars, and
   // panes restored entirely from a single snapshot. Even one column left

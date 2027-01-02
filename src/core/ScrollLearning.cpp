@@ -367,12 +367,13 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
       return tex > 0;
     };
     const bool hasFixedEdge = rawAstray >= 6 && (fixed(0, edge) || fixed(H - edge, edge));
-    const bool hasBothChrome = rawAstray >= 6 && fixedChrome(0, topEdge) && fixedChrome(H - botEdge, botEdge);
+    const bool hasBothEdges = rawAstray >= 6 && fixed(0, topEdge) && fixed(H - botEdge, botEdge);
     if (liveSteps_[size_t(c)] < kLivePanelUpdates && independent >= 6 && independent > scrolling &&
         (independent >= H / 4 || hasFixedEdge))
       ++liveSteps_[size_t(c)];
     ColMotion& m = colMotion_[size_t(c)];
     m.movedThisStep = false;
+    m.restChanged = false;
     if (movedTex || (rawAstray == 0 && flatMove >= 16)) {
       ++m.move;
       if (m.movedLast) m.movedTwice = true;
@@ -382,11 +383,19 @@ void ScrollTracker::learn(const Signature& cur, const Signature& ref, int d) {
         m.edgeStayMidMove = true;
     } else if (rawAstray >= 6 && rawAstray > scrolling && (rawAstray >= H / 12 || hasFixedEdge)) {
       ++m.change;
-      if (hasBothChrome) ++m.fixedChange;
+      if (hasBothEdges) {
+        ++m.fixedChange;
+        m.topFixedChrome |= fixedChrome(0, topEdge);
+        m.botFixedChrome |= fixedChrome(H - botEdge, botEdge);
+      }
       m.movedLast = false;
     } else if ((stayTex >= 6 || (stayAll >= 6 && stayTex >= 3)) && stayTex > scrolling + rawAstray) {
       ++m.stay;
       if (midStayTex >= 6) ++m.midStay;
+      if (fixed(0, topEdge) && fixed(H - botEdge, botEdge)) {
+        m.topFixedChrome |= fixedChrome(0, topEdge);
+        m.botFixedChrome |= fixedChrome(H - botEdge, botEdge);
+      }
       m.movedLast = false;
     }
   }
@@ -571,13 +580,19 @@ void ScrollTracker::observeRestChange(const Signature& cur, const Signature& ref
   for (int c = 0; c < C; ++c) {
     const int ch = changedTex[size_t(c)];
     if (ch < 6) continue;
-    const bool bothChrome = topVis[size_t(c)] > 0 && !topDiff[size_t(c)] && topChrome[size_t(c)] &&
-                            botVis[size_t(c)] > 0 && !botDiff[size_t(c)] && botChrome[size_t(c)];
-    if (ch < H / 12 && !bothChrome) continue;
+    const bool bothEdges = topVis[size_t(c)] > 0 && !topDiff[size_t(c)] &&
+                           botVis[size_t(c)] > 0 && !botDiff[size_t(c)];
+    if (ch < H / 12 && !bothEdges) continue;
     ColMotion& m = colMotion_[size_t(c)];
-    ++m.change;
-    if (bothChrome) ++m.fixedChange;
-    m.movedLast = false;
+    if (bothEdges) {
+      m.topFixedChrome |= topChrome[size_t(c)] != 0;
+      m.botFixedChrome |= botChrome[size_t(c)] != 0;
+    }
+    if (!m.restChanged) {
+      ++m.change;
+      if (bothEdges) ++m.fixedChange;
+      m.restChanged = true;
+    }
   }
 }
 

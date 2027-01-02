@@ -689,7 +689,8 @@ void ScrollTracker::drawStaticColumns(const std::vector<uint8_t>& anchored, cons
 // across moving steps they stand still or change independently rather than
 // moving with the page on consecutive steps. Restore each such narrow panel
 // whole from the opening frame once, with its modal background below.
-void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uint8_t>& staticCols) {
+void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uint8_t>& staticCols,
+                                        const std::vector<int>& coveredRow) {
   const int W = width_, H = height_, P = opts_.cellPx, BR = opts_.blockRows, C = cells_, R = blockRowCount_;
   const auto& first = topCopy_;
   if (staticOff_ || viewMoved_ || staticPairs_ < kStaticMinPairs || learnedSteps_ < 4 ||
@@ -700,11 +701,16 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
       if (first.excl[size_t(r) * C + size_t(c)] || excl_[size_t(r) * C + size_t(c)]) return true;
     return false;
   };
-  const auto topValid = [&](int c) {
-    if (hasExcl(c)) return false;
-    for (int r = 0; r < R; ++r)
-      if (first.tag[size_t(r) * C + size_t(c)] != first.serial) return false;
-    return true;
+  const auto topUnexcludedValid = [&](int c) {
+    if (size_t(c) < coveredRow.size() && coveredRow[size_t(c)] >= 0) return false;
+    int kept = 0;
+    for (int r = 0; r < R; ++r) {
+      const size_t i = size_t(r) * C + size_t(c);
+      if (first.excl[i] || excl_[i]) continue;
+      if (first.tag[i] != first.serial) return false;
+      ++kept;
+    }
+    return kept > 0;
   };
   const auto nonScrolling = [](const ColMotion& m) {
     return !m.movedTwice && !m.movedThisStep && m.stay + m.change >= 4 * m.move;
@@ -739,7 +745,7 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
   for (int c = 0; c < C; ++c) {
     const ColMotion& m = colMotion_[size_t(c)];
     if (m.fixedChange < 1 || (m.stay < 2 && m.fixedChange < 2) || !nonScrolling(m)) continue;
-    if (topValid(c)) core[size_t(c)] = 1;
+    if (topUnexcludedValid(c)) core[size_t(c)] = 1;
   }
   // Bridge 1-2 cell interior gaps (margins/gutters between badges and names) that never scrolled.
   std::vector<uint8_t> span = core;
@@ -747,7 +753,7 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
     if (!core[size_t(c)]) continue;
     if (last >= 0 && c - last > 1 && c - last - 1 <= 2) {
       bool ok = true;
-      for (int k = last + 1; k < c && ok; ++k) ok = nonScrolling(colMotion_[size_t(k)]) && topValid(k);
+      for (int k = last + 1; k < c && ok; ++k) ok = nonScrolling(colMotion_[size_t(k)]) && topUnexcludedValid(k);
       for (int k = last + 1; ok && k < c; ++k) span[size_t(k)] = 1;
     }
     last = c;
@@ -757,6 +763,8 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
       if (pinned_[size_t(r) * C + size_t(c)] || closed_[size_t(r) * C + size_t(c)]) return true;
     return false;
   };
+  const int topEdge = std::min(std::max(1, H / 12), 40);
+  const int botEdge = std::min(std::max(1, H / 10), 64);
   // 2. Restore each qualifying narrow fixed-changing pane once from topCopy_.
   for (int k = 0; k < C;) {
     if (!span[size_t(k)]) {
@@ -772,11 +780,12 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
     k = e;
     if (coreCount < 3) continue;
     int best = 0, total = 0;
-    const uint32_t ground = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c0 * P, std::min(W, c1 * P), 0, H, best, total);
+    const uint32_t ground =
+        modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c0 * P, std::min(W, c1 * P), 0, H, best, total, true);
     if (total == 0 || best * 4 < total) continue;
     const bool pageGround = sameColour(ground, pageColour_);
     const auto samePaneEdge = [&](int c, int dist) {
-      if (c < 0 || c >= C || !topValid(c)) return false;
+      if (c < 0 || c >= C || !topUnexcludedValid(c)) return false;
       const ColMotion& m = colMotion_[size_t(c)];
       const bool nonScroll = nonScrolling(m);
       // A narrow repeating column inside a non-page-ground pane (such as cycling
@@ -786,14 +795,16 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
           !pageGround && ((!m.movedTwice && m.stay + m.change >= 2 * m.move) ||
                           (dist <= 3 && m.edgeStayMidMove && m.stay + m.change >= m.move));
       if (!nonScroll && !badgeLike) return false;
-      if (!staticCols[size_t(c)] && m.stay < 2 && m.change == 0 && !hasPinned(c)) return false;
+      const bool pinnedNear = dist <= 3 && hasPinned(c);
+      if (!staticCols[size_t(c)] && m.stay < 2 && m.change == 0 && !pinnedNear) return false;
       int cb = 0, ct = 0;
-      const uint32_t bg = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c * P, std::min(W, (c + 1) * P), 0, H, cb, ct);
+      const uint32_t bg =
+          modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c * P, std::min(W, (c + 1) * P), 0, H, cb, ct, true);
       if (ct == 0 || !sameColour(bg, ground)) return false;
-      if (pageGround && ((!staticCols[size_t(c)] && !hasPinned(c)) || cb == ct)) return false;
+      if (pageGround && ((!staticCols[size_t(c)] && !pinnedNear) || cb == ct)) return false;
       if (!nonScroll && screen && screen->data && screen->width == W && screen->height == H) {
         int sb = 0, st = 0;
-        const uint32_t sbg = modalOf(screen->data, screen->stride, c * P, std::min(W, (c + 1) * P), 0, H, sb, st);
+        const uint32_t sbg = modalOf(screen->data, screen->stride, c * P, std::min(W, (c + 1) * P), 0, H, sb, st, true);
         if (st == 0 || !sameColour(sbg, ground)) return false;
       }
       return true;
@@ -813,22 +824,15 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
     };
     for (int x = x0 - 1; c0 > 0 && x >= (c0 - 1) * P && subEdge(x); --x) x0 = x;
     for (int x = x1; c1 < C && x < std::min(W, (c1 + 1) * P) && subEdge(x); ++x) x1 = x + 1;
-    // Require content in both halves of the opening frame so a sticky header
-    // button or floating corner button over an empty margin is never restored.
-    {
-      int tb = 0, tt = 0, bb = 0, bt = 0;
-      const uint32_t ft = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, x0, x1, 0, H / 2, tb, tt);
-      const uint32_t fb = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, x0, x1, H / 2, H, bb, bt);
-      if ((sameColour(ft, ground) && tt - tb < 16) || (sameColour(fb, ground) && bt - bb < 16)) continue;
+    // Check whether put.gd's own bar overlaps this pane (or an adjacent column
+    // of the same pane). When it does, leave the whole pane alone and warn.
+    bool anyExcl = false;
+    bool paneTopChrome = false, paneBotChrome = false;
+    for (int c = c0; c < c1; ++c) {
+      anyExcl |= hasExcl(c);
+      paneTopChrome |= colMotion_[size_t(c)].topFixedChrome;
+      paneBotChrome |= colMotion_[size_t(c)].botFixedChrome;
     }
-    if (screen && screen->data && screen->width == W && screen->height == H) {
-      int tb = 0, tt = 0, bb = 0, bt = 0;
-      const uint32_t endTop = modalOf(screen->data, screen->stride, x0, x1, 0, H / 2, tb, tt);
-      const uint32_t endBot = modalOf(screen->data, screen->stride, x0, x1, H / 2, H, bb, bt);
-      if (tt == 0 || bt == 0 || !sameColour(ground, endTop) || !sameColour(ground, endBot)) continue;
-    }
-    // If put.gd's own bar overlaps part of a qualifying pane, leave the whole
-    // pane alone and warn rather than restoring only the uncovered half.
     const auto excludedSamePane = [&](int c) {
       if (c < 0 || c >= C || !hasExcl(c)) return false;
       int eb = 0, et = 0;
@@ -836,7 +840,43 @@ void ScrollTracker::finishChangingPanes(const FrameView* screen, std::vector<uin
           modalOf(first.px.data(), std::ptrdiff_t(W) * 4, c * P, std::min(W, (c + 1) * P), 0, H, eb, et, true);
       return et == 0 || sameColour(bg, ground);
     };
-    if (excludedSamePane(c0 - 1) || excludedSamePane(c1)) {
+    anyExcl |= excludedSamePane(c0 - 1) || excludedSamePane(c1);
+    if (!paneTopChrome || (!anyExcl && !paneBotChrome)) continue;
+    // Require content in both halves of the opening frame so a sticky header
+    // button or floating corner button over an empty margin is never restored.
+    {
+      int tb = 0, tt = 0, bb = 0, bt = 0;
+      const uint32_t ft = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, x0, x1, 0, H / 2, tb, tt, true);
+      const uint32_t fb = modalOf(first.px.data(), std::ptrdiff_t(W) * 4, x0, x1, H / 2, H, bb, bt, true);
+      if ((sameColour(ft, ground) && tt - tb < 16) || (sameColour(fb, ground) && bt - bb < 16)) continue;
+    }
+    // Require real fixed chrome matching between opening and closing screens
+    // across the pane's top and bottom bands (not necessarily in the same column).
+    const auto edgeChromeMatches = [&](int y0, int y1) {
+      int matched = 0;
+      const bool haveScreen = screen && screen->data && screen->width == W && screen->height == H;
+      for (int y = y0; y < y1; y += 2) {
+        const int br = std::min(y / BR, R - 1);
+        const uint8_t* fRow = &first.px[size_t(y) * W * 4];
+        const uint8_t* sRow = haveScreen ? screen->row(y) : nullptr;
+        for (int x = x0; x < x1; ++x) {
+          const size_t i = size_t(br) * C + size_t(x / P);
+          if (first.excl[i] || excl_[i]) continue;
+          const uint32_t fv = px(fRow + size_t(x) * 4);
+          if (sameColour(fv, ground)) continue;
+          if (!sRow || sameColour(fv, px(sRow + size_t(x) * 4))) ++matched;
+        }
+      }
+      return matched >= 16;
+    };
+    if (!edgeChromeMatches(0, topEdge) || (!anyExcl && !edgeChromeMatches(H - botEdge, H))) continue;
+    if (screen && screen->data && screen->width == W && screen->height == H) {
+      int tb = 0, tt = 0, bb = 0, bt = 0;
+      const uint32_t endTop = modalOf(screen->data, screen->stride, x0, x1, 0, H / 2, tb, tt, true);
+      const uint32_t endBot = modalOf(screen->data, screen->stride, x0, x1, H / 2, H, bb, bt, true);
+      if (tt == 0 || bt == 0 || !sameColour(ground, endTop) || !sameColour(ground, endBot)) continue;
+    }
+    if (anyExcl) {
       if (!totals_.mismatched) ++totals_.mismatched;
       k = std::max(k, c1);
       continue;

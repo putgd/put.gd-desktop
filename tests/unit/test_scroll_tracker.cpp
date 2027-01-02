@@ -1034,10 +1034,11 @@ void testLiveChatSnapshot() {
   struct Case { int height, stride, jump, mode; };
   // mode: 0 = single jump at step 6, 1 = coincide step 4 + distinct step 8,
   // 2 = jump at rest, 3 = jump on final step, 4 = two consecutive matching jumps,
-  // 5 = excluded bar covering right half of chat.
+  // 5 = excluded bar covering right half of chat, 6 = bar covering 90% of chat.
   constexpr Case cases[] = {
       {560, 61, 1, 0}, {560, 64, 2, 0}, {560, 61, 17, 0}, {560, 64, 1, 1},
       {560, 61, 1, 2}, {560, 64, 2, 3}, {560, 64, 2, 4},  {560, 61, 1, 5},
+      {560, 61, 1, 6},
   };
   for (const auto& [H, stride, jump, mode] : cases) {
     constexpr int steps = 12;
@@ -1045,6 +1046,7 @@ void testLiveChatSnapshot() {
     MemoryCanvas canvas(W);
     ScrollTracker tracker(canvas);
     if (mode == 5) tracker.setExcluded({left + 160, H - 64, W - left - 160, 64});
+    if (mode == 6) tracker.setExcluded({left + 24, H - 52, W - left - 32, 40});
     Buf frame;
     for (int k = 0; k <= steps; ++k) {
       if (mode == 2 && k == 6) {
@@ -1065,7 +1067,7 @@ void testLiveChatSnapshot() {
     }
     const auto screen = frame.view();
     const auto t = tracker.finish(&screen);
-    if (jump == 2 || mode == 5) {
+    if (jump == 2 || mode == 5 || mode == 6) {
       check("ambiguous or bar-covered live chat warns", t.mismatched > 0);
     } else {
       Buf expected = page;
@@ -1073,6 +1075,39 @@ void testLiveChatSnapshot() {
       check("live chat keeps one snapshot and its own background", canvas.image(t.top, t.bottom) == expected.px);
       check("restored chat stays quiet", !t.mismatched);
     }
+  }
+  // Same-ground chat whose centered header title and left/right bottom controls
+  // never share the same 8px column must still be restored whole (#3759).
+  {
+    constexpr int H = 560, stride = 61, steps = 12;
+    const auto sameGroundChat = [](Buf& f, int h, int offset) {
+      fillBox(f, left, 0, W, f.h, 0xffffff);
+      fillBox(f, left, 0, left + 2, f.h, 0xd4d4d8);
+      drawLetters(f, left + 124, 12, "CHAT", 0x18181b, 16, 16);
+      fillBox(f, left + 8, h - 42, left + 72, h - 14, 0x3f3f46);
+      fillBox(f, W - 88, h - 42, W - 16, h - 14, 0x9147ff);
+      for (int j = 0; j < (h - 112) / 32; ++j) {
+        const int y = 56 + j * 32;
+        const unsigned id = unsigned(j + offset);
+        fillBox(f, left + 8, y, left + 24, y + 16, id % 2 ? 0x9147ff : 0x50cd88);
+        drawLetters(f, left + 36, y, std::to_string(2654435761u * (id + 1)), 0x18181b, 16, 16);
+      }
+    };
+    const Buf page = makePage(W, H + steps * stride);
+    MemoryCanvas canvas(W);
+    ScrollTracker tracker(canvas);
+    Buf frame;
+    for (int k = 0; k <= steps; ++k) {
+      frame = cropFrame(page, k * stride, H);
+      sameGroundChat(frame, H, k < 6 ? 0 : 1);
+      tracker.addFrame(frame.view(), {}, k * 200);
+    }
+    const auto screen = frame.view();
+    const auto t = tracker.finish(&screen);
+    Buf expected = page;
+    sameGroundChat(expected, H, 0);
+    check("same-ground chat with split header/footer chrome stays whole",
+          canvas.image(t.top, t.bottom) == expected.px && !t.mismatched);
   }
   // A sticky header button (alone or paired with a floating corner button) over
   // a plain margin with coloured bands or a flat/textured footer arriving in one
